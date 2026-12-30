@@ -44,6 +44,7 @@ jobs:
       base_sha: ${{ steps.refs.outputs.base_sha }}
       head_sha: ${{ steps.refs.outputs.head_sha }}
       execution_order: ${{ steps.refs.outputs.execution_order }}
+      desktop_link_changed: ${{ steps.refs.outputs.desktop_link_changed }}
     steps:
       - name: Checkout exact HEAD
         uses: actions/checkout@v4
@@ -86,6 +87,10 @@ jobs:
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
           echo "execution_order=$execution_order" >> "$GITHUB_OUTPUT"
+          if ! git diff --quiet "$base_sha" "$head_sha" -- .cargo/config.toml .github/workflows/release.yml rust-toolchain moli-v8-init moli/build.rs moli/src/main.rs ||
+             ! git diff --quiet -G 'moli_v8' "$base_sha" "$head_sha" -- Cargo.toml; then
+            echo "desktop_link_changed=true" >> "$GITHUB_OUTPUT"
+          fi
 
   format:
     name: Format
@@ -208,6 +213,46 @@ jobs:
           -p moli-renderer-v8 -p moli-protocol -p moli-protocol-server
           --features ace-protocol
           -E 'test(ace_page_task) | test(browser_runtime)'
+
+  desktop-link:
+    name: Desktop link / ${{ matrix.target }}
+    needs: resolve-refs
+    if: needs.resolve-refs.outputs.desktop_link_changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { runner: macos-15, target: aarch64-apple-darwin }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-refs.outputs.head_sha }}
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends cmake libclang-dev libfontconfig-dev pkg-config
+      - name: Test native linking and CLI startup
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$(tr -d '[:space:]' < rust-toolchain)" --profile minimal --no-self-update
+          test "$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')" = "$TARGET"
+          cargo build --locked --release -p moli
+          target/release/moli fetch --lazy --eval 'document.querySelectorAll("p").length' \
+            'data:text/html,%3Cp%3Eok%3C/p%3E' | tr -d '\r' | grep -Fx 1
+      - name: Check macOS CLI exports before stripping
+        if: runner.os == 'macOS'
+        run: test "$(xcrun nm -gUj target/release/moli)" = __mh_execute_header
 
   windows-persistent-storage:
     name: Windows persistent storage
@@ -629,7 +674,8 @@ jobs:
           chromium_overrides=()
           # The native Worker body-abort contract also requires the current
           # oracle; locked Chromium 145 replaces the custom abort reason.
-          for group in dom-input fetch-headers worker-loading web-security; do
+          # Chromium 145 reuses an anonymous isolated world on repeated calls.
+          for group in dom-input fetch-headers worker-loading web-security lazy-main-world; do
             if [[ " $available_groups " == *" $group "* ]]; then
               chromium_overrides+=(--chromium-bin-for-group "$group=$CHROMIUM_CURRENT_ORACLE_BIN")
             fi

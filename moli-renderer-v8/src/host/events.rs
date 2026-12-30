@@ -2,25 +2,25 @@ use super::*;
 use crate::{
     context_bootstrap::{
         CHILD_BROWSING_CONTEXT_HANDLE_SLOT, clear_event_composed_path,
-        error_event_handler_arguments, event_target_dispatch::finish_dispatch, mark_event_trusted,
-        set_event_composed_path,
+        error_event_handler_arguments, mark_event_trusted,
     },
     dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-    native_bridge::IsolatedWindowWorldId,
-    util::{
-        context_host_ptr_from_context_slot, get_private_object, get_private_value,
-        serialize_v8_iter_array,
-    },
-    v8_execution_watchdog::V8ExecutionWatchdog,
+    native_bridge::{IsolatedWindowWorldId, element},
+    util::{context_host_ptr_from_context_slot, get_private_object, get_private_value},
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
-use moli_webapi::events::{construct_native_event, init::EventInit, state::set_event_target};
+use moli_webapi::events::{
+    construct_native_event,
+    init::EventInit,
+    state::{EventState, set_event_target},
+};
 use smallvec::SmallVec;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
 
+mod dispatch;
 mod registry;
 use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::WebApiObject;
@@ -71,7 +71,7 @@ fn invoke_prepared_event_callback<'s>(
     event: v8::Local<'s, v8::Object>,
     arguments: &[v8::Local<'s, v8::Value>],
 ) -> Option<v8::Global<v8::Value>> {
-    if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+    if moli_v8_util::js::is_stopping(scope) {
         return None;
     }
     let receiver = event_target_receiver(scope, host_ptr, target, event);
@@ -296,6 +296,11 @@ impl ListenerDispatch {
         event_type: &str,
         filter: Option<ListenerFilter>,
     ) -> bool {
+        // Lightweight Window registrations live on the Window wrapper. The
+        // simple-target dispatcher snapshots them when this phase is reached.
+        if matches!(path_target, EventTargetHandle::PopupWindow(_)) {
+            return true;
+        }
         let (host_ptr, target) = self.location(path_target);
         if filter != Some(ListenerFilter::Capturing) {
             unsafe { &mut *host_ptr }.ensure_inline_handlers(target);
@@ -316,7 +321,7 @@ impl ListenerDispatch {
         target: EventTargetHandle,
         in_shadow_tree: bool,
         event_type: &str,
-        event: v8::Local<'s, v8::Object>,
+        state: EventState<'s>,
     ) -> DispatchStatus {
         for filter in [ListenerFilter::Capturing, ListenerFilter::Bubbling] {
             let status = invoke_listener_phase(
@@ -325,7 +330,7 @@ impl ListenerDispatch {
                 target,
                 in_shadow_tree,
                 event_type,
-                event,
+                state,
                 filter,
                 true,
             );
@@ -345,13 +350,31 @@ fn invoke_listener_phase<'s>(
     path_target: EventTargetHandle,
     invocation_target_in_shadow_tree: bool,
     event_type: &str,
-    event: v8::Local<'s, v8::Object>,
+    state: EventState<'s>,
     filter: ListenerFilter,
     at_target: bool,
 ) -> DispatchStatus {
+    let event = state.event;
     let (host_ptr, target) = dispatch.location(path_target);
     if !event_target_is_current(host_ptr, target) {
         return DispatchStatus::StopPropagation;
+    }
+    if let EventTargetHandle::PopupWindow(owner) = target {
+        unsafe { &mut *host_ptr }.invoke_popup_window_event_phase(
+            scope,
+            owner,
+            event_type,
+            event,
+            filter == ListenerFilter::Capturing,
+        );
+        let flags = state.flags(scope);
+        return if flags.immediate_propagation_stopped() {
+            DispatchStatus::StopImmediate
+        } else if flags.propagation_stopped() {
+            DispatchStatus::StopPropagation
+        } else {
+            DispatchStatus::Continue
+        };
     }
     if filter != ListenerFilter::Capturing {
         unsafe { &mut *host_ptr }.ensure_inline_handlers(target);
@@ -385,7 +408,7 @@ fn invoke_listener_phase<'s>(
             );
         }
         for (listener_index, listener_id) in ids.into_iter().enumerate() {
-            if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+            if moli_v8_util::js::is_stopping(scope) {
                 return DispatchStatus::StopImmediate;
             }
             let (mut host_ptr, mut target) = dispatch.location(path_target);
@@ -447,7 +470,7 @@ fn invoke_listener_phase<'s>(
                 describe_listener(scope, callback)
             });
             if entry.passive {
-                set_event_internal_flag(scope, event, EVENT_PASSIVE_SLOT, true);
+                state.set_passive(scope, true);
             }
             let name = if is_handler {
                 format!("on{event_type}")
@@ -468,7 +491,7 @@ fn invoke_listener_phase<'s>(
                     .map_or(arguments.as_slice(), |args| args.as_slice()),
             );
             if entry.passive {
-                set_event_internal_flag(scope, event, EVENT_PASSIVE_SLOT, false);
+                state.set_passive(scope, false);
             }
             if is_handler && let Some(returned) = returned {
                 let value = v8::Local::new(scope, returned);
@@ -517,11 +540,15 @@ fn invoke_listener_phase<'s>(
             if !event_target_is_current(host_ptr, target) {
                 return DispatchStatus::StopPropagation;
             }
-            if event_internal_bool_flag(scope, event, EVENT_STOP_IMMEDIATE_SLOT) {
+            if state.flags(scope).immediate_propagation_stopped() {
                 return DispatchStatus::StopImmediate;
             }
         }
-        event_dispatch_status(scope, event)
+        if state.flags(scope).propagation_stopped() {
+            DispatchStatus::StopPropagation
+        } else {
+            DispatchStatus::Continue
+        }
     };
     match target {
         EventTargetHandle::ChildWindow(child) => PageScriptHost::with_child_window_event_dispatch(
@@ -538,6 +565,10 @@ fn event_target_is_current(host_ptr: *mut PageScriptHost, target: EventTargetHan
     match target {
         EventTargetHandle::ChildWindow(target) => {
             unsafe { &*host_ptr }.child_window_event_target_is_current(target)
+        }
+        EventTargetHandle::PopupWindow(owner) => {
+            unsafe { &*host_ptr }.current_lightweight_popup_document_owner(owner.popup_id())
+                == Some(owner)
         }
         EventTargetHandle::Window | EventTargetHandle::Node(_) => true,
     }
@@ -577,7 +608,7 @@ pub(crate) fn report_event_callback_exception<'s>(
     child_handle: Option<DomHandle>,
     report: &V8ExceptionReport,
 ) {
-    if event_type == "error" || V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+    if event_type == "error" || moli_v8_util::js::is_stopping(scope) {
         return;
     }
 
@@ -694,295 +725,6 @@ pub(crate) fn describe_listener(
     )
 }
 
-pub(crate) fn dispatch_public_event<'s, 'i>(
-    scope: &mut v8::PinScope<'s, 'i>,
-    host_ptr: *mut PageScriptHost,
-    dispatch_target: EventTargetHandle,
-    propagation_path: &[EventTargetHandle],
-    event: v8::Local<'s, v8::Object>,
-) -> std::result::Result<PublicEventDispatchResult, String> {
-    dispatch_public_event_with_original_target(
-        scope,
-        host_ptr,
-        dispatch_target,
-        dispatch_target,
-        propagation_path,
-        event,
-    )
-}
-
-pub(crate) fn dispatch_public_event_with_original_target<'s, 'i>(
-    scope: &mut v8::PinScope<'s, 'i>,
-    host_ptr: *mut PageScriptHost,
-    dispatch_target: EventTargetHandle,
-    original_target: EventTargetHandle,
-    propagation_path: &[EventTargetHandle],
-    event: v8::Local<'s, v8::Object>,
-) -> std::result::Result<PublicEventDispatchResult, String> {
-    let result = dispatch_public_event_with_original_target_impl(
-        scope,
-        host_ptr,
-        dispatch_target,
-        original_target,
-        propagation_path,
-        event,
-    );
-    // InputEvent's live ranges end with Node dispatch, including error exits.
-    // Direct Window and ordinary EventTarget dispatch retain them in Chromium.
-    if matches!(dispatch_target, EventTargetHandle::Node(_)) {
-        crate::context_bootstrap::clear_input_event_target_ranges(scope, event);
-    }
-    result
-}
-
-fn dispatch_public_event_with_original_target_impl<'s, 'i>(
-    scope: &mut v8::PinScope<'s, 'i>,
-    host_ptr: *mut PageScriptHost,
-    dispatch_target: EventTargetHandle,
-    original_target: EventTargetHandle,
-    propagation_path: &[EventTargetHandle],
-    event: v8::Local<'s, v8::Object>,
-) -> std::result::Result<PublicEventDispatchResult, String> {
-    unsafe { &*host_ptr }.debug_assert_not_in_structural_mutation("public event dispatch");
-    if let EventTargetHandle::Node(node) = dispatch_target
-        && unsafe { &*host_ptr }
-            .document_execution_context_for_node(node)
-            .is_none()
-    {
-        return Ok(PublicEventDispatchResult {
-            canceled_before_dispatch: true,
-            default_prevented: event_default_prevented(scope, event),
-        });
-    }
-    let dispatch = ListenerDispatch::new(scope, host_ptr);
-    let target_object = event_target_object(scope, host_ptr, dispatch_target)?;
-    let event_type = normalize_public_event_record(scope, event, target_object.into())?;
-    // Keyboard input belongs to its dispatch document even if a listener adopts
-    // the target into another document before the default action runs.
-    let keyboard_dispatch_document = if event_type == "keydown" {
-        let host = unsafe { &*host_ptr };
-        match dispatch_target {
-            EventTargetHandle::Node(handle) => host.dom_host().owner_document_handle(handle),
-            EventTargetHandle::Window => Some(host.document_handle()),
-            EventTargetHandle::ChildWindow(window) => {
-                host.child_browsing_context_document_handle(window.child_handle())
-            }
-        }
-    } else {
-        None
-    };
-
-    let bubbles = event_bool_property(scope, event, "bubbles");
-    let original_related_target = event_related_target_handle(scope, host_ptr, event);
-    let original_source_target = event_source_target_handle(scope, host_ptr, event);
-    let filtered_path;
-    let propagation_path = if let Some(related_target) = original_related_target {
-        filtered_path = propagation_path_for_related_target(
-            host_ptr,
-            original_target,
-            related_target,
-            propagation_path,
-        );
-        filtered_path.as_slice()
-    } else {
-        propagation_path
-    };
-    let post_dispatch_target =
-        post_dispatch_retargeted_target(host_ptr, original_target, propagation_path);
-    let post_dispatch_related_target = original_related_target.map(|original_related_target| {
-        post_dispatch_retargeted_target(host_ptr, original_related_target, propagation_path)
-    });
-    let post_dispatch_source_target = original_source_target.and_then(|source_target| {
-        post_dispatch_retargeted_target(host_ptr, source_target, propagation_path)
-    });
-    let invocation_targets_in_shadow_tree = propagation_path
-        .iter()
-        .copied()
-        .filter(|target| invocation_target_is_in_shadow_tree(host_ptr, *target))
-        .collect::<Vec<_>>();
-
-    // Materialize the path at the first phase with listeners. In light DOM
-    // the same private array serves every phase. composedPath() returns a
-    // fresh copy to script. Shadow visibility still depends on currentTarget.
-    let mut path_installed = false;
-    let mut prepare_invocation = |scope: &mut v8::PinScope<'s, 'i>,
-                                  current: EventTargetHandle,
-                                  phase: u32|
-     -> std::result::Result<(), String> {
-        let object = if current == dispatch_target {
-            target_object
-        } else {
-            event_target_object(scope, host_ptr, current)?
-        };
-        set_event_current_target(scope, event, object.into());
-        set_event_target_for_current_target(scope, host_ptr, event, original_target, current)?;
-        set_event_related_target_for_current_target(
-            scope,
-            host_ptr,
-            event,
-            original_related_target,
-            current,
-        )?;
-        set_event_source_for_current_target(
-            scope,
-            host_ptr,
-            event,
-            original_source_target,
-            current,
-        )?;
-        if !path_installed || !invocation_targets_in_shadow_tree.is_empty() {
-            set_event_composed_path_for_current_target(
-                scope,
-                host_ptr,
-                event,
-                propagation_path,
-                current,
-            )?;
-            path_installed = true;
-        }
-        set_event_phase(scope, event, phase);
-        Ok(())
-    };
-
-    set_event_internal_flag(scope, event, EVENT_DISPATCHING_SLOT, true);
-    // Per DOM spec § "event dispatch": each invocation of the inner-invoke
-    // algorithm bails out when the stop-propagation (or stop-immediate-
-    // propagation) flag is set. A test that calls stopPropagation() (or
-    // assigns cancelBubble = true) BEFORE dispatchEvent() expects the very
-    // first phase to short-circuit, so seed `stopped` from the pre-existing
-    // flag rather than always starting at false.
-    let mut stopped = event_internal_bool_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT)
-        || event_internal_bool_flag(scope, event, EVENT_STOP_IMMEDIATE_SLOT);
-
-    if !stopped && propagation_path.len() > 1 {
-        for ancestor in propagation_path[1..].iter().rev() {
-            if !event_target_is_current(host_ptr, *ancestor) {
-                stopped = true;
-                break;
-            }
-            if !dispatch.has_listeners(*ancestor, &event_type, Some(ListenerFilter::Capturing)) {
-                continue;
-            }
-            prepare_invocation(
-                scope,
-                *ancestor,
-                event_phase_for_current_target(host_ptr, original_target, *ancestor, 1),
-            )?;
-            let status = invoke_listener_phase(
-                scope,
-                &dispatch,
-                *ancestor,
-                invocation_targets_in_shadow_tree.contains(ancestor),
-                &event_type,
-                event,
-                ListenerFilter::Capturing,
-                false,
-            );
-            if status != DispatchStatus::Continue {
-                stopped = true;
-                break;
-            }
-        }
-    }
-
-    if !stopped
-        && !propagation_path.is_empty()
-        && dispatch.has_listeners(dispatch_target, &event_type, None)
-    {
-        prepare_invocation(scope, dispatch_target, 2)?;
-        stopped = dispatch.invoke_at_target(
-            scope,
-            dispatch_target,
-            invocation_targets_in_shadow_tree.contains(&dispatch_target),
-            &event_type,
-            event,
-        ) != DispatchStatus::Continue;
-    }
-
-    if !stopped && propagation_path.len() > 1 {
-        for ancestor in propagation_path[1..].iter() {
-            if !event_target_is_current(host_ptr, *ancestor) {
-                break;
-            }
-            // A shadow host also gets the non-capturing invocation of a
-            // composed non-bubbling event. Capture already ran on descent.
-            let phase = event_phase_for_current_target(host_ptr, original_target, *ancestor, 3);
-            if !bubbles && phase != 2 {
-                continue;
-            }
-            // HTMLFormElement's local event handling stops a nested submit/reset before the
-            // ancestor form's bubble listeners run. Capture still traverses the full path.
-            if bubbles
-                && stops_submit_or_reset_at_ancestor_form(
-                    host_ptr,
-                    original_target,
-                    *ancestor,
-                    &event_type,
-                )
-            {
-                break;
-            }
-            if !dispatch.has_listeners(*ancestor, &event_type, Some(ListenerFilter::Bubbling)) {
-                continue;
-            }
-            prepare_invocation(scope, *ancestor, phase)?;
-            let status = invoke_listener_phase(
-                scope,
-                &dispatch,
-                *ancestor,
-                invocation_targets_in_shadow_tree.contains(ancestor),
-                &event_type,
-                event,
-                ListenerFilter::Bubbling,
-                phase == 2,
-            );
-            if status != DispatchStatus::Continue
-                || event_internal_bool_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT)
-            {
-                break;
-            }
-        }
-    }
-
-    set_event_post_dispatch_targets(
-        scope,
-        host_ptr,
-        event,
-        post_dispatch_target,
-        post_dispatch_related_target,
-    )?;
-    set_event_post_dispatch_source(scope, host_ptr, event, post_dispatch_source_target)?;
-    if event_type == "mouseover"
-        && !event_default_prevented(scope, event)
-        && let EventTargetHandle::Node(handle) = dispatch_target
-    {
-        crate::native_bridge::element::perform_hover_interest_default_action_for_dispatched_event(
-            scope, host_ptr, handle,
-        );
-    }
-    if event_type == "keydown"
-        && event_bool_property(scope, event, "isTrusted")
-        && !event_default_prevented(scope, event)
-    {
-        crate::native_bridge::element::perform_tab_focus_default_action_for_dispatched_event(
-            scope, host_ptr, event,
-        );
-        if let Some(document) = keyboard_dispatch_document {
-            crate::native_bridge::element::perform_access_key_default_action_for_dispatched_event(
-                scope, host_ptr, event, document,
-            );
-            crate::native_bridge::element::perform_dialog_escape_default_action_for_dispatched_event(
-                scope, host_ptr, event, document,
-            );
-        }
-    }
-    finish_dispatch(scope, event);
-    Ok(PublicEventDispatchResult {
-        default_prevented: event_default_prevented(scope, event),
-        canceled_before_dispatch: false,
-    })
-}
-
 fn stops_submit_or_reset_at_ancestor_form(
     host_ptr: *mut PageScriptHost,
     original_target: EventTargetHandle,
@@ -1024,18 +766,17 @@ pub(crate) fn dispatch_host_event(
 
     let invocation_target_in_shadow_tree =
         invocation_target_is_in_shadow_tree(host_ptr, dispatch_target);
+    let state = EventState::new(scope, event);
     ListenerDispatch::new(scope, host_ptr).invoke_at_target(
         scope,
         dispatch_target,
         invocation_target_in_shadow_tree,
         event_type,
-        event,
+        state,
     );
-    let _ = crate::context_bootstrap::event_backing(scope, event).set(
-        scope,
-        current_target_key.into(),
-        v8::null(scope).into(),
-    );
+    let _ = state
+        .backing()
+        .set(scope, current_target_key.into(), v8::null(scope).into());
     Ok(())
 }
 
@@ -1046,51 +787,6 @@ fn set_event_current_target(
 ) {
     let key = v8str(scope, "currentTarget");
     let _ = crate::context_bootstrap::event_backing(scope, event).set(scope, key.into(), value);
-}
-
-fn set_event_phase(scope: &mut v8::PinScope<'_, '_>, event: v8::Local<'_, v8::Object>, phase: u32) {
-    let key = v8str(scope, "eventPhase");
-    let _ = crate::context_bootstrap::event_backing(scope, event).set(
-        scope,
-        key.into(),
-        v8::Integer::new_from_unsigned(scope, phase).into(),
-    );
-}
-
-fn set_event_internal_flag(
-    scope: &mut v8::PinScope<'_, '_>,
-    event: v8::Local<'_, v8::Object>,
-    key: &str,
-    value: bool,
-) {
-    crate::context_bootstrap::set_event_private_value(
-        scope,
-        event,
-        key,
-        v8::Boolean::new(scope, value).into(),
-    );
-}
-
-fn event_internal_bool_flag<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
-    key: &str,
-) -> bool {
-    crate::context_bootstrap::event_private_value(scope, event, key)
-        .is_some_and(|value| value.boolean_value(scope))
-}
-
-pub(crate) fn event_dispatch_status<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
-) -> DispatchStatus {
-    if event_internal_bool_flag(scope, event, EVENT_STOP_IMMEDIATE_SLOT) {
-        DispatchStatus::StopImmediate
-    } else if event_internal_bool_flag(scope, event, EVENT_STOP_PROPAGATION_SLOT) {
-        DispatchStatus::StopPropagation
-    } else {
-        DispatchStatus::Continue
-    }
 }
 
 /// Per-spec `(bubbles, cancelable)` defaults for host-dispatched events.
@@ -1260,63 +956,27 @@ fn construct_value_event_instance<'s>(
     };
     let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
     let scope = try_catch.init();
-    constructor
-        .new_instance(&scope, &[event_type.into(), init.into()])
-        .ok_or_else(|| format!("intrinsic {interface} constructor failed for a host event"))
+    moli_v8_util::js::pending::construct(&scope, constructor, &[event_type.into(), init.into()])
+        .map_err(|_| format!("intrinsic {interface} constructor failed for a host event"))
 }
 
 fn normalize_public_event_record<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
+    state: EventState<'s>,
     default_target: v8::Local<'s, v8::Value>,
-) -> std::result::Result<String, String> {
-    let type_key = v8str(scope, "type");
-    let target_key = v8str(scope, "target");
-    let current_target_key = v8str(scope, "currentTarget");
-
-    let event_type_value = crate::context_bootstrap::event_backing(scope, event)
-        .get(scope, type_key.into())
-        .ok_or_else(|| "Failed to execute 'dispatchEvent': event type is required.".to_owned())?;
-    if event_type_value.is_null_or_undefined() {
-        return Err("Failed to execute 'dispatchEvent': event type is required.".to_owned());
-    }
-    let event_type = event_type_value
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-
-    let target_value =
-        crate::context_bootstrap::event_backing(scope, event).get(scope, target_key.into());
-    if target_value.is_none() || target_value.is_some_and(|value| value.is_null_or_undefined()) {
-        if crate::context_bootstrap::event_trusted(scope, event)
-            && crate::context_bootstrap::event_is_mouse_event(scope, event)
+) {
+    let target = state.get(scope, "target");
+    if target.is_none_or(|value| value.is_null_or_undefined()) {
+        if crate::context_bootstrap::event_trusted(scope, state.event)
+            && crate::context_bootstrap::event_is_mouse_event(scope, state.event)
             && let Ok(target) = v8::Local::<v8::Object>::try_from(default_target)
         {
-            crate::window_host::sample_input_event_page_point(scope, event, target);
+            crate::window_host::sample_input_event_page_point(scope, state.event, target);
         }
-        set_event_target(scope, event, default_target);
+        state.set_target(scope, default_target);
     }
-    let _ = crate::context_bootstrap::event_backing(scope, event).set(
-        scope,
-        current_target_key.into(),
-        default_target,
-    );
-    // `dispatchEvent()` brand-checks the initialized Event private slot before
-    // reaching this function. Its methods and legacy accessors therefore come
-    // from the intrinsic Event prototype and must not be shadowed here.
-    clear_event_composed_path(scope, event);
-
-    Ok(event_type)
-}
-
-fn event_default_prevented(
-    scope: &mut v8::PinScope<'_, '_>,
-    event: v8::Local<'_, v8::Object>,
-) -> bool {
-    let default_prevented_key = v8str(scope, "defaultPrevented");
-    crate::context_bootstrap::event_backing(scope, event)
-        .get(scope, default_prevented_key.into())
-        .is_some_and(|value| value.boolean_value(scope))
+    state.set(scope, "currentTarget", default_target);
+    state.clear_path(scope);
 }
 
 fn event_target_object<'s>(
@@ -1326,6 +986,9 @@ fn event_target_object<'s>(
 ) -> std::result::Result<v8::Local<'s, v8::Object>, String> {
     match target {
         EventTargetHandle::Window => Ok(scope.get_current_context().global(scope)),
+        EventTargetHandle::PopupWindow(owner) => unsafe { &*host_ptr }
+            .lightweight_popup_window(scope, owner.popup_id())
+            .ok_or_else(|| format!("stale popup Window event target {owner:?}")),
         EventTargetHandle::ChildWindow(target) => unsafe { &mut *host_ptr }
             .child_window_event_target_wrapper(scope, target)
             .ok_or_else(|| format!("stale child Window event target `{target:?}`")),
@@ -1344,15 +1007,7 @@ pub(crate) fn event_target_value<'s>(
     host_ptr: *mut PageScriptHost,
     target: EventTargetHandle,
 ) -> std::result::Result<v8::Local<'s, v8::Value>, String> {
-    Ok(match target {
-        EventTargetHandle::Window => scope.get_current_context().global(scope).into(),
-        EventTargetHandle::ChildWindow(target) => {
-            event_target_object(scope, host_ptr, EventTargetHandle::ChildWindow(target))?.into()
-        }
-        EventTargetHandle::Node(handle) => {
-            event_target_object(scope, host_ptr, EventTargetHandle::Node(handle))?.into()
-        }
-    })
+    Ok(event_target_object(scope, host_ptr, target)?.into())
 }
 
 fn event_target_receiver<'s>(
@@ -1367,7 +1022,7 @@ fn event_target_receiver<'s>(
             .child_window_event_target_wrapper(scope, target)
             .map(Into::into)
             .unwrap_or_else(|| v8::undefined(scope).into()),
-        EventTargetHandle::Node(_) => {
+        EventTargetHandle::Node(_) | EventTargetHandle::PopupWindow(_) => {
             let key = v8str(scope, "currentTarget");
             crate::context_bootstrap::event_backing(scope, event)
                 .get(scope, key.into())
@@ -1379,20 +1034,20 @@ fn event_target_receiver<'s>(
 fn set_event_target_for_current_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    event: v8::Local<'s, v8::Object>,
+    state: EventState<'s>,
     original_target: EventTargetHandle,
     current_target: EventTargetHandle,
 ) -> std::result::Result<(), String> {
     let target = retarget_event_target(host_ptr, original_target, current_target);
     let target_value = event_target_value(scope, host_ptr, target)?;
-    set_event_target(scope, event, target_value);
+    state.set_target(scope, target_value);
     Ok(())
 }
 
 fn set_event_related_target_for_current_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    event: v8::Local<'s, v8::Object>,
+    state: EventState<'s>,
     original_related_target: Option<EventTargetHandle>,
     current_target: EventTargetHandle,
 ) -> std::result::Result<(), String> {
@@ -1401,18 +1056,16 @@ fn set_event_related_target_for_current_target<'s>(
     };
     let related_target = retarget_event_target(host_ptr, original_related_target, current_target);
     let related_value = event_target_value(scope, host_ptr, related_target)?;
-    let _ = crate::context_bootstrap::event_backing(scope, event).set(
-        scope,
-        v8str(scope, "relatedTarget").into(),
-        related_value,
-    );
+    let _ = state
+        .backing()
+        .set(scope, v8str(scope, "relatedTarget").into(), related_value);
     Ok(())
 }
 
 fn set_event_source_for_current_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    event: v8::Local<'s, v8::Object>,
+    state: EventState<'s>,
     original_source_target: Option<EventTargetHandle>,
     current_target: EventTargetHandle,
 ) -> std::result::Result<(), String> {
@@ -1421,37 +1074,43 @@ fn set_event_source_for_current_target<'s>(
     };
     let source = retarget_event_target(host_ptr, original_source_target, current_target);
     let source_value = event_target_value(scope, host_ptr, source)?;
-    let _ = crate::context_bootstrap::event_backing(scope, event).set(
-        scope,
-        v8str(scope, "source").into(),
-        source_value,
-    );
+    let _ = state
+        .backing()
+        .set(scope, v8str(scope, "source").into(), source_value);
     Ok(())
 }
 
 fn set_event_composed_path_for_current_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    event: v8::Local<'s, v8::Object>,
+    state: EventState<'s>,
     propagation_path: &[EventTargetHandle],
     current_target: EventTargetHandle,
 ) -> std::result::Result<(), String> {
     let visible_path = visible_event_path(host_ptr, propagation_path, current_target);
-    let path = visible_path
-        .into_iter()
-        .map(|handle| match handle {
-            EventTargetHandle::Window => Ok(event_window_value_for_path(
-                scope,
-                host_ptr,
-                propagation_path,
-            )),
-            EventTargetHandle::ChildWindow(_) => event_target_value(scope, host_ptr, handle),
-            _ => event_target_value(scope, host_ptr, handle),
-        })
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let path = serialize_v8_iter_array(scope, path).unwrap_or_else(|| v8::Array::new(scope, 0));
-    set_event_composed_path(scope, event, path);
+    let mut values = SmallVec::<[_; 16]>::with_capacity(visible_path.len());
+    for handle in visible_path {
+        values.push(event_path_value(scope, host_ptr, propagation_path, handle)?);
+    }
+    state.set_path(scope, v8::Array::new_with_elements(scope, &values));
     Ok(())
+}
+
+fn event_path_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut PageScriptHost,
+    propagation_path: &[EventTargetHandle],
+    entry: EventTargetHandle,
+) -> std::result::Result<v8::Local<'s, v8::Value>, String> {
+    if entry == EventTargetHandle::Window {
+        Ok(event_window_value_for_path(
+            scope,
+            host_ptr,
+            propagation_path,
+        ))
+    } else {
+        event_target_value(scope, host_ptr, entry)
+    }
 }
 
 fn event_window_value_for_path<'s>(
@@ -1461,7 +1120,7 @@ fn event_window_value_for_path<'s>(
 ) -> v8::Local<'s, v8::Value> {
     let document_handle = {
         let runtime = unsafe { &*host_ptr };
-        propagation_path.iter().find_map(|entry| {
+        propagation_path.iter().rev().find_map(|entry| {
             let EventTargetHandle::Node(handle) = entry else {
                 return None;
             };
@@ -1500,7 +1159,7 @@ fn event_phase_for_current_target(
 fn set_event_post_dispatch_targets<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    event: v8::Local<'s, v8::Object>,
+    state: EventState<'s>,
     post_dispatch_target: Option<EventTargetHandle>,
     post_dispatch_related_target: Option<Option<EventTargetHandle>>,
 ) -> std::result::Result<(), String> {
@@ -1508,18 +1167,16 @@ fn set_event_post_dispatch_targets<'s>(
         Some(target) => event_target_value(scope, host_ptr, target)?,
         None => v8::null(scope).into(),
     };
-    set_event_target(scope, event, target_value);
+    state.set_target(scope, target_value);
 
     if let Some(related_target) = post_dispatch_related_target {
         let related_value = match related_target {
             Some(related_target) => event_target_value(scope, host_ptr, related_target)?,
             None => v8::null(scope).into(),
         };
-        let _ = crate::context_bootstrap::event_backing(scope, event).set(
-            scope,
-            v8str(scope, "relatedTarget").into(),
-            related_value,
-        );
+        let _ = state
+            .backing()
+            .set(scope, v8str(scope, "relatedTarget").into(), related_value);
     }
 
     Ok(())
@@ -1528,18 +1185,16 @@ fn set_event_post_dispatch_targets<'s>(
 fn set_event_post_dispatch_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    event: v8::Local<'s, v8::Object>,
+    state: EventState<'s>,
     post_dispatch_source: Option<EventTargetHandle>,
 ) -> std::result::Result<(), String> {
     let Some(source_target) = post_dispatch_source else {
         return Ok(());
     };
     let source_value = event_target_value(scope, host_ptr, source_target)?;
-    let _ = crate::context_bootstrap::event_backing(scope, event).set(
-        scope,
-        v8str(scope, "source").into(),
-        source_value,
-    );
+    let _ = state
+        .backing()
+        .set(scope, v8str(scope, "source").into(), source_value);
     Ok(())
 }
 
@@ -1575,12 +1230,13 @@ fn invocation_target_is_in_shadow_tree(
         || runtime.dom_host().containing_shadow_root(handle).is_some()
 }
 
-fn event_related_target_handle(
-    scope: &mut v8::PinScope<'_, '_>,
+fn event_related_target_handle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    event: v8::Local<'_, v8::Object>,
+    state: EventState<'s>,
 ) -> Option<EventTargetHandle> {
-    let value = crate::context_bootstrap::event_backing(scope, event)
+    let value = state
+        .backing()
         .get(scope, v8str(scope, "relatedTarget").into())?;
     if value.is_null_or_undefined() || !value.is_object() {
         return None;
@@ -1599,14 +1255,12 @@ fn event_related_target_handle(
 fn event_source_target_handle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    event: v8::Local<'s, v8::Object>,
+    state: EventState<'s>,
 ) -> Option<EventTargetHandle> {
-    if crate::context_bootstrap::event_source_retargets_on_access(scope, event) {
-        return None;
-    }
-    let value = crate::context_bootstrap::event_backing(scope, event)
-        .get(scope, v8str(scope, "source").into())?;
-    if value.is_null_or_undefined() || !value.is_object() {
+    let value = state.get(scope, "source")?;
+    if !value.is_object()
+        || crate::context_bootstrap::event_source_retargets_on_access(scope, state.event)
+    {
         return None;
     }
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
@@ -1739,7 +1393,9 @@ fn current_target_can_access_shadow_root(
 ) -> bool {
     let runtime = unsafe { &*host_ptr };
     match current_target {
-        EventTargetHandle::Window | EventTargetHandle::ChildWindow(_) => false,
+        EventTargetHandle::Window
+        | EventTargetHandle::ChildWindow(_)
+        | EventTargetHandle::PopupWindow(_) => false,
         EventTargetHandle::Node(handle) => {
             shadow_including_tree_contains(runtime.dom_host(), shadow_root, handle)
         }
@@ -1771,17 +1427,4 @@ fn shadow_including_tree_contains(
         }
         return false;
     }
-}
-
-fn event_bool_property(
-    scope: &mut v8::PinScope<'_, '_>,
-    event: v8::Local<'_, v8::Object>,
-    key: &str,
-) -> bool {
-    let Some(key) = v8_string(scope, key) else {
-        return false;
-    };
-    crate::context_bootstrap::event_backing(scope, event)
-        .get(scope, key.into())
-        .is_some_and(|value| value.boolean_value(scope))
 }

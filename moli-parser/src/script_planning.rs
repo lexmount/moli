@@ -501,7 +501,8 @@ pub fn build_prepared_script(
         return PrepareScriptOutcome::NonExecutableKind(classification.kind());
     };
     if let Some(src) = classification.script.script_src.as_deref() {
-        if src.trim().is_empty() {
+        // Only the empty string fails before URL parsing. Whitespace can resolve to the base URL.
+        if src.is_empty() {
             return PrepareScriptOutcome::EmptyExternalSource(
                 "empty script src is not fetchable".to_owned(),
             );
@@ -719,6 +720,25 @@ mod tests {
             }
             _ => panic!("empty external src should be reported distinctly"),
         }
+    }
+
+    #[test]
+    fn parser_script_with_whitespace_src_resolves_against_the_base_url() {
+        let url = Url::parse("https://example.test/docs/page.html").unwrap();
+        let document = HtmlParser::SCRIPTING_ENABLED.parse(
+            url.clone(),
+            "<!doctype html><base href=app.js><script src=\" \t\n\"></script>".to_owned(),
+        );
+        let handle = document.script_handles()[0];
+        let classification = classify_parser_script(&document, handle).unwrap();
+        let base = document.document_base_url_clone().unwrap();
+        let PrepareScriptOutcome::Prepared(script) =
+            build_prepared_script(&classification, url.clone(), base, handle, 0)
+        else {
+            panic!("a nonempty src should prepare a fetch");
+        };
+        assert_eq!(script.url.as_str(), "https://example.test/docs/app.js");
+        assert_eq!(script.initiator_url, url);
     }
 
     #[test]

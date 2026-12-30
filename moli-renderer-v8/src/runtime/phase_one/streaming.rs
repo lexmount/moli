@@ -7,7 +7,7 @@ use crate::document_response_decoder::{decode_document_response, new_document_re
 #[cfg(test)]
 use crate::types::SubresourceInterceptionClasses;
 use moli_encoding::DocumentStreamingDecoder;
-use moli_web_mime::response_headers_indicate_attachment_download;
+use moli_web_mime::response_headers_indicate_raw_document;
 use tokio::sync::{mpsc, oneshot};
 
 pub(in crate::runtime) struct StreamingHtmlPageCreationResult {
@@ -24,6 +24,8 @@ pub(in crate::runtime) enum StreamingNavigationPageCreationResult {
 #[derive(Clone, Copy)]
 enum CommittedNavigationBootstrapBoundary {
     ContinuePhaseOne,
+    #[cfg(test)]
+    StandaloneNetwork,
     DocumentCommit,
 }
 
@@ -48,7 +50,7 @@ impl ConcurrentParseTimeRuntime {
             stage,
             started,
             response,
-            CommittedNavigationBootstrapBoundary::ContinuePhaseOne,
+            CommittedNavigationBootstrapBoundary::StandaloneNetwork,
         )
         .await
     }
@@ -90,14 +92,13 @@ impl ConcurrentParseTimeRuntime {
     ) -> Result<StreamingNavigationPageCreationResult> {
         let response_status = response.status;
         let response_headers = response.headers.clone();
-        debug_assert!(!response_headers_indicate_download(&response_headers));
         let response_final_url = response.final_url.clone();
         let mut env = env.clone();
         env.apply_navigation_response_headers(&response_final_url, &response_headers);
 
         let mut body_source = RawDocumentBodySource::fetch_response(response);
         let (mut state, mut decoder) =
-            response_document_parser(response_final_url, &response_headers, &env);
+            response_document_parser(response_final_url, &response_headers, &env)?;
         let service_worker_preload_context = state.bind_preload_runtime(&env, &runtime_hooks);
         // Raw navigation bodies are decoded during prebootstrap scan. The decoder
         // is carried forward so split multibyte sequences are not decoded twice or
@@ -155,7 +156,7 @@ impl ConcurrentParseTimeRuntime {
         raw_body: ExternalRawDocumentBodyStream,
         reply_boundary: crate::RendererReplyBoundary,
     ) -> Result<StreamingNavigationPageCreationResult> {
-        if response_headers_indicate_download(&response_headers) {
+        if response_headers_indicate_raw_document(&response_headers) {
             let mut body_source = RawDocumentBodySource::External(raw_body);
             let response_body = collect_streaming_raw_body(&mut body_source).await?;
             return Ok(StreamingNavigationPageCreationResult::Download(
@@ -270,7 +271,6 @@ impl ConcurrentParseTimeRuntime {
         raw_body: ExternalRawDocumentBodyStream,
         boundary: CommittedNavigationBootstrapBoundary,
     ) -> Result<StreamingNavigationPageCreationResult> {
-        debug_assert!(!response_headers_indicate_download(&response_headers));
         let runtime_hooks = match raw_body.page_creation_progress() {
             Some(progress) => runtime_hooks.with_page_creation_progress(progress),
             None => runtime_hooks,
@@ -280,6 +280,10 @@ impl ConcurrentParseTimeRuntime {
 
         let mut body_source = RawDocumentBodySource::External(raw_body);
         if response_headers_indicate_xml_document(&response_headers) {
+            anyhow::ensure!(
+                !response_headers_indicate_raw_document(&response_headers),
+                "cannot parse a raw download as XML"
+            );
             let body = collect_streaming_raw_body(&mut body_source).await?;
             let content_type = moli_web_mime::response_document_content_type(&response_headers)
                 .unwrap_or_else(|| "application/xml".to_owned());
@@ -312,7 +316,8 @@ impl ConcurrentParseTimeRuntime {
                 },
             )));
         }
-        let (mut state, mut decoder) = response_document_parser(final_url, &response_headers, &env);
+        let (mut state, mut decoder) =
+            response_document_parser(final_url, &response_headers, &env)?;
         let service_worker_preload_context = state.bind_preload_runtime(&env, &runtime_hooks);
         // External raw bodies replay captured chunks. Pre-scan only what is already
         // buffered before bootstrap so the producer's backpressure boundary still
@@ -631,7 +636,11 @@ fn response_document_parser(
     final_url: Url,
     headers: &[(String, Vec<u8>)],
     env: &PageVmEnvConfig,
-) -> (ParseTimeDriverState, DocumentStreamingDecoder) {
+) -> Result<(ParseTimeDriverState, DocumentStreamingDecoder)> {
+    anyhow::ensure!(
+        !response_headers_indicate_raw_document(headers),
+        "cannot parse a raw download as a document"
+    );
     let content_type = moli_web_mime::response_document_content_type(headers);
     let text_type = content_type
         .as_deref()
@@ -649,7 +658,7 @@ fn response_document_parser(
     // Headers/defaults are observable even when no body chunk is ready yet.
     // A later BOM or decoder decision can still replace this tentative value.
     sync_state_document_character_set_from_decoder(&mut state, &decoder);
-    (state, decoder)
+    Ok((state, decoder))
 }
 
 pub(super) fn enqueue_streaming_raw_chunk(
@@ -740,29 +749,33 @@ async fn settle_streaming_raw_response_at_boundary(
     started: Instant,
     boundary: CommittedNavigationBootstrapBoundary,
 ) -> Result<ParseTimePageVmCreationOutcome> {
-    match boundary {
-        CommittedNavigationBootstrapBoundary::ContinuePhaseOne => {
-            drive_streaming_raw_response_through_phase_one(
-                bootstrap_outcome,
-                response,
-                prebootstrap_chunks,
-                decoder,
-                service_worker_context,
-                started,
-            )
-            .await
-        }
-        CommittedNavigationBootstrapBoundary::DocumentCommit => {
-            park_streaming_raw_response_at_document_commit(
-                bootstrap_outcome,
-                response,
-                prebootstrap_chunks,
-                decoder,
-                service_worker_context,
-                started,
-            )
-        }
+    if matches!(
+        boundary,
+        CommittedNavigationBootstrapBoundary::DocumentCommit
+    ) {
+        return park_streaming_raw_response_at_document_commit(
+            bootstrap_outcome,
+            response,
+            prebootstrap_chunks,
+            decoder,
+            service_worker_context,
+            started,
+        );
     }
+    drive_streaming_raw_response_through_phase_one(
+        bootstrap_outcome,
+        response,
+        prebootstrap_chunks,
+        decoder,
+        service_worker_context,
+        started,
+        #[cfg(test)]
+        matches!(
+            boundary,
+            CommittedNavigationBootstrapBoundary::StandaloneNetwork
+        ),
+    )
+    .await
 }
 
 fn park_streaming_raw_response_at_document_commit(
@@ -817,6 +830,7 @@ async fn drive_streaming_raw_response_through_phase_one(
     mut decoder: DocumentStreamingDecoder,
     service_worker_context: Option<ServiceWorkerScriptPreloadContext>,
     started: Instant,
+    #[cfg(test)] standalone: bool,
 ) -> Result<ParseTimePageVmCreationOutcome> {
     let mut runtime = match bootstrap_outcome {
         ParseTimePageVmStreamingBootstrapOutcome::TriggeredNavigation { page_vm, stage } => {
@@ -840,6 +854,20 @@ async fn drive_streaming_raw_response_through_phase_one(
         &mut decoder,
         service_worker_context.as_ref(),
     );
+    // The standalone PageVm navigation fixture has no owner to resume a
+    // partial network response. Only this fixture waits for EOF. External
+    // body producers can depend on the parser returning control first.
+    #[cfg(test)]
+    if standalone {
+        while let Some(chunk) = response.next_chunk().await {
+            enqueue_streaming_raw_chunk(
+                &mut runtime,
+                &mut decoder,
+                chunk,
+                service_worker_context.as_ref(),
+            );
+        }
+    }
     let input_finished = response.body_chunk_stream_is_exhausted();
     if input_finished {
         response.finish().await?;
@@ -933,12 +961,6 @@ fn sync_state_document_character_set_from_decoder(
         .set_document_character_set(encoding);
 }
 
-pub(in crate::runtime) fn response_headers_indicate_download(
-    headers: &[(String, Vec<u8>)],
-) -> bool {
-    response_headers_indicate_attachment_download(headers)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -969,7 +991,7 @@ mod tests {
                 let (mut state, mut decoder) = response_document_parser(
                     Url::parse("https://example.test/data").unwrap(),
                     &[("Content-Type".to_owned(), mime.as_bytes().to_vec())], &env,
-                );
+                ).unwrap();
                 if let Some(chunk) = chunk {
                     let chunks = decoder.push(chunk);
                     sync_state_document_character_set_from_decoder(&mut state, &decoder);
@@ -1005,7 +1027,8 @@ mod tests {
                 Url::parse("https://example.test/data").unwrap(),
                 &[("Content-Type".to_owned(), mime.as_bytes().to_vec())],
                 &default_test_page_vm_env_config(),
-            );
+            )
+            .unwrap();
             assert_eq!(state.is_text_document, text, "{mime}");
         }
     }
@@ -1024,7 +1047,8 @@ mod tests {
                 Url::parse("https://example.test/data").unwrap(),
                 &[("Content-Type".to_owned(), mime.as_bytes().to_vec())],
                 &default_test_page_vm_env_config(),
-            );
+            )
+            .unwrap();
             state.buffered_document_preloads.bind_resource_runtime(
                 runtime_hooks.owner_wake(),
                 runtime_hooks.resource_task_runner(),
@@ -1700,15 +1724,24 @@ mod tests {
     }
 
     #[test]
-    fn streaming_navigation_download_detection_uses_content_disposition_type() {
-        assert!(response_headers_indicate_download(&[(
-            "Content-Disposition".to_owned(),
-            b"attachment; filename=report.html".to_vec(),
-        )]));
-
-        assert!(!response_headers_indicate_download(&[(
+    fn response_document_parser_rejects_raw_downloads_before_html_bootstrap() {
+        let url = Url::parse("https://example.test/file").unwrap();
+        let env = default_test_page_vm_env_config();
+        for (name, value) in [
+            ("Content-Type", "application/octet-stream"),
+            ("Content-Type", "Application/PDF; version=1.7"),
+            ("Content-Disposition", "attachment; filename=report.html"),
+        ] {
+            let headers = [(name.to_owned(), value.as_bytes().to_vec())];
+            assert!(
+                response_document_parser(url.clone(), &headers, &env).is_err(),
+                "{value}"
+            );
+        }
+        let inline = [(
             "Content-Disposition".to_owned(),
             b"inline; filename=attachment.html".to_vec(),
-        )]));
+        )];
+        assert!(response_document_parser(url, &inline, &env).is_ok());
     }
 }

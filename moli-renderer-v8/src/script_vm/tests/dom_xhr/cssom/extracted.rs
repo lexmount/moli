@@ -1,16 +1,25 @@
 mod attr_invalidation;
 use super::*;
 
+mod attr_security;
 mod css_text_and_detached;
 mod cssom_interfaces;
 mod declaration_aliases;
+mod declaration_list_priority;
 mod declarations;
 mod fonts;
 mod grouping_rules;
+mod native_shorthand_queries;
+mod pending_declaration_storage;
 mod rule_interfaces;
 mod rule_tree_scaling;
+mod shorthand_integrity;
 mod style_rule_mutations;
 mod stylesheets_and_at_rules;
 mod typed_values;
 
+mod mask_axis_contract;
+
 mod container_conditions;
+
+mod attr_arguments;

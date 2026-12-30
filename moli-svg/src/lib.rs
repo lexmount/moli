@@ -2,7 +2,6 @@ mod attributes;
 mod conditional;
 mod descriptor;
 mod geometry;
-mod helpers;
 mod length;
 mod markers;
 mod matrix;
@@ -10,8 +9,9 @@ mod path;
 mod transform;
 
 pub use attributes::{
-    SVG_NAMESPACE, SvgAnimationKind, SvgAttributeGrammar, SvgAttributeName, SvgAttributeSpec,
-    SvgAttributeState, SvgPropertyId, SvgValue, SvgValueError, SvgViewBox, XLINK_NAMESPACE,
+    SVG_NAMESPACE, SvgAngleValue, SvgAnimationKind, SvgAttributeGrammar, SvgAttributeName,
+    SvgAttributeSpec, SvgAttributeState, SvgMarkerOrient, SvgPropertyId, SvgValue, SvgValueError,
+    SvgViewBox, XLINK_NAMESPACE,
 };
 pub use conditional::{required_extension_tokens, system_language_tokens};
 pub use descriptor::{
@@ -30,7 +30,7 @@ pub use length::{
 pub use markers::{SvgMarkerVertex, SvgMarkerVertexKind, marker_vertices};
 pub use matrix::{SvgMatrixComponents, serialize_number};
 pub use path::{SvgPath, SvgPathCommand, parse_path_data, svg_path_from_commands};
-pub use svgtypes::{Align as SvgAlign, AspectRatio as SvgAspectRatio};
+pub use svgtypes::{Align as SvgAlign, AngleUnit as SvgAngleUnit, AspectRatio as SvgAspectRatio};
 pub use transform::{
     SvgTransform, SvgTransformKind, consolidate_transform_matrices, parse_transform_attribute,
     serialize_transform_list,

@@ -252,9 +252,7 @@ impl PageScriptHost {
         let Some(target) = event.resolve(self) else {
             return false;
         };
-        if crate::v8_execution_watchdog::V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
-            || scope.is_execution_terminating()
-        {
+        if moli_v8_util::js::is_stopping(scope) {
             return false;
         }
         let Some(resolved) = self.resolve_authorized_window_document_task_context(scope, target)

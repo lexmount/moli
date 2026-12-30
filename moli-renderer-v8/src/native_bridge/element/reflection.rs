@@ -169,10 +169,12 @@ pub(super) enum DomStringReflection {
     AnchorCharset,
     AnchorCoords,
     AnchorDownload,
+    AnchorHrefTranslate,
     AnchorHreflang,
     AnchorReferrerPolicy,
     AnchorRev,
     AnchorShape,
+    AnchorWindowFeatures,
     AreaAlt,
     AreaCoords,
     AreaDownload,
@@ -180,6 +182,7 @@ pub(super) enum DomStringReflection {
     AreaReferrerPolicy,
     AreaShape,
     AreaType,
+    AreaWindowFeatures,
     BrClear,
     DataValue,
     ElementTiming,
@@ -301,6 +304,7 @@ pub(super) enum DomStringReflection {
     InputFormTarget,
 
     FormTarget,
+    FormWindowFeatures,
 
     SvgMarkerOrient,
     Count,
@@ -359,6 +363,14 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
             DomStringReflectionDescriptor::new("HTMLAnchorElement", "download", "download"),
         ),
         (
+            DomStringReflection::AnchorHrefTranslate,
+            DomStringReflectionDescriptor::new(
+                "HTMLAnchorElement",
+                "hreftranslate",
+                "hrefTranslate",
+            ),
+        ),
+        (
             DomStringReflection::AnchorHreflang,
             DomStringReflectionDescriptor::new("HTMLAnchorElement", "hreflang", "hreflang"),
         ),
@@ -377,6 +389,14 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::AnchorShape,
             DomStringReflectionDescriptor::new("HTMLAnchorElement", "shape", "shape"),
+        ),
+        (
+            DomStringReflection::AnchorWindowFeatures,
+            DomStringReflectionDescriptor::new(
+                "HTMLAnchorElement",
+                "windowfeatures",
+                "windowFeatures",
+            ),
         ),
         (
             DomStringReflection::AreaAlt,
@@ -418,6 +438,14 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
                 "area",
                 "type",
                 "type",
+            ),
+        ),
+        (
+            DomStringReflection::AreaWindowFeatures,
+            DomStringReflectionDescriptor::new(
+                "HTMLAreaElement",
+                "windowfeatures",
+                "windowFeatures",
             ),
         ),
         (
@@ -1025,6 +1053,14 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
                 "form",
                 "target",
                 "target",
+            ),
+        ),
+        (
+            DomStringReflection::FormWindowFeatures,
+            DomStringReflectionDescriptor::new(
+                "HTMLFormElement",
+                "windowfeatures",
+                "windowFeatures",
             ),
         ),
         (

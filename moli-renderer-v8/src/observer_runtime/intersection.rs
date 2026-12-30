@@ -418,17 +418,11 @@ fn real_intersection_entry_metrics(
         .map(|root| rect_from_quad(root.root_rect))
         .unwrap_or_default();
     if expose_root_bounds {
-        root_rect = root_rect.expand_by_margin(super::root_margin_components(
-            &options.root_margin,
-            root_rect.width,
-        ));
+        root_rect = root_rect.expand_by_margin(options.root_margin.resolve(root_rect.width));
     }
     let with_scroll_margin = |rect: IntersectionRectData, is_scrollport: bool| {
         if expose_root_bounds && is_scrollport {
-            rect.expand_by_margin(super::root_margin_components(
-                &options.scroll_margin,
-                rect.width,
-            ))
+            rect.expand_by_margin(options.scroll_margin.resolve(rect.width))
         } else {
             rect
         }

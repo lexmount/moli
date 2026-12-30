@@ -33,7 +33,7 @@ use super::super::{
     navigation_surface::{install_history_bindings, install_navigation_bindings},
     navigator_runtime::{
         install_navigator_template_bindings, install_screen_template_bindings,
-        install_storage_manager_constructor_template_bindings,
+        install_storage_manager_constructor_template_bindings, install_viewport_template_bindings,
         install_visual_viewport_template_bindings,
     },
     notification_runtime::install_notification_template_bindings,
@@ -273,13 +273,6 @@ struct DataTransferItemListTemplateMethodsDeclaration {
     add: (),
 
     #[webapi(
-        method = "item",
-        length = 1,
-        resolved_callback = super::super::file_api::data_transfer_item_list_item_callback
-    )]
-    item: (),
-
-    #[webapi(
         method = "remove",
         length = 1,
         resolved_callback = super::super::file_api::data_transfer_item_list_remove_callback
@@ -347,7 +340,7 @@ struct StorageBucketManagerTemplateMethodsDeclaration {
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::StorageBucket, enumerable)]
-struct StorageBucketTemplateMethodsDeclaration {
+struct StorageBucketTemplateAccessorsDeclaration {
     #[webapi(accessor_property, getter = storage_bucket_name_getter_callback)]
     name: (),
 
@@ -359,10 +352,18 @@ struct StorageBucketTemplateMethodsDeclaration {
 
     #[webapi(accessor_property, getter = storage_bucket_caches_getter_callback)]
     caches: (),
+}
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::StorageBucket, enumerable)]
+struct StorageBucketWindowTemplateMethodsDeclaration {
     #[webapi(returns_promise, method = "persist", length = 0, callback = storage_bucket_persist_callback)]
     persist: (),
+}
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::StorageBucket, enumerable)]
+struct StorageBucketTemplateMethodsDeclaration {
     #[webapi(returns_promise, method = "persisted", length = 0, callback = storage_bucket_persisted_callback)]
     persisted: (),
 
@@ -421,6 +422,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
     install_dom_rect_template_bindings(scope, template, spec.interface.name());
     install_time_ranges_template_bindings(scope, template, spec.interface.name());
     install_dom_rect_list_template_bindings(scope, template, spec.interface.name());
+    super::super::video_playback_quality::install(scope, template, spec.interface.name());
     install_dom_exception_template_bindings(scope, template, spec.interface.name());
     install_dom_implementation_template_bindings(scope, template, spec.interface.name());
     install_custom_element_registry_template_bindings(scope, template, spec.interface.name());
@@ -608,6 +610,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
         template,
         spec.interface.name(),
     );
+    install_viewport_template_bindings(scope, template, spec.interface.name());
     install_visual_viewport_template_bindings(scope, template, spec.interface.name());
     install_speech_synthesis_template_bindings(scope, template, spec.interface.name());
     install_storage_access_template_bindings(scope, template, spec.interface.name());
@@ -662,6 +665,12 @@ pub(super) fn install_constructor_template_bindings<'s>(
         }
         "StorageBucket" => {
             let proto = template.prototype_template(scope);
+            StorageBucketTemplateAccessorsDeclaration::initialize_prototype_template(scope, proto);
+            if profile == TemplateBuildProfile::Window {
+                StorageBucketWindowTemplateMethodsDeclaration::initialize_prototype_template(
+                    scope, proto,
+                );
+            }
             StorageBucketTemplateMethodsDeclaration::initialize_prototype_template(scope, proto);
         }
         "CSSStyleDeclaration" => {

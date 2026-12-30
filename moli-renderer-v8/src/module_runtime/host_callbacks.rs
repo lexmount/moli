@@ -6,7 +6,7 @@ use crate::{
     context_bootstrap::child_browsing_context_handle_for_current_realm_scope,
     planning::ScriptFetchMetadata,
     util::{
-        callback_arg_string, context_host_ptr_from_global_bridge,
+        callback_arg_string, context_host_from_global_bridge, context_host_ptr_from_global_bridge,
         script_base_url_from_continuation_data, script_base_url_from_host_defined_options,
         script_nonce_from_host_defined_options, script_parser_inserted_from_host_defined_options,
         throw_type_error, v8_string,
@@ -103,11 +103,10 @@ fn queue_native_dynamic_import<'s>(
     import_attributes: v8::Local<'s, v8::FixedArray>,
     phase: ModuleImportPhase,
 ) {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some(host) = context_host_from_global_bridge(scope) else {
         reject_dynamic_import(scope, resolver, "dynamic import host is not available");
         return;
     };
-    let host = unsafe { &mut *host_ptr };
     let base_url = dynamic_import_base_url(scope, host_defined_options, resource_name, host);
     let fetch_metadata = dynamic_import_referrer_fetch_metadata(scope, host_defined_options);
     let attributes = dynamic_import_attributes(scope, import_attributes);
@@ -142,14 +141,17 @@ fn queue_native_dynamic_import<'s>(
             return;
         }
     };
-    if let Err(message) = super::ModuleMapKey::from_url_and_attributes(&resolved_url, &attributes) {
-        reject_dynamic_import(
-            scope,
-            resolver,
-            &format!("{message} for module `{resolved_url}`"),
-        );
-        return;
-    }
+    let key = match super::ModuleMapKey::from_url_and_attributes(&resolved_url, &attributes) {
+        Ok(key) => key,
+        Err(message) => {
+            reject_dynamic_import(
+                scope,
+                resolver,
+                &format!("{message} for module `{resolved_url}`"),
+            );
+            return;
+        }
+    };
     let request = PendingDynamicModuleImport::new(
         v8::Global::new(scope, scope.get_current_context()),
         v8::Global::new(scope, resolver),
@@ -161,7 +163,57 @@ fn queue_native_dynamic_import<'s>(
     )
     .with_referrer_fetch_metadata(fetch_metadata)
     .with_resolved_url(resolved_url);
-    host.queue_native_dynamic_module_import(request);
+    if let Some(id) = host.start_dynamic_import(request, &key)
+        && enqueue_cached_import(scope, id, finish_cached_document_import).is_none()
+    {
+        host.take_cached_import(id);
+        reject_dynamic_import(scope, resolver, "failed to schedule cached import");
+    }
+}
+
+// ContinueDynamicImport observes two reactions, even on a cache hit. Keep
+// the request in its owner's evaluation table so teardown can retire it.
+pub(crate) fn enqueue_cached_import(
+    scope: &mut v8::PinScope<'_, '_>,
+    id: u64,
+    callback: impl v8::MapFnTo<v8::FunctionCallback>,
+) -> Option<()> {
+    let id = v8::BigInt::new_from_u64(scope, id);
+    let finish = v8::Function::builder(callback)
+        .data(id.into())
+        .build(scope)?;
+    let loaded = v8::Function::builder(resume_cached_evaluation)
+        .data(finish.into())
+        .build(scope)?;
+    scope.enqueue_microtask(loaded);
+    Some(())
+}
+
+fn resume_cached_evaluation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let finish =
+        v8::Local::<v8::Function>::try_from(args.data()).expect("cached evaluation callback");
+    scope.enqueue_microtask(finish);
+}
+
+fn finish_cached_document_import<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let id = v8::Local::<v8::BigInt>::try_from(args.data()).expect("cached import reaction id");
+    let Some(reaction) = context_host_from_global_bridge(scope)
+        .and_then(|host| host.take_cached_import(id.u64_value().0))
+    else {
+        return;
+    };
+    let (request, target) = reaction.into_parts();
+    let resolver = v8::Local::new(scope, request.resolver());
+    let module = v8::Local::new(scope, target.module());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, module.get_module_namespace());
 }
 
 fn queue_source_phase_dynamic_import<'s>(
@@ -286,7 +338,7 @@ fn reject_dynamic_import<'s>(
     let exception = v8_string(scope, message)
         .map(|message| v8::Exception::type_error(scope, message))
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
 }
 
 fn reject_unsupported_dynamic_import_phase<'s>(
@@ -298,7 +350,7 @@ fn reject_unsupported_dynamic_import_phase<'s>(
     let exception = v8_string(scope, message)
         .map(|message| v8::Exception::syntax_error(scope, message))
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.reject(scope, exception);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
     Some(promise)
 }
 

@@ -447,6 +447,7 @@ impl PageScriptHost {
             #[cfg(test)]
             bridge_ref_count: std::rc::Rc::new(std::cell::Cell::new(0)),
             range_record_registry: range_records::RangeRecordRegistry::new(),
+            value_ranges: Default::default(),
             selection_record_registry: selection_records::SelectionRecordRegistry::new(),
             custom_elements: CustomElementStore::default(),
             custom_element_reactions: CustomElementReactionCoordinator::default(),
@@ -567,6 +568,7 @@ impl PageScriptHost {
             ),
             next_image_decode_id: 1,
             pending_image_decode_requests: HashMap::new(),
+            crash_reports: HashMap::new(),
             retired_image_decode_requests: HashMap::new(),
             resource_timing_buffers: SharedResourceTimingBufferRegistry::new(),
             pending_font_face_loads: HashMap::new(),
@@ -631,6 +633,7 @@ impl PageScriptHost {
             form_past_named_items: HashMap::new(),
             constructing_form_data_forms: Vec::new(),
             active_form_submission_forms: Vec::new(),
+            active_dialog_request_closes: HashSet::new(),
             pending_form_submission_child_targets: HashMap::new(),
             active_image_submitter_coordinate: None,
             current_inline_script_stack: Vec::new(),
@@ -709,11 +712,11 @@ impl PageScriptHost {
             #[cfg(test)]
             style_world_shadow_scope_materializations: Cell::new(0),
             #[cfg(test)]
-            stylo_computed_style_property_reads: Cell::new(0),
-            #[cfg(test)]
             style_observation_environment_resolutions: Cell::new(0),
         };
-        host.initialize_style_element_sources_for_document(host.document_handle());
+        let document = host.document_handle();
+        runtime.bind_main_document_media(host.style_engine.document_media(document));
+        host.initialize_style_element_sources_for_document(document);
         host
     }
 
@@ -1539,10 +1542,18 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn character_data_utf16_units(&self, handle: DomHandle) -> Option<Vec<u16>> {
+    pub(in crate::native_bridge) fn character_data_utf16_override(
+        &self,
+        handle: DomHandle,
+    ) -> Option<&[u16]> {
         self.character_data_utf16_overrides
             .get(&handle)
-            .map(|value| value.as_slice().to_vec())
+            .map(|value| value.as_slice())
+    }
+
+    pub(crate) fn character_data_utf16_units(&self, handle: DomHandle) -> Option<Vec<u16>> {
+        self.character_data_utf16_override(handle)
+            .map(<[u16]>::to_vec)
             .or_else(|| {
                 self.dom_host()
                     .node(handle)
@@ -1556,21 +1567,17 @@ impl PageScriptHost {
             return units;
         }
         let host = self.dom_host();
-        let mut stack = host.child_handles_reversed(handle).collect::<Vec<_>>();
         let mut units = Vec::new();
-        while let Some(child) = stack.pop() {
+        for child in host.light_subtree_handles(handle, false) {
             let Some(node) = host.node(child) else {
                 continue;
             };
-            match node.node_type() {
-                moli_dom::native::NodeType::Text | moli_dom::native::NodeType::CDataSection => {
-                    units.extend(self.character_data_utf16_units(child).unwrap_or_default());
+            if node.is_text() || node.is_cdata_section() {
+                if let Some(original) = self.character_data_utf16_override(child) {
+                    units.extend_from_slice(original);
+                } else if let Some(data) = node.data_value() {
+                    units.extend(data.encode_utf16());
                 }
-                moli_dom::native::NodeType::Element
-                | moli_dom::native::NodeType::DocumentFragment => {
-                    stack.extend(host.child_handles_reversed(child));
-                }
-                _ => {}
             }
         }
         units
@@ -2029,6 +2036,14 @@ impl PageScriptHost {
         }
     }
 
+    pub(crate) fn begin_dialog_request_close(&mut self, dialog: DomHandle) -> bool {
+        self.active_dialog_request_closes.insert(dialog)
+    }
+
+    pub(crate) fn end_dialog_request_close(&mut self, dialog: DomHandle) {
+        self.active_dialog_request_closes.remove(&dialog);
+    }
+
     pub(crate) fn observers(&self, _access: &ObserverStoreAccessToken) -> &ObserverStore {
         &self.observers
     }
@@ -2227,25 +2242,50 @@ impl PageScriptHost {
             .unwrap_or_else(|| self.inferred_custom_element_registry_association(handle))
     }
 
-    pub(crate) fn should_serialize_shadow_root_registry_attribute(
+    pub(crate) fn shadow_root_registry_attribute_policy(
         &self,
-        shadow_root: DomHandle,
-    ) -> bool {
-        let document_registry = self
-            .dom_host()
-            .owner_document_handle(shadow_root)
-            .map(|document| self.effective_custom_element_registry_association(document))
-            .unwrap_or(CustomElementRegistryAssociation::Null);
-        let shadow_registry = self.effective_custom_element_registry_association(shadow_root);
-        match (document_registry, shadow_registry) {
-            (CustomElementRegistryAssociation::Null, CustomElementRegistryAssociation::Null) => {
-                false
+    ) -> impl Fn(DomHandle, DomHandle, &crate::dom::native::ShadowRootInit) -> bool + '_ {
+        // Native serialization runs without author code. Reuse the document's
+        // registry for this call, including normalization of explicit defaults.
+        // Template contents can have a different owner document, so retain its
+        // identity alongside the cached association.
+        let cached_document_registry = std::cell::Cell::new(None);
+        move |_, shadow_root, _| {
+            let document = self.dom_host().owner_document_handle(shadow_root);
+            let document_registry = match document {
+                Some(document) => {
+                    if let Some((cached_document, registry)) = cached_document_registry.get()
+                        && cached_document == document
+                    {
+                        registry
+                    } else {
+                        let registry = self.effective_custom_element_registry_association(document);
+                        cached_document_registry.set(Some((document, registry)));
+                        registry
+                    }
+                }
+                None => CustomElementRegistryAssociation::Null,
+            };
+            let shadow_registry = match self.custom_element_registry_association(shadow_root) {
+                Some(CustomElementRegistryAssociation::Registry(
+                    CustomElementRegistryKey::Global,
+                )) if document.is_some() => document_registry,
+                Some(association) => association,
+                None => self.inferred_custom_element_registry_association(shadow_root),
+            };
+            match (document_registry, shadow_registry) {
+                (
+                    CustomElementRegistryAssociation::Null,
+                    CustomElementRegistryAssociation::Null,
+                ) => false,
+                (
+                    CustomElementRegistryAssociation::Registry(document_key),
+                    CustomElementRegistryAssociation::Registry(shadow_key),
+                ) if document_key == shadow_key && document_key.is_document_default_backed() => {
+                    false
+                }
+                _ => true,
             }
-            (
-                CustomElementRegistryAssociation::Registry(document_key),
-                CustomElementRegistryAssociation::Registry(shadow_key),
-            ) if document_key == shadow_key && document_key.is_document_default_backed() => false,
-            _ => true,
         }
     }
 
@@ -2651,28 +2691,19 @@ impl PageScriptHost {
             })
     }
 
-    pub(crate) fn has_pending_custom_element_construction_for(
+    pub(crate) fn pending_custom_element_constructor_interface(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         new_target: v8::Local<'_, v8::Function>,
-    ) -> bool {
-        if self
-            .custom_elements
-            .has_pending_wrapper_for(scope, new_target)
-        {
-            return true;
-        }
-        for store in self.child_custom_elements.values() {
-            if store.has_pending_wrapper_for(scope, new_target) {
-                return true;
-            }
-        }
-        for store in self.scoped_custom_elements.values() {
-            if store.has_pending_wrapper_for(scope, new_target) {
-                return true;
-            }
-        }
-        false
+    ) -> Option<&'static str> {
+        let handle = std::iter::once(&self.custom_elements)
+            .chain(self.child_custom_elements.values())
+            .chain(self.scoped_custom_elements.values())
+            .find_map(|store| store.pending_handle_for(scope, new_target))?;
+        let element = self.dom_host().node(handle)?.as_element()?;
+        Some(moli_dom::native::html_element_interface_name(
+            element.local_name(),
+        ))
     }
 
     pub(crate) fn renderer_backend_node_id_for_live_handle(

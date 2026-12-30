@@ -1,7 +1,8 @@
 //! DOM and CSS ownership around the renderer-independent playback state.
 use crate::document_runtime::DomHandle;
 use moli_animation::{
-    AnimationState, CssTime, EffectProgress, EffectTiming, FillMode, PlaybackNotification,
+    AnimationState, CssTime, EffectProgress, EffectTiming, FillMode, PlaybackDirection,
+    PlaybackNotification,
 };
 use std::{
     cell::RefCell,
@@ -12,7 +13,8 @@ use std::{
 
 mod keyframes;
 pub(crate) use keyframes::{
-    KeyframeDeclarations, KeyframeTrackBuilder, SpecifiedKeyframes, SpecifiedSample,
+    KeyframeDeclarations, KeyframeProperty, KeyframeTrackBuilder, SpecifiedKeyframes,
+    SpecifiedSample,
 };
 
 pub(crate) type Animation = Rc<RefCell<AnimationInstance>>;
@@ -217,9 +219,7 @@ impl KeyframeEffect {
         update!(duration);
         update!(iterations);
         update!(fill);
-        if !self.timing_overrides.direction {
-            self.timing.direction.clone_from(&next.direction);
-        }
+        update!(direction);
     }
 }
 
@@ -239,7 +239,7 @@ pub(crate) struct CssTiming {
     pub(crate) paused: bool,
     pub(crate) fill: FillMode,
     pub(crate) easing: style::values::computed::TimingFunction,
-    pub(crate) direction: String,
+    pub(crate) direction: PlaybackDirection,
 }
 
 #[derive(Debug)]
@@ -499,30 +499,15 @@ pub(crate) struct Easing {
 
 impl Easing {
     pub(crate) fn parse(value: &str) -> Option<Self> {
-        use style::{
-            context::QuirksMode,
-            custom_properties::AttrTaint,
-            parser::{Parse, ParserContext},
-            stylesheets::{CssRuleType, Origin, UrlExtraData},
-        };
-        let url = UrlExtraData::from(url::Url::parse("about:blank").ok()?);
-        let context = ParserContext::new(
-            Origin::Author,
-            &url,
-            Some(CssRuleType::Style),
-            style_traits::ParsingMode::DEFAULT,
-            QuirksMode::NoQuirks,
-            Default::default(),
-            None,
-            None,
-            AttrTaint::default(),
-        );
-        let function = cssparser::Parser::new(value)
-            .parse_entirely(|input| {
-                style::values::specified::easing::TimingFunction::parse(&context, input)
-            })
-            .ok()?
-            .to_computed_value_without_context()?;
+        use style::moli_declaration_block::with_detached_style_context;
+        use style::parser::Parse;
+        use style::values::specified::easing::TimingFunction;
+        let function = with_detached_style_context(|context| {
+            cssparser::Parser::new(value)
+                .parse_entirely(|input| TimingFunction::parse(context, input))
+                .ok()
+        })?
+        .to_computed_value_without_context()?;
         Some(Self {
             authored_css: Some(value.to_owned()),
             function,

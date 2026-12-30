@@ -14,6 +14,9 @@ use super::pause::RendererInspectorPauseBridge;
 use super::pause::RendererInspectorSessionOutboundRoute;
 use crate::runtime::PageId;
 
+mod page_close;
+use page_close::PageClose;
+
 #[derive(Clone, Default)]
 pub(crate) struct RendererDevToolsTargetShutdownRegistry {
     shared: Arc<Mutex<RendererDevToolsTargetShutdownRegistryState>>,
@@ -98,6 +101,11 @@ impl Drop for RendererDevToolsTargetShutdownRegistration {
 #[derive(Clone)]
 #[doc(hidden)]
 pub struct RendererDevToolsTargetHandle {
+    shared: Arc<RendererDevToolsTarget>,
+}
+
+struct RendererDevToolsTarget {
+    page_close: Option<PageClose>,
     pause: RendererInspectorPauseBridge,
     #[cfg(feature = "devtools")]
     main: RendererInspectorMainIngress,
@@ -110,31 +118,63 @@ impl RendererDevToolsTargetHandle {
         #[cfg(feature = "devtools")] main: RendererInspectorMainIngress,
         io: RendererInspectorIoIngress,
     ) -> Self {
-        #[cfg(feature = "devtools")]
-        main.bind_session_connections(io.session_connections());
-        Self {
+        Self::with_page_close(
             pause,
             #[cfg(feature = "devtools")]
             main,
             io,
+            None,
+        )
+    }
+
+    pub(crate) fn new_for_page(
+        pause: RendererInspectorPauseBridge,
+        #[cfg(feature = "devtools")] main: RendererInspectorMainIngress,
+        io: RendererInspectorIoIngress,
+    ) -> Self {
+        Self::with_page_close(
+            pause,
+            #[cfg(feature = "devtools")]
+            main,
+            io,
+            Some(PageClose::default()),
+        )
+    }
+
+    fn with_page_close(
+        pause: RendererInspectorPauseBridge,
+        #[cfg(feature = "devtools")] main: RendererInspectorMainIngress,
+        io: RendererInspectorIoIngress,
+        page_close: Option<PageClose>,
+    ) -> Self {
+        #[cfg(feature = "devtools")]
+        main.bind_session_connections(io.session_connections());
+        Self {
+            shared: Arc::new(RendererDevToolsTarget {
+                page_close,
+                pause,
+                #[cfg(feature = "devtools")]
+                main,
+                io,
+            }),
         }
     }
 
     pub(crate) fn pause(&self) -> RendererInspectorPauseBridge {
-        self.pause.clone()
+        self.shared.pause.clone()
     }
 
     pub(crate) fn pause_ref(&self) -> &RendererInspectorPauseBridge {
-        &self.pause
+        &self.shared.pause
     }
 
     #[cfg(feature = "devtools")]
     pub(crate) fn main_ref(&self) -> &RendererInspectorMainIngress {
-        &self.main
+        &self.shared.main
     }
 
     pub(crate) fn io_ref(&self) -> &RendererInspectorIoIngress {
-        &self.io
+        &self.shared.io
     }
 
     #[cfg(feature = "devtools")]
@@ -143,7 +183,8 @@ impl RendererDevToolsTargetHandle {
         agent_token: RendererDevToolsAgentToken,
         session: DevToolsSessionKey,
     ) -> RendererInspectorSessionOutboundRoute {
-        self.pause
+        self.shared
+            .pause
             .outbound_route(self.clone(), agent_token, session)
     }
 
@@ -153,21 +194,22 @@ impl RendererDevToolsTargetHandle {
         agent: RendererDevToolsAgentToken,
         session: DevToolsSessionKey,
     ) {
-        if self.io.session_is_detaching(agent, &session) {
+        if self.shared.io.session_is_detaching(agent, &session) {
             return;
         }
-        self.io
+        self.shared
+            .io
             .session_connections()
             .confirm_connected(agent, session);
-        self.main.notify_execution_opportunities();
-        self.io.notify_execution_opportunities();
+        self.shared.main.notify_execution_opportunities();
+        self.shared.io.notify_execution_opportunities();
     }
 
     #[cfg(feature = "devtools")]
     pub(crate) fn retire_agent_connections(&self, agent: RendererDevToolsAgentToken) {
-        self.io.session_connections().retire_agent(agent);
-        self.main.reject_failed_connections();
-        self.io.reject_failed_connections();
+        self.shared.io.session_connections().retire_agent(agent);
+        self.shared.main.reject_failed_connections();
+        self.shared.io.reject_failed_connections();
     }
 
     #[cfg(feature = "devtools")]
@@ -176,9 +218,12 @@ impl RendererDevToolsTargetHandle {
         agent_token: RendererDevToolsAgentToken,
         session: &DevToolsSessionKey,
     ) {
-        self.main.begin_session_detach(agent_token, session);
-        self.io.begin_session_detach(agent_token, session);
-        self.io.session_connections().detach(agent_token, session);
+        self.shared.main.begin_session_detach(agent_token, session);
+        self.shared.io.begin_session_detach(agent_token, session);
+        self.shared
+            .io
+            .session_connections()
+            .detach(agent_token, session);
     }
 
     #[cfg(feature = "devtools")]
@@ -187,18 +232,58 @@ impl RendererDevToolsTargetHandle {
         agent_token: RendererDevToolsAgentToken,
         session: &DevToolsSessionKey,
     ) {
-        self.main.finish_session_detach(agent_token, session);
-        self.io.finish_session_detach(agent_token, session);
+        self.shared.main.finish_session_detach(agent_token, session);
+        self.shared.io.finish_session_detach(agent_token, session);
     }
 
     pub(crate) fn close(&self, message: &str) -> bool {
+        self.request_close(message, false)
+    }
+
+    #[cfg(any(test, feature = "devtools"))]
+    pub(crate) fn force_close(&self, message: &str) -> bool {
+        self.request_close(message, true)
+    }
+
+    fn request_close(&self, message: &str, immediate: bool) -> bool {
         #[cfg(feature = "devtools")]
-        self.io.session_connections().close();
-        self.pause.close_target();
+        self.shared.io.session_connections().close();
         #[cfg(feature = "devtools")]
-        self.main.close(message);
-        self.io.close(message);
-        self.io.terminate_execution_for_target_close()
+        self.shared.main.close(message);
+        self.shared.io.close(message);
+        let requested = match &self.shared.page_close {
+            Some(page) => page.request(&self.shared, immediate),
+            // Only renderer shutdown owns the entire isolate.
+            None => self.shared.io.terminate_isolate(),
+        };
+        self.shared.pause.close_target();
+        requested
+    }
+
+    pub(crate) fn bind_document_waits(&self, cancel: impl FnOnce() + Send + 'static) {
+        if let Some(page) = &self.shared.page_close {
+            page.bind_document_waits(cancel);
+        }
+    }
+
+    pub(crate) fn page_close_requested(&self) -> bool {
+        self.shared
+            .page_close
+            .as_ref()
+            .is_some_and(PageClose::requested)
+    }
+
+    pub(crate) fn claim_page_close_interrupt(&self) -> bool {
+        self.shared
+            .page_close
+            .as_ref()
+            .is_some_and(|page| page.claim_interrupt(&self.shared))
+    }
+
+    pub(crate) fn finish_page_close(&self) {
+        if let Some(page) = &self.shared.page_close {
+            page.finish();
+        }
     }
 
     /// Executes Chromium's terminal `Page.crash` IO control boundary.
@@ -208,17 +293,21 @@ impl RendererDevToolsTargetHandle {
     /// then interrupt any active JavaScript so the owner can retire the Page.
     #[cfg(feature = "devtools")]
     pub(crate) fn crash_from_io(&self) {
-        let _ = self.close("Inspector target crashed through Page.crash");
+        self.force_close("Inspector target crashed through Page.crash");
     }
 
     pub(crate) fn detach_page(&self, page_id: PageId, _message: &str) {
-        if self.pause.detach_page(page_id) {
+        if self.shared.pause.detach_page(page_id, || {
+            if let Some(page) = &self.shared.page_close {
+                page.request(&self.shared, false);
+            }
+        }) {
             #[cfg(feature = "devtools")]
-            self.io.session_connections().close();
+            self.shared.io.session_connections().close();
             #[cfg(feature = "devtools")]
-            self.main.cancel_all_queued(_message);
+            self.shared.main.cancel_all_queued(_message);
             #[cfg(feature = "devtools")]
-            self.io.cancel_all_queued(_message);
+            self.shared.io.cancel_all_queued(_message);
         }
     }
 }
@@ -227,10 +316,10 @@ impl std::fmt::Debug for RendererDevToolsTargetHandle {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut debug = formatter.debug_struct("RendererDevToolsTargetHandle");
         #[cfg(feature = "devtools")]
-        debug.field("main", &self.main);
+        debug.field("main", &self.shared.main);
         debug
-            .field("pause", &self.pause)
-            .field("io", &self.io)
+            .field("pause", &self.shared.pause)
+            .field("io", &self.shared.io)
             .finish()
     }
 }

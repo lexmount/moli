@@ -76,12 +76,9 @@ pub(in crate::network_host) use self::body_source::{
     set_filtered_response_internal_body_from_response_body, set_network_body_owned_bytes,
     take_network_body_bytes_from_object, try_network_body_bytes_from_object,
 };
-pub(crate) use self::browser_response::{
-    LocalUrlError, local_url_response, local_url_response_result,
-};
+pub(crate) use self::browser_response::{LocalUrlAccess, LocalUrlError};
 pub(crate) use self::csp_reports::{
     WindowCspReportRequestContext, capture_window_csp_report_request_context,
-    send_content_security_policy_reports_for_lightweight_popup,
     send_content_security_policy_reports_for_window,
     send_content_security_policy_violation_report_from_window_context,
 };
@@ -92,7 +89,7 @@ pub(crate) use self::event_source::{
     fail_event_source_connection, install_event_source_bindings, open_event_source_connection,
     update_event_source_stream_state,
 };
-pub(crate) use self::fetch::validate_no_cors_http_redirect_mode;
+pub(crate) use self::fetch::{FetchInput, validate_no_cors_http_redirect_mode};
 pub(crate) use self::fetch_surface::set_response_slot_string;
 pub(in crate::network_host) use self::fetch_surface::{
     REQUEST_BODY_SLOT, REQUEST_BODY_USED_SLOT, REQUEST_CACHE_SLOT, REQUEST_CREDENTIALS_SLOT,
@@ -141,17 +138,11 @@ pub(crate) use self::media::{
 pub(in crate::network_host) use self::preflight_events::CorsPreflightNetworkObserver;
 pub(in crate::network_host) use self::request::normalize_request_method;
 pub(crate) use self::request::request_constructor_callback;
-pub(crate) use self::request::{
-    FetchArgs, parse_fetch_init, parse_request_redirect_mode_label, request_object_credentials_mode,
-};
 pub(crate) use self::request::{FetchArgumentError, convert_fetch_arguments};
+pub(crate) use self::request::{build_cached_request_object, build_service_worker_request_object};
 pub(crate) use self::request::{
-    RequestInputUrl, build_cached_request_object, build_service_worker_request_object,
-};
-pub(crate) use self::request::{
-    mark_request_input_body_used_for_fetch, request_body_already_used_error,
-    try_resolve_request_constructor_url, try_resolve_request_constructor_url_for_base,
-    try_resolve_request_constructor_url_for_child, validate_request_method_body,
+    mark_request_input_body_used_for_fetch, try_resolve_request_constructor_url,
+    try_resolve_request_constructor_url_for_base, try_resolve_request_constructor_url_for_child,
 };
 pub(in crate::network_host) use self::request_scope::{
     XHR_CHILD_CONTEXT_HANDLE_SLOT, active_subresource_network_partition_key,
@@ -231,10 +222,7 @@ use super::{
         AsyncSubresourceStreamingFinished, AsyncSubresourceStreamingStarted,
         PendingSubresourceFetchInfo, SubresourceNetworkRecord, SubresourceResourceType,
     },
-    util::{
-        context_host_ptr_from_global_bridge, enqueue_host_microtask, throw_type_error, v8_string,
-        v8str,
-    },
+    util::{context_host_ptr_from_global_bridge, throw_type_error, v8_string, v8str},
 };
 
 #[cfg(test)]

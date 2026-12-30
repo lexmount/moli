@@ -5,11 +5,12 @@ mod gamepad;
 mod geolocation;
 use moli_webapi::media_capabilities;
 mod media_devices;
-mod media_session;
+pub(super) mod media_session;
 mod navigator;
 mod navigator_subobjects;
 use moli_webapi::media_capabilities::promises;
 mod screen;
+mod viewport;
 mod visual_viewport;
 mod window_state;
 
@@ -35,6 +36,9 @@ pub(crate) use self::navigator::{
 };
 pub(in crate::context_bootstrap) use self::screen::{
     build_window_screen, install_screen_template_bindings,
+};
+pub(in crate::context_bootstrap) use self::viewport::{
+    build_window_viewport, install_viewport_template_bindings,
 };
 pub(in crate::context_bootstrap) use self::visual_viewport::{
     build_window_visual_viewport, install_visual_viewport_template_bindings,

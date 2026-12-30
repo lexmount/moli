@@ -114,8 +114,8 @@ pub(super) fn navigation_rejected_value_result<'s>(
     };
     let committed = committed_resolver.get_promise(scope);
     let finished = finished_resolver.get_promise(scope);
-    let _ = committed_resolver.reject(scope, rejected_value);
-    let _ = finished_resolver.reject(scope, rejected_value);
+    let _ = moli_v8_util::js::pending::reject(scope, committed_resolver, rejected_value);
+    let _ = moli_v8_util::js::pending::reject(scope, finished_resolver, rejected_value);
     suppress_unhandled_rejection(scope, finished);
     navigation_result_object(scope, committed, finished)
 }
@@ -224,18 +224,9 @@ pub(super) fn queue_same_document_navigation_success<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     navigation: v8::Local<'s, v8::Object>,
     signal: Option<v8::Local<'s, v8::Object>>,
-    fallback_scroll_href: Option<&str>,
 ) {
     queue_same_document_navigation_finished(
-        scope,
-        navigation,
-        signal,
-        None,
-        None,
-        None,
-        None,
-        None,
-        fallback_scroll_href.unwrap_or_default(),
+        scope, navigation, signal, None, None, None, None, None, "",
     );
 }
 
@@ -374,13 +365,13 @@ pub(super) fn cancel_active_cross_document_navigation<'s>(
         get_private_value(scope, data, CROSS_DOCUMENT_PENDING_COMMITTED_REJECT_SLOT)
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
     {
-        let _ = reject.call(scope, receiver, &[error]);
+        let _ = moli_v8_util::js::pending::call(scope, reject, receiver, &[error]);
     }
     if let Some(reject) =
         get_private_value(scope, data, CROSS_DOCUMENT_PENDING_FINISHED_REJECT_SLOT)
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
     {
-        let _ = reject.call(scope, receiver, &[error]);
+        let _ = moli_v8_util::js::pending::call(scope, reject, receiver, &[error]);
     }
     true
 }
@@ -487,8 +478,8 @@ pub(super) fn navigation_immediate_result_with_value<'s>(
     };
     let committed = committed_resolver.get_promise(scope);
     let finished = finished_resolver.get_promise(scope);
-    let _ = committed_resolver.resolve(scope, resolved_value);
-    let _ = finished_resolver.resolve(scope, resolved_value);
+    let _ = moli_v8_util::js::pending::resolve(scope, committed_resolver, resolved_value);
+    let _ = moli_v8_util::js::pending::resolve(scope, finished_resolver, resolved_value);
     navigation_result_object(scope, committed, finished)
 }
 
@@ -526,8 +517,8 @@ fn captured_promise<'s>(
     let promise_ctor = global
         .get(scope, v8str(scope, "Promise").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    let promise = promise_ctor
-        .new_instance(scope, &[executor.into()])
+    let promise = moli_v8_util::js::pending::construct(scope, promise_ctor, &[executor.into()])
+        .ok()
         .and_then(|value| v8::Local::<v8::Promise>::try_from(value).ok())?;
     let resolve = captured
         .get(scope, v8str(scope, "resolve").into())
@@ -726,7 +717,7 @@ pub(super) fn suppress_unhandled_rejection(
     else {
         return;
     };
-    let _ = catch.call(scope, promise.into(), &[noop.into()]);
+    let _ = moli_v8_util::js::pending::call(scope, catch, promise.into(), &[noop.into()]);
 }
 
 fn noop_rejection_handler<'s>(

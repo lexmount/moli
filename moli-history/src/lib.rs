@@ -8,7 +8,7 @@
 mod entry;
 mod window;
 
-pub use entry::{HistoryEntry, HistoryEntryRef, ScrollRestoration};
+pub use entry::{HistoryEntry, HistoryEntryRef, ScrollOffset, ScrollRestoration};
 pub use moli_structured_clone::SerializedScriptValue;
 pub use window::{NavigationActivation, WindowHistory};
 

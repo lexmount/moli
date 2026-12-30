@@ -5,10 +5,7 @@ use moli_dom::{
 };
 use moli_page_types::{ScriptKind, ScriptMode, ScriptRun, ScriptSkipReason, ScriptSourceKind};
 use moli_script::ScriptPreparationDisposition;
-use moli_stylesheet_blocking::{
-    DocumentBlockingStylesheetSignature, StylesheetBlockingReadView,
-    collect_document_owned_blocking_stylesheets_before_in_view,
-};
+use moli_stylesheet_blocking::{DocumentBlockingStylesheetSignature, StylesheetBlockingReadView};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -35,7 +32,7 @@ use super::{
 };
 
 pub(super) struct HtmlTreeSinkStream {
-    parser: HtmlParserSession,
+    parser: HtmlParserSession<'static>,
     script_input: ParserInputQueue,
     parser_script_positions: RefCell<HashMap<NativeNodeId, usize>>,
     next_parser_script_position: Cell<usize>,
@@ -407,25 +404,21 @@ fn prepare_parser_script(
     }
 }
 
-pub(crate) fn prepare_parser_script_handoff_for_static_document(
-    document: &(impl ParserPlanningReadView + StylesheetBlockingReadView),
+pub(super) fn prepare_xml_script_handoff(
+    target: &ParserStreamHtmlTreeSinkTarget,
     node_id: NativeNodeId,
-    start_line: u64,
-    start_column: u64,
 ) -> ParserScriptHandoff {
-    let blocking_signatures_before = collect_document_owned_blocking_stylesheets_before_in_view(
-        document,
-        NodeId::new(node_id.index()),
-    )
-    .into_iter()
-    .map(|blocker| blocker.signature().clone())
-    .collect();
-    prepare_parser_script(document, node_id, None).into_handoff(
-        node_id,
-        start_line,
-        start_column,
-        blocking_signatures_before,
-    )
+    let preparation = prepare_parser_script(target, node_id, None);
+    // Finishing a link clears its parser-created flag. Use the blockers captured
+    // when the parser discovered it, including those from earlier parser steps.
+    let blockers = match preparation {
+        ParserScriptPreparation::BlockingClassic(_)
+        | ParserScriptPreparation::NonAsyncPostParse(_) => {
+            target.captured_blocking_stylesheet_signatures()
+        }
+        _ => Default::default(),
+    };
+    preparation.into_handoff(node_id, 0, 0, blockers)
 }
 
 impl HtmlTreeSinkStream {
@@ -443,7 +436,7 @@ impl HtmlTreeSinkStream {
     }
 
     pub(super) fn from_target_with_scripting(
-        target: ParserStreamHtmlTreeSinkTarget,
+        target: ParserStreamHtmlTreeSinkTarget<'static>,
         scripting_enabled: bool,
     ) -> Self {
         Self::from_target_with_options(
@@ -453,14 +446,14 @@ impl HtmlTreeSinkStream {
     }
 
     pub(super) fn from_target_with_options(
-        target: ParserStreamHtmlTreeSinkTarget,
+        target: ParserStreamHtmlTreeSinkTarget<'static>,
         options: html5ever::ParseOpts,
     ) -> Self {
         Self::from_session(new_html_tree_sink_session(target, options))
     }
 
     pub(super) fn from_fragment_target(
-        target: ParserStreamHtmlTreeSinkTarget,
+        target: ParserStreamHtmlTreeSinkTarget<'static>,
         context: HtmlFragmentContext,
         scripting_enabled: bool,
     ) -> Self {

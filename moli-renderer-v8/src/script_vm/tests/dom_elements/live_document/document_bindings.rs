@@ -1117,6 +1117,7 @@ fn htmlelement_standard_accessors_live_on_owner_prototypes() {
                 "dir",
                 "hidden",
                 "inert",
+                "focusGroupRow",
                 "accessKey",
                 "draggable",
                 "spellcheck",
@@ -1226,6 +1227,19 @@ fn htmlelement_standard_accessors_live_on_owner_prototypes() {
                 math.focusGroup === "tablist inline" && math.focusGroupStart === true,
                 "MathML focusgroup behavior"
               );
+              assert(div.focusGroupRow === false, "row membership defaults to false");
+              div.focusGroupRow = true;
+              assert(div.getAttribute("focusgrouprow") === "", "row membership sets a boolean attribute");
+              div.setAttribute("focusgrouprow", "false");
+              assert(div.focusGroupRow === true, "row membership reflects attribute presence");
+              div.focusGroupRow = false;
+              assert(!div.hasAttribute("focusgrouprow"), "clearing membership removes the attribute");
+              const row = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "focusGroupRow");
+              for (const element of [svg, math]) {
+                assert(!("focusGroupRow" in element), "row membership is HTML-only");
+                assert(throwsTypeError(() => row.get.call(element)), "focusGroupRow getter brand");
+                assert(throwsTypeError(() => row.set.call(element, true)), "focusGroupRow setter brand");
+              }
               return "ok";
             })()
             "#,
@@ -1720,4 +1734,50 @@ fn translate_inherits_invalid_tokens_and_tracks_reparenting() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn input_show_picker_checks_mutability_before_consuming_activation() {
+    let mut vm = new_storage_html_test_vm("https://input-show-picker.test/");
+    let inactive = vm
+        .eval(
+            r#"
+        const fieldset = document.createElement('fieldset');
+        const input = document.createElement('input');
+        fieldset.append(input);
+        document.body.append(fieldset);
+        const show = () => {
+            try { input.showPicker(); return 'ok'; } catch (error) { return error.name; }
+        };
+        input.type = 'date';
+        input.readOnly = true;
+        const readonly = show();
+        input.readOnly = false;
+        fieldset.disabled = true;
+        const disabled = show();
+        fieldset.disabled = false;
+        [readonly, disabled, show()].join();
+        "#,
+        )
+        .unwrap();
+    assert_eq!(
+        inactive,
+        "InvalidStateError,InvalidStateError,NotAllowedError"
+    );
+
+    vm._context_host
+        .borrow_mut()
+        .notify_user_activation(crate::native_bridge::OwnerDispatchScope::Top);
+    let active = vm
+        .eval(
+            r#"
+        input.readOnly = true;
+        const rejected = show();
+        const retained = navigator.userActivation.isActive;
+        input.type = 'checkbox';
+        [rejected, retained, show(), navigator.userActivation.isActive, show()].join();
+        "#,
+        )
+        .unwrap();
+    assert_eq!(active, "InvalidStateError,true,ok,false,NotAllowedError");
 }

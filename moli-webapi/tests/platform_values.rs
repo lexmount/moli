@@ -268,19 +268,29 @@ fn rtc_encoded_frame_copies_keep_bytes_metadata_and_native_brands() {
 #[test]
 fn css_values_parse_and_mutate_without_a_document_or_style_host() {
     with_values(|scope| {
-        let numeric = css_values::new_unit_value(scope, 25., "px".into());
+        let numeric = css_values::new_unit_value(scope, 25., "px");
+        let values = v8::Array::new_with_elements(scope, &[numeric.into()]);
+        let list = css_values::new_numeric_array(scope, values);
+        assert!(
+            list.get_index(scope, 0)
+                .unwrap()
+                .strict_equals(numeric.into())
+        );
+        assert!(list.get_index(scope, 1).unwrap().is_undefined());
         let keyword = css_values::new_keyword_value(scope, "block".into());
-        let fallback = css_values::new_style_value(scope, "rgb(1, 2, 3)".into());
+        let base = interfaces::CSSStyleValue::DESCRIPTOR
+            .new_instance(scope)
+            .unwrap();
         publish(scope, "parsedNumeric", numeric);
         publish(scope, "parsedKeyword", keyword);
-        publish(scope, "parsedFallback", fallback);
+        publish(scope, "baseValue", base);
         eval(
             scope,
             r#"(() => {
             check(parsedNumeric instanceof CSSUnitValue && parsedNumeric instanceof CSSStyleValue);
             check(parsedNumeric.value === 25 && parsedNumeric.unit === 'px' && String(parsedNumeric) === '25px');
             check(parsedKeyword instanceof CSSKeywordValue && parsedKeyword.value === 'block');
-            check(parsedFallback instanceof CSSStyleValue && String(parsedFallback) === 'rgb(1, 2, 3)');
+            check(Object.getPrototypeOf(baseValue) === CSSStyleValue.prototype);
             const unit = new CSSUnitValue(2, 'PX'); unit.value = 7;
             check(unit.unit === 'px' && String(unit) === '7px');
             const keyword = new CSSKeywordValue('auto'); keyword.value = 'none';
@@ -293,6 +303,40 @@ fn css_values_parse_and_mutate_without_a_document_or_style_host() {
             try { Object.getOwnPropertyDescriptor(CSSUnitValue.prototype,'value').set.call({}, {valueOf(){converted=true; return 1;}}); throw new Error('forged unit accepted'); }
             catch (error) { check(error instanceof TypeError); }
             check(!converted, 'receiver must be checked before conversion');
+        })()"#,
+        );
+    });
+}
+
+#[test]
+fn css_value_accessors_use_the_registered_target_and_keep_primitive_slots() {
+    with_values(|scope| {
+        let unit = css_values::new_unit_value(scope, 25., "px");
+        let keyword = css_values::new_keyword_value(scope, "block".into());
+        for (name, target) in [("unitAlias", unit), ("keywordAlias", keyword)] {
+            let proxy = v8::Proxy::new(scope, target, v8::Object::new(scope)).unwrap();
+            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+            publish(scope, name, proxy.into());
+        }
+        eval(
+            scope,
+            r#"(() => {
+            const marker = {};
+            let calls = 0;
+            unitAlias.value = {valueOf() { calls++; return -0; }};
+            keywordAlias.value = {toString() { calls++; return '雪🌊'; }};
+            check(calls === 2 && keywordAlias.value === '雪🌊' && String(keywordAlias) === '雪🌊');
+            check(unitAlias.unit === 'px' && Object.is(unitAlias.value, -0) && String(unitAlias) === '0px');
+            try { keywordAlias.value = {toString() { throw marker; }}; throw Error('missing throw'); }
+            catch (error) { check(error === marker); }
+            check(keywordAlias.value === '雪🌊');
+            const {get, set} = Object.getOwnPropertyDescriptor(CSSKeywordValue.prototype, 'value');
+            for (const fake of [Object.create(keywordAlias), new Proxy(keywordAlias, {}), unitAlias]) {
+                try { get.call(fake); throw Error('accepted getter receiver'); }
+                catch (error) { check(error instanceof TypeError); }
+                try { set.call(fake, {toString() { throw marker; }}); throw Error('accepted setter receiver'); }
+                catch (error) { check(error instanceof TypeError); }
+            }
         })()"#,
         );
     });

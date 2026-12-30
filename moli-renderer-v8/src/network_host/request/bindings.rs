@@ -1,9 +1,7 @@
 use crate::network_host::request_scope::callback_child_handle;
 mod init;
 
-use self::init::{
-    apply_request_init_overrides, request_initial_state, validate_request_body_is_usable,
-};
+use self::init::{ConstructedRequest, construct_request};
 use super::input::request_headers_guard_for_mode;
 use super::*;
 use crate::network_host::fetch_surface::{set_request_slot_bool, set_request_slot_value};
@@ -83,78 +81,55 @@ pub(crate) fn request_constructor_callback<'s>(
     let data = args.data();
     let child_handle = callback_child_handle(scope, data);
     let base_url = callback_base_url(scope, data);
-    let mut state = match request_initial_state(scope, parsed.input, child_handle, base_url) {
-        Ok(state) => state,
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            return;
-        }
-    };
-
-    if let Err(error) = apply_request_init_overrides(scope, parsed.init, &mut state) {
-        webidl::throw_error(scope, &error);
-        return;
-    }
-    if let Err(error) = validate_request_body_is_usable(scope, &state) {
-        webidl::throw_error(scope, &error);
-        return;
-    }
-
-    append_default_body_content_type(&mut state.headers, state.body_content_type.as_deref());
+    let ConstructedRequest { url, request, body } =
+        match construct_request(scope, parsed, child_handle, base_url) {
+            Ok(request) => request,
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        };
     let headers_obj = build_headers_object_with_state(
         scope,
-        &state.headers,
-        request_headers_guard_for_mode(&state.mode),
+        &request.headers,
+        request_headers_guard_for_mode(request.mode.as_ref()),
         false,
     );
 
-    let signal_source = state
+    let signal_source = request
         .signal
         .as_ref()
         .map(|signal| v8::Local::new(scope, signal));
     let signal = match new_abort_signal_for_request_with_source(scope, signal_source) {
         Some(signal) => signal,
-        None if state.signal.is_some() => return,
+        None if request.signal.is_some() => return,
         None => v8::undefined(scope).into(),
     };
-    let body_value = if let Some(stream) = state.body_stream.as_ref() {
-        let stream = v8::Local::new(scope, stream);
-        let stream = if state.inherited_body_stream {
-            let Some(proxy) = crate::context_bootstrap::proxy_fetch_body_stream(scope, stream)
-            else {
+    let body_value = match body {
+        Some(body) => {
+            let Some(stream) = body.into_stream(scope, obj) else {
                 return;
             };
-            proxy
-        } else {
-            stream
-        };
-        if let Some(source) = state.inherited_body_source {
-            let source = v8::Local::new(scope, source);
-            body_source::set_network_body_stream_source(scope, obj, source);
+            stream.into()
         }
-        stream.into()
-    } else {
-        state
-            .body
-            .and_then(|source| source.into_body_stream(scope, obj))
-            .map(|stream| stream.into())
-            .unwrap_or_else(|| v8::null(scope).into())
+        None => v8::null(scope).into(),
     };
+    let cache = request.cache_label().to_owned();
     RequestInstanceDeclaration::new(
-        state.method,
-        state.url_resolved,
+        request.method,
+        url,
         headers_obj,
-        state.referrer,
-        state.referrer_policy,
-        state.mode,
-        state.credentials,
-        state.cache,
-        request_redirect_mode_label(state.redirect_mode).to_owned(),
-        state.integrity,
-        state.keepalive,
-        state.priority.as_ref().to_owned(),
+        request.referrer,
+        request.referrer_policy,
+        request.mode.as_ref().to_owned(),
+        request.credentials.as_ref().to_owned(),
+        cache,
+        request.redirect.as_ref().to_owned(),
+        request.integrity,
+        request.keepalive,
+        request.priority.unwrap_or_default().as_ref().to_owned(),
         signal,
-        state.duplex,
+        request.duplex,
         body_value,
     )
     .initialize(scope, obj)

@@ -44,6 +44,7 @@ impl TargetNetworkLogEntry {
         &self.text
     }
 
+    #[cfg(test)]
     pub(crate) fn timestamp_millis(&self) -> f64 {
         self.timestamp_micros as f64 / 1_000.0
     }

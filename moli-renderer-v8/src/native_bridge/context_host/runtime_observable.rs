@@ -109,6 +109,7 @@ impl PageScriptHost {
         realm_token: RuntimeObservableContextToken,
     ) {
         self.retire_event_callbacks_matching(|identity| identity.realm_token() == realm_token);
+        self.crash_reports.remove(&realm_token);
         #[cfg(feature = "audio-ext")]
         if let Some(audio) = self.window_audio.remove(&realm_token) {
             audio.retire();

@@ -119,8 +119,7 @@ pub(crate) use styles::iframe_width_attribute_viewport_width;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::marker_hosts_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleTargetContext, STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
-    STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT, STYLE_DECLARATION_READ_DOCUMENT_SLOT, StyleObservation,
+    ComputedStyleTargetContext, STYLE_DECLARATION_READ_DOCUMENT_SLOT, StyleObservation,
     cache_computed_style_target, computed_style_target_context, iframe_handle_viewport,
     style_viewport_for_document,
 };
@@ -150,7 +149,7 @@ pub(in crate::native_bridge) use self::base_prototypes::BODY_LEGACY_PROTOTYPE_AC
 pub(crate) use self::base_prototypes::install_html_select_element_prototype_bindings;
 use self::shadow_template::*;
 
-pub(super) use geometry::resolve_interpolated_transform;
+pub(super) use geometry::committed_transform;
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::scroll_node_into_view_if_needed;
 pub(crate) use geometry::{
@@ -171,9 +170,9 @@ pub(crate) use styles::computed_style_properties_for_inspector_handle;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleExportValues, StyleMode, commit_animation_style_values,
+    ComputedStyleExportValues, commit_animation_style_values,
     computed_style_export_values_for_document_snapshot, css_animation_effect_keyframes,
-    raw_inline_style_property_value, style_property_value,
+    with_inline_longhand,
 };
 
 use super::document::{
@@ -191,8 +190,7 @@ use activation::navigate_form_target_browsing_context;
 #[cfg(feature = "devtools")]
 pub(crate) use activation::perform_text_input;
 pub(crate) use activation::{
-    SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
-    navigate_named_iframe_target,
+    SpecialBrowsingContextTarget, navigate_existing_browsing_context_target, navigate_iframe_target,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use activation::{
@@ -206,8 +204,7 @@ pub(crate) use activation::{
     finish_legacy_activation_for_dispatched_click,
     perform_click_default_action_for_dispatched_event,
     prepare_legacy_activation_for_dispatched_click, replace_contenteditable_selection,
-    replace_contenteditable_selection_after_beforeinput, scroll_to_document_fragment_target,
-    scroll_to_url_fragment_or_top,
+    replace_contenteditable_selection_after_beforeinput, scroll_to_url_fragment_or_top,
 };
 pub(super) use activation::{
     input_show_picker_callback, node_click_callback, select_show_picker_callback,
@@ -261,13 +258,14 @@ use details_dialog::{
     close_dialog_element, closed_details_ancestors_to_reveal, details_open_getter_function,
     details_open_setter_function, dialog_close_callback, dialog_closed_by_getter_function,
     dialog_closed_by_setter_function, dialog_open_getter_function, dialog_open_setter_function,
-    dialog_return_value_getter_function, dialog_return_value_setter_function, dialog_show_callback,
-    dialog_show_modal_callback, perform_summary_click_default_action,
+    dialog_request_close_callback, dialog_return_value_getter_function,
+    dialog_return_value_setter_function, dialog_show_callback, dialog_show_modal_callback,
+    perform_summary_click_default_action,
 };
 pub(crate) use details_dialog::{
     perform_dialog_escape_default_action_for_dispatched_event,
     queue_details_toggle_event_for_attribute_change, queue_parser_details_toggle_event,
-    queue_parser_details_toggle_events_in_subtree,
+    queue_parser_details_toggle_events_in_subtrees,
 };
 use event_handlers::install_global_event_handler_template_bindings as install_global_event_handler_templates_for_owner;
 pub(crate) use event_handlers::{
@@ -379,13 +377,12 @@ pub(super) use forms::{
     input_webkitdirectory_setter_function, input_width_getter_function,
     input_width_setter_function, interest_for_element_getter_function,
     interest_for_element_setter_function, label_activation_control_handle,
-    label_control_getter_function, label_control_handle, label_form_getter_function,
-    label_html_for_getter_function, label_html_for_setter_function,
-    label_receives_programmatic_focus, legend_form_getter_function, meter_high_getter_function,
-    meter_high_setter_function, meter_low_getter_function, meter_low_setter_function,
-    meter_max_getter_function, meter_max_setter_function, meter_min_getter_function,
-    meter_min_setter_function, meter_optimum_getter_function, meter_optimum_setter_function,
-    meter_value_getter_function, meter_value_setter_function,
+    label_control_getter_function, label_form_getter_function, label_html_for_getter_function,
+    label_html_for_setter_function, label_receives_programmatic_focus, legend_form_getter_function,
+    meter_high_getter_function, meter_high_setter_function, meter_low_getter_function,
+    meter_low_setter_function, meter_max_getter_function, meter_max_setter_function,
+    meter_min_getter_function, meter_min_setter_function, meter_optimum_getter_function,
+    meter_optimum_setter_function, meter_value_getter_function, meter_value_setter_function,
     option_default_selected_getter_function, option_default_selected_setter_function,
     option_disabled_getter_function, option_disabled_setter_function, option_form_getter_function,
     option_index_getter_function, option_label_getter_function, option_label_setter_function,
@@ -423,7 +420,7 @@ pub(super) use forms::{
     textarea_type_getter_function, textarea_value_getter_function, textarea_value_setter_function,
     textarea_wrap_getter_function, textarea_wrap_setter_function,
 };
-pub(crate) use forms::{control_label_handles, v8_pattern_is_usable};
+pub(crate) use forms::{control_label_handles, label_control_handle, v8_pattern_is_usable};
 pub(crate) use forms::{
     dispatch_text_control_event, is_text_control, is_text_control_user_editable,
     queue_text_control_selection_change_event, replace_text_control_selection,
@@ -435,7 +432,7 @@ pub(in crate::native_bridge) use forms::{
     resize_select_options, select_add_insertion_point, select_options_resize_target,
 };
 pub(in crate::native_bridge) use rendered_state::can_load_embedded_document;
-pub(crate) use rendered_state::selection_text_display;
+pub(crate) use rendered_state::selection_text_style;
 use rendered_state::{node_check_visibility_callback, node_current_css_zoom_getter_function};
 
 pub use geometry::ClientRect;
@@ -455,7 +452,8 @@ pub(crate) use geometry::{
     clamp_scroll_position, observable_caret_position, observable_document_metrics,
     observable_event_relative_position, observable_geometry_batch, observable_hit_test,
     observable_hit_test_all, observable_sources_with_fragments, published_geometry_batch,
-    queue_scroll_observable_effects, scroll_node_into_view_at_start, throw_scroll_layout_error,
+    queue_scroll_observable_effects, scroll_document_to_start, scroll_node_into_view_at_start,
+    throw_scroll_layout_error,
 };
 pub(super) use geometry::{element_for_hit_source, live_interaction_target, live_point_target};
 pub(super) use geometry::{
@@ -662,6 +660,8 @@ use shadow_dom::{
     template_shadow_root_delegates_focus_getter_function,
     template_shadow_root_delegates_focus_setter_function,
     template_shadow_root_mode_getter_function, template_shadow_root_mode_setter_function,
+    template_shadow_root_reference_target_getter_function,
+    template_shadow_root_reference_target_setter_function,
     template_shadow_root_serializable_getter_function,
     template_shadow_root_serializable_setter_function,
     template_shadow_root_slot_assignment_getter_function,
@@ -673,21 +673,22 @@ pub(super) use state_callbacks::{
     bridge_set_input_value_callback, bridge_set_selected_state_callback,
 };
 pub(crate) use styles::{
-    MapValueSelection, StyleMapValue, computed_style_map_entries_from_object,
-    computed_style_map_has_from_object, computed_style_map_values_from_object,
-    computed_style_property_names_from_object, edit_inline_style_declaration,
-    is_live_style_declaration_object, live_style_named_property_value,
-    set_live_style_named_property_value, style_css_text_getter_callback,
-    style_css_text_setter_callback, style_get_property_priority_callback,
-    style_get_property_value_callback, style_item_callback, style_length_getter_callback,
-    style_remove_property_callback, style_set_property_callback, with_inline_style_declarations,
+    StyleMapEntries, StyleMapValue, StyleMapValues, computed_style_map_entries_from_object,
+    computed_style_map_has_from_object, computed_style_map_size_from_object,
+    computed_style_map_values_from_object, computed_style_property_names_from_object,
+    edit_inline_style_declaration, is_live_style_declaration_object,
+    live_style_named_property_value, set_live_style_named_property_value,
+    style_css_text_getter_callback, style_css_text_setter_callback,
+    style_get_property_priority_callback, style_get_property_value_callback, style_item_callback,
+    style_length_getter_callback, style_remove_property_callback, style_set_property_callback,
+    with_inline_style_declarations,
 };
 pub(super) use styles::{
     build_style_wrapper_template, node_style_getter_function, node_style_setter_function,
 };
 pub(crate) use stylesheets::{
     detach_cached_style_sheet_for_element, detach_cached_style_sheet_if_live_stylesheet_changed,
-    style_sheet_for_element, style_sheet_getter_function, sync_cached_style_sheet_media_from_owner,
+    style_sheet_for_element, style_sheet_getter_function,
 };
 
 use stylesheets::{
@@ -702,12 +703,14 @@ pub(super) use tree_mutation::{
     node_insert_adjacent_text_callback,
 };
 pub(in crate::native_bridge) use url_attributes::parse_url_with_document_query_encoding;
-pub(super) use url_attributes::update_iframe_snapshot_navigation;
 use url_attributes::{
     iframe_has_inactive_child_context, iframe_is_in_own_child_document,
     iframe_is_inside_its_own_child_context_document, iframe_uses_detached_content_cache,
     parsed_url_like_attribute, resolve_url_like_attribute, set_resolved_url_attribute,
     should_block_dangling_markup_subresource,
+};
+pub(super) use url_attributes::{
+    live_frame_owner_content_window_for_handle, update_iframe_snapshot_navigation,
 };
 
 pub(in crate::native_bridge) fn set_live_element_attribute_appending_to_current_reaction_queue(
@@ -2112,13 +2115,9 @@ pub(in crate::native_bridge::element) fn reflected_element_attribute_handle(
             element_by_id_including_disconnected(runtime, owner, &id)?
         }
     };
-    if !element_reference_is_in_valid_scope(runtime, owner, candidate) {
-        return None;
-    }
-    runtime
-        .dom_host()
-        .resolve_reference_target_chain(candidate)
-        .map(|_| candidate)
+    // IDL getters reflect the host even if its shadow target is missing.
+    // Only actions that use the reference follow the target chain.
+    element_reference_is_in_valid_scope(runtime, owner, candidate).then_some(candidate)
 }
 
 pub(in crate::native_bridge::element) fn resolved_reflected_element_attribute_handle(

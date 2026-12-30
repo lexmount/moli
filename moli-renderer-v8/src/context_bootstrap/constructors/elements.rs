@@ -70,7 +70,9 @@ pub(in crate::context_bootstrap) fn image_constructor_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(image) = create_element.call(scope, document.into(), &[tag.into()]) else {
+    let Ok(image) =
+        moli_v8_util::js::pending::call(scope, create_element, document.into(), &[tag.into()])
+    else {
         rv.set_undefined();
         return;
     };
@@ -123,7 +125,9 @@ pub(in crate::context_bootstrap) fn audio_constructor_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(audio) = create_element.call(scope, document.into(), &[tag.into()]) else {
+    let Ok(audio) =
+        moli_v8_util::js::pending::call(scope, create_element, document.into(), &[tag.into()])
+    else {
         rv.set_undefined();
         return;
     };
@@ -134,8 +138,9 @@ pub(in crate::context_bootstrap) fn audio_constructor_callback<'s>(
     if let Some(set_attribute) = audio.get(scope, v8str(scope, "setAttribute").into())
         && let Ok(set_attribute) = v8::Local::<v8::Function>::try_from(set_attribute)
     {
-        let _ = set_attribute.call(
+        let _ = moli_v8_util::js::pending::call(
             scope,
+            set_attribute,
             audio.into(),
             &[v8str(scope, "preload").into(), v8str(scope, "auto").into()],
         );
@@ -148,8 +153,9 @@ pub(in crate::context_bootstrap) fn audio_constructor_callback<'s>(
         if let Some(set_attribute) = audio.get(scope, v8str(scope, "setAttribute").into())
             && let Ok(set_attribute) = v8::Local::<v8::Function>::try_from(set_attribute)
         {
-            let _ = set_attribute.call(
+            let _ = moli_v8_util::js::pending::call(
                 scope,
+                set_attribute,
                 audio.into(),
                 &[v8str(scope, "src").into(), src.into()],
             );
@@ -192,7 +198,9 @@ pub(in crate::context_bootstrap) fn option_constructor_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(option) = create_element.call(scope, document.into(), &[tag.into()]) else {
+    let Ok(option) =
+        moli_v8_util::js::pending::call(scope, create_element, document.into(), &[tag.into()])
+    else {
         rv.set_undefined();
         return;
     };
@@ -287,6 +295,13 @@ pub(crate) fn html_element_constructor_callback<'s>(
         throw_type_error(scope, "Invalid custom element constructor target");
         return;
     };
+    if (unsafe { &*host_ptr })
+        .pending_custom_element_constructor_interface(scope, new_target)
+        .is_some_and(|interface| interface != active_constructor_name)
+    {
+        throw_html_constructor_error(scope, &active_constructor_name, "Illegal constructor");
+        return;
+    }
     match unsafe { &mut *host_ptr }.take_pending_custom_element_wrapper_for(scope, new_target) {
         Some(custom_elements::PendingCustomElementConstruction::Wrapper(wrapper, _handle)) => {
             custom_elements::set_wrapper_custom_element_constructor_prototype(
@@ -375,7 +390,12 @@ fn html_element_constructor_construct_trap_callback<'s>(
         return;
     };
     let forwarded = [args.get(0), args.get(1), new_target.into()];
-    let Some(value) = reflect_construct.call(scope, v8::undefined(scope).into(), &forwarded) else {
+    let Ok(value) = moli_v8_util::js::pending::call(
+        scope,
+        reflect_construct,
+        v8::undefined(scope).into(),
+        &forwarded,
+    ) else {
         return;
     };
     rv.set(value);

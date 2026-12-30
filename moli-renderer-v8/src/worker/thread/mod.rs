@@ -1,6 +1,7 @@
 //! Worker thread — owns a V8 isolate and Tokio `LocalRuntime`, runs the
 //! worker event loop, and handles message dispatch.
 
+use super::WorkerScriptCsp;
 use super::module_runtime::worker_bootstrap_error;
 use crate::content_security_policy::ContentSecurityPolicy;
 
@@ -172,9 +173,7 @@ pub(crate) struct WorkerSpawnOptions {
     pub(crate) module_credentials_mode: RequestCredentialsMode,
     pub(crate) referrer_policy: Option<String>,
     pub(crate) module_static_import_content_security_policies: Vec<ContentSecurityPolicy>,
-    pub(crate) content_security_policies: Vec<ContentSecurityPolicy>,
-    pub(crate) content_security_report_only_policies: Vec<ContentSecurityPolicy>,
-    pub(crate) content_security_reporting_endpoints: ContentSecurityPolicyReportingEndpoints,
+    pub(crate) script_csp: WorkerScriptCsp,
     pub(crate) network_policy: WorkerNetworkPolicy,
     pub(crate) policy_context: crate::types::SubresourcePolicyContext,
     pub(crate) worker_context_runtime: RendererWorkerContextRuntime,
@@ -347,10 +346,7 @@ impl WorkerSpawnOptions {
             module_credentials_mode: RequestCredentialsMode::SameOrigin,
             referrer_policy: None,
             module_static_import_content_security_policies: Vec::new(),
-            content_security_policies: Vec::new(),
-            content_security_report_only_policies: Vec::new(),
-            content_security_reporting_endpoints: ContentSecurityPolicyReportingEndpoints::default(
-            ),
+            script_csp: WorkerScriptCsp::default(),
             network_policy: WorkerNetworkPolicy::default(),
             policy_context: Default::default(),
             worker_context_runtime: RendererWorkerContextRuntime::new(
@@ -416,11 +412,17 @@ impl WorkerSpawnOptions {
         self
     }
 
+    pub(crate) fn with_script_csp(mut self, csp: WorkerScriptCsp) -> Self {
+        self.script_csp = csp;
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_content_security_policies(
         mut self,
         policies: Vec<ContentSecurityPolicy>,
     ) -> Self {
-        self.content_security_policies = policies;
+        self.script_csp.enforce = policies;
         self
     }
 
@@ -432,19 +434,21 @@ impl WorkerSpawnOptions {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn with_content_security_report_only_policies(
         mut self,
         policies: Vec<ContentSecurityPolicy>,
     ) -> Self {
-        self.content_security_report_only_policies = policies;
+        self.script_csp.report_only = policies;
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn with_content_security_reporting_endpoints(
         mut self,
         endpoints: ContentSecurityPolicyReportingEndpoints,
     ) -> Self {
-        self.content_security_reporting_endpoints = endpoints;
+        self.script_csp.endpoints = endpoints;
         self
     }
 
@@ -626,9 +630,7 @@ fn start_worker_module_graph_fetch(
     outside_origin: Option<moli_url::WebOrigin>,
     network_partition_key: Option<String>,
     module_static_import_content_security_policies: Vec<ContentSecurityPolicy>,
-    worker_global_content_security_policies: Vec<ContentSecurityPolicy>,
-    worker_global_content_security_report_only_policies: Vec<ContentSecurityPolicy>,
-    worker_global_content_security_reporting_endpoints: ContentSecurityPolicyReportingEndpoints,
+    script_csp: WorkerScriptCsp,
     completion_tx: mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
     installed: Option<(
         ServiceWorkerRuntimeService,
@@ -653,9 +655,9 @@ fn start_worker_module_graph_fetch(
             crate::content_security_policy::ContentSecurityPolicyResourceKind::WorkerStaticModuleImport,
         ),
         WorkerModuleGraphFetchCspSource::DynamicImportGraph => (
-            worker_global_content_security_policies,
-            worker_global_content_security_report_only_policies,
-            worker_global_content_security_reporting_endpoints,
+            script_csp.enforce,
+            script_csp.report_only,
+            script_csp.endpoints,
             crate::content_security_policy::ContentSecurityPolicyResourceKind::WorkerDynamicModuleImport,
         ),
     };
@@ -940,9 +942,7 @@ fn flush_worker_module_fetches(
                 .borrow()
                 .module_static_import_content_security_policies
                 .clone(),
-            state.borrow().content_security_policies.clone(),
-            state.borrow().content_security_report_only_policies.clone(),
-            state.borrow().content_security_reporting_endpoints.clone(),
+            state.borrow().script_csp.clone(),
             module_graph_fetch_tx.clone(),
             installed.clone(),
         );
@@ -1435,9 +1435,7 @@ pub(crate) fn spawn_worker_with_options(options: WorkerSpawnOptions) -> WorkerHa
         module_credentials_mode,
         referrer_policy,
         module_static_import_content_security_policies,
-        content_security_policies,
-        content_security_report_only_policies,
-        content_security_reporting_endpoints,
+        script_csp,
         network_policy,
         policy_context,
         worker_context_runtime,
@@ -1477,7 +1475,8 @@ pub(crate) fn spawn_worker_with_options(options: WorkerSpawnOptions) -> WorkerHa
             let mut runtime_builder = tokio::runtime::Builder::new_current_thread();
             runtime_builder
                 .max_blocking_threads(crate::tokio_blocking_budget::tokio_blocking_thread_budget())
-                .enable_all();
+                // As on the page thread, network I/O is owned by libcurl.
+                .enable_time();
             let runtime = runtime_builder
                 .build_local(tokio::runtime::LocalOptions::default())
                 .expect("failed to build worker runtime");
@@ -1492,9 +1491,7 @@ pub(crate) fn spawn_worker_with_options(options: WorkerSpawnOptions) -> WorkerHa
                 module_credentials_mode,
                 referrer_policy,
                 module_static_import_content_security_policies,
-                content_security_policies,
-                content_security_report_only_policies,
-                content_security_reporting_endpoints,
+                script_csp,
                 network_policy,
                 policy_context,
                 worker_context_runtime,
@@ -1641,9 +1638,7 @@ async fn worker_main(
     module_credentials_mode: RequestCredentialsMode,
     referrer_policy: Option<String>,
     module_static_import_content_security_policies: Vec<ContentSecurityPolicy>,
-    content_security_policies: Vec<ContentSecurityPolicy>,
-    content_security_report_only_policies: Vec<ContentSecurityPolicy>,
-    content_security_reporting_endpoints: ContentSecurityPolicyReportingEndpoints,
+    script_csp: WorkerScriptCsp,
     network_policy: WorkerNetworkPolicy,
     policy_context: crate::types::SubresourcePolicyContext,
     worker_context_runtime: RendererWorkerContextRuntime,
@@ -1675,18 +1670,57 @@ async fn worker_main(
             .map(|context| context.fork_worker_observer())
             .unwrap_or_else(|| super::resource_output::unobserved(parent_tx.clone())),
     );
-    let loader = resource_loader_for_worker_context(
+    let broadcast_channel_registry = worker_context_runtime.broadcast_channel_registry();
+    let current_script_url = url::Url::parse(&script_url).ok();
+    let secure_context = current_script_url
+        .as_ref()
+        .is_some_and(|url| network_policy.secure_context.resolve(url));
+    let storage_key = worker_global_storage_key(
+        current_script_url.as_ref(),
+        api_storage_key.clone(),
+        broadcast_channel_top_level_site.clone(),
+        creator_storage_key,
+        &broadcast_channel_registry,
+        &global_kind,
+    );
+    let mut loader = resource_loader_for_worker_context(
         request_client,
         &network_policy,
         &global_kind,
         resource_task_runner,
     );
+    let resource_owner_id = crate::resource_owner::ResourceOwnerId::new();
+    let message_agent_cluster = match &global_kind {
+        WorkerGlobalKind::Dedicated { .. } => {
+            crate::structured_clone::RuntimeMessageAgentCluster::WindowOrDedicatedWorker
+        }
+        WorkerGlobalKind::Shared { .. } => {
+            crate::structured_clone::RuntimeMessageAgentCluster::SharedWorker
+        }
+        WorkerGlobalKind::Service { .. } => {
+            crate::structured_clone::RuntimeMessageAgentCluster::ServiceWorker
+        }
+    };
+    let module_static_import_origin = creator_message_security
+        .as_ref()
+        .and_then(|security| security.serialized_origin())
+        .map(moli_url::WebOrigin::from_serialized);
+    let message_source_security = crate::context_bootstrap::RuntimeMessageSourceSecurity::worker(
+        current_script_url.as_ref(),
+        creator_message_security,
+        resource_owner_id,
+        message_agent_cluster,
+    );
+    loader.bind_object_url_access_key(crate::blob::ObjectUrlAccessKey::new(
+        worker_context_runtime.storage_partition_identity(),
+        storage_key.clone(),
+        message_source_security.opaque_origin(),
+    ));
     loader.set_interception_context(interception_context.clone());
 
     // ── Create worker-level V8 isolate ─────────────────────────────────────
     let worker_indexed_db_manager = indexed_db_manager.clone();
     let (worker_runtime_wake_tx, mut worker_runtime_wake_rx) = mpsc::unbounded_channel::<()>();
-    let resource_owner_id = crate::resource_owner::ResourceOwnerId::new();
     let mut worker_isolate = WorkerIsolateState::new(
         crate::v8_platform::V8ForegroundTaskWake::worker(worker_runtime_wake_tx.clone()),
         inspector_task_runner.clone(),
@@ -1733,19 +1767,6 @@ async fn worker_main(
     let (storage_completion_tx, mut storage_completion_rx) =
         mpsc::unbounded_channel::<WorkerStorageCompletion>();
     let message_port_registry = worker_context_runtime.message_port_registry();
-    let broadcast_channel_registry = worker_context_runtime.broadcast_channel_registry();
-    let current_script_url = url::Url::parse(&script_url).ok();
-    let secure_context = current_script_url
-        .as_ref()
-        .is_some_and(|url| network_policy.secure_context.resolve(url));
-    let storage_key = worker_global_storage_key(
-        current_script_url.as_ref(),
-        api_storage_key.clone(),
-        broadcast_channel_top_level_site.clone(),
-        creator_storage_key,
-        &broadcast_channel_registry,
-        &global_kind,
-    );
     let broadcast_channel_storage_key = worker_broadcast_channel_storage_key(
         current_script_url.as_ref(),
         &storage_key,
@@ -1763,27 +1784,6 @@ async fn worker_main(
     let service_worker_client_id = service_worker_worker_client
         .as_ref()
         .map(|client| client.client_id);
-    let message_agent_cluster = match &global_kind {
-        WorkerGlobalKind::Dedicated { .. } => {
-            crate::structured_clone::RuntimeMessageAgentCluster::WindowOrDedicatedWorker
-        }
-        WorkerGlobalKind::Shared { .. } => {
-            crate::structured_clone::RuntimeMessageAgentCluster::SharedWorker
-        }
-        WorkerGlobalKind::Service { .. } => {
-            crate::structured_clone::RuntimeMessageAgentCluster::ServiceWorker
-        }
-    };
-    let module_static_import_origin = creator_message_security
-        .as_ref()
-        .and_then(|security| security.serialized_origin())
-        .map(moli_url::WebOrigin::from_serialized);
-    let message_source_security = crate::context_bootstrap::RuntimeMessageSourceSecurity::worker(
-        current_script_url.as_ref(),
-        creator_message_security,
-        resource_owner_id,
-        message_agent_cluster,
-    );
     let state = Rc::new(RefCell::new(WorkerGlobalState {
         interception_context,
         network_cancel,
@@ -1805,9 +1805,7 @@ async fn worker_main(
         referrer_policy,
         module_static_import_origin,
         module_static_import_content_security_policies,
-        content_security_policies,
-        content_security_report_only_policies,
-        content_security_reporting_endpoints,
+        script_csp,
         secure_context,
         permission_overrides: network_policy.permission_overrides,
         extra_http_headers: network_policy.extra_http_headers,
@@ -2011,8 +2009,8 @@ async fn worker_main(
             }
             true
         });
-        let terminating =
-            scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope);
+        let terminating = moli_v8_util::js::is_stopping(scope)
+            || crate::worker::worker_termination_requested(scope);
         if bootstrap_completed && !terminating {
             let global = ctx.global(scope);
             bootstrap_completion.mark_success(worker_bootstrap_success(scope, global, &state));

@@ -98,6 +98,22 @@ class WebMainBenchTests(unittest.TestCase):
         )
         self.assertEqual(bench.classify(PAGE, process_result()), "success")
 
+    def test_hidden_body_exception_only_accepts_zero_bytes_on_clean_exit(self) -> None:
+        page = replace(PAGE, track_id=bench.HIDDEN_BODY_CASE_ID)
+        empty = process_result(stdout=b"")
+        self.assertEqual(bench.classify(page, empty), "expected_empty_output")
+        self.assertEqual(bench.classify(PAGE, empty), "empty_output")
+        self.assertEqual(bench.classify(page, process_result()), "success")
+        for result, expected in [
+            (replace(empty, stdout=b" "), "empty_output"),
+            (replace(empty, returncode=1, stderr=DNS_ERROR), "failure"),
+            (replace(empty, timed_out=True), "timeout"),
+            (replace(empty, returncode=-signal.SIGSEGV), "crash"),
+            (replace(empty, stderr=b"thread 'main' panicked at test.rs:1"), "panic"),
+        ]:
+            with self.subTest(expected=expected):
+                self.assertEqual(bench.classify(page, result), expected)
+
     def test_gate_requires_each_case_not_just_a_success_count(self) -> None:
         cases = [PAGE, REDIRECT]
         valid = [

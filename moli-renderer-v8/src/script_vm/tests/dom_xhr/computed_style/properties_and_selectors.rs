@@ -152,10 +152,10 @@ unrelatedHost.attachShadow({ mode: 'open' }).innerHTML =
         ._context_host
         .borrow()
         .style_world_update_materializations_for_test();
-    let property_reads_before = vm
+    let full_snapshots_before = vm
         ._context_host
         .borrow()
-        .stylo_computed_style_property_reads_for_test();
+        .style_world_full_snapshots_for_test();
 
     let properties = vm
         .computed_style_properties_for_inspector_handle(target)
@@ -167,19 +167,19 @@ unrelatedHost.attachShadow({ mode: 'open' }).innerHTML =
         .borrow()
         .style_world_update_materializations_for_test()
         .saturating_sub(update_materializations_before);
-    let property_reads = vm
+    let full_snapshots = vm
         ._context_host
         .borrow()
-        .stylo_computed_style_property_reads_for_test()
-        .saturating_sub(property_reads_before);
+        .style_world_full_snapshots_for_test()
+        .saturating_sub(full_snapshots_before);
     assert_eq!(
         update_materializations, 1,
         "one inspector bulk read must materialize one style-world update"
     );
     assert!(properties.len() >= 267);
     assert!(
-        property_reads.saturating_mul(4) < properties.len() as u64,
-        "bulk serialization re-entered Stylo {property_reads} times for {} projected properties",
+        full_snapshots <= 1,
+        "bulk serialization took {full_snapshots} full snapshots for {} projected properties",
         properties.len(),
     );
     let properties = properties
@@ -1592,6 +1592,45 @@ fn computed_style_resolves_system_color_properties() {
 }
 
 #[test]
+fn dynamic_range_limit_preserves_specified_mixes_and_inherits_normalized_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://dynamic-range-limit.test/",
+        r#"<!doctype html><div id="parent"><span id="child"></span></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.getElementById('parent');
+  const child = document.getElementById('child');
+  const computed = getComputedStyle(child);
+  const initial = computed.dynamicRangeLimit;
+  const mix = 'dynamic-range-limit-mix(dynamic-range-limit-mix(standard 10%, no-limit 30%) 20%, standard 80%)';
+  parent.style.dynamicRangeLimit = mix;
+  const inherited = computed.dynamicRangeLimit;
+  child.style.dynamicRangeLimit = 'dynamic-range-limit-mix(constrained 1%)';
+  const single = computed.dynamicRangeLimit;
+  child.style.removeProperty('dynamic-range-limit');
+  parent.style.dynamicRangeLimit = 'dynamic-range-limit-mix(constrained 0%, standard 0%)';
+  return [
+    initial,
+    parent.style.getPropertyValue('dynamic-range-limit') === mix,
+    inherited,
+    single,
+    computed.getPropertyValue('dynamic-range-limit')
+  ].join('|');
+})()
+"#,
+        )
+        .expect("dynamic-range-limit should update through a live computed style");
+    let normalized = "dynamic-range-limit-mix(standard 85%, no-limit 15%)";
+    assert_eq!(
+        result,
+        format!("no-limit|true|{normalized}|constrained|{normalized}")
+    );
+}
+
+#[test]
 fn meta_color_scheme_controls_used_system_colors_without_changing_computed_property() {
     let mut vm = new_parsed_test_vm(
         "https://meta-color-scheme.test/",
@@ -1681,7 +1720,8 @@ fn computed_style_resolves_env_color_fallbacks() {
     'env(test, blue)',
     'env(test, env(another, blue))',
     'env(test, {})',
-    'env(env(test))'
+    'env(env(test))',
+    'env({test} another)'
   ];
   return values.map((value) => {
     const element = document.createElement('div');
@@ -1696,7 +1736,7 @@ fn computed_style_resolves_env_color_fallbacks() {
 
     assert_eq!(
         result,
-        "rgba(0, 0, 0, 0)|rgba(0, 0, 0, 0)|rgb(0, 0, 255)|rgb(0, 0, 255)|rgba(0, 0, 0, 0)|rgb(0, 128, 0)"
+        "rgba(0, 0, 0, 0)|rgba(0, 0, 0, 0)|rgb(0, 0, 255)|rgb(0, 0, 255)|rgba(0, 0, 0, 0)|rgba(0, 0, 0, 0)|rgb(0, 128, 0)"
     );
 }
 
@@ -1712,11 +1752,13 @@ fn computed_style_resolves_auto_min_size() {
   const body = document.body || html.appendChild(document.createElement('body'));
   body.innerHTML = `
     <div id="plain"></div>
+    <div id="mixed" style="min-width:25%;min-height:auto"></div>
+    <div id="intrinsic" style="min-width:min-content;min-height:13px"></div>
     <div id="ratio" style="aspect-ratio: 1/1"></div>
     <div style="display:flex"><div id="flexItem"></div></div>
     <div style="display:none"><div id="hiddenRatio" style="aspect-ratio: 1/1"></div></div>
   `;
-  const ids = ['plain', 'ratio', 'flexItem', 'hiddenRatio'];
+  const ids = ['plain', 'mixed', 'intrinsic', 'ratio', 'flexItem', 'hiddenRatio'];
   return ids.map((id) => {
     const style = getComputedStyle(document.getElementById(id));
     return `${style.minWidth}/${style.minHeight}`;
@@ -1726,7 +1768,10 @@ fn computed_style_resolves_auto_min_size() {
         )
         .expect("computed style should resolve auto min sizes");
 
-    assert_eq!(result, "0px/0px|auto/auto|auto/auto|0px/0px");
+    assert_eq!(
+        result,
+        "0px/0px|25%/0px|min-content/13px|auto/auto|auto/auto|0px/0px"
+    );
 }
 
 #[test]
@@ -1801,7 +1846,7 @@ fn live_inline_font_shorthand_serializes_line_height_slash_spacing() {
 
     assert_eq!(
         result,
-        r#"font: 10px / 1 Ahem;|10px / 1 Ahem||font: italic 16px / 2 "A B", serif;|italic 16px / 2 "A B", serif"#
+        "font: 10px / 1 Ahem;|10px / 1 Ahem||font: italic 16px / 2 A B, serif;|italic 16px / 2 A B, serif"
     );
 }
 
@@ -2126,4 +2171,180 @@ Array.from(document.querySelectorAll('input'), input =>
         result,
         "content-box,136,40|content-box,136,40|border-box,120,36|border-box,120,36"
     );
+}
+
+#[test]
+fn computed_shorthands_follow_live_longhands_without_synthetic_initial_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-shorthands.test/",
+        "<!doctype html><li id=item>item</li>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const style = getComputedStyle(item);
+    const read = () => [
+        style.display, style.flex, style.gap, style.borderRadius,
+        style.gridColumn, style.container, style.placeContent,
+        style.getPropertyValue('page-break-inside'), style.borderImage,
+        style.getPropertyValue('-webkit-mask-box-image')
+    ].join('|');
+    const before = read();
+    item.style.cssText = 'border-image:none 30; -webkit-mask-box-image:none 30; flex:1 2 30px; gap:10px 20px; border-radius:3px 4px; grid-column:2 / 4; container:test / size; place-content:center end; break-inside:avoid';
+    return [before, read()].join('/');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "list-item|0 1 auto|normal|0px|auto|none|normal|auto|none|none/list-item|1 2 30px|10px 20px|3px 4px|2 / 4|test / size|center end|avoid|none|none"
+    );
+}
+
+#[test]
+fn computed_logical_borders_compare_only_their_resolved_axis() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-shorthands.test/",
+        "<!doctype html><div id=t></div>",
+    );
+    let result = vm.eval(r#"(() => {
+        const s = getComputedStyle(t);
+        const before = [s.borderInlineStart, s.columnRule];
+        t.style.cssText = 'writing-mode:vertical-rl; border-inline:2px double blue; border-block-start:3px solid red';
+        return [...before, s.borderInline, s.borderBlock, s.borderBlockStart].join('|');
+    })()"#).unwrap();
+    assert_eq!(
+        result,
+        "0px none rgb(0, 0, 0)|3px rgb(0, 0, 0)|2px double rgb(0, 0, 255)||3px solid rgb(255, 0, 0)"
+    );
+}
+
+#[test]
+fn inline_style_conditions_keep_evaluating_after_an_invalid_operand() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-style-condition-values.test/",
+        r#"<!doctype html>
+        <style>
+          @function --compare(--input <number>) {
+            --local-cycle: var(--local-cycle);
+            result: if(style(not (--input: var(--local-cycle))): yes; else: no);
+          }
+          #target {
+            --value: 11;
+            --same: 11;
+            --cycle: var(--cycle);
+            --condition: style(--value: 11);
+            --independent: if(style(not (--value: var(--cycle))): yes; else: no);
+            --positive: if(style(--value: var(--missing)): yes; else: no);
+            --absent: if(style(not (--missing: var(--missing))): yes; else: no);
+            --range: if(style(not (--value > var(--missing))): yes; else: no);
+            --or: if(style((--value: var(--missing)) or (--value: var(--same))): yes; else: no);
+            --supports: if(style(--value: var(--missing)) or supports(display: block): yes; else: no);
+            --generated: if(var(--condition): yes; else: no);
+            --unresolved-condition: if(style(--value: var(--missing)) or var(--missing) or style(--value: 11): yes; else: no);
+            --unknown: if(style(not (unknown: anything)): yes; else: no);
+            --local: --compare(11);
+          }
+        </style>
+        <div id="target"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = getComputedStyle(document.getElementById('target'));
+  return ['independent', 'positive', 'absent', 'range', 'or', 'supports',
+    'generated', 'unresolved-condition', 'unknown', 'local']
+    .map(name => style.getPropertyValue('--' + name).trim())
+    .join('|');
+})()
+"#,
+        )
+        .expect("inline style conditions should resolve each comparison");
+    assert_eq!(result, "yes|no|yes|yes|yes|yes|yes|no|no|yes");
+}
+
+#[test]
+fn computed_inline_style_queries_use_local_initial_values_and_detect_cycles() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-style-query-scope.test/",
+        r#"<!doctype html>
+        <style>
+          @property --global { syntax: '<length>'; inherits: false; initial-value: 5px; }
+          @function --describe(--input <length>: 12px) {
+            result: if(style(--input: initial): same; else: different);
+          }
+          @function --changed(--input <length>: 12px) {
+            --input: 16px;
+            result: if(style(--input: initial): same; else: different);
+          }
+          @function --cyclic() {
+            --local: if(style(--local): wrong; else: wrong);
+            result: var(--local, fallback);
+          }
+          #target {
+            --default: --describe();
+            --provided: --describe(8px);
+            --overridden: --changed();
+            --outside: if(style(--global: initial): same; else: different);
+            --function-cycle: --cyclic();
+            --outer-cycle: if(style(--outer-cycle): wrong; else: wrong);
+            --outer-result: var(--outer-cycle, fallback);
+          }
+        </style>
+        <div id="target"></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = getComputedStyle(document.getElementById('target'));
+  return ['--default', '--provided', '--overridden', '--outside', '--function-cycle', '--outer-result']
+    .map(name => style.getPropertyValue(name).trim())
+    .join('|');
+})()
+"#,
+        )
+        .expect("inline style queries should resolve in the active scope");
+
+    assert_eq!(result, "same|same|different|same|fallback|fallback");
+}
+
+#[test]
+fn inline_css_conditions_substitute_the_selected_branch() {
+    let mut vm = new_storage_test_vm("https://inline-css-conditions.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const target = document.createElement('div');
+  root.appendChild(target);
+  target.style.cssText = [
+    '--mode: roomy',
+    '--size: if(style(--mode: roomy): 20px; else: var(--size))',
+    '--guarded: if(style(--guarded): unexpected; else: selected)',
+    '--empty: if(style(--mode: missing): unexpected)',
+    'font-size: var(--size, 12px)',
+    'container-name: if(supports(color: green) and style(--mode: roomy): wide; else: narrow)'
+  ].join(';');
+
+  const before = getComputedStyle(target);
+  const initial = [before.fontSize, before.containerName, before.getPropertyValue('--guarded'),
+    before.getPropertyValue('--empty') === ' '];
+  target.style.setProperty('--mode', 'compact');
+  const after = getComputedStyle(target);
+  const updated = [after.fontSize, after.containerName];
+  target.remove();
+  return [...initial, ...updated].join('|');
+})()
+"#,
+        )
+        .expect("inline CSS conditions should follow changes to tested custom properties");
+
+    assert_eq!(result, "20px|wide||true|12px|narrow");
 }

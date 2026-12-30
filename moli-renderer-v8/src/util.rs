@@ -509,10 +509,13 @@ pub(super) fn call_global_bridge_method<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     name: &str,
     args: &[v8::Local<'s, v8::Value>],
-) -> Option<v8::Local<'s, v8::Value>> {
-    let bridge = global_bridge_object(scope)?;
-    let method = bridge.get(scope, v8_string(scope, name)?.into())?;
-    let method = v8::Local::<v8::Function>::try_from(method).ok()?;
+) -> moli_v8_util::js::PendingResult<v8::Local<'s, v8::Value>> {
+    use moli_v8_util::js::{JsFailure, pending};
+    let bridge = global_bridge_object(scope).ok_or(JsFailure::Exception(()))?;
+    let key = v8_string(scope, name).ok_or(JsFailure::Exception(()))?;
+    let method = pending::get(scope, bridge, key.into())?;
+    let method =
+        v8::Local::<v8::Function>::try_from(method).map_err(|_| JsFailure::Exception(()))?;
     crate::script_execution::call_function(scope, method, bridge.into(), args)
 }
 
@@ -715,7 +718,7 @@ pub(crate) fn call_script_visible_function<'s>(
     receiver: v8::Local<'s, v8::Value>,
     args: &[v8::Local<'s, v8::Value>],
     action: &str,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> moli_v8_util::js::PendingResult<v8::Local<'s, v8::Value>> {
     debug_assert_script_visible_callback_outside_structural_mutation(scope, action);
     crate::script_execution::call_function(scope, function, receiver, args)
 }
@@ -731,7 +734,7 @@ pub(super) fn context_host_ptr_from_window_object(
     {
         return None;
     }
-    if let Some(value) = object.get_internal_field(scope, 0)
+    if let Some(value) = object.get_internal_field(scope, crate::native_bridge::WRAPPER_HOST_FIELD)
         && let Ok(external) = v8::Local::<v8::External>::try_from(value)
     {
         let ptr = external.value() as *mut PageScriptHost;

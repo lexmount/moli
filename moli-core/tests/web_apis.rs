@@ -40,6 +40,8 @@ mod abort_signal;
 mod fetch_body_native;
 #[path = "web_apis/fetch_body_realm.rs"]
 mod fetch_body_realm;
+#[path = "web_apis/request_init.rs"]
+mod request_init;
 #[path = "web_apis/request_stream.rs"]
 mod request_stream;
 
@@ -6633,3 +6635,19 @@ mod keyboard_location;
 
 #[path = "web_apis/event_dispatch.rs"]
 mod event_dispatch;
+
+#[tokio::test]
+async fn canvas_to_blob() -> Result<()> {
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser
+        .fetch("data:text/html,<!doctype html><body><iframe id=child></iframe>")
+        .await?;
+    let result = page
+        .evaluate_runtime_expression_with_await_async(
+            include_str!("fixtures/runtime/canvas_to_blob.js"),
+            true,
+        )
+        .await?;
+    assert_eq!(result["value"], 49, "{result}");
+    Ok(())
+}

@@ -316,11 +316,14 @@ impl<E: From<RuntimeError> + Send + 'static, S: Send + 'static> Database<E, S> {
                 Err((error, unused)) => {
                     // Dropping the sender advances a broken FIFO too. Keep it
                     // until the rejected payload and its callback are both done.
+                    // Only erase the rejected job. All payloads can share
+                    // one blocking cleanup task without boxing successful SQL.
+                    let cleanup: Box<dyn FnOnce() + Send> = Box::new(move || {
+                        complete(Err(error.into()));
+                        drop(unused);
+                    });
                     worker
-                        .blocking(move || {
-                            complete(Err(error.into()));
-                            drop(unused);
-                        })
+                        .blocking(cleanup)
                         .await
                         .expect("database rejection cleanup panicked");
                     drop(send);

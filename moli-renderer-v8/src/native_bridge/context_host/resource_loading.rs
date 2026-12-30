@@ -1,7 +1,10 @@
 use super::{OwnerDispatchScope, PageScriptHost};
 use crate::network::loads::{ResourceLoadDisposition, ResourceLoadKind, ResourceLoadLease};
 use crate::{
-    module_runtime::{ModuleAttributesKey, PendingDynamicModuleImport, WasmModuleRecord},
+    module_runtime::{
+        ModuleAttributesKey, ModuleMapKey, PendingDynamicModuleEvaluationReaction,
+        PendingDynamicModuleImport, WasmModuleRecord,
+    },
     page_task_queue::RendererResourceCompletionSender,
     renderer_resource_scheduler::RendererResourceScheduler,
     types::{
@@ -111,12 +114,32 @@ impl PageScriptHost {
         unsafe { &*self.document_runtime }.native_document_modulator_ptr()
     }
 
-    pub(crate) fn queue_native_dynamic_module_import(
+    pub(crate) fn start_dynamic_import(
         &mut self,
         request: PendingDynamicModuleImport,
-    ) {
+        key: &ModuleMapKey,
+    ) -> Option<u64> {
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-        unsafe { &mut *self.document_runtime }.queue_native_dynamic_module_import(request);
+        let runtime = unsafe { &mut *self.document_runtime };
+        if let Some(target) = request.evaluated_target(runtime, key) {
+            return Some(
+                runtime.reserve_native_dynamic_module_evaluation_reaction(request, target),
+            );
+        }
+        runtime.queue_native_dynamic_module_import(request);
+        None
+    }
+
+    pub(crate) fn take_cached_import(
+        &mut self,
+        id: u64,
+    ) -> Option<PendingDynamicModuleEvaluationReaction> {
+        // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
+        let runtime = unsafe { &mut *self.document_runtime };
+        let owner = runtime.native_dynamic_module_evaluation_reaction_owner(id)?;
+        let reaction = runtime.take_native_dynamic_module_evaluation_reaction(id, owner)?;
+        self.dynamic_module_import_owner_is_current(owner)
+            .then_some(reaction)
     }
 
     pub(crate) fn current_dynamic_module_import_owner(
@@ -2771,6 +2794,6 @@ fn reject_fetch_continuation(
         && let Some(resolver) = fetch.into_resolver()
     {
         let resolver = v8::Local::new(scope, &resolver);
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     }
 }

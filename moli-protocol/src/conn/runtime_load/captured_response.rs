@@ -48,7 +48,14 @@ impl PreparedCapturedNavigationResponse {
             .resource
             .fetch_result
             .into_parts_with_observation_journal();
-        if super::super::downloads::response_headers_indicate_download(&head.headers) {
+        if response_status_has_no_content(head.status) {
+            return Ok(no_content_navigation_from_response(
+                head,
+                network_observation_journal,
+                &self.body_progress_source,
+            ));
+        }
+        if moli_web_mime::response_headers_indicate_raw_document(&head.headers) {
             complete_auxiliary_download_response(&self.load_inputs, head.clone());
             let body = body
                 .process_in_worker(|body| body.materialize_bytes())
@@ -60,13 +67,6 @@ impl PreparedCapturedNavigationResponse {
                     network_observation_journal,
                     &self.body_progress_source,
                 ),
-            ));
-        }
-        if response_status_has_no_content(head.status) {
-            return Ok(no_content_navigation_from_response(
-                head,
-                network_observation_journal,
-                &self.body_progress_source,
             ));
         }
         prepare_navigation_from_captured_raw_response_with_engine_async(
@@ -240,7 +240,7 @@ impl CdpConnection {
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let (head, _) = resource.fetch_result.response();
         let page_reservation =
-            (!super::super::downloads::response_headers_indicate_download(&head.headers)
+            (!moli_web_mime::response_headers_indicate_raw_document(&head.headers)
                 && !response_status_has_no_content(head.status))
             .then(|| self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine));
         PreparedCapturedNavigationResponse {

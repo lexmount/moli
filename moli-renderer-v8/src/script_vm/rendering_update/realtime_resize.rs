@@ -179,8 +179,7 @@ fn finish_resize_observer_controllers(
 
 fn ensure_resize_lifecycle_running(scope: &v8::PinScope<'_, '_>) -> Result<()> {
     ensure!(
-        !V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
-            && !scope.is_execution_terminating(),
+        !moli_v8_util::js::is_stopping(scope),
         "ResizeObserver lifecycle execution was terminated"
     );
     Ok(())

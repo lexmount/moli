@@ -204,7 +204,7 @@ mod tests {
         let scope = &mut scope.init();
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
-        let backing = v8::Object::new(scope);
+        let backing = moli_webapi_declare::web_api_object(scope);
         crate::web_api_interfaces::Node::DESCRIPTOR
             .initialize(scope, backing)
             .unwrap();

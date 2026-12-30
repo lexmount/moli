@@ -256,6 +256,7 @@ impl FrameDocumentDynamicImportOwnerActionHooks for ScriptVmChildDynamicImportOw
         Ok(
             FrameDocumentDynamicImportJoinedFetchRestoreResult::from_restored(
                 self.vm
+                    .document_runtime
                     .child_document_modulator_store
                     .restore_dynamic_module_import_fetch_as_joined_owner_client(
                         owner, realm_id, inflight,
@@ -289,6 +290,7 @@ impl FrameDocumentDynamicImportOwnerActionHooks for ScriptVmChildDynamicImportOw
         Ok(
             FrameDocumentDynamicImportJoinedFetchRestoreResult::from_restored(
                 self.vm
+                    .document_runtime
                     .child_document_modulator_store
                     .restore_inflight_dynamic_module_import_fetch_as_joined_owner_client(
                         owner, realm_id, load_id,
@@ -647,6 +649,7 @@ impl ScriptVm {
                 "child dynamic module graph continuation carried a main-document owner".to_owned()
             })?;
         let followup = self
+            .document_runtime
             .child_document_modulator_store
             .dynamic_import_graph_advance_followup(
                 task_owner.document_owner(),
@@ -712,6 +715,7 @@ impl ScriptVm {
                 "failed child dynamic module graph job carried a main-document owner".to_owned()
             })?;
         let followup = self
+            .document_runtime
             .child_document_modulator_store
             .dynamic_import_graph_advance_failure_followup(
                 task_owner.document_owner(),
@@ -730,6 +734,7 @@ impl ScriptVm {
         finish: DynamicModuleFetchFinish,
     ) -> FrameDocumentModuleTerminalQueueFollowup {
         let followup = self
+            .document_runtime
             .child_document_modulator_store
             .dynamic_import_fetch_finish_followup(owner, realm_id, load_id, finish);
         self.apply_child_dynamic_import_followup(followup)
@@ -745,6 +750,7 @@ impl ScriptVm {
         inflight: DynamicModuleInflightFetch,
     ) -> FrameDocumentModuleTerminalQueueFollowup {
         let followup = self
+            .document_runtime
             .child_document_modulator_store
             .dynamic_import_owner_module_fetch_completion_followup(
                 owner,
@@ -853,6 +859,7 @@ impl ScriptVm {
                     format!("native root module entry {root_entry:?} is not compiled"),
                 )
             })?;
+        let mut caught_error_constructor = None;
         self.renderer_document_isolate
             .with_entered_renderer_document_isolate(|isolate| {
                 let scope = pin!(v8::HandleScope::new(isolate));
@@ -860,7 +867,7 @@ impl ScriptVm {
                 let context = unsafe { v8::Local::new(scope, &*context_ptr) };
                 let scope = &mut v8::ContextScope::new(scope, context);
                 let try_catch = pin!(v8::TryCatch::new(scope));
-                let scope = try_catch.init();
+                let mut scope = try_catch.init();
 
                 let root_module = v8::Local::new(&scope, &root_module);
                 let _resolver_scope = ResolverScopeGuard::new(document_modulator_ptr);
@@ -872,11 +879,17 @@ impl ScriptVm {
                     Some(true) => Ok(()),
                     Some(false) => Err(anyhow::anyhow!("v8 reported module instantiate failure")),
                     None => {
-                        let exception = scope
-                            .exception()
-                            .and_then(|exception| exception.to_string(&scope))
-                            .map(|message| message.to_rust_string_lossy(&scope))
-                            .unwrap_or_else(|| "unknown instantiate exception".to_owned());
+                        let exception = match scope.exception() {
+                            Some(exception) => {
+                                caught_error_constructor =
+                                    script_error_constructor_kind_from_value(&mut scope, exception);
+                                exception
+                                    .to_string(&scope)
+                                    .map(|message| message.to_rust_string_lossy(&scope))
+                                    .unwrap_or_else(|| "unknown instantiate exception".to_owned())
+                            }
+                            None => "unknown instantiate exception".to_owned(),
+                        };
                         Err(anyhow::anyhow!(
                             "{}",
                             canonical_native_module_instantiate_error(&exception, &graph_urls)
@@ -885,19 +898,11 @@ impl ScriptVm {
                 }
             })
             .map_err(|error| {
-                let message = error.to_string();
-                let load_error =
-                    ModuleLoadError::new(ModuleLoadStage::Instantiate, message.clone());
-                if message.contains("does not provide an export named")
-                    || message.contains("does not export")
-                {
-                    load_error.with_error_constructor(ScriptErrorConstructorKind::SyntaxError)
-                } else if has_wasm_entry {
-                    load_error
-                        .with_error_constructor(ScriptErrorConstructorKind::WebAssemblyLinkError)
-                } else {
-                    load_error
-                }
+                native_module_instantiate_load_error(
+                    error.to_string(),
+                    caught_error_constructor,
+                    has_wasm_entry,
+                )
             })?;
         document_modulator.mark_instantiated(root_entry);
         Ok(())
@@ -1033,13 +1038,18 @@ impl ScriptVm {
                 )
             })?;
         document_modulator.mark_evaluating(root_entry);
-        let promise =
+        let evaluation =
             self.evaluate_compiled_native_module_in_context(context_ptr, &root_module, owner)?;
         let document_owner_is_current = self
             ._context_host
             .borrow()
             .current_child_module_route_task_owner(document_owner, realm_id)
             .is_some();
+        let promise = evaluation.into_promise(|error| {
+            if document_owner_is_current {
+                document_modulator.fail_interrupted_evaluation(root_entry, error);
+            }
+        })?;
         if promise.is_none() && document_owner_is_current {
             document_modulator.mark_evaluated(root_entry);
         }
@@ -1057,6 +1067,7 @@ impl ScriptVm {
         root_entry: crate::module_runtime::ModuleEntryId,
     ) -> std::result::Result<NativeDynamicModuleSourceImportResolution, ModuleLoadError> {
         let wasm_record = match self
+            .document_runtime
             .child_document_modulator_store
             .dynamic_module_source_wasm_record_lookup(
                 owner,
@@ -1088,6 +1099,7 @@ impl ScriptVm {
         root_entry: crate::module_runtime::ModuleEntryId,
     ) {
         if !self
+            .document_runtime
             .child_document_modulator_store
             .mark_module_graph_evaluated(owner, realm_id, root_entry)
         {

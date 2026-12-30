@@ -68,7 +68,7 @@ pub(in crate::native_bridge) fn media_play_callback<'s>(
     };
     let promise = resolver.get_promise(scope);
     let undefined = v8::undefined(scope);
-    let _ = resolver.resolve(scope, undefined.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, undefined.into());
     rv.set(promise.into());
 }
 
@@ -151,7 +151,7 @@ fn play_decoded_video<'s>(
             "The video source could not be played.",
             "NotSupportedError",
         );
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return Some(promise);
     }
     let changed = host.set_media_paused(handle, false);

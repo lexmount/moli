@@ -776,6 +776,13 @@ impl ScriptVm {
                                 pending.load.request_client().web_security_disabled(),
                             );
                     }
+                    let image_readback = || crate::native_bridge::CanvasReadback::for_fetch(
+                        &pending.info.url,
+                        &observable_response,
+                        &pending.request_origin,
+                        metadata.response_type,
+                        pending.load.request_client().web_security_disabled(),
+                    );
                     let continuation_started =
                         moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
                     match pending.continuation {
@@ -806,7 +813,7 @@ impl ScriptVm {
                                     status_text,
                                 );
                             }
-                            resolver.resolve(scope, response_obj.into());
+                            let _ = moli_v8_util::js::pending::resolve(scope, resolver, response_obj.into());
                         }
                         PendingSubresourceContinuation::Xhr { xhr, initiator_url, .. } => {
                             crate::context_bootstrap::record_resource_performance_entry(
@@ -851,10 +858,7 @@ impl ScriptVm {
                                 ImageSubresourceTerminal::Response {
                                     response: &observable_response,
                                     encoded,
-                                    readable: metadata.response_type.is_readable()
-                                        && (pending.request_origin.same_origin_url(&pending.info.url)
-                                            || (pending.info.url.scheme() == "file"
-                                                && pending.load.request_client().web_security_disabled())),
+                                    readback: image_readback(),
                                 },
                             )
                         }
@@ -941,15 +945,8 @@ impl ScriptVm {
                                     crate::context_bootstrap::record_resource_performance_entry(scope, entry);
                                     if let Some(identity) = identity {
                                         let descriptor = crate::network_host::image_response_descriptor_from_parkable(
-                                            &observable_response, &encoded.payload,
-                                        ).map(|descriptor| {
-                                            descriptor.with_canvas_readback(
-                                                &pending.info.url,
-                                                &observable_response,
-                                                metadata.response_type.is_readable()
-                                                    && pending.request_origin.same_origin_url(&pending.info.url),
-                                            )
-                                        });
+                                            &observable_response, &encoded.payload, image_readback(),
+                                        );
                                         let _ = context_host
                                             .borrow_mut()
                                             .complete_stylesheet_css_image_response(
@@ -1035,7 +1032,7 @@ impl ScriptVm {
                             let exception = v8_string(scope, &error_text)
                                 .map(|message| v8::Exception::type_error(scope, message))
                                 .unwrap_or_else(|| v8::undefined(scope).into());
-                            resolver.reject(scope, exception);
+                            let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
                         }
                         PendingSubresourceContinuation::Xhr { xhr, .. } => {
                             let xhr = v8::Local::new(scope, &xhr);

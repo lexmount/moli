@@ -192,6 +192,15 @@ impl DomHost {
         DomMutationEffects::default()
     }
 
+    /// Resolve the pending style write without mutating its DOM text or
+    /// emitting an additional attribute mutation.
+    pub fn finish_inline_style_admission(&mut self, handle: DomHandle, allowed: bool) -> bool {
+        self.node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+            .and_then(Element::style_attribute_mut)
+            .is_some_and(|attribute| attribute.finish_style_admission(allowed))
+    }
+
     /// Install a declaration source with the same text as the committed attribute.
     pub fn replace_style_attribute_source(
         &mut self,
@@ -415,6 +424,12 @@ impl DomHost {
         apply: impl FnOnce(&mut NativeDom) -> bool,
     ) -> DomAttributeMutationOutcome {
         let content_name = namespace.is_none().then_some(local_name);
+        let mut tool_forms = Default::default();
+        // These attributes can change who owns a control or which control a
+        // label describes. Capture the old association before resetting it.
+        if let Some(name @ ("form" | "for" | "id" | "type")) = content_name {
+            self.tool_form_attribute_change(handle, name, &mut tool_forms);
+        }
         let checked_radio_owner =
             if content_name == Some("form") && (value.is_some() || prior_value.is_some()) {
                 let owner = self.checked_radio_form_owner_snapshot(handle);
@@ -457,6 +472,9 @@ impl DomHost {
         let selected =
             self.selected_option_before_select_attribute_change(handle, namespace, local_name);
         let effects = if apply(&mut self.dom) {
+            if content_name == Some("http-equiv") {
+                self.dom.note_meta_csp_candidate(handle);
+            }
             // Changing the effective popover mode can implicitly close it.
             if open_popover && !self.is_in_top_layer(handle) {
                 self.dom
@@ -484,6 +502,10 @@ impl DomHost {
             }
             self.record_attribute_mutation_with_named_lookup(handle, namespace, local_name);
             let mut effects = self.node_update_effects(handle);
+            if let Some(name) = content_name {
+                self.tool_form_attribute_change(handle, name, &mut tool_forms);
+                effects.tool_forms = tool_forms;
+            }
             self.mark_stylesheet_owner_attribute_change(
                 &mut effects,
                 handle,

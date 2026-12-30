@@ -182,45 +182,34 @@ impl ScriptVm {
     ) -> Result<()> {
         // Use the final screen sample, including children added in this frame.
         let documents = unsafe { &*host_ptr }.active_layout_document_handles();
-        let mut watchdog = None;
-        for document in documents {
-            let host = unsafe { &*host_ptr };
-            if watchdog
-                .as_ref()
-                .is_some_and(V8ExecutionWatchdog::has_timed_out)
-                || !host.rendering_opportunity_is_current(id, root)
-            {
-                break;
-            }
-            let candidates = revealed_lazy_image_load_candidates(host, document);
-            if candidates.is_empty() {
-                continue;
-            }
-
-            // Admission can synchronously deliver a child Document's CSP
-            // event. Use one budget, starting with the first actual candidate.
-            let watchdog =
-                watchdog.get_or_insert_with(|| V8ExecutionWatchdog::arm_lifecycle(scope));
-            let finished = watchdog.with_callback_dispatch_budget(scope, |scope| {
-                for handle in candidates {
-                    if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
-                        || scope.is_execution_terminating()
-                        || !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root)
-                    {
-                        return false;
+        // Refresh each Document's candidates after any synchronous CSP
+        // events. Start a single budget only if a load is actually due.
+        let current = || unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root);
+        let mut candidates = documents
+            .into_iter()
+            .take_while(|_| current())
+            .flat_map(|document| {
+                revealed_lazy_image_load_candidates(unsafe { &*host_ptr }, document)
+                    .into_iter()
+                    .map(move |handle| (document, handle))
+            })
+            .peekable();
+        if candidates.peek().is_none() || moli_v8_util::js::is_stopping(scope) {
+            return Ok(());
+        }
+        V8ExecutionWatchdog::with_lifecycle_budget(
+            scope,
+            "Realtime lazy image admission",
+            |scope| {
+                for (document, handle) in candidates {
+                    queue_revealed_lazy_image_load(scope, host_ptr, document, handle);
+                    if moli_v8_util::js::is_stopping(scope) || !current() {
+                        break;
                     }
-                    queue_revealed_lazy_image_load(scope, host_ptr, handle);
                 }
-                true
-            });
-            if !finished {
-                break;
-            }
-        }
-        if let Some(watchdog) = watchdog {
-            watchdog.finish_lifecycle("Realtime lazy image admission")?;
-        }
-        Ok(())
+                Ok(())
+            },
+        )
     }
 }
 

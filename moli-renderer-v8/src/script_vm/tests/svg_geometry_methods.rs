@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn svg_transform_matrix_validation_respects_read_only_order() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-transform-matrix-order.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("svg_transform_matrix_order.js"))
+        .unwrap();
+    assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "108");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
+            .unwrap(),
+        "[]"
+    );
+    assert_eq!(vm.eval("__uiEventResults.passed").unwrap(), "108");
+}
+
+#[test]
 fn svg_geometry_methods_validate_native_receivers_before_conversion() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-geometry-methods.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")
@@ -132,6 +149,23 @@ fn svg_distance_queries_distinguish_empty_paths_from_zero_length_geometry() {
             .unwrap(),
         "[]",
     );
+}
+
+#[test]
+fn svg_transform_lists_keep_item_ownership_and_matrix_identity() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-transform-lists.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(include_str!("svg_transform_list_items.js"))
+        .unwrap();
+    assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "1134");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 20))")
+            .unwrap(),
+        "[]"
+    );
+    assert_eq!(vm.eval("__uiEventResults.passed").unwrap(), "1134");
 }
 
 #[test]

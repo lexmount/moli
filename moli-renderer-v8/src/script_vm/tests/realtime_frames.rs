@@ -18,6 +18,192 @@ fn frame_fixture(policy: LayoutPolicy, width: u32, height: u32) -> StandaloneScr
     vm
 }
 
+// The element `c` of the frame stands 500 px below its top, in a list that scrolls by
+// 200 px for it. The outer page has an element with the same id further down.
+const FRAGMENT_CHILD: &str = "<!doctype html><style>body, p { margin:0 } p { height:100px }</style>
+    <div style='height:500px'></div>
+    <div id=list style='height:100px; overflow:auto'><p>a<p>b<p id=c>c<p>d</div>
+    <div style='height:3000px'></div>
+    <a id=toTarget href='#c'>c</a><a id=toTop href='#top'>top</a>
+    <a id=toStart href='#'>start</a>";
+
+#[tokio::test(flavor = "current_thread")]
+async fn fragment_navigations_scroll_the_document_of_a_frame() {
+    // Accept a second request so a mistaken reload is observable.
+    let (tx, requests) = std::sync::mpsc::channel();
+    let server = StaticHttpServer::spawn_with_responder(
+        2,
+        "Content-Type: text/html; charset=utf-8\r\n",
+        move |_, request| {
+            tx.send(request.target.clone()).unwrap();
+            FRAGMENT_CHILD.to_owned()
+        },
+    )
+    .await;
+    let loader = static_http_loader([]);
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        server.base_url().join("parent").unwrap().as_str(),
+        "<!doctype html><body style='margin:0'><div style='height:900px'></div>
+         <p id=c>Outer</p><a id=outerLink href='/child#c' target=inner>go</a>",
+        &loader,
+    );
+    vm.set_layout_policy(LayoutPolicy::Realtime);
+    vm.eval(
+        r#"
+        globalThis.loads = 0;
+        const frame = document.createElement('iframe');
+        frame.name = 'inner';
+        frame.style.cssText = 'display:block;width:300px;height:200px;border:0';
+        frame.onload = () => ++loads;
+        frame.src = '/child#c';
+        document.body.prepend(frame);
+        const outerLink = document.getElementById('outerLink');
+    "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(loads)",
+        "1",
+        "the child should load",
+    )
+    .await;
+    vm.eval(
+        r#"
+        const child = frame.contentWindow;
+        const original = child.document;
+        const inner = id => original.getElementById(id);
+        const events = [];
+        child.navigation.onnavigate = event =>
+          events.push(event.destination.sameDocument ? event.navigationType : 'cross-document');
+        const place = () => [child.scrollY, inner('list').scrollTop, scrollY].join();
+        let emptyFragmentChanged = false;
+        child.addEventListener('hashchange', () => emptyFragmentChanged = true, {once:true});
+        child.scrollTo(0, 300);
+        inner('toStart').click();
+        ''
+    "#,
+    )
+    .unwrap();
+
+    // An empty fragment stays in the same document. Observe hashchange before
+    // continuing, so a queued reload cannot be masked by the next navigation.
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(emptyFragmentChanged)",
+        "true",
+        "the empty fragment should fire hashchange",
+    )
+    .await;
+    assert_eq!(vm.eval("place()").unwrap(), "0,200,0");
+    for (action, position) in [
+        (
+            "inner('list').scrollTop = 0; child.location.hash = 'c'",
+            "500,200,0",
+        ),
+        (
+            "child.scrollTo(0, 0); inner('list').scrollTop = 0; inner('toTarget').click()",
+            "500,200,0",
+        ),
+        ("inner('toTop').click()", "0,200,0"),
+        (
+            "child.scrollTo(0, 100); child.location.hash = 'missing'",
+            "100,200,0",
+        ),
+        (
+            "child.scrollTo(0, 130); inner('list').scrollTop = 0; outerLink.click()",
+            "500,200,0",
+        ),
+    ] {
+        assert_eq!(
+            vm.eval(&format!("{action}; place()")).unwrap(),
+            position,
+            "{action}"
+        );
+    }
+    assert_eq!(
+        vm.eval("events.join()").unwrap(),
+        "push,push,replace,push,push,push"
+    );
+
+    vm.eval("child.history.back(); ''").unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "place()",
+        "130,200,0",
+        "history should restore the position of the frame",
+    )
+    .await;
+
+    vm.eval(
+        r#"
+        child.navigation.onnavigate = event =>
+          event.intercept({ scroll: 'manual', handler() { event.scroll(); } });
+        child.location.hash = 'c';
+        ''
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("place()").unwrap(), "500,200,0");
+    assert_eq!(
+        vm.eval("[frame.contentDocument === original, loads].join()")
+            .unwrap(),
+        "true,1"
+    );
+    assert_eq!(requests.try_iter().collect::<Vec<_>>(), ["/child"]);
+}
+
+#[test]
+fn fragments_scroll_a_main_document_only_to_an_element_or_its_top() {
+    // A document with an opaque origin has no navigation events.
+    for url in ["https://realtime-frame.test/", "data:text/html,opaque"] {
+        let mut vm = new_parsed_test_vm(url, FRAGMENT_CHILD);
+        vm.set_layout_policy(LayoutPolicy::Realtime);
+
+        for (action, position) in [
+            ("location.hash = 'c'", "500"),
+            ("scrollTo(0, 300); location.hash = 'missing'", "300"),
+            ("location.hash = 'TOP'", "0"),
+            ("scrollTo(0, 300); location.hash = '%74op'", "0"),
+            ("scrollTo(0, 300); location.href = '#'", "0"),
+        ] {
+            assert_eq!(
+                vm.eval(&format!("{action}; String(scrollY)")).unwrap(),
+                position,
+                "{action} in {url}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fragment_scroll_and_target_use_the_same_anchor() {
+    let mut vm = new_parsed_test_vm(
+        "https://realtime-frame.test/",
+        "<!doctype html><style>* { margin:0 } body { height:5000px } a, p {position:absolute}</style>
+         <a name='' style='top:100px'>empty</a>
+         <a name='c' style='top:200px'>named</a>
+         <p id='c' style='top:400px'>id</p>
+         <p id='%63' style='top:600px'>literal</p>
+         <p id='top' style='top:800px'>top</p>",
+    );
+    vm.set_layout_policy(LayoutPolicy::Realtime);
+    for (fragment, expected) in [
+        ("#c", "c,400"),
+        ("#%63", "%63,600"),
+        ("#%74op", "top,800"),
+        ("#", ",0"),
+    ] {
+        let result = vm.eval(&format!(
+            "location.href = '{fragment}'; [document.querySelector(':target')?.id, scrollY].join()"
+        )).unwrap();
+        assert_eq!(result, expected, "{fragment}");
+    }
+}
+
 #[test]
 fn child_window_scrolling_stops_at_the_child_scrollport_edges() {
     for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
@@ -41,6 +227,86 @@ fn child_window_scrolling_stops_at_the_child_scrollport_edges() {
             "{policy:?}"
         );
     }
+}
+
+#[test]
+fn borrowed_scroll_methods_use_the_receiver_position_and_scrollport() {
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut vm = frame_fixture(policy, 200, 200);
+        assert_eq!(
+            vm.eval(
+                r#"
+                document.body.style.height = '2400px';
+                child.document.documentElement.style.overflow = 'auto';
+                child.document.body.innerHTML = '<div style="height:1200px"></div>';
+                const positions = () => [scrollY, child.scrollY];
+                window.scrollTo.call(child, {top: 100});
+                const first = positions();
+                window.scrollBy.call(child, 0, 100);
+                const second = positions();
+                child.scroll.call(window, 0, 23);
+                window.scrollBy.call(child, {top: 2000});
+                JSON.stringify([first, second, positions()])
+                "#,
+            )
+            .unwrap(),
+            "[[0,100],[0,200],[23,1000]]",
+            "{policy:?}"
+        );
+    }
+}
+
+#[test]
+fn scroll_results_follow_the_receiver_and_conversion_errors_follow_the_callee() {
+    let mut vm = frame_fixture(LayoutPolicy::Lazy, 200, 200);
+    vm.eval(r#"
+        globalThis.scrollCheck = 'pending';
+        (async () => {
+          for (const method of ['scroll', 'scrollTo', 'scrollBy']) {
+            for (const [callee, receiver] of [[window, child], [child, window]]) {
+              const call = options => callee[method].call(receiver, options);
+              const done = call({top: 0});
+              if (Object.getPrototypeOf(done) !== receiver.Promise.prototype)
+                return method + ' promise';
+              const result = await done;
+              if (Object.getPrototypeOf(result) !== receiver.Object.prototype || result.interrupted !== false)
+                return method + ' result';
+              const failed = call({behavior: 'invalid'});
+              if (Object.getPrototypeOf(failed) !== callee.Promise.prototype)
+                return method + ' rejection';
+              const reason = await failed.catch(error => error);
+              if (!(reason instanceof callee.TypeError)) return method + ' conversion';
+            }
+          }
+          let calls = 0;
+          const result = await window.scrollTo.call(child, {
+            get left() { frame.remove(); ++calls; return 10; },
+            get top() { ++calls; return 12; }
+          });
+          return calls === 2 && result.interrupted === false && scrollY === 0 ? 'ok' : 'removed';
+        })().then(value => scrollCheck = value, error => scrollCheck = String(error));
+    "#).unwrap();
+    assert_eq!(vm.eval("scrollCheck").unwrap(), "ok");
+}
+
+#[test]
+fn borrowed_match_media_tracks_the_receiver_across_frame_resizes() {
+    let mut vm = frame_fixture(LayoutPolicy::Realtime, 320, 100);
+    assert_eq!(
+        vm.eval(
+            r#"
+            const query = '(width: 320px)';
+            const inner = window.matchMedia.call(child, query);
+            const outer = child.matchMedia.call(window, query);
+            const read = () => [inner.matches, outer.matches];
+            const before = read();
+            frame.style.width = '700px';
+            JSON.stringify([before, read()])
+            "#,
+        )
+        .unwrap(),
+        "[[true,false],[false,false]]"
+    );
 }
 
 #[test]

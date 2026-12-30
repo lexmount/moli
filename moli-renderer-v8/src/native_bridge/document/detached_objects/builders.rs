@@ -17,8 +17,7 @@ pub(in crate::native_bridge::document) use documents::{
     build_detached_html_document_object,
 };
 pub(crate) use documents::{
-    build_detached_document_object_from_dom_host,
-    build_detached_document_object_from_dom_host_with_content_type,
+    build_detached_document_object_from_dom_host_with_content_type, build_inert_document,
 };
 pub(crate) use elements::preserve_detached_element_bridge_for_custom_prototype;
 pub(in crate::native_bridge::document) use elements::{

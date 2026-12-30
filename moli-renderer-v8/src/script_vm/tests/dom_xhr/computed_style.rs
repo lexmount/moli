@@ -1,8 +1,10 @@
 use super::*;
 
 mod accessible_names;
+mod block_step;
 mod child_list;
 mod image_presentation_hints;
+mod monospace_font_size;
 
 #[cfg(feature = "devtools")]
 fn inspector_active_child_window_scope_callback<'s>(
@@ -77,8 +79,11 @@ mod cssom_realm;
 mod nested_document_invalidation;
 mod properties_and_selectors;
 mod stylesheet_and_document_lifecycle;
+mod typed_om_has;
+mod typed_om_opaque;
 
 mod cssom_arguments;
 mod cssom_write_conversion;
 
+mod css_computed_typed_values;
 mod cssom_identity;

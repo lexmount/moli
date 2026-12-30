@@ -224,8 +224,14 @@ pub(super) fn dispatch_lifecycle_events(
         }
         publication.publish(scope, unsafe { &*runtime_ptr });
     }
-    if published && current_lifecycle_target(scope, runtime_ptr, document_handle).is_some() {
-        crate::script_execution::perform_animation_microtask_checkpoint(scope);
+    if published
+        && current_lifecycle_target(scope, runtime_ptr, document_handle).is_some()
+        && crate::script_execution::perform_animation_microtask_checkpoint(scope).is_err()
+    {
+        unsafe { &*runtime_ptr }
+            .animation_service()
+            .finish_collecting_events(owner);
+        return false;
     }
     // Promise reactions can enqueue playback events for this rendering
     // opportunity. Dispatch owns only the batch after that checkpoint.

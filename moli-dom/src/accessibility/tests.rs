@@ -1046,3 +1046,26 @@ fn an_image_uses_only_preceding_sources_in_an_html_picture() {
     assert!(document.append_child(host, image));
     assert_control_name(&document, image, "none", "");
 }
+
+#[test]
+fn list_marker_is_the_listitem_first_child_and_mirrored_in_child_ids() {
+    let (mut document, host) = document_with_host();
+    let list = append_element(&mut document, host, "ul");
+    let item = append_element(&mut document, list, "li");
+    append_text(&mut document, item, "bullet content");
+    let nodes = tree(&document);
+
+    let marker = nodes
+        .iter()
+        .find(|node| node["role"]["value"] == "ListMarker")
+        .expect("ListMarker payload for ul > li");
+    assert_eq!(marker["name"]["value"], "• ");
+    assert_eq!(marker["parentId"], node_by_id(&nodes, item)["nodeId"]);
+
+    // Blink keeps the marker as the listitem's first AX child. Without the
+    // mirror entry, CDP clients see a parent_id that no childIds list owns.
+    let child_ids = node_by_id(&nodes, item)["childIds"]
+        .as_array()
+        .expect("listitem childIds");
+    assert_eq!(child_ids.first(), Some(&marker["nodeId"]));
+}

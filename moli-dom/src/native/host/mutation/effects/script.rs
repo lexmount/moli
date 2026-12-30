@@ -8,6 +8,8 @@ pub struct DomScriptMutationEffects {
 }
 
 impl DomScriptMutationEffects {
+    /// The subset of tree connection roots that need a descendant script scan,
+    /// in insertion order. A script at the root gets a prepare trigger instead.
     pub fn connected_roots(&self) -> &[DomHandle] {
         &self.connected_roots
     }

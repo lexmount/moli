@@ -621,6 +621,30 @@ pub(crate) struct NativeDynamicModuleEvaluation {
     promise: Option<v8::Global<v8::Promise>>,
 }
 
+/// A synchronous interruption cannot be represented by an absent promise:
+/// that is the successful terminal state for a module without top-level await.
+enum CompiledModuleEvaluation {
+    Fulfilled,
+    Pending(v8::Global<v8::Promise>),
+    Interrupted(ModuleLoadError),
+}
+
+impl CompiledModuleEvaluation {
+    fn into_promise(
+        self,
+        interrupted: impl FnOnce(ModuleLoadError),
+    ) -> std::result::Result<Option<v8::Global<v8::Promise>>, ModuleLoadError> {
+        match self {
+            Self::Fulfilled => Ok(None),
+            Self::Pending(promise) => Ok(Some(promise)),
+            Self::Interrupted(error) => {
+                interrupted(error.clone());
+                Err(error)
+            }
+        }
+    }
+}
+
 struct NativeModuleEvaluationResult {
     module: v8::Global<v8::Module>,
     promise: Option<v8::Global<v8::Promise>>,
@@ -632,11 +656,6 @@ enum DynamicModuleImportEvaluationStart {
         target: DynamicModuleEvaluationTarget,
         promise: v8::Global<v8::Promise>,
     },
-}
-
-pub(crate) enum RuntimeModuleScriptGraphStart {
-    NotModuleScript,
-    Started(NativeModuleOwnerActions),
 }
 
 impl NativeDynamicModuleEvaluation {
@@ -1017,6 +1036,20 @@ fn canonical_native_module_instantiate_error(exception: &str, graph_urls: &[Url]
     format!("v8 failed to instantiate native module graph: {exception}")
 }
 
+fn native_module_instantiate_load_error(
+    message: String,
+    caught_error_constructor: Option<ScriptErrorConstructorKind>,
+    has_wasm_entry: bool,
+) -> ModuleLoadError {
+    let fallback_constructor = if has_wasm_entry {
+        ScriptErrorConstructorKind::WebAssemblyLinkError
+    } else {
+        ScriptErrorConstructorKind::SyntaxError
+    };
+    ModuleLoadError::new(ModuleLoadStage::Instantiate, message)
+        .with_error_constructor(caught_error_constructor.unwrap_or(fallback_constructor))
+}
+
 fn canonical_missing_export_link_error(exception: &str, graph_urls: &[Url]) -> Option<String> {
     let module = quoted_value_after(exception, "The requested module ")?;
     let export = quoted_value_after(exception, "does not provide an export named ")?;
@@ -1109,7 +1142,9 @@ fn script_error_value<'s>(
                 ORIGINAL_WEBASSEMBLY_COMPILE_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-            .and_then(|constructor| constructor.new_instance(scope, &[message.into()]))
+            .and_then(|constructor| {
+                moli_v8_util::js::pending::construct(scope, constructor, &[message.into()]).ok()
+            })
             .map(v8::Local::<v8::Value>::from)
         }
         ScriptErrorConstructorKind::WebAssemblyLinkError => captured_webassembly_error_constructor(
@@ -1117,7 +1152,9 @@ fn script_error_value<'s>(
             ORIGINAL_WEBASSEMBLY_LINK_ERROR_CONSTRUCTOR_SLOT,
         )
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-        .and_then(|constructor| constructor.new_instance(scope, &[message.into()]))
+        .and_then(|constructor| {
+            moli_v8_util::js::pending::construct(scope, constructor, &[message.into()]).ok()
+        })
         .map(v8::Local::<v8::Value>::from),
     }
 }
@@ -1137,7 +1174,9 @@ fn script_error_prototype<'s>(
                 ORIGINAL_WEBASSEMBLY_COMPILE_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-            constructor.new_instance(scope, &[])?.into()
+            moli_v8_util::js::pending::construct(scope, constructor, &[])
+                .ok()?
+                .into()
         }
         ScriptErrorConstructorKind::WebAssemblyLinkError => {
             let constructor = captured_webassembly_error_constructor(
@@ -1145,7 +1184,9 @@ fn script_error_prototype<'s>(
                 ORIGINAL_WEBASSEMBLY_LINK_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-            constructor.new_instance(scope, &[])?.into()
+            moli_v8_util::js::pending::construct(scope, constructor, &[])
+                .ok()?
+                .into()
         }
     };
     v8::Local::<v8::Object>::try_from(error)

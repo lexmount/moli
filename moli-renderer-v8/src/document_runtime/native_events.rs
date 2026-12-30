@@ -1,4 +1,5 @@
 use super::*;
+use moli_webapi::events::state::EventState;
 
 /// Native dispatch inputs, captured before selecting a JavaScript realm. The
 /// event's wrappers are created only when its path has an actual observer.
@@ -9,6 +10,12 @@ pub(crate) struct NativeEventDispatch<'event> {
     path: Vec<EventTargetHandle>,
     bubbles: bool,
     cancelable: bool,
+}
+
+impl NativeEventDispatch<'_> {
+    pub(crate) fn event_type(&self) -> &str {
+        self.event_type
+    }
 }
 
 impl DocumentRuntime {
@@ -60,7 +67,7 @@ impl DocumentRuntime {
                 };
                 body
             }
-            EventTargetHandle::ChildWindow(_) => return false,
+            EventTargetHandle::ChildWindow(_) | EventTargetHandle::PopupWindow(_) => return false,
         };
         self.dom_host
             .node(handle)
@@ -106,14 +113,14 @@ impl DocumentRuntime {
                 event.cancelable,
             )?
         };
-        dispatch_public_event_with_original_target(
-            scope,
-            host_ptr,
-            event.target,
-            event.original_target,
-            &event.path,
-            wrapper,
-        )
+        let state = EventState::new(scope, wrapper);
+        EventPath {
+            dispatch_target: event.target,
+            original_target: event.original_target,
+            targets: &event.path,
+            light_tree: None,
+        }
+        .dispatch(scope, host_ptr, state, Some(event.event_type))
         .map(|_| ())
     }
 }

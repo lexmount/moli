@@ -104,7 +104,7 @@ impl ChildFrameLoadDeliveryPhaseResult {
 }
 
 impl PageScriptHost {
-    pub(in crate::native_bridge::context_host) fn dispatch_ready_child_initial_empty_load_synchronously(
+    pub(in crate::native_bridge::context_host) fn dispatch_ready_child_load_synchronously(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         task: FrameDocumentLoadDeliveryTask,
@@ -773,21 +773,47 @@ impl PageScriptHost {
         host_ptr: *mut PageScriptHost,
         task: FrameDocumentLoadDeliveryTask,
     ) -> ChildFrameHostLoadTaskOutcome {
-        let mut task_outcome = ChildFrameHostLoadTaskOutcome::ConsumedWithoutCallback;
         let handle = task.child_handle;
         if !self.child_browsing_context_is_live(handle) {
-            return task_outcome;
+            return ChildFrameHostLoadTaskOutcome::ConsumedWithoutCallback;
         }
         if let Some(window) = self.existing_child_browsing_context_window_wrapper(scope, handle)
             && let Some(document) = self.child_browsing_context_document_wrapper(scope, handle)
         {
             self.install_default_world_state_for_child_window(scope, handle, window, document);
         }
+        // Load listeners can change the current entry. Keep the navigation's
+        // position, but check the live restoration mode after pageshow.
+        let saved = self
+            .child_browsing_contexts
+            .get(&handle)
+            .and_then(|entry| entry.document_scroll_offset());
         let delivery = self.run_child_browsing_context_load_delivery(scope, host_ptr, task);
-        if delivery.callback_dispatched {
-            task_outcome = ChildFrameHostLoadTaskOutcome::CallbackDispatched;
+        if !delivery.callback_dispatched {
+            return ChildFrameHostLoadTaskOutcome::ConsumedWithoutCallback;
         }
-        task_outcome
+        // document.open() can replace the parser generation on this stack
+        // while retaining the same Web Document. A navigation cannot.
+        let store = &self.frame_owner_store;
+        if let Some(offset) = saved
+            && let Some(owner) = store.current_child_document_task_owner(handle)
+            && store.document_identity(owner) == store.document_identity(task.owner)
+            && store.current_child_document_owner_load_is_complete(handle, owner)
+            && self.current_child_navigation_load(handle).is_none()
+            && self
+                .child_browsing_contexts
+                .get(&handle)
+                .is_some_and(|entry| entry.automatic_scroll_restoration())
+        {
+            let (x, y) = offset.coordinates();
+            self.scroll_window_endpoint_to(
+                scope,
+                crate::native_bridge::PendingWindowMessageEndpoint::ChildWindow(handle),
+                x,
+                y,
+            );
+        }
+        ChildFrameHostLoadTaskOutcome::CallbackDispatched
     }
 
     pub(crate) fn child_host_load_task_owner_is_current(

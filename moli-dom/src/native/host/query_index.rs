@@ -11,6 +11,8 @@ type NameIndex = NameMap<IndexSet<DomHandle>>;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ElementQueryIndex {
+    #[cfg(test)]
+    registration_count: usize,
     qualified_names: OnceCell<NameIndex>,
     namespace_local_names: OnceCell<NameMap<NameIndex>>,
 }
@@ -21,6 +23,10 @@ impl ElementQueryIndex {
     }
 
     pub(super) fn record_materialized(&mut self, handle: DomHandle, element: &Element) {
+        #[cfg(test)]
+        {
+            self.registration_count += 1;
+        }
         if let Some(index) = self.qualified_names.get_mut() {
             record_qualified_name(index, handle, element);
         }
@@ -196,20 +202,10 @@ impl ElementQueryScope {
 
 impl DomHost {
     pub fn script_handles_in_light_subtree(&self, root: DomHandle) -> Vec<DomHandle> {
-        if self.node(root).is_none() {
-            return Vec::new();
-        }
-        let mut handles = Vec::new();
-        let mut stack = vec![root];
-        while let Some(handle) = stack.pop() {
-            if self.node(handle).is_some_and(Node::is_script_element) {
-                handles.push(handle);
-            }
-            let mut children = self.child_handles(handle).collect::<Vec<_>>();
-            children.reverse();
-            stack.extend(children);
-        }
-        handles
+        self.dom
+            .light_subtree_handles(root, true)
+            .filter(|&handle| self.is_script_element(handle))
+            .collect()
     }
 
     pub fn html_elements_by_local_name_in_document_tree_order(
@@ -656,6 +652,69 @@ mod tests {
     }
 
     #[test]
+    fn class_name_collections_follow_document_mode_and_adoption() {
+        use selectors::matching::QuirksMode;
+
+        let mut host = test_host();
+        let document = host.document_handle();
+        let other = host.create_detached_html_document();
+        let root = host.create_element("section");
+        let lower = host.create_element("span");
+        let upper = host.create_element("span");
+        assert!(host.append_child(document, root));
+        assert!(host.append_child(root, lower));
+        assert!(host.append_child(root, upper));
+        host.set_attribute(root, "class", "a");
+        host.set_attribute(lower, "class", "a");
+        host.set_attribute(upper, "class", "A");
+
+        for (mode, expected) in [
+            (QuirksMode::Quirks, vec![lower, upper]),
+            (QuirksMode::LimitedQuirks, vec![upper]),
+            (QuirksMode::NoQuirks, vec![upper]),
+            (QuirksMode::Quirks, vec![lower, upper]),
+        ] {
+            assert!(host.set_document_quirks_mode_for_handle(document, mode));
+            for _ in 0..2 {
+                assert_eq!(
+                    host.resolve_live_collection(root, "className", Some("A"), false),
+                    Some(expected.clone())
+                );
+            }
+        }
+        assert_eq!(
+            host.elements_by_class_name(document, "A", false),
+            vec![root, lower, upper]
+        );
+
+        assert!(host.remove_child(document, root));
+        assert_eq!(
+            host.resolve_live_collection(root, "className", Some("A"), false),
+            Some(vec![lower, upper])
+        );
+        assert_eq!(host.adopt_node(other, root), Some(root));
+        assert_eq!(host.owner_document_handle(lower), Some(other));
+        assert_eq!(
+            host.resolve_live_collection(root, "className", Some("A"), false),
+            Some(vec![upper])
+        );
+        assert!(host.elements_by_class_name(document, "A", false).is_empty());
+        assert!(host.elements_by_class_name(other, "A", false).is_empty());
+        assert!(host.append_child(other, root));
+        assert_eq!(host.elements_by_class_name(other, "A", false), vec![upper]);
+        assert!(host.remove_child(other, root));
+        assert_eq!(
+            host.resolve_live_collection(root, "className", Some("A"), false),
+            Some(vec![upper])
+        );
+        assert_eq!(host.adopt_node(document, root), Some(root));
+        assert_eq!(
+            host.resolve_live_collection(root, "className", Some("A"), false),
+            Some(vec![lower, upper])
+        );
+    }
+
+    #[test]
     fn cached_tag_name_collection_reuses_query_until_mutation() {
         let mut host = test_host();
         let document = host.document_handle();
@@ -927,6 +986,44 @@ mod tests {
     }
 
     #[test]
+    fn declarative_tool_candidates_follow_attributes_and_shadow_connectivity() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let root = host.create_element("section");
+        assert!(host.append_child(document, root));
+        let shadow = host.attach_shadow_root(root, "closed").unwrap();
+        let form = host.create_element("form");
+        assert!(host.append_child(shadow, form));
+        assert!(host.set_attribute(form, "toolname", "search"));
+        assert!(host.declarative_tool_forms(document).is_empty());
+
+        host.add_attrs_if_missing_for_parser(
+            form,
+            vec![crate::native::Attribute::new(
+                "tooldescription".to_owned(),
+                String::new(),
+                None,
+                "Search".to_owned(),
+            )],
+        );
+        assert_eq!(host.declarative_tool_forms(document), vec![form]);
+        assert!(host.remove_child(document, root));
+        assert!(host.declarative_tool_forms(document).is_empty());
+        assert!(host.append_child(document, root));
+        assert_eq!(host.declarative_tool_forms(document), vec![form]);
+        let clone = host.clone_node(form, false).unwrap();
+        assert!(host.remove_attribute(form, "toolname"));
+        assert!(host.declarative_tool_forms(document).is_empty());
+        assert!(host.append_child(root, clone));
+        assert_eq!(host.declarative_tool_forms(document), vec![clone]);
+        assert!(host.remove_child(root, clone));
+        assert!(host.set_attribute(form, "toolname", "lookup"));
+        assert_eq!(host.declarative_tool_forms(document), vec![form]);
+        assert!(host.remove_attribute(form, "tooldescription"));
+        assert!(host.declarative_tool_forms(document).is_empty());
+    }
+
+    #[test]
     fn light_subtree_membership_stops_on_a_cyclic_parent_chain() {
         let mut host = test_host();
         let root = host.create_element("section");
@@ -1150,6 +1247,22 @@ mod tests {
             host.elements_by_tag_name_ns(document, Some(HTML_NAMESPACE_URI), "meta", true,),
             vec![element]
         );
+        let snapshot = host.snapshot_document();
+        assert!(host.set_element_prefix(element, None));
+        assert!(!host.set_element_prefix(element, None));
+        assert!(
+            host.cached_elements_by_tag_name_in_html_document(document, "new:meta", true, true)
+                .is_empty()
+        );
+        assert_eq!(
+            host.cached_elements_by_tag_name_in_html_document(document, "META", true, true),
+            vec![element]
+        );
+        assert_eq!(host.node(element).unwrap().prefix(), None);
+        assert_eq!(snapshot.node(element).unwrap().prefix(), Some("new"));
+        // HTML serialization uses the local name even for prefixed HTML.
+        assert_eq!(snapshot.outer_html(element).as_deref(), Some("<meta>"));
+        assert_eq!(host.dom().outer_html(element), snapshot.outer_html(element));
     }
 
     #[test]
@@ -1259,6 +1372,52 @@ mod tests {
         assert_eq!(
             host.cached_elements_by_tag_name_in_html_document(document, "parser:late", true, true,),
             vec![parser_created]
+        );
+    }
+
+    #[test]
+    fn parser_fragment_moves_do_not_register_tag_candidates_again() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let root = host.create_element("main");
+        assert!(host.append_child(document, root));
+        let fragment = host.create_document_fragment();
+        assert!(
+            host.elements_by_tag_name_ns(document, Some("urn:query"), "item", false)
+                .is_empty()
+        );
+        assert!(
+            host.cached_elements_by_tag_name_in_html_document(document, "p:item", false, true)
+                .is_empty()
+        );
+        assert_eq!(host.element_handle_by_id("entry"), None);
+        let before = host.element_query_index.borrow().registration_count;
+        let item = host.create_parser_element_without_attributes_for_document(
+            document,
+            "item".into(),
+            "urn:query".into(),
+            Some("p".into()),
+        );
+        assert!(host.set_attribute(item, "id", "entry"));
+        assert!(host.append_detached_parser_child(fragment, item));
+        assert!(host.append_child(root, fragment));
+        assert_eq!(host.element_handle_by_id("entry"), Some(item));
+        assert!(host.remove_child(root, item));
+        assert_eq!(host.element_handle_by_id("entry"), None);
+        assert!(host.append_child_without_mutation_effects(fragment, item));
+        assert_eq!(
+            host.elements_by_tag_name_ns(fragment, Some("urn:query"), "item", false),
+            vec![item]
+        );
+        assert!(host.append_child(root, fragment));
+        assert_eq!(
+            host.cached_elements_by_tag_name_in_html_document(document, "p:item", false, true),
+            vec![item]
+        );
+        assert_eq!(host.element_handle_by_id("entry"), Some(item));
+        assert_eq!(
+            host.element_query_index.borrow().registration_count,
+            before + 1
         );
     }
 
@@ -1555,6 +1714,26 @@ mod tests {
         assert!(host.append_child(parent, id));
         assert_eq!(host.find_document_anchor(document, "late"), Some(id));
         assert_eq!(host.find_document_anchor(other, "late"), Some(anchor));
+    }
+
+    #[test]
+    fn encoded_top_falls_back_only_after_matching_elements() {
+        use crate::native::FragmentTarget;
+
+        let mut host = test_host();
+        let document = host.document_handle();
+        let top = host.create_element("div");
+        assert!(host.set_attribute(top, "id", "top"));
+        assert!(host.append_child(document, top));
+        assert!(host.set_document_url(url::Url::parse("https://example.test/#%74op").unwrap()));
+        assert_eq!(host.document_target_element(document), Some(top));
+        assert!(host.remove_child(document, top));
+        assert_eq!(host.document_target_element(document), None);
+        assert_eq!(
+            host.resolve_fragment_target(document, "%54oP"),
+            Some(FragmentTarget::Top)
+        );
+        assert_eq!(host.resolve_fragment_target(document, "other"), None);
     }
 
     #[test]

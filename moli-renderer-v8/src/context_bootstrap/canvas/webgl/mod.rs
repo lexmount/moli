@@ -67,16 +67,20 @@ impl State {
             cfg.height,
             || self.client.borrow_mut().snapshot(),
         );
-        if !self.dirty.replace(true)
-            && let Some((host, handle)) = html_canvas_identity(scope, canvas)
-        {
-            unsafe { &mut *host }.replace_webgl_pixels(
-                handle,
-                cfg.width,
-                cfg.height,
-                Rc::downgrade(self),
-            );
+        if self.dirty.replace(true) {
+            return;
         }
+        let Some((host, handle)) = html_canvas_identity(scope, canvas) else {
+            #[cfg(feature = "webgpu")]
+            crate::context_bootstrap::webgpu::canvas::queue_bitmap(scope, canvas);
+            return;
+        };
+        unsafe { &mut *host }.replace_webgl_pixels(
+            handle,
+            cfg.width,
+            cfg.height,
+            Rc::downgrade(self),
+        );
     }
 
     pub(super) fn reset<'s>(

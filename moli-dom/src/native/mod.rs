@@ -22,8 +22,8 @@ pub use document::{
     Document, DocumentFragment, DocumentReadyState, DocumentTitleSetterTarget, DocumentType,
 };
 pub use element::{
-    Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgElementRef,
-    SvgGeometryRef, html_element_interface_name, mathml_element_interface_name,
+    Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgBaseValueWrite,
+    SvgElementRef, SvgGeometryRef, html_element_interface_name, mathml_element_interface_name,
     svg_element_interface_name,
 };
 use host::StylesheetCandidateRegistries;
@@ -33,14 +33,15 @@ pub use host::{
     DomHost, DomMutationEffects, DomMutationRecord, DomMutationRecordBatch, DomMutationRecordKind,
     DomScriptMutationEffects, DomSlotAssignmentChange, DomSlotMutationEffects,
     DomStyleInvalidationInputs, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind,
-    DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomTreeMutationEffects,
-    LayoutTargetChange, LayoutUpdateScope, ScriptPrepareTrigger, ScriptPrepareTriggerKind,
-    StylesheetCandidateTreeScopeSnapshots, first_strong_text_direction,
+    DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomToolFormChange,
+    DomTreeMutationEffects, LayoutTargetChange, LayoutUpdateScope, ScriptPrepareTrigger,
+    ScriptPrepareTriggerKind, StylesheetCandidateTreeScopeSnapshots, first_strong_text_direction,
     html_auto_directionality_root,
 };
 pub use host::{
-    HostElementSnapshot, ShadowRootBindingSnapshot, ShadowRootInclusion, ShadowRootInit,
-    ShadowRootKind, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy, SvgUseInstance,
+    FragmentTarget, HostElementSnapshot, LabelAssociation, ShadowRootBindingSnapshot,
+    ShadowRootInclusion, ShadowRootInit, ShadowRootKind, ShadowRootMarkupProfile,
+    ShadowRootRegistryAttributePolicy, SvgUseInstance,
 };
 pub use html_serialization::{
     HtmlEmbeddedDocument, HtmlEmbeddedDocumentProvider, HtmlInsertionPoint, HtmlSerializationError,
@@ -436,16 +437,29 @@ impl NativeDom {
         connected: bool,
         in_document_tree: bool,
     ) -> NativeNodeId {
-        let node_id = NativeNodeId::new(self.nodes.len());
         let mut flags = NodeFlags::new(in_document_tree);
         flags.set_connected(connected);
+        self.create_node_with_flags(data, owner_document, flags)
+    }
+
+    fn create_node_with_flags(
+        &mut self,
+        data: NodeData,
+        owner_document: Option<NativeNodeId>,
+        flags: NodeFlags,
+    ) -> NativeNodeId {
+        let node_id = NativeNodeId::new(self.nodes.len());
         self.nodes
             .push(Node::new(node_id, None, owner_document, flags, data));
         node_id
     }
 
     pub fn create_element(&mut self, local_name: &str) -> NativeNodeId {
-        self.allocate_element_for_document(self.document_node_id, Element::new_html(local_name))
+        self.allocate_element_for_document(
+            self.document_node_id,
+            Element::new_html(local_name),
+            false,
+        )
     }
 
     pub fn create_element_ns(
@@ -463,27 +477,25 @@ impl NativeDom {
         prefix: Option<&str>,
         local_name: &str,
     ) -> NativeNodeId {
-        let element = Element::new(
-            local_name.to_owned(),
-            namespace.unwrap_or_default().to_owned(),
-            prefix.map(str::to_owned),
-            Vec::new(),
+        let element = Element::from_name(
+            local_name.into(),
+            namespace.unwrap_or_default().into(),
+            prefix.map(Into::into),
         );
-        self.allocate_element_for_document(self.document_node_id, element)
+        self.allocate_element_for_document(self.document_node_id, element, false)
     }
 
     fn allocate_element_for_document(
         &mut self,
         document_handle: NativeNodeId,
         element: Element,
+        parser_created: bool,
     ) -> NativeNodeId {
         let is_template = element.is_html_element("template");
-        let handle = self.create_node(
-            NodeData::Element(element),
-            Some(document_handle),
-            false,
-            false,
-        );
+        let mut flags = NodeFlags::new(false);
+        flags.set_parser_created(parser_created);
+        let handle =
+            self.create_node_with_flags(NodeData::Element(element), Some(document_handle), flags);
         if is_template {
             let fragment =
                 self.create_template_contents_fragment_for_document(document_handle, Some(handle));
@@ -504,10 +516,10 @@ impl NativeDom {
     pub fn create_text_node_for_document(
         &mut self,
         owner_document: NativeNodeId,
-        data: impl Into<String>,
+        data: impl Into<Text>,
     ) -> NativeNodeId {
         self.create_node(
-            NodeData::Text(Text::new(data.into())),
+            NodeData::Text(data.into()),
             Some(owner_document),
             false,
             false,
@@ -1192,17 +1204,17 @@ mod tests {
         );
         assert!(size_of::<InlineStyleAttribute>() <= 48);
         assert!(
-            size_of::<Element>() <= 40,
+            size_of::<Element>() <= 32,
             "Element common record grew to {} bytes",
             size_of::<Element>()
         );
         assert!(
-            size_of::<NodeData>() <= 56,
+            size_of::<NodeData>() <= 40,
             "NodeData grew to {} bytes",
             size_of::<NodeData>()
         );
         assert!(
-            size_of::<Node>() <= 88,
+            size_of::<Node>() <= 80,
             "Node grew to {} bytes",
             size_of::<Node>()
         );
@@ -1705,6 +1717,38 @@ mod tests {
     }
 
     #[test]
+    fn fragment_insertion_preserves_parser_owners_and_normalizes_nested_radios() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let form = host.create_element("form");
+        let radio = |host: &mut DomHost| {
+            let input = host.create_element("input");
+            host.set_attribute(input, "type", "radio");
+            host.set_attribute(input, "name", "choice");
+            host.set_checked_state(input, true);
+            input
+        };
+        let previous = radio(&mut host);
+        host.append_child(form, previous);
+        let fragment = host.create_document_fragment();
+        let group = host.create_element("div");
+        let incoming = radio(&mut host);
+        host.append_child(group, incoming);
+        host.append_child(fragment, group);
+
+        // An owner in a different fragment root moves with its control.
+        let parser_form = host.create_element("form");
+        let external = host.create_element("input");
+        host.append_child(fragment, parser_form);
+        host.append_child(fragment, external);
+        assert!(host.associate_parser_form_owner(external, parser_form));
+        assert!(host.append_child(form, fragment));
+        assert_eq!(host.form_control_owner(external), Some(parser_form));
+        assert_eq!(host.form_control_owner(incoming), Some(form));
+        assert!(host.node(incoming).unwrap().as_element().unwrap().checked());
+        assert!(!host.node(previous).unwrap().as_element().unwrap().checked());
+    }
+
+    #[test]
     fn parser_form_owner_resets_when_the_control_moves_without_its_owner() {
         let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
         host.reset_html_document_shell();
@@ -2026,12 +2070,43 @@ mod tests {
         assert!(host.append_child(optgroup, nested_optgroup));
         assert!(host.append_child(nested_optgroup, nested_optgroup_option));
 
+        let selectedcontent = host.create_element("selectedcontent");
+        let cloned_optgroup = host.create_element("optgroup");
+        let cloned_option = host.create_element("option");
+        assert!(host.set_attribute(div_option, "selected", ""));
+        assert!(host.set_attribute(cloned_option, "selected", ""));
+        assert!(host.append_child(child_select, selectedcontent));
+        assert!(host.append_child(selectedcontent, cloned_optgroup));
+        assert!(host.append_child(cloned_optgroup, cloned_option));
+        assert_eq!(host.optgroup_nearest_ancestor_select(cloned_optgroup), None);
+        assert_eq!(
+            host.select_selected_option_elements(child_select),
+            [div_option]
+        );
+
+        let foreign_selectedcontent = host
+            .create_element_ns(Some("urn:selectedcontent-test"), "selectedcontent")
+            .unwrap();
+        let foreign_wrapper_option = host.create_element("option");
+        assert!(host.append_child(child_select, foreign_selectedcontent));
+        assert!(host.append_child(foreign_selectedcontent, foreign_wrapper_option));
+
         assert!(host.select_option_elements(parent_select).is_empty());
         assert_eq!(
             host.select_option_elements(child_select),
-            vec![normal_option, div_option, optgroup_option]
+            vec![
+                normal_option,
+                div_option,
+                optgroup_option,
+                foreign_wrapper_option
+            ]
         );
-        for option in [normal_option, div_option, optgroup_option] {
+        for option in [
+            normal_option,
+            div_option,
+            optgroup_option,
+            foreign_wrapper_option,
+        ] {
             assert_eq!(
                 host.option_nearest_ancestor_select(option),
                 Some(child_select)
@@ -2042,6 +2117,7 @@ mod tests {
             hr_option,
             datalist_option,
             nested_optgroup_option,
+            cloned_option,
         ] {
             assert_eq!(host.option_nearest_ancestor_select(option), None);
         }
@@ -2106,6 +2182,61 @@ mod tests {
             host.select_selected_option_elements(fragment_select),
             vec![fragment_second]
         );
+    }
+
+    #[test]
+    fn manual_slot_reassignment_signals_both_roots_without_distributing_foreign_nodes() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let mut make_slot = || {
+            let parent = host.create_element("section");
+            let mut init = ShadowRootInit::new("open");
+            init.set_slot_assignment("manual");
+            let root = host.attach_shadow_root_with_init(parent, init).unwrap();
+            let slot = host.create_element("slot");
+            assert!(host.append_child(root, slot));
+            (parent, slot)
+        };
+        let (first_host, first) = make_slot();
+        let (second_host, second) = make_slot();
+        let node = host.create_text_node("text");
+        assert!(host.append_child(first_host, node));
+        host.assign_nodes_to_slot(first, vec![node]);
+        assert_eq!(host.assigned_slot_for_node(node), Some(first));
+
+        let moved = host.assign_nodes_to_slot(second, vec![node]);
+        let slots = moved.slots();
+        assert_eq!(slots.changed_slots().len(), 2);
+        assert!(slots.changed_slots().contains(&first));
+        assert!(slots.changed_slots().contains(&second));
+        assert_eq!(slots.assignment_changes().len(), 1);
+        assert_eq!(slots.assignment_changes()[0].slot(), first);
+        assert_eq!(host.assigned_slot_for_node(node), None);
+        assert!(
+            host.assigned_nodes_for_slot_with_options(second, false)
+                .is_empty()
+        );
+
+        let repeated = host.assign_nodes_to_slot(second, vec![node, node]);
+        assert!(repeated.slots().changed_slots().is_empty());
+        assert!(host.append_child(second_host, node));
+        assert_eq!(host.assigned_slot_for_node(node), Some(second));
+    }
+
+    #[test]
+    fn manual_lists_do_not_signal_detached_or_named_slots() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let node = host.create_element("span");
+        let slot = host.create_element("slot");
+        let detached = host.assign_nodes_to_slot(slot, vec![node]);
+        assert!(detached.slots().changed_slots().is_empty());
+
+        let parent = host.create_element("div");
+        let root = host.attach_shadow_root(parent, "open").unwrap();
+        assert!(host.append_child(root, slot));
+        assert!(host.append_child(parent, node));
+        let cleared = host.assign_nodes_to_slot(slot, Vec::new());
+        assert!(cleared.slots().changed_slots().is_empty());
+        assert_eq!(host.assigned_slot_for_node(node), Some(slot));
     }
 
     #[test]

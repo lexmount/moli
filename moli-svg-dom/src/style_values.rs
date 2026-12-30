@@ -11,7 +11,7 @@ pub fn specified_svg_url_is_local(
     use style::url::SpecifiedUrl;
     use style::values::{
         generics::{image::GenericImage, svg::SVGPaintKind, url::UrlOrNone},
-        specified::basic_shape::ClipPath,
+        specified::{Filter, basic_shape::ClipPath},
     };
 
     let guard = shared_lock.read();
@@ -36,6 +36,9 @@ pub fn specified_svg_url_is_local(
                 matches!(&paint.kind, SVGPaintKind::PaintServer(reference) if local(reference)),
             ),
             PropertyDeclaration::ClipPath(ClipPath::Url(reference)) => Some(local(reference)),
+            PropertyDeclaration::Filter(filters) => Some(matches!(
+                &filters.0[..], [Filter::Url(reference)] if local(reference)
+            )),
             PropertyDeclaration::MaskImage(images) => Some(matches!(
                 &images.0[..], [GenericImage::Url(reference)] if local(reference)
             )),

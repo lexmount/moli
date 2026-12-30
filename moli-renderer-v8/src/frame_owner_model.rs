@@ -52,32 +52,30 @@ pub(crate) use classic_script_tasks::{
     frame_script_job_kind_from_parser_classic_ready_kind,
 };
 pub(crate) use frame_task_sources::{
-    FrameDocumentExternalClassicExecutionFollowup, FrameDocumentExternalClassicExecutionResult,
-    FrameDocumentExternalClassicPostExecutionAction, FrameDocumentExternalClassicPrepareFollowup,
-    FrameDocumentExternalClassicPrepareSkipReason, FrameDocumentExternalClassicScriptExecution,
-    FrameDocumentExternalClassicScriptExecutionAction, FrameDocumentJavascriptUrlCompletion,
-    FrameDocumentJavascriptUrlExecutionFollowup, FrameDocumentJavascriptUrlExecutionResult,
-    FrameDocumentJavascriptUrlPostExecutionAction,
+    FrameDocumentExternalClassicPrepareFollowup, FrameDocumentExternalClassicPrepareSkipReason,
+    FrameDocumentExternalClassicScriptExecution, FrameDocumentExternalClassicScriptExecutionAction,
+    FrameDocumentExternalClassicScriptExecutionTarget, FrameDocumentJavascriptUrlCompletion,
+    FrameDocumentJavascriptUrlExecutionFollowup, FrameDocumentJavascriptUrlPostExecutionAction,
     FrameDocumentJavascriptUrlPostExecutionApplication, FrameDocumentJavascriptUrlPrepareFollowup,
     FrameDocumentJavascriptUrlPrepareSkipReason, FrameDocumentJavascriptUrlScriptExecutionAction,
     FrameDocumentJavascriptUrlScriptExecutionTarget, FrameDocumentRealmBoundScriptWork,
-    FrameDocumentScriptExecutionFollowup, FrameDocumentScriptExecutionResult,
-    FrameDocumentScriptExecutionWork, FrameDocumentScriptPrepareFollowup,
-    FrameDocumentScriptReadyTaskWork, FrameDocumentScriptWorkAdmission,
-    FrameDocumentUnboundScriptWork, PendingChildDocumentScriptExecutionWork,
-    PendingChildExternalClassicDocumentScript, PendingChildJavascriptUrlDocumentScript,
+    FrameDocumentScriptExecutionResult, FrameDocumentScriptExecutionWork,
+    FrameDocumentScriptPrepareFollowup, FrameDocumentScriptReadyTaskWork,
+    FrameDocumentScriptWorkAdmission, FrameDocumentUnboundScriptWork,
+    PendingChildDocumentScriptExecutionWork, PendingChildExternalClassicDocumentScript,
+    PendingChildJavascriptUrlDocumentScript,
 };
 pub(crate) use lifecycle_tasks::{
-    ChildDocumentAsyncClassicScriptLoadDelay, DocumentLinkEventOwner,
-    DocumentStyleLoadEventBinding, FrameDocumentCompleteLifecycleAction,
-    FrameDocumentDomContentLoadedLifecycleAction, FrameDocumentImageLoadEventBinding,
-    FrameDocumentInteractiveLifecycleAction, FrameDocumentLifecycleAction,
-    FrameDocumentLifecycleTaskEffect, FrameDocumentMediaLoadDelayBinding,
-    FrameDocumentUnloadLifecycleAction, MainDocumentCompleteLifecycleAction,
-    MainDocumentDomContentLoadedLifecycleAction, MainDocumentImageLoadDelayBinding,
-    MainDocumentInteractiveLifecycleAction, MainDocumentMediaLoadDelayBinding,
-    MainDocumentScriptLoadDelayKind, MainDocumentScriptLoadDelayLease,
-    MainDocumentScriptLoadDelayRelease, StylesheetSubresourceLoadDelayBinding,
+    DocumentLinkEventOwner, DocumentLoadDelay, DocumentStyleLoadEventBinding,
+    FrameDocumentCompleteLifecycleAction, FrameDocumentDomContentLoadedLifecycleAction,
+    FrameDocumentImageLoadEventBinding, FrameDocumentInteractiveLifecycleAction,
+    FrameDocumentLifecycleAction, FrameDocumentLifecycleTaskEffect,
+    FrameDocumentMediaLoadDelayBinding, FrameDocumentUnloadLifecycleAction,
+    MainDocumentCompleteLifecycleAction, MainDocumentDomContentLoadedLifecycleAction,
+    MainDocumentImageLoadDelayBinding, MainDocumentInteractiveLifecycleAction,
+    MainDocumentMediaLoadDelayBinding, MainDocumentScriptLoadDelayKind,
+    MainDocumentScriptLoadDelayLease, MainDocumentScriptLoadDelayRelease,
+    StylesheetSubresourceLoadDelayBinding,
 };
 pub(crate) use load_delivery_tasks::{
     FrameDocumentLoadDeliveryAction, FrameDocumentLoadDeliveryAdmission,
@@ -184,9 +182,7 @@ pub(crate) use records::{
     FrameScriptJob, FrameScriptJobKind, FrameScriptSource, LocalWindowId,
     MainDocumentCompletionCheck, MainDocumentLoadCompletionState, MainDocumentOwnerTransition,
 };
-pub(crate) use script_events::{
-    FrameDocumentScriptElementEvent, FrameDocumentScriptElementEventKind,
-};
+pub(crate) use script_events::{FrameDocumentScriptElementEvent, ScriptEventKind};
 pub(crate) use store::FrameOwnerStore;
 #[cfg(test)]
 pub(crate) use task_sources::ChildFrameSemanticTurnKind;

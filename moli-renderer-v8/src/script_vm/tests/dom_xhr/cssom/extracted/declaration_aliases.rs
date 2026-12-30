@@ -146,6 +146,53 @@ fn user_select_aliases_replace_one_prioritized_declaration() {
 }
 
 #[test]
+fn font_stretch_and_font_width_share_one_declaration() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-width-alias.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.body.appendChild(document.createElement('p'));
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('p { font-stretch: condensed; }');
+  element.setAttribute('style', 'font-width: condensed');
+  for (const style of [element.style, sheet.cssRules[0].style]) {
+    if (style.fontWidth !== 'condensed' || style.fontStretch !== 'condensed')
+      return 'parsed ' + style.cssText;
+    style.setProperty('FONT-STRETCH', 'var(--w)', 'important');
+    if (style.length !== 1 || style.item(0) !== 'font-width' ||
+        style.getPropertyValue('font-width') !== 'var(--w)' ||
+        style.getPropertyPriority('font-width') !== 'important' ||
+        style.cssText !== 'font-width: var(--w) !important;')
+      return 'alias ' + style.cssText;
+    style.fontWidth = '90%';
+    style.fontStretch = '-1%';
+    if (style.removeProperty('font-stretch') !== '90%' || style.length)
+      return 'remove ' + style.cssText;
+    style.fontStretch = 'expanded';
+    if (style.fontWidth !== 'expanded') return 'write ' + style.cssText;
+  }
+  const computed = getComputedStyle(element);
+  if (computed.fontWidth !== '125%' || computed.fontStretch !== computed.fontWidth)
+    return 'computed ' + computed.fontWidth + ' ' + computed.fontStretch;
+  for (const name of ['font-width', 'font-stretch']) {
+    if (!CSS.supports(name, '90%') || !CSS.supports('(' + name + ': 90%)') ||
+        CSS.supports(name, '-1%')) return 'support ' + name;
+    if (String(element.attributeStyleMap.get(name)) !== 'expanded' ||
+        String(element.computedStyleMap().get(name)) !== 'expanded') return 'map ' + name;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_style_declaration_exposes_compat_webkit_aliases() {
     let mut vm = new_storage_test_vm("https://css-style-webkit-aliases.test/");
 

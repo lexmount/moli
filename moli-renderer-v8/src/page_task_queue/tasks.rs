@@ -84,8 +84,8 @@ impl WindowScriptFailureReportTask {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContentSecurityPolicyViolationEventTask {
     owner: crate::frame_owner_model::FrameDocumentTaskOwner,
-    // The task resides in the root Page queue; a captured Window additionally
-    // requires its exact Document to remain current before entering JavaScript.
+    // Native producers capture the exact Window for reporting and dispatch.
+    // None is a main-document event whose reporting has already been handled.
     window_target: Option<crate::native_bridge::WindowDocumentTaskTarget>,
     target: Option<DomHandle>,
     violation: ContentSecurityPolicyUrlViolation,
@@ -104,17 +104,9 @@ impl ContentSecurityPolicyViolationEventTask {
         }
     }
 
-    pub(crate) fn for_element(
-        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
-        target: DomHandle,
-        violation: ContentSecurityPolicyUrlViolation,
-    ) -> Self {
-        Self {
-            owner,
-            window_target: None,
-            target: Some(target),
-            violation,
-        }
+    pub(crate) fn with_element(mut self, element: DomHandle) -> Self {
+        self.target = Some(element);
+        self
     }
 
     pub(crate) fn for_window(

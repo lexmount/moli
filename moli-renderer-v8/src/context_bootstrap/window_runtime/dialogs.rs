@@ -9,7 +9,7 @@ use crate::{
         InputNavigationPolicy, OwnerDispatchScope, child_window_handle_from_marker_data,
         element::{
             SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
-            navigate_named_iframe_target,
+            navigate_iframe_target,
         },
         entered_child_window_handle,
     },
@@ -44,7 +44,7 @@ struct WindowPromptArgs {
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Window.open")]
-struct WindowOpenArgs {
+pub(crate) struct WindowOpenArgs {
     #[webidl(default = "", converter = "usv_string")]
     raw_url: String,
     #[webidl(default = "")]
@@ -185,18 +185,29 @@ pub(crate) fn window_const_false_callback(
 pub(crate) fn window_open_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<WindowOpenArgs>(scope, &args) else {
         return;
     };
+    open_window(scope, args.this(), parsed, rv);
+}
+
+/// Both Window.open and the three-argument Document.open run the window open
+/// steps. The receiver selects the target, while URLs use the entry settings.
+pub(crate) fn open_window<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    parsed: WindowOpenArgs,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         rv.set(v8::null(scope).into());
         return;
     };
     let entered_window = {
         let host = unsafe { &*host_ptr };
-        window_open_entered_window(scope, host).unwrap_or_else(|| args.this())
+        window_open_entered_window(scope, host).unwrap_or(receiver)
     };
     let special_target = SpecialBrowsingContextTarget::parse(&parsed.target_name);
     let entered_base_url = {
@@ -241,9 +252,9 @@ pub(crate) fn window_open_callback<'s>(
     }
     if special_target == Some(SpecialBrowsingContextTarget::Current) {
         if parsed.raw_url.is_empty() {
-            rv.set(entered_window.into());
+            rv.set(receiver.into());
         } else {
-            navigate_window_open_self(scope, entered_window, url.as_str(), &mut rv);
+            navigate_window_open_self(scope, receiver, url.as_str(), &mut rv);
         }
         return;
     }
@@ -298,28 +309,24 @@ pub(crate) fn window_open_callback<'s>(
         target @ (SpecialBrowsingContextTarget::Parent | SpecialBrowsingContextTarget::Top),
     ) = special_target
     {
-        let source_window = if window_receiver_child_handle(scope, args.this()).is_some() {
-            args.this()
-        } else {
-            entered_window
-        };
         let navigation_url = if parsed.raw_url.is_empty() { "" } else { &url };
-        match navigate_existing_browsing_context_target(
-            scope,
-            source_window,
-            target,
-            navigation_url,
-        ) {
+        match navigate_existing_browsing_context_target(scope, receiver, target, navigation_url) {
             Some(window) => rv.set(window.into()),
             None => rv.set(v8::null(scope).into()),
         }
         return;
     }
-    if let Some(target_window) =
-        existing_named_child_window_for_window_open(scope, host_ptr, &parsed.target_name)
-        && !suppress_opener
+    if !suppress_opener
+        && let Some(receiver_scope) =
+            super::super::navigation_window::runtime_window_dispatch_scope(scope, receiver)
+        && let Some((target_handle, target_window)) = existing_named_child_window_for_window_open(
+            scope,
+            host_ptr,
+            receiver_scope,
+            &parsed.target_name,
+        )
         && (parsed.raw_url.is_empty()
-            || navigate_named_iframe_target(scope, host_ptr, &parsed.target_name, &url, None))
+            || navigate_iframe_target(scope, host_ptr, target_handle, &url, None, None))
     {
         rv.set(target_window.into());
         return;
@@ -607,21 +614,12 @@ fn window_open_entered_policy_container<'s>(
     host: &crate::native_bridge::PageScriptHost,
     entered_window: v8::Local<'s, v8::Object>,
 ) -> DocumentPolicyContainer {
-    // Use the same creator Window that supplies the opener and its origin;
-    // ambient child markers can be absent in a child Document's native realm.
-    if let Some(handle) = window_receiver_child_handle(scope, entered_window)
-        && let Some(policy_container) =
-            host.child_browsing_context_policy_container_snapshot(handle)
-    {
-        return policy_container;
-    }
-    if let Some(popup_id) =
-        crate::native_bridge::lightweight_popup_id_from_window(scope, entered_window)
-        && let Some(policy_container) = host.lightweight_popup_policy_container(popup_id)
-    {
-        return policy_container.clone();
-    }
-    host.document_policy_container().clone()
+    // Use the creator Window even when a borrowed open() runs in a different realm.
+    let owner =
+        super::super::navigation_window::runtime_window_dispatch_scope(scope, entered_window)
+            .unwrap_or_else(|| host.entered_owner_dispatch_scope(scope));
+    host.document_policy_container_for_inheritance(owner)
+        .unwrap_or_else(|| host.document_policy_container().clone())
 }
 
 fn window_open_entered_window<'s>(
@@ -680,14 +678,27 @@ fn navigate_window_open_self<'s>(
 fn existing_named_child_window_for_window_open<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut crate::native_bridge::PageScriptHost,
+    receiver: OwnerDispatchScope,
     target_name: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
+) -> Option<(DomHandle, v8::Local<'s, v8::Object>)> {
     if target_name.is_empty() || SpecialBrowsingContextTarget::parse(target_name).is_some() {
         return None;
     }
     let host = unsafe { &mut *host_ptr };
-    let handle = host.child_browsing_context_handle_by_name(target_name)?;
-    host.child_browsing_context_window_wrapper(scope, handle)
+    let document = host.window_document_handle_for_dispatch_scope(receiver)?;
+    // Blink searches the receiver's frame tree. URL resolution and referrer
+    // still use the entry Window, which may differ for a borrowed method.
+    let handle = host
+        .child_browsing_context_handle_by_name_for_navigation_from_document(
+            scope,
+            target_name,
+            document,
+        )
+        .or_else(|| {
+            host.child_browsing_context_handle_by_name_for_navigation(scope, target_name)
+        })?;
+    let window = host.child_browsing_context_window_wrapper(scope, handle)?;
+    Some((handle, window))
 }
 
 fn open_dialog(
@@ -702,15 +713,10 @@ fn open_dialog(
     // Page/Document source. A standalone or stale realm uses the headless
     // default result instead of claiming a dialog that cannot be emitted.
     let (target, source_document, source) = host.current_renderer_window_document_source(scope)?;
-    let allows_modals = match target.dispatch_scope() {
-        OwnerDispatchScope::Top => host.document_policy_container().sandbox.allows_modals,
-        OwnerDispatchScope::Child(handle) => host
-            .child_browsing_context_policy_container_snapshot(handle)
-            .is_some_and(|policy| policy.sandbox.allows_modals),
-        OwnerDispatchScope::LightweightPopup(popup_id) => host
-            .lightweight_popup_policy_container(popup_id)
-            .is_some_and(|policy| policy.sandbox.allows_modals),
-    };
+    let allows_modals = host
+        .policy_container_for_owner(target.dispatch_scope())?
+        .sandbox
+        .allows_modals;
     if !allows_modals {
         return None;
     }

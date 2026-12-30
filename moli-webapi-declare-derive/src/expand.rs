@@ -91,6 +91,13 @@ pub(crate) fn expand_webapi_function_template(
         let name = LitStr::new(&struct_name.to_string(), struct_name.span());
         quote!(#name)
     };
+    let register_constructor = match (&attrs.constructor, &attrs.interface) {
+        (Some(ConstructorAttr::Callback(_)), Some(interface)) => quote! {
+            ::moli_webapi_declare::register_web_api_constructor(scope, <#interface>::DESCRIPTOR, template)
+                .expect("register Web API constructor template");
+        },
+        _ => quote!(),
+    };
     let constructor_callback = match attrs
         .constructor
         .clone()
@@ -230,6 +237,7 @@ pub(crate) fn expand_webapi_function_template(
                 Self::initialize_template(scope, template);
                 let prototype = template.prototype_template(scope);
                 Self::initialize_prototype_template(scope, prototype);
+                #register_constructor
                 template
             }
 
@@ -424,7 +432,11 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
                 self.initialize(scope, object)?;
             }
         }
-        ObjectRole::Instance(_) | ObjectRole::Plain => quote! {
+        ObjectRole::Instance(_) => quote! {
+            let object = ::moli_webapi_declare::web_api_object(scope);
+            self.bind_into(scope, object)?;
+        },
+        ObjectRole::Plain => quote! {
             let object = ::moli_webapi_declare::v8::Object::new(scope);
             self.bind_into(scope, object)?;
         },
@@ -1670,7 +1682,13 @@ fn expand_callback(
 ) -> proc_macro2::TokenStream {
     let returns_promise = attrs.returns_promise && !is_setter;
     if attrs.receiver.is_none() && attrs.access_policy.is_none() && !returns_promise {
-        return quote!(#callback);
+        // The closure is zero-sized and can name Self or the enclosing
+        // type parameters. Coerce the member to a fn pointer inside it.
+        return quote!(::moli_webapi_declare::__private::member_adapter(
+            |scope, args, rv| ::moli_webapi_declare::__private::invoke_member_callback(
+                scope, args, rv, #callback,
+            )
+        ));
     }
     let illegal_invocation = quote! {
         ::moli_webapi_declare::__private::throw_illegal_invocation(scope);
@@ -1708,21 +1726,10 @@ fn expand_callback(
             }
         }
     });
-    let adapter = if returns_promise {
-        quote! {
-            fn __webapi_promise_callback<'s>(
-                scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_>,
-                args: ::moli_webapi_declare::v8::FunctionCallbackArguments<'s>,
-                rv: ::moli_webapi_declare::v8::ReturnValue<'s>,
-            ) {
-                ::moli_webapi_declare::__private::invoke_promise_callback(
-                    scope, args, rv, __webapi_callback,
-                );
-            }
-            __webapi_promise_callback
-        }
+    let invoke = if returns_promise {
+        quote!(::moli_webapi_declare::__private::invoke_promise_callback)
     } else {
-        quote!(__webapi_callback)
+        quote!(::moli_webapi_declare::__private::invoke_member_callback)
     };
     quote! {{
         fn __webapi_callback<'s>(
@@ -1734,7 +1741,9 @@ fn expand_callback(
             #access_check
             #callback(scope, #receiver_arg args, rv);
         }
-        #adapter
+        ::moli_webapi_declare::__private::member_adapter(
+            |scope, args, rv| #invoke(scope, args, rv, __webapi_callback)
+        )
     }}
 }
 

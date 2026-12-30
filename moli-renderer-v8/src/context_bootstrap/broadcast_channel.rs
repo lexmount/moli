@@ -627,8 +627,10 @@ fn dispatch_broadcast_channel_event<'s>(
                 }
                 return false;
             }
-            if let Some((data, ports)) =
-                structured_deserialize_value_for_message_event(scope, &payload)
+            let Ok(result) = structured_deserialize_value_for_message_event(scope, &payload) else {
+                return false;
+            };
+            if let Some((data, ports)) = result
                 && let Some(event) =
                     new_broadcast_channel_message_event(scope, "message", data, origin, ports)
             {

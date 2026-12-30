@@ -22,7 +22,9 @@ pub(crate) use declarative::invocation::{
     begin_form_submit, cancel_form_execution, finish_form_navigation, finish_form_submit,
     form_submission_failed, prepare_submit_event,
 };
-pub(crate) use declarative::{note_mutation, prepare_registration_task, queue_registration_task};
+pub(crate) use declarative::{
+    note_form_changes, note_form_owner, prepare_registration_task, queue_registration_task,
+};
 #[cfg(feature = "devtools")]
 pub(crate) use devtools::configure_session;
 #[cfg(feature = "devtools")]

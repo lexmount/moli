@@ -267,38 +267,12 @@ impl<Target, ParserModuleGraphFailure> ParserScriptRunner<Target, ParserModuleGr
         self.module_scripts.accept_parser_ordered(script)
     }
 
-    pub(super) fn notify_module_tree_load_finished(
+    pub(super) fn notify_module_terminal(
         &mut self,
         key: ParserPendingScriptKey,
-        work: super::ModuleScriptGraphReadyWork<Target>,
-    ) -> Option<Vec<ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure>>> {
-        if self.module_scripts.is_retained_by_parser_order(key) {
-            tracing::debug!(
-                parser_position = key.parser_position(),
-                script_node_id = ?key.script_node_id(),
-                terminal = "graph-ready",
-                "recording module terminal on parser-ordered PendingScript"
-            );
-        }
-        self.module_scripts
-            .notify_module_tree_load_finished(key, work)
-    }
-
-    pub(super) fn notify_module_tree_load_failed(
-        &mut self,
-        key: ParserPendingScriptKey,
-        failure: ParserModuleGraphFailure,
-    ) -> Option<Vec<ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure>>> {
-        if self.module_scripts.is_retained_by_parser_order(key) {
-            tracing::debug!(
-                parser_position = key.parser_position(),
-                script_node_id = ?key.script_node_id(),
-                terminal = "graph-failed",
-                "recording module terminal on parser-ordered PendingScript"
-            );
-        }
-        self.module_scripts
-            .notify_module_tree_load_failed(key, failure)
+        terminal: ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure>,
+    ) -> ParserModulePendingScriptWatchResult<Target, ParserModuleGraphFailure> {
+        self.module_scripts.notify_terminal(key, terminal)
     }
 
     pub(super) fn claim_defer_script(

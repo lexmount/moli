@@ -133,6 +133,10 @@ pub(in crate::native_bridge) fn node_get_attribute_names_callback<'s>(
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };
+    let Some(context) = args.this().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     if document::detached_native_handle_for_runtime(scope, runtime_ptr, args.this()).is_some() {
         document::detached_get_attribute_names_method_callback(scope, args, rv);
         return;

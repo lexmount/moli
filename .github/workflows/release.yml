@@ -115,7 +115,7 @@ jobs:
             's#https?://(deb|security)\.debian\.org/#https://mirrors.tuna.tsinghua.edu.cn/#g' \
             /etc/apt/sources.list.d/debian.sources
           apt-get update
-          apt-get install --yes --no-install-recommends binutils cmake libclang-dev python3
+          apt-get install --yes --no-install-recommends binutils cmake libclang-dev libfontconfig-dev pkg-config python3
 
       - name: Set up Linux ARMv7
         if: matrix.arch == 'armv7'

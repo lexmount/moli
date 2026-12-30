@@ -93,3 +93,23 @@ async fn import_meta_resolve_preserves_conversion_exceptions_across_window_realm
     assert_eq!(result["completed"], true, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn declarative_shadow_adopted_stylesheets_resolve_before_a_child_runs_script() {
+    assert_import_meta_owner_fixture(
+        r#"async function() {
+  const failures = [];
+  const frame = document.createElement('iframe');
+  const ready = new Promise(resolve => frame.onload = resolve);
+  document.body.append(frame);
+  await ready;
+  const doc = frame.contentDocument;
+  doc.body.setHTMLUnsafe(
+    '<div><template shadowrootmode=open shadowrootadoptedstylesheets="data:text/css,span%7Bcolor:green%7D"></template></div>');
+  const sheet = doc.body.firstChild.shadowRoot.adoptedStyleSheets[0];
+  if (sheet?.cssRules[0]?.cssText !== 'span { color: green; }') failures.push('child sheet');
+  return {completed: true, failures};
+}"#,
+    )
+    .await;
+}

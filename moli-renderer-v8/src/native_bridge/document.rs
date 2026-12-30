@@ -174,9 +174,9 @@ use detached_install::{
 };
 pub(in crate::native_bridge::document) use detached_objects::*;
 pub(crate) use detached_objects::{
-    build_detached_cdata_section_object, build_detached_document_object_from_dom_host,
-    build_detached_document_object_from_dom_host_with_content_type, detached_node_is_connected,
-    detached_record_native_tree_mutations, is_valid_pi_target,
+    build_detached_cdata_section_object,
+    build_detached_document_object_from_dom_host_with_content_type, build_inert_document,
+    detached_node_is_connected, detached_record_native_tree_mutations, is_valid_pi_target,
     preserve_detached_element_bridge_for_custom_prototype, read_detached_native_attribute,
     read_detached_native_attribute_names, read_detached_native_attribute_snapshot,
     read_detached_native_has_attribute,
@@ -592,6 +592,10 @@ struct DocumentStatePrototypeDeclaration {
         getter = document_visibility_state_getter_function
     )]
     visibility_state: (),
+    #[webapi(accessor_property = "webkitHidden", getter = document_hidden_getter_function)]
+    webkit_hidden: (),
+    #[webapi(accessor_property = "webkitVisibilityState", getter = document_visibility_state_getter_function)]
+    webkit_visibility_state: (),
     #[webapi(accessor_property, getter = document_prerendering_getter_function)]
     prerendering: (),
     #[webapi(
@@ -1590,18 +1594,21 @@ fn document_html_collection_getter<'s>(
     rv.set(collection.into());
 }
 
+pub(crate) fn associated_window_for_document_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let (runtime_ptr, handle) =
+        node_runtime_and_handle_from_object_or_detached(scope, document).ok()?;
+    document_associated_window_for_object(scope, runtime_ptr, handle, document)
+}
+
 fn document_default_view_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_null();
-        return;
-    };
-    match document_associated_window_for_object(scope, runtime_ptr, handle, args.this()) {
+    match associated_window_for_document_receiver(scope, args.this()) {
         Some(window) => rv.set(window.into()),
         None => rv.set_null(),
     }
@@ -1863,9 +1870,11 @@ pub(in crate::native_bridge) fn node_document_has_storage_access_callback<'s>(
     else {
         return;
     };
-    let _ = request
-        .resolver
-        .resolve(scope, v8::Boolean::new(scope, request.secure).into());
+    let _ = moli_v8_util::js::pending::resolve(
+        scope,
+        request.resolver,
+        v8::Boolean::new(scope, request.secure).into(),
+    );
 }
 
 pub(in crate::native_bridge) fn node_document_request_storage_access_callback<'s>(
@@ -1897,7 +1906,7 @@ pub(in crate::native_bridge) fn node_document_request_storage_access_callback<'s
         );
         return;
     }
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
 }
 
 struct DocumentStorageAccess<'s> {
@@ -1961,7 +1970,7 @@ fn reject_document_storage_access_receiver<'s>(
     let error = v8_string(scope, &message)
         .map(|message| v8::Exception::type_error(scope, message))
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn reject_document_storage_access_dom_exception<'s>(
@@ -1971,7 +1980,7 @@ fn reject_document_storage_access_dom_exception<'s>(
     name: &str,
 ) {
     let error = dom_exception_value(scope, message, name);
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 pub(super) fn normalize_namespace(namespace: Option<String>) -> Option<String> {
     match namespace.as_deref() {
@@ -1991,7 +2000,7 @@ fn detached_method_forward<'s>(
     for index in 0..args.length() {
         forwarded.push(args.get(index));
     }
-    call_global_bridge_method(scope, helper_name, &forwarded)
+    call_global_bridge_method(scope, helper_name, &forwarded).ok()
 }
 
 pub(super) fn is_html_document(runtime: &PageScriptHost, handle: DomHandle) -> bool {

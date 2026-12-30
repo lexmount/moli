@@ -85,7 +85,7 @@ fn install<'s>(scope: &mut v8::PinScope<'s, '_>) {
 }
 
 fn native<'s>(scope: &mut v8::PinScope<'s, '_>, interface: &str) -> v8::Local<'s, v8::Object> {
-    let object = v8::Object::new(scope);
+    let object = moli_webapi_declare::web_api_object(scope);
     let prototype = global_constructor_prototype(scope, interface).unwrap();
     object.set_prototype(scope, prototype.into()).unwrap();
     interfaces::initialize(scope, object, interface).unwrap();
@@ -117,6 +117,21 @@ fn pdf_collections_preserve_named_items_iteration_and_plugin_backreferences() {
       check(!Object.keys(plugins).includes(plugin.name), 'named item non-enumerable');
       check(plugins.item(100) === null && mimeTypes.namedItem('missing') === null, 'missing values');
       fails('TypeError', () => PluginArray.prototype.item.call({}, 0));
+      const receiver = Object.create(plugins), sentinel = {};
+      let setterCalls = 0;
+      Object.defineProperty(PluginArray.prototype, 'authorSetter', {
+        configurable: true,
+        set(value) {
+          check(this === receiver && value === 7, 'forwarded setter receiver and value');
+          setterCalls++;
+          throw sentinel;
+        }
+      });
+      try {
+        try { Reflect.set(plugins, 'authorSetter', 7, receiver); throw Error('setter did not throw'); }
+        catch (error) { check(error === sentinel, 'original setter exception'); }
+        check(setterCalls === 1, 'setter called exactly once');
+      } finally { delete PluginArray.prototype.authorSetter; }
     "#,
     );
 }

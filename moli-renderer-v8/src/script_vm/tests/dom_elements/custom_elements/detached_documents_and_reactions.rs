@@ -1126,6 +1126,34 @@ fn form_associated_custom_element_form_data_value_preserves_entry_list_snapshot(
 }
 
 #[test]
+fn scoped_form_callbacks_run_after_inserting_into_a_previously_quiet_document() {
+    let mut vm = new_storage_html_test_vm("https://scoped-form-insertion.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          document.body.innerHTML = '<form id="owner"><fieldset disabled></fieldset></form>';
+          const log = [];
+          const registry = new CustomElementRegistry();
+          registry.define("scoped-control", class extends HTMLElement {
+            static formAssociated = true;
+            constructor() { super(); this.attachInternals(); }
+            formAssociatedCallback(form) { log.push(form.id); }
+            formDisabledCallback(value) { log.push(String(value)); }
+          });
+          const control = document.createElement("scoped-control", {
+            customElementRegistry: registry
+          });
+          document.querySelector("fieldset").appendChild(control);
+          return log.join("|");
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "owner|true");
+}
+
+#[test]
 fn form_associated_callbacks_distinguish_detached_insertion_from_connected_upgrade() {
     let mut vm = new_storage_test_vm("https://face-reaction-order.test/");
 
@@ -2639,4 +2667,131 @@ fn template_shadow_root_getters_distinguish_strings_and_presence() {
         })()
     "##).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn custom_element_registry_marker_changes_deliver_attribute_reactions() {
+    let mut vm = new_storage_html_test_vm("https://example.com/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const attribute = "customelementregistry";
+              const reactions = [];
+              customElements.define("registry-marker-probe", class extends HTMLElement {
+                static observedAttributes = [attribute];
+                attributeChangedCallback(name, oldValue, newValue) {
+                  reactions.push([name, oldValue, newValue]);
+                }
+              });
+              const dynamic = document.createElement("registry-marker-probe");
+              const defaultValue = dynamic.htmlCustomElementRegistry;
+              dynamic.htmlCustomElementRegistry = "named";
+              const container = document.createElement("div");
+              container.setHTMLUnsafe(
+                "<div customelementregistry='named'><span customelementregistry></span></div>"
+              );
+              const root = container.firstElementChild;
+              const originalValue = root.htmlCustomElementRegistry;
+              return JSON.stringify({defaultValue, reactions, originalValue,
+                dynamicUsesDefault: dynamic.customElementRegistry === customElements
+              });
+            })()
+            "#,
+        )
+        .expect("custom element registry marker probe should evaluate");
+
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+        serde_json::json!({
+            "defaultValue": "",
+            "reactions": [["customelementregistry", null, "named"]],
+            "originalValue": "named",
+            "dynamicUsesDefault": true,
+        })
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_dynamic_markup_counter_exceptions_use_document_realm() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_page_task_executor_test_vm_with_loader(
+        "https://dynamic-markup-exception-realm.test/",
+        &loader,
+    );
+
+    vm.eval(
+        r#"
+            (() => {
+              globalThis.__dynamicMarkupExceptionRealm = "pending";
+              new Promise((resolve) => {
+                const frame = document.createElement("iframe");
+                frame.srcdoc = "";
+                frame.onload = () => resolve(frame.contentWindow);
+                (document.body || document.documentElement || document).appendChild(frame);
+              }).then((childWindow) => {
+                const childDocument = childWindow.document;
+                childDocument.open();
+                const results = [];
+                class DynamicMarkupProbe extends childWindow.HTMLElement {
+                  constructor() {
+                    super();
+                    const probe = (label, callback) => {
+                      try {
+                        callback();
+                        results.push([label, "no throw"]);
+                      } catch (error) {
+                        results.push([
+                          label,
+                          error.name,
+                          error.code,
+                          error instanceof childWindow.DOMException,
+                          error instanceof DOMException
+                        ]);
+                      }
+                    };
+                    probe("open", () => childDocument.open());
+                    probe("open-type", () => childDocument.open("text/html"));
+                    probe("close", () => childDocument.close());
+                    probe("write", () => childDocument.write("<b>write</b>"));
+                    probe("writeln", () => childDocument.writeln("<b>writeln</b>"));
+                    globalThis.__dynamicMarkupExceptionRealm = JSON.stringify({
+                      distinctConstructors: childWindow.DOMException !== DOMException,
+                      results
+                    });
+                  }
+                }
+                childWindow.customElements.define(
+                  "dynamic-markup-probe",
+                  DynamicMarkupProbe
+                );
+                childDocument.write(
+                  "<!doctype html><body><dynamic-markup-probe></dynamic-markup-probe>"
+                );
+                childDocument.close();
+              }, (error) => {
+                globalThis.__dynamicMarkupExceptionRealm =
+                  "reject:" + error.name + ":" + error.message;
+              });
+              return "scheduled";
+            })()
+            "#,
+    )
+    .expect("dynamic markup exception realm setup should evaluate");
+
+    let expected = r#"{"distinctConstructors":true,"results":[["open","InvalidStateError",11,true,false],["open-type","InvalidStateError",11,true,false],["close","InvalidStateError",11,true,false],["write","InvalidStateError",11,true,false],["writeln","InvalidStateError",11,true,false]]}"#;
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "globalThis.__dynamicMarkupExceptionRealm",
+        expected,
+        "child dynamic-markup exception realm",
+    )
+    .await;
+
+    let result = vm
+        .eval("globalThis.__dynamicMarkupExceptionRealm")
+        .expect("dynamic markup exception realm result should evaluate");
+
+    assert_eq!(result, expected);
 }

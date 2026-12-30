@@ -32,21 +32,21 @@ pub(super) fn apply_xhr_request_error(
         xhr_state_number_property(scope, xhr, XHR_OPEN_GENERATION_SLOT).unwrap_or(0.0);
     super::prepare_xhr_request_error(scope, xhr);
     xhr_fire_readystatechange(scope, xhr, XhrReadyState::Done);
-    if scope.is_execution_terminating()
+    if moli_v8_util::js::is_stopping(scope)
         || xhr_is_aborted(scope, xhr)
         || xhr_open_generation_changed(scope, xhr, open_generation)
     {
         return;
     }
     dispatch_xhr_upload_error_if_in_progress(scope, xhr, event_type);
-    if scope.is_execution_terminating()
+    if moli_v8_util::js::is_stopping(scope)
         || xhr_is_aborted(scope, xhr)
         || xhr_open_generation_changed(scope, xhr, open_generation)
     {
         return;
     }
     xhr_dispatch_progress_event(scope, xhr, event_type, 0.0, 0.0);
-    if scope.is_execution_terminating() {
+    if moli_v8_util::js::is_stopping(scope) {
         return;
     }
     xhr_dispatch_progress_event(scope, xhr, "loadend", 0.0, 0.0);

@@ -1,91 +1,48 @@
 use super::*;
+use crate::network_host::request::{
+    FetchArgs, RequestInitMembers, RequestInputSnapshot, request_body_already_used_error,
+};
 use crate::webidl;
-use std::str::FromStr;
 
-pub(super) struct ParsedWindowFetchInput {
-    pub(super) url: RequestInputUrl,
-    pub(super) method: String,
-    pub(super) body: Option<bytes::Bytes>,
-    pub(super) headers: Vec<(String, String)>,
-    pub(super) request_mode: moli_fetch::RequestMode,
-    pub(super) credentials_mode: moli_fetch::RequestCredentialsMode,
-    pub(super) redirect_mode: moli_fetch::RequestRedirectMode,
-    pub(super) priority: Option<moli_fetch::FetchPriorityHint>,
-    pub(super) cache: String,
-    pub(super) referrer: String,
-    pub(super) referrer_policy: String,
-    pub(super) integrity: String,
-    pub(super) keepalive: bool,
-    pub(super) signal: Option<v8::Global<v8::Object>>,
-    pub(super) request_body_owner: Option<v8::Global<v8::Object>>,
+/// Conversion can run author code. Finish it before a Window receiver is
+/// revalidated, but defer URL and RequestInit resolution to its own settings.
+pub(crate) struct FetchInput<'s> {
+    request: RequestInputSnapshot,
+    body_owner: Option<v8::Local<'s, v8::Object>>,
+    init: RequestInitMembers<'s>,
+    body: Option<PreparedBodyInit>,
 }
 
-pub(super) fn parse_window_fetch_input<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> Result<ParsedWindowFetchInput, FetchArgumentError> {
-    if args.length() < 1 {
-        return Err(
-            webidl::WebIdlError::missing_required(webidl::Context::argument("fetch", 1)).into(),
-        );
-    }
-    let args = webidl::try_parse_args::<crate::network_host::FetchArgs>(scope, args)?;
-    let inherit_body = !args.init.body_is_present();
-    let (url, inherited, source) = args.input.materialize_for_fetch(scope, inherit_body)?;
-    if let Some(inherited) = inherited {
-        let req_obj = source.expect("request input source");
-        let init = parse_fetch_init(scope, args.init)?;
-        if inherited.body_unusable && !init.body_present {
-            return Err(crate::network_host::request_body_already_used_error().into());
+impl<'s> FetchInput<'s> {
+    pub(crate) fn convert(
+        scope: &mut v8::PinScope<'s, '_>,
+        args: &v8::FunctionCallbackArguments<'s>,
+    ) -> Result<Self, FetchArgumentError> {
+        let FetchArgs { input, init } = webidl::try_parse_args::<FetchArgs>(scope, args)?;
+        let (mut request, source) = input.materialize(scope)?;
+        // Only read an input stream when RequestInit leaves it in place.
+        // An override can replace even a locked or previously used body.
+        let body_owner = source
+            .filter(|owner| !init.body_is_present() && body_stream_object(scope, *owner).is_some());
+        if let Some(owner) = body_owner
+            && !request.body_unusable
+        {
+            request.body = try_network_body_bytes_from_object(scope, owner)
+                .map_err(|_| {
+                    webidl::WebIdlError::custom_message("Failed to materialize request body")
+                })?
+                .map(bytes::Bytes::from);
         }
-        let request_body_owner = (!init.body_present && inherited.body.is_some())
-            .then(|| v8::Global::new(scope, req_obj));
-        let method = if init.method_present {
-            init.method.clone()
-        } else {
-            inherited.method.clone()
-        };
-        let body = if init.body_present {
-            init.body.clone()
-        } else {
-            inherited.body.clone()
-        };
-        let mut headers = if init.headers_present {
-            init.headers.clone()
-        } else {
-            inherited.headers.clone()
-        };
-        if init.body_present && !init.headers_present {
-            append_default_body_content_type(&mut headers, init.body_content_type.as_deref());
-        }
-        let inherited_credentials = request_object_credentials_mode(scope, req_obj)?;
-        let request_mode = init
-            .request_mode
-            .or_else(|| moli_fetch::RequestMode::from_str(&inherited.mode).ok())
-            .unwrap_or(moli_fetch::RequestMode::Cors);
-        validate_no_cors_method(request_mode, &method)?;
-        crate::network_host::validate_request_method_body(&method, body.as_ref())?;
-        if request_mode == moli_fetch::RequestMode::NoCors {
-            headers = filter_headers_for_guard(&headers, HeadersGuard::RequestNoCors);
-        } else {
-            headers = filter_headers_for_guard(&headers, HeadersGuard::Request);
-        }
-        let credentials_mode = init
-            .credentials_mode
-            .or(inherited_credentials)
-            .unwrap_or(moli_fetch::RequestCredentialsMode::SameOrigin);
-        let redirect_mode = init
-            .redirect_mode
-            .or_else(|| parse_request_redirect_mode_label(&inherited.redirect))
-            .unwrap_or(moli_fetch::RequestRedirectMode::Follow);
-        let priority = init.priority.or_else(|| {
-            (inherited.priority != moli_fetch::FetchPriorityHint::Auto)
-                .then_some(inherited.priority)
-        });
-        // Legacy request-like signals have not passed RequestInit conversion.
-        // Validate the selected value so an explicit init.signal can override it.
-        let signal = init.signal.unwrap_or(inherited.signal);
-        if let Some(signal) = signal.as_ref() {
+        let body = init
+            .body
+            .map(|value| body_init(scope, value, webidl::Context::member("RequestInit", "body")))
+            .transpose()?
+            .flatten();
+        // Legacy request-like objects have not passed RequestInit conversion.
+        // An explicit signal (including null) replaces their signal.
+        if init.signal.is_none()
+            && let Some(signal) = &request.signal
+        {
             let signal = v8::Local::new(scope, signal);
             webidl::convert::<crate::abort_signal_route::ResolvedAbortSignal>(
                 scope,
@@ -93,70 +50,85 @@ pub(super) fn parse_window_fetch_input<'s>(
                 webidl::Context::member("Request", "signal"),
             )?;
         }
-        Ok(ParsedWindowFetchInput {
-            url,
-            method,
+        Ok(Self {
+            request,
+            body_owner,
+            init,
             body,
-            headers,
-            request_mode,
-            credentials_mode,
-            redirect_mode,
-            priority,
-            cache: init.cache.unwrap_or(inherited.cache),
-            referrer: init.referrer.unwrap_or(inherited.referrer),
-            referrer_policy: init.referrer_policy.unwrap_or(inherited.referrer_policy),
-            integrity: init.integrity.unwrap_or(inherited.integrity),
-            keepalive: init.keepalive.unwrap_or(inherited.keepalive),
-            signal,
-            request_body_owner,
         })
-    } else {
-        let init = parse_fetch_init(scope, args.init)?;
-        let request_mode = init.request_mode.unwrap_or(moli_fetch::RequestMode::Cors);
-        validate_no_cors_method(request_mode, &init.method)?;
-        crate::network_host::validate_request_method_body(&init.method, init.body.as_ref())?;
-        let headers = if request_mode == moli_fetch::RequestMode::NoCors {
-            filter_headers_for_guard(&init.headers, HeadersGuard::RequestNoCors)
+    }
+
+    pub(crate) fn resolve(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        base_url: &url::Url,
+        interface: Option<&'static str>,
+    ) -> Result<ResolvedFetchInput<'s>, FetchArgumentError> {
+        let Self {
+            mut request,
+            body_owner,
+            init,
+            body,
+        } = self;
+        let resolved_url = resolve_context_url(base_url, request.url.as_str(), None)?;
+        request.url.validate_credentials(&resolved_url)?;
+        let duplex_present = init.duplex.is_some();
+        request.apply_init(scope, init)?;
+        let guard = if request.mode == moli_fetch::RequestMode::NoCors {
+            if !moli_fetch::is_cors_safelisted_method(&request.method) {
+                return Err(FetchArgumentError::UnsupportedNoCorsMethod {
+                    method: request.method,
+                    interface,
+                });
+            }
+            HeadersGuard::RequestNoCors
         } else {
-            filter_headers_for_guard(&init.headers, HeadersGuard::Request)
+            HeadersGuard::Request
         };
-        let credentials_mode = init
-            .credentials_mode
-            .unwrap_or(moli_fetch::RequestCredentialsMode::SameOrigin);
-        let redirect_mode = init
-            .redirect_mode
-            .unwrap_or(moli_fetch::RequestRedirectMode::Follow);
-        Ok(ParsedWindowFetchInput {
-            url,
-            method: init.method,
-            body: init.body,
-            headers,
-            request_mode,
-            credentials_mode,
-            redirect_mode,
-            priority: init.priority,
-            cache: init.cache.unwrap_or_else(|| "default".to_owned()),
-            referrer: init.referrer.unwrap_or_else(|| "about:client".to_owned()),
-            referrer_policy: init.referrer_policy.unwrap_or_default(),
-            integrity: init.integrity.unwrap_or_default(),
-            keepalive: init.keepalive.unwrap_or(false),
-            signal: init.signal.flatten(),
-            request_body_owner: None,
+        request.validate_body_method(
+            body.is_some() || body_owner.is_some() || request.body.is_some(),
+        )?;
+        if let Some(body) = body {
+            append_default_body_content_type(&mut request.headers, body.content_type.as_deref());
+            request.body = Some(match body.source {
+                PreparedBodySource::Stream(_) => {
+                    request.validate_stream_body(duplex_present)?;
+                    bytes::Bytes::new()
+                }
+                source => source.into_buffered_bytes(scope)?,
+            });
+        } else if body_owner.is_some() {
+            if request.body.is_none() {
+                request.validate_stream_mode()?;
+            }
+            if request.body_unusable {
+                return Err(request_body_already_used_error().into());
+            }
+        }
+        request.headers = filter_headers_for_guard(&request.headers, guard);
+        Ok(ResolvedFetchInput {
+            resolved_url,
+            request,
+            body_owner,
         })
     }
 }
 
-fn validate_no_cors_method(
-    request_mode: moli_fetch::RequestMode,
-    method: &str,
-) -> Result<(), FetchArgumentError> {
-    if request_mode == moli_fetch::RequestMode::NoCors
-        && !moli_fetch::is_cors_safelisted_method(method)
-    {
-        return Err(FetchArgumentError::UnsupportedNoCorsMethod {
-            method: method.to_owned(),
-            interface: None,
-        });
+pub(crate) struct ResolvedFetchInput<'s> {
+    resolved_url: url::Url,
+    request: RequestInputSnapshot,
+    body_owner: Option<v8::Local<'s, v8::Object>>,
+}
+
+impl<'s> ResolvedFetchInput<'s> {
+    /// Commit body ownership only after all fallible preparation succeeds.
+    pub(crate) fn into_request(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> (url::Url, RequestInputSnapshot) {
+        if let Some(owner) = self.body_owner {
+            mark_request_input_body_used_for_fetch(scope, owner);
+        }
+        (self.resolved_url, self.request)
     }
-    Ok(())
 }

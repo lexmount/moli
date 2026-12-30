@@ -14,8 +14,8 @@ use crate::dom::native::{
     Attribute, DomHost, DomMutationEffects, NativeDom, NativeNodeId, NodeData,
 };
 use crate::frame_owner_model::{
-    ChildDocumentModulatorStore, DocumentId, FrameDocumentTaskOwner, FrameOwnerStore, FrameRealmId,
-    FrameScriptJob, FrameScriptJobKind,
+    DocumentId, FrameDocumentTaskOwner, FrameOwnerStore, FrameRealmId, FrameScriptJob,
+    FrameScriptJobKind,
 };
 use crate::inspector_microtasks::with_scoped_inspector_microtasks;
 use crate::inspector_session::dispatch_with_runtime_defaults;
@@ -699,9 +699,9 @@ mod main_world;
 use main_world::MainWorld;
 #[cfg(feature = "devtools")]
 mod native_drag_data;
-pub(crate) use inspector::dispatch_inspector_io_owner_wake;
 #[cfg(feature = "devtools")]
 pub(crate) use inspector::dispatch_inspector_main_owner_wake;
+pub(crate) use inspector::{dispatch_inspector_io_owner_wake, page_close_termination_active};
 mod document_context_transition;
 mod font_loading;
 mod initial_window_document;
@@ -980,7 +980,6 @@ pub(super) struct ScriptVm {
     page_isolated_world_contexts: PageIsolatedWorldRegistry,
     child_frame_realm_store: child_frame_realm::ChildFrameRealmStore,
     prebootstrapped_child_default_contexts: SharedPrebootstrappedChildDefaultContexts,
-    child_document_modulator_store: ChildDocumentModulatorStore,
     root_frame_id: Option<String>,
     // `PageScriptHost` stores a non-owning pointer into `document_runtime`, so it
     // must be dropped before the runtime field during normal Rust field teardown.
@@ -1437,10 +1436,7 @@ impl ScriptVm {
         } else {
             ShadowRootInclusion::None
         };
-        let should_serialize_registry_attribute =
-            |_: DomHandle, shadow_root: DomHandle, _: &crate::dom::native::ShadowRootInit| {
-                host.should_serialize_shadow_root_registry_attribute(shadow_root)
-            };
+        let should_serialize_registry_attribute = host.shadow_root_registry_attribute_policy();
         let scripting_enabled_for_node = |node| host.node_document_scripting_enabled(node);
         host.dom_host().outer_html_with_shadow_roots(
             handle,
@@ -2033,6 +2029,7 @@ impl ScriptVmPageRealmBootstrap {
     fn new_from_dom_host(
         mut dom_host: DomHost,
         document_settings: &moli_page_types::DocumentSettings,
+        document_policy: &crate::document_runtime::DocumentPolicyContainer,
         page_task_tx: RuntimePageTaskSender,
         page_task_parser_boundary_injection_tx: tokio::sync::mpsc::UnboundedSender<PageTask>,
         resource_completion_tx: RendererResourceCompletionSender,
@@ -2081,14 +2078,16 @@ impl ScriptVmPageRealmBootstrap {
         let document_base_url = dom_host
             .document_base_url_for_handle(document_handle)
             .unwrap_or_else(|| document_url.clone());
-        let initial_origin = initial_environment
-            .as_ref()
-            .map(|environment| environment.origin.clone())
-            .unwrap_or_else(|| moli_url::origin_ascii_serialization(&document_url));
         let initial_policy = initial_environment
             .as_ref()
-            .map(|environment| environment.policy_container.clone())
-            .unwrap_or_default();
+            .map(|environment| &environment.policy_container)
+            .unwrap_or(document_policy);
+        let initial_origin = initial_policy.sandbox.document_origin(
+            &document_url,
+            initial_environment
+                .as_ref()
+                .map(ScriptVmInitialDocumentEnvironment::origin),
+        );
         let mut frame_owner_store = FrameOwnerStore::default();
         frame_owner_store.ensure_main_frame(
             document_handle,
@@ -2125,9 +2124,7 @@ impl ScriptVmPageRealmBootstrap {
             stylesheet_task_sender,
             main_parser_continuation_sender,
         ));
-        if initial_environment.is_some() {
-            document_runtime.set_initial_document_policy_container(initial_policy);
-        }
+        document_runtime.set_initial_document_policy_container(initial_policy.clone());
         document_runtime.set_author_styles_disabled(author_styles_disabled);
         document_runtime
             .set_bypass_content_security_policy(document_settings.bypass_content_security_policy);
@@ -2152,6 +2149,16 @@ impl ScriptVmPageRealmBootstrap {
         let reuse_main_window_proxy = renderer_page_script_environment
             .as_ref()
             .is_some_and(RendererPageScriptEnvironment::has_main_window_proxy);
+        // IO-side close and owner shutdown must also interrupt native waits
+        // before a Page handle has been published or updated for this Document.
+        let dialogs = javascript_dialog_runtime.broker();
+        let cancel = page_context_cancel_tx.clone();
+        page_inspector
+            .devtools_target()
+            .bind_document_waits(move || {
+                dialogs.shutdown();
+                cancel.cancel(crate::runtime::RendererPageContextCancelReason::PageClosed);
+            });
         page_inspector.configure_debugger(document_settings.debugger_enabled);
         #[cfg(feature = "devtools")]
         if !runtime_inspector_session_restore_snapshots.is_empty() {
@@ -2277,6 +2284,10 @@ impl ScriptVmPageRealmBootstrap {
                 promise_reject_dispatch.clone(),
                 page_inspector.child_context_registrar(),
             );
+        // An opaque origin is identified by the resource owner installed above.
+        context_host
+            .borrow_mut()
+            .refresh_main_document_object_url_access();
 
         let initialize_main_world = renderer_page_script_environment.is_none()
             || reuse_main_window_proxy
@@ -2397,6 +2408,7 @@ impl ScriptVmDefaultWorldBootstrap {
         Self::from_dom_host_with_resource_completion_sender_browser_context_runtime_and_document_isolate(
             bootstrap_dom_host,
             &moli_page_types::DocumentSettings::default(),
+            &Default::default(),
             page_task_tx,
             page_task_parser_boundary_injection_tx,
             resource_completion_tx,
@@ -2419,6 +2431,7 @@ impl ScriptVmDefaultWorldBootstrap {
     pub(super) fn from_dom_host_with_resource_completion_sender_browser_context_runtime_and_document_isolate(
         bootstrap_dom_host: DomHost,
         document_settings: &moli_page_types::DocumentSettings,
+        document_policy: &crate::document_runtime::DocumentPolicyContainer,
         page_task_tx: RuntimePageTaskSender,
         page_task_parser_boundary_injection_tx: tokio::sync::mpsc::UnboundedSender<PageTask>,
         resource_completion_tx: RendererResourceCompletionSender,
@@ -2445,6 +2458,7 @@ impl ScriptVmDefaultWorldBootstrap {
         ScriptVmPageRealmBootstrap::new_from_dom_host(
             bootstrap_dom_host,
             document_settings,
+            document_policy,
             page_task_tx,
             page_task_parser_boundary_injection_tx,
             resource_completion_tx,
@@ -2518,7 +2532,7 @@ impl ScriptVmDefaultWorldBootstrap {
                 .ok_or_else(|| anyhow!("v8 failed to compile baseline snapshot script"))?;
             let baseline_value =
                 crate::script_execution::execute_compiled_script(scope, baseline_script)
-                    .ok_or_else(|| anyhow!("v8 failed to execute baseline snapshot script"))?;
+                    .map_err(|_| anyhow!("v8 failed to execute baseline snapshot script"))?;
             let baseline_json = baseline_value
                 .to_string(scope)
                 .ok_or_else(|| anyhow!("v8 baseline snapshot did not return a string"))?
@@ -2556,7 +2570,6 @@ impl ScriptVmDefaultWorldBootstrap {
             page_isolated_world_contexts: PageIsolatedWorldRegistry::new(),
             child_frame_realm_store: child_frame_realm::ChildFrameRealmStore::default(),
             prebootstrapped_child_default_contexts,
-            child_document_modulator_store: ChildDocumentModulatorStore::default(),
             root_frame_id,
             document_runtime: ScriptVmDocumentRuntimeOwner::new(document_runtime),
             _context_host: context_host,

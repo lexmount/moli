@@ -1968,6 +1968,11 @@ async fn service_worker_last_native_response_branch_abort_cancels_upstream() {
             await navigator.serviceWorker.register("worker.js", {scope: "./"});
             globalThis.abortCloneResult = "activating";
             await navigator.serviceWorker.ready;
+            // An active registration can be ready before clients.claim() controls this page.
+            if (!navigator.serviceWorker.controller) {
+              await new Promise(resolve => navigator.serviceWorker.addEventListener(
+                "controllerchange", resolve, {once: true}));
+            }
             globalThis.abortCloneResult = "fetching";
             const controller = new AbortController();
             const response = await fetch("abort-clone", {signal: controller.signal});
@@ -2114,7 +2119,8 @@ async fn service_worker_cancelled_opaque_response_clone_preserves_cache_body() {
                 let reader =
                     v8::Local::new(scope, reader.expect("opaque clone has its own reader"));
                 let reason = v8::undefined(scope);
-                crate::context_bootstrap::cancel_readable_stream(scope, reader, reason.into());
+                crate::context_bootstrap::cancel_readable_stream(scope, reader, reason.into())
+                    .unwrap();
             }
         }
         Ok(())

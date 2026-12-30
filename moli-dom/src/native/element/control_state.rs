@@ -163,6 +163,7 @@ pub struct ElementControlState {
     selection_end: Option<u32>,
     selection_direction: Option<SelectionDirection>,
     media_paused: Option<bool>,
+    media_preserves_pitch: bool,
     media_audio_source_created: bool,
     media_volume: Option<f64>,
     media_muted: Option<bool>,
@@ -337,6 +338,7 @@ impl ElementControlState {
             state.selected = Some(attribute("selected").is_some());
         } else if local_name == "audio" || local_name == "video" {
             state.media_paused = Some(true);
+            state.media_preserves_pitch = true;
             state.media_volume = Some(1.0);
             // None is the default muted state: the content attribute applies
             // until the IDL setter records an explicit boolean preference.
@@ -462,6 +464,10 @@ impl ElementControlState {
 
     pub fn media_paused(&self) -> Option<bool> {
         self.media_paused
+    }
+
+    pub fn media_preserves_pitch(&self) -> bool {
+        self.media_preserves_pitch
     }
 
     pub fn media_audio_source_created(&self) -> bool {
@@ -837,6 +843,14 @@ impl ElementControlState {
             return false;
         }
         self.media_paused = Some(paused);
+        true
+    }
+
+    pub fn set_media_preserves_pitch(&mut self, preserves_pitch: bool) -> bool {
+        if self.media_preserves_pitch == preserves_pitch {
+            return false;
+        }
+        self.media_preserves_pitch = preserves_pitch;
         true
     }
 

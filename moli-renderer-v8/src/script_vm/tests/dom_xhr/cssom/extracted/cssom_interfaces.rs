@@ -65,7 +65,7 @@ fn css_variable_specified_values_preserve_cssom_shorthand_boundaries() {
     style.getPropertyValue('margin-top')
   ].join(',');
 
-  style.cssText = 'width: var(--x ()); expando: var(--prop); color: /* drop */ var(--prop)  /* keep */ var(--prop);';
+  style.cssText = 'width: var({--x} ()); expando: var(--prop); color: /* drop */ var(--prop)  /* keep */ var(--prop);';
   const validation = [
     style.getPropertyValue('width'),
     style.getPropertyValue('expando'),
@@ -98,7 +98,7 @@ fn css_variable_specified_values_preserve_cssom_shorthand_boundaries() {
 
     assert_eq!(
         result,
-        "margin: var(--prop);,var(--prop),|margin-right: ; margin-bottom: ; margin-left: ; margin-top: 10px;,,,10px|var(--prop),|,,var(--prop)  /* keep */ var(--prop),color: var(--prop)  /* keep */ var(--prop);|var(--open)|3px,1px,1px,1px"
+        "margin: var(--prop);,var(--prop),|margin-right: ; margin-bottom: ; margin-left: ; margin-top: 10px;,,,10px|var(--prop),|,,var(--prop)  /* keep */ var(--prop),color: var(--prop)  /* keep */ var(--prop);|var(--open|3px,1px,1px,1px"
     );
 }
 #[test]
@@ -171,7 +171,7 @@ fn custom_property_empty_values_and_escaped_names_in_cssom() {
 
     assert_eq!(
         result,
-        r#"""|""|""|" "|" "|" "|" "|" "|" "|"green"|"green"|"green"|""|"green"|"green"|""|"1,--blank,,important,--blank:  !important;"|"0,,""#
+        r#"" "|" "|" "|" "|" "|" "|" "|" "|" "|"green"|"green"|"green"|""|"green"|"green"|""|"1,--blank, ,important,--blank:  !important;"|"0,,""#
     );
 }
 #[test]
@@ -230,6 +230,70 @@ fn custom_property_cycle_uses_nested_fallback_default() {
 
     assert_eq!(result, "||13px");
 }
+
+#[test]
+fn custom_property_rollback_resolves_the_selected_declarations_dependencies() {
+    let mut vm = new_storage_html_test_vm("https://css-custom-property-rollback.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  document.documentElement.style.setProperty('--origin', 'from-parent');
+  const sheet = document.head.appendChild(document.createElement('style'));
+  sheet.textContent = `
+    @layer base, middle, top;
+    @property --length {
+      syntax: '<length>';
+      inherits: false;
+      initial-value: 1px;
+    }
+    @layer base {
+      #target {
+        --layered: var(--source);
+        --cycle: var(--peer);
+        --origin: from-author;
+        --length: 2em;
+      }
+    }
+    @layer middle {
+      #target {
+        --layered: var(--missing, revert-layer);
+        --environment: from-middle;
+      }
+    }
+    @layer top {
+      #target {
+        font-size: 20px;
+        --source: from-base;
+        --layered: var(--missing, revert-layer);
+        --observed: var(--layered);
+        --cycle: var(--missing, revert-layer);
+        --peer: var(--cycle);
+        --cycle-result: var(--cycle, out-of-cycle);
+        --environment: env(no-such-environment-variable, revert-layer);
+        --origin: var(--missing, revert);
+        --literal: var(--missing, revert-layer payload);
+        --length: var(--missing, revert-layer);
+      }
+    }`;
+  const target = document.body.appendChild(document.createElement('div'));
+  target.id = 'target';
+  const style = getComputedStyle(target);
+  return ['--layered', '--observed', '--cycle', '--peer', '--cycle-result',
+    '--environment', '--origin', '--literal', '--length']
+    .map(name => style.getPropertyValue(name).trim()).join('|');
+})()
+"#,
+        )
+        .expect("custom property rollback should evaluate");
+
+    assert_eq!(
+        result,
+        "from-base|from-base|||out-of-cycle|from-middle|from-parent|revert-layer payload|40px"
+    );
+}
+
 #[test]
 fn custom_property_var_ident_function_resolves_and_falls_back() {
     let mut vm = new_storage_test_vm("https://css-custom-property-var-ident.test/");
@@ -426,7 +490,7 @@ fn font_shorthand_uses_pdb_backing_across_cssom_surfaces() {
     'font-variant-numeric',
     'font-variant-east-asian',
     'font-weight',
-    'font-stretch',
+    'font-width',
     'font-size',
     'line-height',
     'font-family',
@@ -1258,11 +1322,14 @@ fn cssom_rejects_terminal_pseudo_element_chains() {
   sheet.insertRule("::part(label)::highlight(foo) { color: green; }", 0);
   const rule = sheet.cssRules[0];
   rule.selectorText = "::highlight(foo)::after";
+  sheet.insertRule("::before::marker { color: red; }", 1);
+  sheet.cssRules[1].selectorText = "::slotted(div)::before";
   return [
     beforeHighlight,
     highlightAfter,
     sheet.cssRules.length,
-    rule.selectorText
+    rule.selectorText,
+    sheet.cssRules[1].selectorText
   ].join("|");
 })()
 "#,
@@ -1271,7 +1338,7 @@ fn cssom_rejects_terminal_pseudo_element_chains() {
 
     assert_eq!(
         result,
-        "SyntaxError|SyntaxError|1|::part(label)::highlight(foo)"
+        "SyntaxError|SyntaxError|2|::part(label)::highlight(foo)|::slotted(div)::before"
     );
 }
 #[test]
@@ -1370,7 +1437,7 @@ fn element_scroll_operations_have_enumerable_prototype_descriptors() {
     const d = Object.getOwnPropertyDescriptor(proto, key);
     if (!keys.includes(key) || !d.writable || !d.configurable || d.value.length !== 0) return key;
     const el = document.createElement('div');
-    if (d.value.call(el, {behavior: 'instant', top: 2}) !== undefined) return 'result ' + key;
+    if (!(d.value.call(el, {behavior: 'instant', top: 2}) instanceof Promise)) return 'result ' + key;
   }
   return 'ok';
 })()
@@ -3399,4 +3466,42 @@ fn media_put_forwards_observes_overrides_before_converting_values() {
         )
         .expect("forward media assignments to the observable MediaList");
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn stylesheet_eof_open_var_preserves_cssom_text_views() {
+    let mut vm = new_storage_test_vm("https://css-var-stylesheet-eof.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.createElement('style');
+  style.textContent = 'div { width: var(--open';
+  (document.head || document.documentElement || document).appendChild(style);
+  const rule = style.sheet.cssRules[0];
+
+  const constructed = new CSSStyleSheet();
+  constructed.replaceSync('span { height: var(--retained');
+  const retained = constructed.cssRules[0];
+  constructed.replaceSync('span { height: 1px; }');
+  constructed.cssRules[0].style.width = 'var(--written';
+
+  return [
+    rule.style.getPropertyValue('width'),
+    rule.style.cssText,
+    rule.cssText,
+    retained.style.getPropertyValue('height'),
+    retained.cssText,
+    constructed.cssRules[0].style.width
+  ].join('|');
+})()
+"#,
+        )
+        .expect("stylesheet EOF-open var CSSOM views should evaluate");
+
+    assert_eq!(
+        result,
+        "var(--open|width: var(--open;|div { width: var(--open; }|var(--retained|span { height: var(--retained; }|var(--written"
+    );
 }

@@ -495,10 +495,10 @@ async fn media_source_object_url_uses_the_executing_window_during_child_resource
             URL.revokeObjectURL(mediaUrl);
             "#,
         );
-        let result = v8::Script::compile(scope, source, None)
-            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script));
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        let result = crate::script_execution::execute_compiled_script(scope, script);
         crate::native_bridge::restore_active_child_window_scope(scope, previous);
-        assert!(result.is_some(), "creating and attaching the object URL");
+        assert!(result.is_ok(), "creating and attaching the object URL");
         Ok(())
     })
     .unwrap();
@@ -1286,6 +1286,44 @@ fn media_numeric_setters_parse_webidl_values() {
         result,
         "0.25:1|throw:IndexSizeError|throw:IndexSizeError|0.25|throw:TypeError|throw:TypeError|1.5:1|throw:RangeError|throw:TypeError|3.5:1|-4|throw:TypeError|throw:TypeError"
     );
+}
+
+#[test]
+fn media_volume_locked_selector_parses_for_adjustable_media() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-volume-locked.test/",
+        r#"<!doctype html>
+        <style>
+          #media:not(:volume-locked) { color: green; }
+          #media:volume-locked { color: red; }
+        </style>
+        <audio id="media"></audio>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const media = document.getElementById('media');
+  media.volume = 0.25;
+  const adjustableVolume = media.volume;
+  media.volume = 0;
+  media.muted = true;
+  return [
+    CSS.supports('selector(:volume-locked)'),
+    document.querySelector(':volume-locked') === null,
+    document.createElement('video').matches(':volume-locked'),
+    media.matches(':muted:not(:volume-locked)'),
+    getComputedStyle(media).color,
+    adjustableVolume,
+    media.volume
+  ].join('|');
+})()
+"#,
+        )
+        .expect("volume-locked selectors should parse and match through CSSOM and DOM queries");
+
+    assert_eq!(result, "true|true|false|true|rgb(0, 128, 0)|0.25|0");
 }
 
 #[tokio::test]
@@ -5159,6 +5197,38 @@ fn media_query_list_listeners_use_event_listener_callback_interface_semantics() 
 }
 
 #[test]
+fn media_controls_list_is_live_forwarded_and_has_a_distinct_supported_token_set() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-controls-list-tokens.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const el of [new Audio(), document.createElement('video')]) {
+    const list = el.controlsList;
+    if (!(list instanceof DOMTokenList) || list === el.classList || list.length) return 'initial';
+    el.controlsList = 'nodownload nofullscreen nodownload';
+    if (list !== el.controlsList || list.length !== 2 || list[0] !== 'nodownload') return 'forward';
+    list.remove('nodownload');
+    if (el.getAttribute('controlslist') !== 'nofullscreen') return 'write';
+    el.setAttribute('controlslist', 'custom');
+    if (!list.contains('custom') || list.supports('custom')) return 'tokens';
+    for (const name of ['NODOWNLOAD','nofullscreen','noplaybackrate','noremoteplayback']) {
+      if (!list.supports(name)) return name;
+    }
+    if (list.supports('noopener') || el.controls) return 'independent';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose a live controlsList on audio and video elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_query_list_listener_uses_callback_realm_and_exact_window_lifetime() {
     let mut vm = new_parsed_test_vm(
         "https://mql-callback-realm.test/",
@@ -5316,6 +5386,36 @@ fn video_dimensions_parse_html_integer_prefixes_with_the_signed_limit() {
         })()
     "##).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn media_preserves_pitch_is_independent_of_rates_attributes_and_other_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-preserves-pitch-state.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const {get, set} = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'preservesPitch');
+  const audio = new Audio();
+  const video = document.createElement('video');
+  if (!get.call(audio) || !get.call(video)) return 'initial';
+  set.call(audio, 0);
+  audio.playbackRate = 1.5;
+  if (audio.preservesPitch || !video.preservesPitch || audio.hasAttribute('preservespitch')) return 'state';
+  audio.setAttribute('preservespitch', 'true');
+  if (audio.preservesPitch) return 'attribute';
+  audio.preservesPitch = 'false';
+  if (!audio.preservesPitch) return 'boolean';
+  try { set.call(document.body, true); return 'brand'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("retain the preservesPitch preference on media elements");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -5622,4 +5722,38 @@ fn text_track_metadata_distinguishes_removed_attributes_from_private_slots() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn media_play_rejects_invalid_receivers_in_the_method_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-play-receiver.test/",
+        "<!doctype html><body><iframe></iframe><video></video>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const video = document.querySelector('video');
+  globalThis.playRejections = 0;
+  for (const realm of [window, document.querySelector('iframe').contentWindow]) {
+    const {play, pause} = realm.HTMLMediaElement.prototype;
+    for (const receiver of [null, {}, document.body, Object.create(realm.HTMLVideoElement.prototype),
+                            new Proxy(video, {})]) {
+      const promise = play.call(receiver);
+      if (Object.getPrototypeOf(promise) !== realm.Promise.prototype) return 'wrong Promise realm';
+      promise.catch(error => {
+        if (error instanceof realm.TypeError) ++playRejections;
+      });
+    }
+    try { pause.call(document.body); return 'pause accepted a non-media element'; }
+    catch (error) { if (!(error instanceof realm.TypeError)) throw error; }
+  }
+  return video.paused && playRejections === 0 ? 'ok' : 'unexpected synchronous effect';
+})()
+"#,
+        )
+        .expect("play must return a promise even when the receiver is invalid");
+    assert_eq!(result, "ok");
+    assert_eq!(vm.eval("playRejections").unwrap(), "10");
 }

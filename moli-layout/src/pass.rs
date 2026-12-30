@@ -45,11 +45,29 @@ impl<N> EmbeddedFrameSnapshot<N> {
 }
 
 /// Paint demand for a child viewport sampled by its parent's capture.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EmbeddedFramePaintRequest {
     pub include_backgrounds: bool,
     /// The parent capture's bounds in child viewport coordinates.
     pub cull_rect: Option<crate::LayoutRect>,
+    // The initial empty document has no color-scheme adjustment.
+    pub(crate) owner_is_dark: Option<bool>,
+}
+
+impl EmbeddedFramePaintRequest {
+    /// The initial empty document keeps a transparent canvas even in a dark frame.
+    pub fn for_initial_empty_document(mut self) -> Self {
+        self.owner_is_dark = None;
+        self
+    }
+
+    pub fn capture(self) -> PaintCaptureRequest {
+        PaintCaptureRequest {
+            include_backgrounds: self.include_backgrounds,
+            base_background_color: crate::PaintColor::TRANSPARENT,
+            ..PaintCaptureRequest::viewport()
+        }
+    }
 }
 
 /// Renderer-owned bridge for one live embedded browsing context.
@@ -116,7 +134,7 @@ pub struct LayoutPassRequest {
     pub reason: LayoutFlushReason,
     environment: crate::LayoutEnvironment,
     paint_capture: Option<PaintCaptureRequest>,
-    paint_cull_rect: Option<crate::LayoutRect>,
+    frame_paint: Option<EmbeddedFramePaintRequest>,
     frame_coverage: LayoutFrameCoverage,
     retain_scroll_projection: bool,
     retain_screen_paint: bool,
@@ -133,7 +151,7 @@ impl LayoutPassRequest {
                 scrollbars_hidden: false,
             },
             paint_capture: None,
-            paint_cull_rect: None,
+            frame_paint: None,
             frame_coverage: LayoutFrameCoverage::PositiveViewport,
             retain_scroll_projection: false,
             retain_screen_paint: false,
@@ -164,10 +182,15 @@ impl LayoutPassRequest {
         self
     }
 
-    /// Narrows embedded paint to the part exposed by the parent capture.
-    pub const fn with_paint_cull_rect(mut self, rect: Option<crate::LayoutRect>) -> Self {
-        self.paint_cull_rect = rect;
-        self
+    /// Captures a child viewport in its embedding element's paint context.
+    pub fn with_frame_paint(
+        viewport: LayoutViewport,
+        reason: LayoutFlushReason,
+        frame: EmbeddedFramePaintRequest,
+    ) -> Self {
+        let mut request = Self::with_capture(viewport, reason, frame.capture());
+        request.frame_paint = Some(frame);
+        request
     }
 
     /// Selects recursive frame geometry independently of paint demand.
@@ -857,6 +880,7 @@ where
                 )
             });
         if let Some(edits) = edits {
+            retained.world.ordinary_blocks = false;
             let selection_us = selection_started.map(|t| t.elapsed().as_micros());
             let mut output =
                 retained.take_scoped_output(edits.iter().filter_map(|edit| edit.previous_root()));
@@ -921,20 +945,26 @@ where
             } else {
                 updates.or(local_updates)
             };
-            crate::builder::update_layout_world(source, styles, &mut world, updates)?.map(
-                |(count, pruned, mut mode)| {
-                    if viewport_changed {
-                        mode = DocumentLayoutMode::Fresh;
-                    }
-                    if world.numeric_tree.is_some()
-                        && !world.changed_paint_order
-                        && previous_policy == world.viewport_scroll_policy
-                    {
-                        document_output = prior;
-                    }
-                    (world, count, pruned, NumericLayoutPlan::Document(mode))
-                },
-            )
+            let refreshed =
+                crate::builder::refresh_block_styles(source, styles, &mut world, changes, updates)?;
+            let updated = if let Some(stats) = refreshed {
+                Some(stats)
+            } else {
+                world.ordinary_blocks = false;
+                crate::builder::update_layout_world(source, styles, &mut world, updates)?
+            };
+            updated.map(|(count, pruned, mut mode)| {
+                if viewport_changed {
+                    mode = DocumentLayoutMode::Fresh;
+                }
+                if world.numeric_tree.is_some()
+                    && !world.changed_paint_order
+                    && previous_policy == world.viewport_scroll_policy
+                {
+                    document_output = prior;
+                }
+                (world, count, pruned, NumericLayoutPlan::Document(mode))
+            })
         }
     } else {
         None
@@ -967,12 +997,14 @@ where
         "viewport policy must retain only a live pass-local body box identity"
     );
     let phase_started = Instant::now();
-    if matches!(numeric_plan, NumericLayoutPlan::Document(_)) && prepare_list_markers(&mut world)? {
+    let prepare_special =
+        !world.ordinary_blocks && matches!(numeric_plan, NumericLayoutPlan::Document(_));
+    if prepare_special && prepare_list_markers(&mut world)? {
         numeric_plan = NumericLayoutPlan::Document(DocumentLayoutMode::Fresh);
     }
     let list_marker_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
-    if matches!(numeric_plan, NumericLayoutPlan::Document(_)) {
+    if prepare_special {
         prepare_form_controls(&mut world, styles)?;
     }
     let form_control_elapsed = phase_started.elapsed();
@@ -1051,7 +1083,11 @@ where
             world.inline_numeric_reuse = Some(Box::new(crate::inline::InlineNumericReuse::new()));
         }
     }
-    if matches!(plan, NumericLayoutPlan::Document(_)) || world.numeric_tree.is_none() {
+    // A settled block edit cannot change source ownership or any parent
+    // link. Both the construction and numeric trees were validated earlier.
+    if (matches!(plan, NumericLayoutPlan::Document(_)) && !world.ordinary_blocks)
+        || world.numeric_tree.is_none()
+    {
         world.validate_invariants()?;
     }
     match plan {
@@ -1235,7 +1271,8 @@ where
     let phase_started = Instant::now();
     let scoped = inline_scope.is_some();
     let mut scoped_output = prepared.document_output.take();
-    let mut stable_order = reuse_numeric_layout && invalidated.is_empty();
+    let mut stable_order =
+        reuse_numeric_layout && (invalidated.is_empty() || world.ordinary_blocks);
     if let Some((scope, output)) = inline_scope {
         crate::taffy_tree::reconnect_scope(world, scope.root, &scope.members)?;
         scoped_output = output;
@@ -1377,7 +1414,7 @@ where
         request.reason,
         started,
         request.paint_capture,
-        request.paint_cull_rect,
+        request.frame_paint,
         request.retains_scroll_projection(),
         request.retains_screen_paint(),
         request.retains_published_paint(),
@@ -1448,6 +1485,24 @@ fn prepare_numeric_styles<N>(
 ) where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
 {
+    if reuse_numeric_layout && world.ordinary_blocks {
+        // The block refresh already cleared the edited boxes and their
+        // numeric paths. Only replacement styles lost the used overflow.
+        // Neither the root nor the defining body can be a replacement.
+        if moli_trace::cpu_profile_enabled() {
+            tracing::info!(target: "moli_cpu_profile", stage = "layout_numeric_styles",
+                boxes_visited = invalidated.len());
+        }
+        for id in invalidated.drain(..) {
+            world.boxes[id].prepare_element_overflow();
+        }
+        return;
+    }
+    // Establish eligibility during the existing preparation, after anonymous
+    // boxes, controls, and generated content have all been constructed.
+    world.ordinary_blocks = world.source_mapping.len() == world.len()
+        && world.display_contents_mapping.is_empty()
+        && world.css_image_references.is_empty();
     let root_id = world.root;
     let defining_body = world.viewport_scroll_policy.defining_body();
     if reuse_numeric_layout {
@@ -1479,6 +1534,7 @@ fn prepare_numeric_styles<N>(
         }
     }
     for (id, layout_box) in world.boxes.keyed_mut() {
+        world.ordinary_blocks = world.ordinary_blocks && crate::builder::ordinary_block(layout_box);
         if id == root_id {
             layout_box.style.prepare_viewport_root_layout();
         } else if defining_body == Some(id) {

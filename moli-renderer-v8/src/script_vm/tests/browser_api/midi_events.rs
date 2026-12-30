@@ -36,7 +36,7 @@ fn midi_event_payloads_accept_native_ports_and_registered_event_proxies() {
             let owner = constructor.get_creation_context(scope).unwrap();
             let port = {
                 let scope = &mut v8::ContextScope::new(scope, owner);
-                let port = v8::Object::new(scope);
+                let port = moli_webapi_declare::web_api_object(scope);
                 crate::web_api_interfaces::initialize(scope, port, interface).unwrap();
                 let key = crate::util::v8str(scope, "prototype");
                 let prototype = constructor.get(scope, key.into()).unwrap();

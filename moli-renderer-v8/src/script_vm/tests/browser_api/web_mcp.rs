@@ -574,3 +574,30 @@ fn web_mcp_document_open_rejects_started_execution_and_ignores_late_result() {
         "UnknownError|true"
     );
 }
+
+#[test]
+fn web_mcp_timeout_releases_invocation_and_rejects_the_caller_on_a_live_turn() {
+    use crate::v8_execution_watchdog::{V8ExecutionWatchdog, V8ExecutionWatchdogKind};
+    let _timeout = V8ExecutionWatchdog::override_timeout_for_test(
+        V8ExecutionWatchdogKind::TimerCallback,
+        std::time::Duration::from_millis(150),
+    );
+    let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
+    vm.eval(
+        r#"
+        globalThis.effects = [];
+        document.modelContext.registerTool({
+            name: 'slow', description: 'Slow',
+            execute() { effects.push('entered'); for (;;) {} }
+        }).then(() => document.modelContext.getTools())
+          .then(([tool]) => document.modelContext.executeTool(tool, {}))
+          .then(() => effects.push('fulfilled'), error => effects.push(error.name));
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("effects.join(',')")
+            .unwrap(),
+        "entered,UnknownError"
+    );
+}

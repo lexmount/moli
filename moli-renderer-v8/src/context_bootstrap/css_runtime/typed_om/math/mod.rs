@@ -7,7 +7,7 @@ mod operations;
 mod reification;
 mod serialization;
 
-pub(super) use reification::{from_calculation, from_native};
+pub(super) use graph::{read as snapshot, read_unit};
 pub(super) use serialization::{serialize, serialize_transform_argument};
 use style::typed_om::numeric_type::{ALL_NUMERIC_BASE_TYPES, NUMERIC_BASE_TYPE_COUNT, NumericType};
 use style::values::generics::Optional;
@@ -27,110 +27,69 @@ const KIND_SLOT: &str = "__moliCssMathKind";
 const TYPE_SLOT: &str = "__moliCssNumericType";
 const ARRAY_SLOT: &str = "__moliCssNumericArray";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Sum,
-    Product,
-    Negate,
-    Invert,
-    Min,
-    Max,
-    Clamp,
-}
+use style::typed_om::expression::{MathOperator as Kind, NumericNode as Node, NumericUnit as Unit};
 
-impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Sum => "sum",
-            Self::Product => "product",
-            Self::Negate => "negate",
-            Self::Invert => "invert",
-            Self::Min => "min",
-            Self::Max => "max",
-            Self::Clamp => "clamp",
-        }
-    }
+macro_rules! math_classes {
+    ($($spec:ident: $kind:ident, $interface:ident, $object:ident, $prototype:ident,
+        { $($name:ident => $getter:ident),+ });+ $(;)?) => {
+        class_templates!(stored CssMath, $($spec: $kind, $interface, $object, $prototype,
+            Kind::$kind.arity().unwrap_or(0) as i32);+);
+        $(
+            #[derive(WebApiObject)]
+            #[webapi(interface = web_api_interfaces::$interface)]
+            struct $object<'s> {
+                #[webapi(slot = VALUES_SLOT)]
+                values: v8::Local<'s, v8::Array>,
+                #[webapi(slot = KIND_SLOT)]
+                kind: u32,
+                #[webapi(slot = TYPE_SLOT)]
+                numeric_type: v8::Local<'s, v8::Value>,
+            }
 
-    fn arity(self) -> Option<usize> {
-        match self {
-            Self::Negate | Self::Invert => Some(1),
-            Self::Clamp => Some(3),
-            _ => None,
-        }
-    }
-}
+            impl $object<'_> {
+                fn construct<'s>(
+                    scope: &mut v8::PinScope<'s, '_>,
+                    args: v8::FunctionCallbackArguments<'s>,
+                    mut rv: v8::ReturnValue<'_, v8::Value>,
+                ) {
+                    let Some((values, numeric_type)) = constructor_arguments(scope, &args, Kind::$kind) else { return; };
+                    $object::new(values, Kind::$kind as u32, numeric_type)
+                        .initialize(scope, args.this()).expect("CSS math object should initialize");
+                    rv.set(args.this().into());
+                }
+            }
 
-macro_rules! math_class {
-    ($object:ident, $interface:ident, $callback:ident, $kind:ident) => {
-        #[derive(WebApiObject)]
-        #[webapi(interface = web_api_interfaces::$interface)]
-        struct $object<'s> {
-            #[webapi(slot = VALUES_SLOT)]
-            values: v8::Local<'s, v8::Array>,
-            #[webapi(slot = KIND_SLOT)]
-            kind: u32,
-            #[webapi(slot = TYPE_SLOT)]
-            numeric_type: v8::Local<'s, v8::Array>,
-        }
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+            struct $prototype {
+                $(#[webapi(accessor_property, getter = $getter)] $name: (),)+
+            }
+        )+
 
-        pub(in crate::context_bootstrap) fn $callback<'s>(
+        fn bind_math<'s>(
             scope: &mut v8::PinScope<'s, '_>,
-            args: v8::FunctionCallbackArguments<'s>,
-            mut rv: v8::ReturnValue<'_, v8::Value>,
-        ) {
-            let Some((values, numeric_type)) = constructor_arguments(scope, &args, Kind::$kind)
-            else {
-                return;
-            };
-            $object::new(values, Kind::$kind as u32, numeric_type)
-                .initialize(scope, args.this())
-                .expect("CSS math object should initialize");
-            rv.set(args.this().into());
+            kind: Kind,
+            values: v8::Local<'s, v8::Array>,
+            numeric_type: v8::Local<'s, v8::Value>,
+        ) -> v8::Local<'s, v8::Object> {
+            match kind {
+                $(Kind::$kind => $object::new(values, kind as u32, numeric_type).bind(scope),)+
+            }.expect("CSS math object should bind")
         }
     };
 }
-math_class!(
-    SumDeclaration,
-    CSSMathSum,
-    css_math_sum_constructor_callback,
-    Sum
-);
-math_class!(
-    ProductDeclaration,
-    CSSMathProduct,
-    css_math_product_constructor_callback,
-    Product
-);
-math_class!(
-    NegateDeclaration,
-    CSSMathNegate,
-    css_math_negate_constructor_callback,
-    Negate
-);
-math_class!(
-    InvertDeclaration,
-    CSSMathInvert,
-    css_math_invert_constructor_callback,
-    Invert
-);
-math_class!(
-    MinDeclaration,
-    CSSMathMin,
-    css_math_min_constructor_callback,
-    Min
-);
-math_class!(
-    MaxDeclaration,
-    CSSMathMax,
-    css_math_max_constructor_callback,
-    Max
-);
-math_class!(
-    ClampDeclaration,
-    CSSMathClamp,
-    css_math_clamp_constructor_callback,
-    Clamp
-);
+
+math_classes! {
+    SUM: Sum, CSSMathSum, SumDeclaration, SumPrototype, { values => values_getter };
+    PRODUCT: Product, CSSMathProduct, ProductDeclaration, ProductPrototype, { values => values_getter };
+    MIN: Min, CSSMathMin, MinDeclaration, MinPrototype, { values => values_getter };
+    MAX: Max, CSSMathMax, MaxDeclaration, MaxPrototype, { values => values_getter };
+    NEGATE: Negate, CSSMathNegate, NegateDeclaration, NegatePrototype, { value => first_getter };
+    INVERT: Invert, CSSMathInvert, InvertDeclaration, InvertPrototype, { value => first_getter };
+    CLAMP: Clamp, CSSMathClamp, ClampDeclaration, ClampPrototype, {
+        lower => first_getter, value => middle_getter, upper => last_getter
+    };
+}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSNumericValue, enumerable)]
@@ -164,45 +123,6 @@ struct MathPrototype {
     operator: (),
 }
 
-macro_rules! variadic_prototype {
-    ($prototype:ident, $interface:ident) => {
-        #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = web_api_interfaces::$interface, enumerable)]
-        struct $prototype {
-            #[webapi(accessor_property, getter = values_getter)]
-            values: (),
-        }
-    };
-}
-variadic_prototype!(SumPrototype, CSSMathSum);
-variadic_prototype!(ProductPrototype, CSSMathProduct);
-variadic_prototype!(MinPrototype, CSSMathMin);
-variadic_prototype!(MaxPrototype, CSSMathMax);
-
-macro_rules! unary_prototype {
-    ($prototype:ident, $interface:ident) => {
-        #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = web_api_interfaces::$interface, enumerable)]
-        struct $prototype {
-            #[webapi(accessor_property, getter = first_getter)]
-            value: (),
-        }
-    };
-}
-unary_prototype!(NegatePrototype, CSSMathNegate);
-unary_prototype!(InvertPrototype, CSSMathInvert);
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSMathClamp, enumerable)]
-struct ClampPrototype {
-    #[webapi(accessor_property, getter = first_getter)]
-    lower: (),
-    #[webapi(accessor_property, getter = middle_getter)]
-    value: (),
-    #[webapi(accessor_property, getter = last_getter)]
-    upper: (),
-}
-
 pub(super) fn install<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
@@ -212,24 +132,8 @@ pub(super) fn install<'s>(
     match name {
         "CSSNumericValue" => NumericPrototype::initialize_prototype_template(scope, prototype),
         "CSSMathValue" => MathPrototype::initialize_prototype_template(scope, prototype),
-        "CSSMathSum" => SumPrototype::initialize_prototype_template(scope, prototype),
-        "CSSMathProduct" => ProductPrototype::initialize_prototype_template(scope, prototype),
-        "CSSMathMin" => MinPrototype::initialize_prototype_template(scope, prototype),
-        "CSSMathMax" => MaxPrototype::initialize_prototype_template(scope, prototype),
-        "CSSMathNegate" => NegatePrototype::initialize_prototype_template(scope, prototype),
-        "CSSMathInvert" => InvertPrototype::initialize_prototype_template(scope, prototype),
-        "CSSMathClamp" => ClampPrototype::initialize_prototype_template(scope, prototype),
-        _ => {}
+        _ => install_class(scope, prototype, name),
     }
-}
-
-fn numberish<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-    context: webidl::Context,
-) -> Result<v8::Local<'s, v8::Object>, webidl::WebIdlError> {
-    let realm = scope.get_current_context();
-    numberish_in_realm(scope, value, context, realm)
 }
 
 pub(super) fn numberish_in_realm<'s>(
@@ -247,14 +151,35 @@ pub(super) fn numberish_in_realm<'s>(
     // and its exceptions; an author Proxy does not inherit the target's brand.
     let number = f64::from(webidl::convert::<webidl::Double>(scope, value, context)?);
     let scope = &mut v8::ContextScope::new(scope, realm);
-    Ok(values::unit_value(scope, number, "number".into()))
+    Ok(values::unit_value(scope, number, "number"))
+}
+
+fn numberish_arguments<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    count: usize,
+    operation: &'static str,
+    realm: v8::Local<'s, v8::Context>,
+) -> Option<Vec<v8::Local<'s, v8::Object>>> {
+    (0..count)
+        .map(|i| {
+            numberish_in_realm(
+                scope,
+                args.get(i as i32),
+                webidl::Context::argument(operation, i + 1),
+                realm,
+            )
+            .map_err(|error| webidl::throw_error(scope, &error))
+            .ok()
+        })
+        .collect()
 }
 
 fn constructor_arguments<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
     kind: Kind,
-) -> Option<(v8::Local<'s, v8::Array>, v8::Local<'s, v8::Array>)> {
+) -> Option<(v8::Local<'s, v8::Array>, v8::Local<'s, v8::Value>)> {
     if !args.is_construct_call() {
         throw_type_error(scope, "CSS math constructors require new");
         return None;
@@ -265,21 +190,9 @@ fn constructor_arguments<'s>(
         return None;
     }
     let count = kind.arity().unwrap_or(length);
-    let mut items = Vec::with_capacity(count);
-    // Finish every WebIDL conversion before validating any combination of types.
-    for index in 0..count {
-        match numberish(
-            scope,
-            args.get(index as i32),
-            webidl::Context::argument("CSS math constructor", index + 1),
-        ) {
-            Ok(item) => items.push(item),
-            Err(error) => {
-                webidl::throw_error(scope, &error);
-                return None;
-            }
-        }
-    }
+    // Complete Web IDL conversion before checking the combined type.
+    let realm = scope.get_current_context();
+    let items = numberish_arguments(scope, args, count, "CSS math constructor", realm)?;
     if items.is_empty() {
         webidl::throw_dom_exception(scope, "SyntaxError", "CSS math requires at least one value");
         return None;
@@ -291,7 +204,7 @@ fn constructor_arguments<'s>(
     let items = items.into_iter().map(Into::into).collect::<Vec<_>>();
     Some((
         v8::Array::new_with_elements(scope, &items),
-        type_array(scope, numeric_type),
+        type_slot(scope, numeric_type),
     ))
 }
 
@@ -336,21 +249,12 @@ fn math_value<'s>(
     };
     // Validate in the callee realm, then allocate in the receiver realm.
     let scope = &mut v8::ContextScope::new(scope, realm);
-    let numeric_type = type_array(scope, numeric_type);
+    let numeric_type = type_slot(scope, numeric_type);
     let elements = items.iter().copied().map(Into::into).collect::<Vec<_>>();
     let values = v8::Array::new_with_elements(scope, &elements);
     // Bind intrinsic objects in the receiver's realm without calling an
     // author-replaceable constructor or reparsing the public serialization.
-    let result = match kind {
-        Kind::Sum => SumDeclaration::new(values, kind as u32, numeric_type).bind(scope),
-        Kind::Product => ProductDeclaration::new(values, kind as u32, numeric_type).bind(scope),
-        Kind::Negate => NegateDeclaration::new(values, kind as u32, numeric_type).bind(scope),
-        Kind::Invert => InvertDeclaration::new(values, kind as u32, numeric_type).bind(scope),
-        Kind::Min => MinDeclaration::new(values, kind as u32, numeric_type).bind(scope),
-        Kind::Max => MaxDeclaration::new(values, kind as u32, numeric_type).bind(scope),
-        Kind::Clamp => ClampDeclaration::new(values, kind as u32, numeric_type).bind(scope),
-    };
-    Some(result.expect("CSS math object should bind"))
+    Some(bind_math(scope, kind, values, numeric_type))
 }
 
 fn operands<'s>(
@@ -363,10 +267,22 @@ fn operands<'s>(
         .collect()
 }
 
-fn type_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: NumericType,
-) -> v8::Local<'s, v8::Array> {
+fn type_slot<'s>(scope: &mut v8::PinScope<'s, '_>, value: NumericType) -> v8::Local<'s, v8::Value> {
+    // Most expressions have no percent hint and only zeroth or first
+    // powers. One bit per base type also covers dimensionless numbers.
+    if matches!(value.percent_hint(), Optional::None)
+        && value
+            .exponents()
+            .iter()
+            .all(|&power| matches!(power, 0 | 1))
+    {
+        let mask = value
+            .exponents()
+            .iter()
+            .rev()
+            .fold(0, |bits, power| (bits << 1) | power);
+        return v8::Integer::new(scope, mask).into();
+    }
     let hint = match value.percent_hint() {
         Optional::None => -1,
         Optional::Some(base) => base as i32,
@@ -378,7 +294,7 @@ fn type_array<'s>(
         .chain([hint])
         .map(|i| v8::Integer::new(scope, i).into())
         .collect::<Vec<_>>();
-    v8::Array::new_with_elements(scope, &entries)
+    v8::Array::new_with_elements(scope, &entries).into()
 }
 
 pub(super) fn numeric_type<'s>(
@@ -390,8 +306,12 @@ pub(super) fn numeric_type<'s>(
     }
     // Children and units are immutable, so the type is immutable even when a
     // descendant CSSUnitValue.value changes. Caching also bounds DAG traversal.
-    let array = get_private_object(scope, object, TYPE_SLOT)
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())?;
+    let slot = get_private_value(scope, object, TYPE_SLOT)?;
+    if slot.is_int32() {
+        let mask = slot.int32_value(scope)?;
+        return NumericType::from_exponents(std::array::from_fn(|i| (mask >> i) & 1), None);
+    }
+    let array = v8::Local::<v8::Array>::try_from(slot).ok()?;
     let mut powers = [0; NUMERIC_BASE_TYPE_COUNT];
     for (i, power) in powers.iter_mut().enumerate() {
         *power = array.get_index(scope, i as u32)?.int32_value(scope)?;
@@ -437,27 +357,12 @@ fn type_callback<'s>(
     rv.set(result.into());
 }
 
-fn children<'s>(
+pub(super) fn children<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Array>> {
     get_private_object(scope, object, VALUES_SLOT)
         .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-}
-
-fn kind<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> Option<Kind> {
-    let value = get_private_value(scope, object, KIND_SLOT)?.uint32_value(scope)?;
-    [
-        Kind::Sum,
-        Kind::Product,
-        Kind::Negate,
-        Kind::Invert,
-        Kind::Min,
-        Kind::Max,
-        Kind::Clamp,
-    ]
-    .get(value as usize)
-    .copied()
 }
 
 fn operator_getter<'s>(

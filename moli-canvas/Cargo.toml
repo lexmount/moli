@@ -5,6 +5,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+cssparser = "0.38"
 moli-base64 = { path = "../moli-base64" }
 font8x8 = "0.3"
 moli-image = { path = "../multi-media/moli-image" }

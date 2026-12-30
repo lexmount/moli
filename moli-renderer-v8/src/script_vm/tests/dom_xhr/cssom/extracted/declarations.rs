@@ -116,7 +116,7 @@ for (const name of ['main', 'alt']) {
                 .with_sheet_url(sheet_url),
         );
     }
-    let result = vm.eval(r#"
+    let result = vm.eval(r##"
 (() => {
   const target = document.getElementById('target');
   const style = target.style;
@@ -125,12 +125,16 @@ for (const name of ['main', 'alt']) {
   const gradient = 'linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))';
   const images = 'image-set(' + url('page/b.svg') + ' 1dppx, ' + url('page/c.svg') + ' 2dppx)';
   const data = 'url("data:image/png;base64,AA==")';
+  const fragment = 'url("#paint")';
   const registered = url('main/foo.png') + ', ' + url('alt/foo.png');
   const cases = [
     ['none', 'none', 'none'],
     ['single URL token', 'url(icon.svg)', url('page/icon.svg')],
     ['single URL function', 'url("icon.svg")', url('page/icon.svg')],
     ['single absolute URL', 'url(https://images.test/icon.svg)', 'url("https://images.test/icon.svg")'],
+    ['local fragment', 'url(#paint)', fragment],
+    ['local and relative fragments', 'url("#paint"), url(icon.svg#paint)', fragment + ', ' + url('page/icon.svg#paint')],
+    ['nested local fragment', 'image-set(url(#paint) 1x, url(icon.svg#paint) 2x)', 'image-set(' + fragment + ' 1dppx, ' + url('page/icon.svg#paint') + ' 2dppx)'],
     ['multiple URL tokens', 'url(a.svg), url(b.svg)', url('page/a.svg') + ', ' + url('page/b.svg')],
     ['multiple URL functions', `url("a.svg"), url('b.svg')`, url('page/a.svg') + ', ' + url('page/b.svg')],
     ['URL then none', 'url(a.svg), none', url('page/a.svg') + ', none'],
@@ -164,6 +168,10 @@ for (const name of ['main', 'alt']) {
     equal(style.backgroundImage !== '', true, label + ': accepted');
     equal(computed.backgroundImage, expected, label + ': computed');
   }
+  style.cursor = 'url(#paint), pointer';
+  equal(computed.cursor, fragment + ', pointer', 'local cursor fragment');
+  style.cursor = url('page/index.html#paint') + ', pointer';
+  equal(computed.cursor, url('page/index.html#paint') + ', pointer', 'absolute cursor URL with the same fragment');
   equal(computed.getPropertyValue('--main-url'), url('main/foo.png'), 'registered main URL');
   equal(computed.getPropertyValue('--alt-url'), url('alt/foo.png'), 'registered alt URL');
   style.backgroundImage = 'var(--multi-url)';
@@ -179,9 +187,9 @@ for (const name of ['main', 'alt']) {
   equal(computed.backgroundImage, changed, 'inline declaration retains its captured base');
   return JSON.stringify({checks, failures});
 })()
-"#).expect("computed background image URL probe should evaluate");
+"##).expect("computed background image URL probe should evaluate");
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(result["checks"], 54, "{result}");
+    assert_eq!(result["checks"], 62, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
 
@@ -753,7 +761,14 @@ fn css_style_declaration_serializes_font_variant_longhands() {
   target.style.font = 'menu';
   const fontReset = read();
 
-  eq('inline-basic', [normal, none, caps, mixedCssWide, fontReset].join('|'), 'normal,normal,normal,normal,normal,normal,normal,normal|none,none,normal,normal,normal,normal,normal,normal|small-caps,normal,small-caps,normal,normal,normal,normal,normal|,initial,normal,normal,normal,normal,normal,normal|normal,,,,,,,');
+  eq('inline-basic', [normal, none, caps, mixedCssWide, fontReset].join('|'), 'normal,normal,normal,normal,normal,normal,normal,normal|none,none,normal,normal,normal,normal,normal,normal|small-caps,normal,small-caps,normal,normal,normal,normal,normal|,initial,normal,normal,normal,normal,normal,normal|,,,,,,,');
+  eq('system-font', target.style.font, 'menu');
+  target.style.fontVariantNumeric = 'tabular-nums';
+  eq('system-variant-numeric', target.style.fontVariant, 'tabular-nums');
+  target.style.fontVariantLigatures = 'none';
+  eq('system-variant-conflicting-ligatures', target.style.fontVariant, '');
+  target.style.fontVariant = 'small-caps historical-forms';
+  eq('system-variant-explicit', target.style.fontVariant, 'small-caps historical-forms');
 
   function exercisePdbStyle(style, label, textOwner) {
     style.setProperty('font-variant', 'normal', 'important');
@@ -2320,28 +2335,34 @@ fn css_style_declaration_validates_env_function_syntax() {
   const live = document.createElement('div').style;
   live.width = 'env(safe-area-inset-top, )';
   const liveValid = live.getPropertyValue('width');
-  live.width = 'env(safe-area-inset-top ())';
+  live.width = 'env({safe-area-inset-top} ())';
   const liveAfterInvalid = live.getPropertyValue('width');
   live.top = 'env(test 0 1, green)';
   const liveIndexed = live.getPropertyValue('top');
-  live.top = 'env(test1 test2, green)';
+  live.top = 'env({test} 0, green)';
   const liveAfterInvalidIndex = live.getPropertyValue('top');
+  live.top = 'env(test1 test2, green)';
+  const liveAfterUnresolvedName = live.getPropertyValue('top');
 
   const sheet = new CSSStyleSheet();
   sheet.insertRule('div {}');
   const rule = sheet.cssRules[0].style;
   rule.setProperty('width', 'env(safe-area-inset-top,)');
   const ruleValid = rule.getPropertyValue('width');
-  rule.setProperty('width', 'env(safe-area-inset-top(),)');
+  rule.setProperty('width', 'env({},)');
   const ruleAfterInvalid = rule.getPropertyValue('width');
+  rule.setProperty('width', 'env(safe-area-inset-top(),)');
+  const ruleAfterUnresolvedName = rule.getPropertyValue('width');
 
   return [
     liveValid,
     liveAfterInvalid,
     liveIndexed,
     liveAfterInvalidIndex,
+    liveAfterUnresolvedName,
     ruleValid,
     ruleAfterInvalid,
+    ruleAfterUnresolvedName,
     CSS.supports('background', 'env(test)'),
     CSS.supports('background', 'env(test, )'),
     CSS.supports('background', 'env()'),
@@ -2354,7 +2375,7 @@ fn css_style_declaration_validates_env_function_syntax() {
 
     assert_eq!(
         result,
-        "env(safe-area-inset-top, )|env(safe-area-inset-top, )|env(test 0 1, green)|env(test 0 1, green)|env(safe-area-inset-top,)|env(safe-area-inset-top,)|true|true|false|false"
+        "env(safe-area-inset-top, )|env(safe-area-inset-top, )|env(test 0 1, green)|env(test 0 1, green)|env(test1 test2, green)|env(safe-area-inset-top,)|env(safe-area-inset-top,)|env(safe-area-inset-top(),)|true|true|false|true"
     );
 }
 #[test]
@@ -3461,6 +3482,43 @@ fn inline_cssom_uses_the_null_namespace_style_attribute() {
         )
         .expect("write inline CSS without changing a same-named attribute");
     assert_eq!(result, "true");
+}
+
+#[test]
+fn borrowed_style_reads_check_receivers_before_property_conversion() {
+    let mut vm = new_storage_html_test_vm("https://borrowed-style-reads.test/");
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const node = owner.document.createElement('div');
+            const style = node.style;
+            style.cssText = 'padding: 1px 2px 3px 4px; margin: 1px 3px';
+            const get = Object.getPrototypeOf(caller.document.createElement('div').style).getPropertyValue;
+            if (get.call(style, 'padding-left') !== '4px' || style.paddingLeft !== '4px' ||
+                get.call(style, 'margin') !== '1px 3px' || style.length !== 8) return 'inline';
+            const sheet = new owner.CSSStyleSheet();
+            sheet.replaceSync('div { padding-left: 8px }');
+            if (get.call(sheet.cssRules[0].style, 'padding-left') !== '8px') return 'rule';
+            const detached = owner.document.implementation.createHTMLDocument('').createElement('div');
+            detached.style.width = '22%';
+            if (get.call(detached.style, 'width') !== '22%') return 'detached';
+            let count = 0;
+            const key = {toString() { ++count; style.paddingLeft = '9px'; return 'padding-left'; }};
+            for (const bad of [Object.create(Object.getPrototypeOf(style)), node]) {
+              try {
+                get.call(bad, key);
+                return 'accepted';
+              } catch (e) {
+                if (!(e instanceof caller.TypeError) || count !== 0) return 'brand';
+              }
+            }
+            if (get.call(style, key) !== '9px' || count !== 1) return 'conversion';
+          }
+          return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]

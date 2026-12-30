@@ -178,8 +178,7 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
     // V8 bypasses the callback for primitive strings unless this fast path is disabled.
     let has_string_code_generation_policy = {
         let state = state.borrow();
-        !state.content_security_policies.is_empty()
-            || !state.content_security_report_only_policies.is_empty()
+        !state.script_csp.enforce.is_empty() || !state.script_csp.report_only.is_empty()
     };
     if has_string_code_generation_policy {
         scope
@@ -424,14 +423,14 @@ fn worker_create_image_bitmap_callback<'s>(
         && moli_webapi::interfaces::ImageBitmap::is_instance(scope, source)
         && let Some(bitmap) = moli_webapi::image_bitmap::snapshot_image_bitmap(scope, source)
     {
-        let _ = resolver.resolve(scope, bitmap.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, bitmap.into());
     } else {
         let reason = worker_dom_exception_value(
             scope,
             "The source image could not be decoded.",
             "InvalidStateError",
         );
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     }
     rv.set(promise.into());
 }
@@ -487,6 +486,9 @@ pub(in crate::worker) fn prepare_worker_global_scope_templates<'s>(
     font_loading::install_worker_font_source_template(scope, worker);
     let specific_worker = worker_global_scope_template(scope, interface);
     specific_worker.inherit(worker);
+    let descriptor = web_api_interfaces::descriptor(interface)
+        .expect("worker globals must have a declared Web IDL interface");
+    moli_webapi_declare::register_web_api_constructor(scope, descriptor, specific_worker)?;
     specific_worker
         .instance_template(scope)
         .set_immutable_proto();

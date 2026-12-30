@@ -547,7 +547,9 @@ fn element_animate_callback<'s>(
     } else {
         timeline_option
     };
-    let Some(animation) = constructor.new_instance(scope, &[effect, timeline]) else {
+    let Ok(animation) =
+        moli_v8_util::js::pending::construct(scope, constructor, &[effect, timeline])
+    else {
         rv.set_undefined();
         return;
     };
@@ -633,7 +635,8 @@ fn new_keyframe_effect_for_target<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let constructor = global_constructor_object(scope, "KeyframeEffect")
         .and_then(|constructor| v8::Local::<v8::Function>::try_from(constructor).ok())?;
-    constructor.new_instance(scope, &[target.into(), keyframes, options])
+    moli_v8_util::js::pending::construct(scope, constructor, &[target.into(), keyframes, options])
+        .ok()
 }
 
 fn animation_play<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s, v8::Object>) {
@@ -718,7 +721,7 @@ fn effect_timing_snapshot<'s>(
         };
         EffectTimingSnapshot::new(
             timing.delay.seconds() * 1000.0,
-            timing.direction.clone(),
+            timing.direction.as_str().to_owned(),
             duration,
             effect.easing.css_text().into_owned(),
             timing.end_delay.seconds() * 1000.0,
@@ -927,7 +930,7 @@ fn effect_pseudo<'s>(
             return None;
         }
     };
-    match crate::style_engine::animation_pseudo_element(&selector) {
+    match moli_selector::parse_pseudo_element_selector(&selector) {
         Some(pseudo) => Some(Some(pseudo)),
         None => {
             let error =

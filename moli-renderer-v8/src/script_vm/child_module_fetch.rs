@@ -305,6 +305,7 @@ impl<'vm> ChildModuleFetchOwner<'vm> {
     ) -> crate::frame_owner_model::FrameDocumentModulepreloadStartOutcome {
         let action = self
             .vm
+            .document_runtime
             .child_document_modulator_store
             .start_modulepreload_fetch_task(task);
         FrameDocumentModulepreloadStartActionRunner::new(ScriptVmChildModulepreloadStartHooks {
@@ -364,6 +365,7 @@ impl<'vm> ChildModuleFetchOwner<'vm> {
         let owner = task_owner.document_owner();
         let Some(request) = self
             .vm
+            .document_runtime
             .child_document_modulator_store
             .take_modulepreload_graph_fetch(owner, realm_id, load_id)
         else {
@@ -557,6 +559,7 @@ impl FrameDocumentModulepreloadFetchCompletionHooks
         >,
     ) -> FrameDocumentModulepreloadFetchFinishResult {
         self.vm
+            .document_runtime
             .child_document_modulator_store
             .finish_modulepreload_fetch(owner, realm_id, request, source)
             .map(FrameDocumentModulepreloadFetchFinishResult::Finished)

@@ -553,6 +553,43 @@ fn document_preinsert_validation_precedes_mutation_and_adoption() {
 }
 
 #[test]
+fn append_existing_child_preserves_removal_effects_and_custom_element_reactions() {
+    let mut vm = new_parsed_test_vm(
+        "https://append-existing-child.test/",
+        "<!doctype html><body><div id=container></div></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const parent = document.getElementById('container');
+                const events = [];
+                customElements.define('digit-box', class extends HTMLElement {
+                    connectedCallback() { events.push('connected'); }
+                    disconnectedCallback() { events.push('disconnected'); }
+                });
+                const wrapper = document.createElement('span');
+                const box = wrapper.appendChild(document.createElement('digit-box'));
+                const input = box.appendChild(document.createElement('input'));
+                parent.append(wrapper);
+                input.focus();
+                input.onblur = () => events.push('blur');
+                const range = document.createRange();
+                range.selectNodeContents(box);
+                events.length = 0;
+                parent.append(wrapper);
+                events.push(document.activeElement === document.body,
+                            range.collapsed && range.startContainer === parent,
+                            parent.firstChild === wrapper);
+                return events.join('|');
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "blur|disconnected|connected|true|true|true");
+}
+
+#[test]
 fn queued_mutation_records_preserve_siblings_through_cross_document_moves() {
     let mut vm = new_parsed_test_vm(
         "https://mutation-sibling-identity.test/base.html",
@@ -1067,6 +1104,16 @@ fn performance_observer_disconnect_retires_and_reobserve_restores_delivery() {
     assert_eq!(delivered, r#"["delivered-after-reobserve"]"#);
 }
 
+#[test]
+fn replacement_preserves_live_ranges_iterators_and_observer_snapshots() {
+    let mut vm = observer_callback_test_vm("https://node-replacement.test/");
+    assert_eq!(
+        vm.eval(include_str!("node_replacement_live_state.js"))
+            .expect("Replacement should update live views and retain static records"),
+        "true"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn mutation_record_node_lists_are_native_readonly_snapshots() {
     let mut vm = observer_callback_test_vm("https://mutation-record-node-lists.test/");
@@ -1079,6 +1126,16 @@ async fn mutation_record_node_lists_are_native_readonly_snapshots() {
     assert_eq!(
         vm.eval("String(globalThis.__mutationRecordNodeListResult)")
             .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn replacement_validates_native_nodes_before_mutation_and_adoption() {
+    let mut vm = observer_callback_test_vm("https://node-replacement.test/");
+    assert_eq!(
+        vm.eval(include_str!("node_replacement_validation.js"))
+            .expect("Node validation must precede adoption and mutation"),
         "true"
     );
 }
@@ -1153,6 +1210,16 @@ fn xml_serializer_ordinary_xmlns_preserves_native_attribute_namespace_identity()
             .unwrap(),
     );
     assert_eq!(vm.eval("__ordinaryXmlnsChecks.length").unwrap(), "324");
+}
+
+#[test]
+fn child_node_fragment_insertion_preserves_record_boundaries() {
+    let mut vm = observer_callback_test_vm("https://child-node-conversion.test/");
+    assert_eq!(
+        vm.eval(include_str!("child_node_fragment_insertion.js"))
+            .expect("ChildNode insertion should preserve fragment and destination records"),
+        "true"
+    );
 }
 
 #[test]
@@ -1256,6 +1323,37 @@ fn registered_intersection_observer_reads_options_and_updates_original_targets()
 }
 
 #[test]
+fn borrowed_take_records_returns_owner_arrays_and_drains_the_mutation_queue() {
+    let mut vm = new_parsed_test_vm(
+        "https://observers-take-records-realm.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const div = w.document.createElement('div');
+  const observer = new w.MutationObserver(() => {});
+  observer.observe(div, {attributes:true});
+  div.setAttribute('data-state','one');
+  const take = MutationObserver.prototype.takeRecords;
+  const first = take.call(observer);
+  if (!(first instanceof w.Array) || first.length !== 1 || first[0].target !== div) return 'queued';
+  if (first[0].attributeName !== 'data-state' || observer.takeRecords().length) return 'drain';
+  const second = take.call(observer);
+  if (second.length || !(second instanceof w.Array)) return 'empty';
+  const intersection = new w.IntersectionObserver(() => {});
+  const none = IntersectionObserver.prototype.takeRecords.call(intersection);
+  return none instanceof w.Array && !none.length ? 'ok' : 'intersection';
+})()
+"##,
+        )
+        .expect("drain queued records in the observer realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn registered_mutation_observer_drains_and_disconnects_only_its_own_queue() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     vm.eval(
@@ -1285,4 +1383,17 @@ fn registered_mutation_observer_drains_and_disconnects_only_its_own_queue() {
         return 'ok';
     })()"###).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn attribute_setters_convert_arguments_before_validation_and_mutation() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://attribute-argument-order.test/");
+    vm.eval(include_str!("attribute_argument_order.js"))
+        .unwrap();
+    assert_eq!(vm.eval("__uiEventResults.checks.length").unwrap(), "472");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 10))")
+            .unwrap(),
+        "[]"
+    );
 }

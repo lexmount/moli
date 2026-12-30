@@ -57,7 +57,7 @@ struct NodePrototypeReflectionDeclaration {
     #[webapi(
         accessor_property = "nodeValue",
         resolved_getter = node_node_value_getter_function,
-        setter = node_node_value_setter_function
+        resolved_setter = node_node_value_setter_function
     )]
     node_value: (),
     #[webapi(accessor_property = "isConnected", resolved_getter = node_is_connected_getter_function)]
@@ -86,7 +86,7 @@ struct NodePrototypeReflectionDeclaration {
     #[webapi(
         accessor_property,
         resolved_getter = node_text_content_getter_function,
-        setter = node_text_content_setter_function
+        resolved_setter = node_text_content_setter_function
     )]
     text_content: (),
     #[webapi(method, length = 1, resolved_callback = node_append_child_callback)]
@@ -240,7 +240,7 @@ fn detached_bridge_value_for_this<'s>(
     method: &str,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let receiver = detached_node_backing_object(scope, receiver)?;
-    call_global_bridge_method(scope, method, &[receiver.into()])
+    call_global_bridge_method(scope, method, &[receiver.into()]).ok()
 }
 
 fn detached_node_backing_object<'s>(

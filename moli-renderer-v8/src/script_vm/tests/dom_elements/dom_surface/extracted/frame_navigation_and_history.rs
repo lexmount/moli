@@ -463,14 +463,18 @@ fn replace_state_detaches_previous_navigation_entry_index() {
 }
 #[test]
 fn document_open_with_three_arguments_uses_associated_window() {
-    let mut vm = new_storage_test_vm("https://document-open-window.test/");
+    let mut vm = new_storage_html_test_vm("https://document-open-window.test/");
 
     let result = vm
         .eval(
             r#"
 (() => {
   window.open = function() { throw new Error('shadowed open should not run'); };
-  const live = document.open('/popup', '', '');
+  const live = document.open('about:blank', '_blank', '');
+  const original = document.documentElement;
+  live.document.open();
+  live.document.write('<title>output</title>');
+  live.document.close();
   const detached = new DOMParser().parseFromString('', 'text/html');
   let detachedError = '';
   try {
@@ -479,8 +483,10 @@ fn document_open_with_three_arguments_uses_associated_window() {
     detachedError = error.name + ':' + error.code;
   }
   return [
-    live === window,
-    live instanceof live.Window,
+    live !== window,
+    live.opener === window,
+    live.document.title === 'output',
+    document.documentElement === original && document.title !== 'output',
     detached.defaultView === null,
     detachedError
   ].join('|');
@@ -489,7 +495,32 @@ fn document_open_with_three_arguments_uses_associated_window() {
         )
         .expect("three-argument document.open should evaluate");
 
-    assert_eq!(result, "true|true|true|InvalidAccessError:15");
+    assert_eq!(result, "true|true|true|true|true|InvalidAccessError:15");
+}
+
+#[test]
+fn document_open_resolves_special_targets_from_the_receiver_window() {
+    let mut vm = new_storage_html_test_vm("https://document-open-window.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            const doc = frame.contentDocument, child = frame.contentWindow;
+            const open = Document.prototype.open;
+            Object.defineProperty(doc, 'defaultView', {get() { throw new Error('unexpected getter'); }});
+            const topURL = location.href;
+            const self = open.call(doc, 'about:blank#inner', '_self', '');
+            const parent = doc.open(topURL + '#parent', '_parent', '');
+            const first = location.hash;
+            const top = open.call(doc, topURL + '#top', '_top', '');
+            const other = open.call(doc, 'about:blank', '_blank', '');
+            return JSON.stringify([self === child, child.location.hash, parent === window,
+                first, top === window, location.hash, !!other && other !== child && other !== window]);
+        })()
+    "##).unwrap();
+    assert_eq!(
+        result,
+        r##"[true,"#inner",true,"#parent",true,"#top",true]"##
+    );
 }
 #[tokio::test(flavor = "current_thread")]
 async fn iframe_javascript_url_replacement_preserves_later_fragment_for_reload() {
@@ -781,7 +812,7 @@ return [
     assert_eq!(result, "about:blank|1|about:blank|true");
 }
 #[test]
-fn indexed_frame_lookups_do_not_create_later_siblings() {
+fn iframe_insertion_observers_do_not_create_later_siblings() {
     let mut vm = new_storage_html_test_vm("https://iframe-insertion-observers.test/");
     let script = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -791,7 +822,7 @@ fn indexed_frame_lookups_do_not_create_later_siblings() {
         .eval(&format!("JSON.stringify({script})"))
         .expect("iframe insertion observations should evaluate");
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(result["cases"], 10, "{result}");
+    assert_eq!(result["cases"], 26, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
 
@@ -3826,6 +3857,8 @@ fn constructed_documents_share_legacy_unforgeable_location_accessors() {
                 }),
                 badGet: throwsName(() => firstDescriptor.get.call({})),
                 badSet: throwsName(() => firstDescriptor.set.call({}, "x")),
+                windowGet: throwsName(() => firstDescriptor.get.call(window)),
+                windowSet: throwsName(() => firstDescriptor.set.call(window, '#wrong')),
               });
             })()
             "#,
@@ -3834,7 +3867,7 @@ fn constructed_documents_share_legacy_unforgeable_location_accessors() {
 
     assert_eq!(
         result,
-        r#"{"firstValue":null,"secondValue":null,"own":true,"getType":"function","setType":"function","getName":"get location","getLength":0,"setName":"set location","setLength":1,"getSame":true,"setSame":true,"enumerable":true,"configurable":false,"assign":"TypeError","badGet":"TypeError","badSet":"TypeError"}"#
+        r#"{"firstValue":null,"secondValue":null,"own":true,"getType":"function","setType":"function","getName":"get location","getLength":0,"setName":"set location","setLength":1,"getSame":true,"setSame":true,"enumerable":true,"configurable":false,"assign":"TypeError","badGet":"TypeError","badSet":"TypeError","windowGet":"TypeError","windowSet":"TypeError"}"#
     );
 }
 
@@ -4105,4 +4138,139 @@ child.location.href = 'external-app:open';
     .await;
     assert_eq!(vm.eval("child.location.pathname").unwrap(), "/next");
     assert_eq!(server.finish_targets().await, vec!["/child", "/next"]);
+}
+
+#[tokio::test]
+async fn popup_document_location_forwards_hash_changes_to_its_own_window() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_page_task_executor_test_vm_with_loader(
+        "https://popup-document-location.test/",
+        &loader,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const popup = open();
+  const d = popup.document;
+  const descriptor = Object.getOwnPropertyDescriptor(d, 'location');
+  const initial = [d.location === popup.location, typeof descriptor.get,
+    typeof descriptor.set, descriptor.enumerable, descriptor.configurable];
+  d.location.hash = 'document';
+  const hash = popup.location.hash;
+  popup.close();
+  return JSON.stringify({initial, hash, openerHash:location.hash});
+})()
+"#,
+        )
+        .expect("popup document Location should forward to its Window");
+    assert_eq!(
+        result,
+        r##"{"initial":[true,"function","function",true,false],"hash":"#document","openerHash":""}"##
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn base_target_navigation_exposes_replacement_document_before_iframe_load() {
+    const HOST: &str = "anchor-base-target.test";
+
+    let server = StaticHttpServer::spawn(3).await;
+    let top_url = server.url_for_host(HOST, "/path/page.html");
+    let replacement_url = server.url_for_host(HOST, "/replacement.html");
+    let loader = static_http_loader([server.resolve_entry(HOST)]);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(top_url.as_str(), &loader);
+
+    vm.eval(
+        r#"
+(() => {
+  globalThis.__targetLoadCount = 0;
+  globalThis.__targetLoadAccess = "pending";
+  globalThis.__frameLoadCount = 0;
+  globalThis.__baseTargetOwnerRealm = "pending";
+
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  document.addEventListener('load', () => { __frameLoadCount += 1; }, true);
+  body.innerHTML = `
+    <iframe id="base-target-source" name="sourceFrame" src="/source.html"></iframe>
+    <iframe id="base-target-target" name="targetFrame" src="/target.html"></iframe>
+  `;
+})()
+"#,
+    )
+    .expect("base-target network child setup should evaluate");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(__frameLoadCount)",
+        "2",
+        "initial parser-created base-target child documents should load",
+    )
+    .await;
+
+    vm.eval(
+        r#"
+(() => {
+  const source = document.getElementById('base-target-source');
+  const target = document.getElementById('base-target-target');
+  __baseTargetOwnerRealm = [
+    source instanceof HTMLIFrameElement,
+    target instanceof HTMLIFrameElement,
+    target instanceof target.contentWindow.HTMLIFrameElement,
+    target.contentWindow.frameElement === target
+  ].join('|');
+
+  const doc = source.contentDocument;
+  const firstBase = doc.createElement('base');
+  firstBase.target = 'targetFrame';
+  const secondBase = doc.createElement('base');
+  secondBase.target = '_self';
+  doc.head.append(firstBase, secondBase);
+
+  const link = doc.createElement('a');
+  link.href = '/replacement.html';
+  link.setAttribute('target', '');
+  doc.body.appendChild(link);
+
+  target.addEventListener('load', () => {
+    __targetLoadCount += 1;
+    try {
+      __targetLoadAccess = target.contentDocument.location.href;
+    } catch (error) {
+      __targetLoadAccess = `${error && error.name}:${error && error.message}`;
+    }
+  }, true);
+  link.click();
+})()
+"#,
+    )
+    .expect("base-target replacement navigation should start");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(__targetLoadCount)",
+        "1",
+        "base-target replacement document should load",
+    )
+    .await;
+
+    assert_eq!(
+        vm.eval("__baseTargetOwnerRealm")
+            .expect("base-target frame owner realm result should evaluate"),
+        "true|true|false|true",
+        "parser-created frame elements and window.frameElement must use the owner Document realm"
+    );
+    assert_eq!(
+        vm.eval("__targetLoadAccess")
+            .expect("target load callback access result should evaluate"),
+        replacement_url.as_str(),
+        "the replacement Document must be same-origin accessible during the iframe load callback"
+    );
+
+    let mut targets = server.finish_targets().await;
+    targets.sort();
+    assert_eq!(
+        targets,
+        ["/replacement.html", "/source.html", "/target.html"]
+    );
 }

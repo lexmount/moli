@@ -111,7 +111,7 @@ impl Backfill {
                             )
                         });
                     if matches!(keys, Err(KeyConversionError::Terminated))
-                        || scope.is_execution_terminating()
+                        || moli_v8_util::js::is_stopping(scope)
                         || !scope.can_continue()
                     {
                         if scope.has_caught() {

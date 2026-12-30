@@ -113,6 +113,15 @@ pub struct LayoutUsedSize {
     pub block_size: f32,
 }
 
+/// Physical distances between corresponding box edges in unzoomed CSS pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutUsedInsets {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
 /// Frozen resolved track list for one axis of a CSS Grid formatting context.
 ///
 /// Track sizes are retained in layout CSS pixels at Blink-compatible 1/64-pixel
@@ -155,6 +164,15 @@ pub struct LayoutRect {
 }
 
 impl LayoutRect {
+    /// Swap axes for operations along a vertical inline axis. Its own inverse.
+    pub(crate) fn inline_axes(self, vertical: bool) -> Self {
+        if vertical {
+            Self::new(self.y, self.x, self.height, self.width)
+        } else {
+            self
+        }
+    }
+
     pub const ZERO: Self = Self::new(0.0, 0.0, 0.0, 0.0);
 
     pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
@@ -530,6 +548,15 @@ pub struct LayoutBoxGeometry {
     pub pointer_events: bool,
 }
 
+impl LayoutBoxGeometry {
+    /// Publish the pair together so inherited visibility cannot leave
+    /// hit testing on a different style generation from paint.
+    pub(crate) fn set_hit_test_state(&mut self, visible: bool, pointer_events: bool) {
+        self.visible = visible;
+        self.pointer_events = pointer_events;
+    }
+}
+
 /// Physical boxes retained for one box fragment in that fragment's local
 /// coordinate space. Inline elements can own several of these across lines.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -575,6 +602,7 @@ pub enum LayoutFragmentKind {
         line_index: usize,
         source_utf16_range: Range<usize>,
         rtl: bool,
+        vertical: bool,
     },
 }
 

@@ -488,6 +488,59 @@ fn catalog_interrupted_preparation_is_recovered_before_any_database_is_published
 }
 
 #[test]
+fn abandoned_delete_keeps_the_connection_queue_until_catalog_retirement() {
+    let directory = Directory::new();
+    let service = Service::on_disk(directory.0.join("idb-lite"), config()).unwrap();
+    let client = resolve(&service, OWNER, "abandoned");
+    seed(&client);
+    let request = service
+        .queue_connection_request(OWNER, "abandoned", Arc::new(|| {}))
+        .unwrap();
+    let (wake, woken) = mpsc::channel();
+    let next = service
+        .queue_connection_request(OWNER, "abandoned", Arc::new(move || wake.send(()).unwrap()))
+        .unwrap();
+
+    let timeout = Duration::from_secs(10);
+    let (arrive, entered) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let held = HeldDatabase(resume);
+    service
+        .catalog_for_test()
+        .on_boundary(Boundary::Retiring, move || {
+            arrive.send(()).unwrap();
+            wait.recv_timeout(timeout).unwrap();
+        });
+    let (finish, reply) = mpsc::channel();
+    client
+        .delete_database(&request, move |reply| {
+            let _ = finish.send(reply.result);
+        })
+        .unwrap();
+    entered.recv_timeout(timeout).unwrap();
+    // The requesting Window or Worker exits after the delete was submitted.
+    drop(request);
+    assert!(!next.handle().is_head());
+    assert!(matches!(woken.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+    drop(held);
+    reply.recv_timeout(timeout).unwrap().unwrap();
+    woken.recv_timeout(timeout).unwrap();
+    assert!(next.handle().is_head());
+    let (finish, result) = mpsc::channel();
+    service
+        .request_database(
+            OWNER.to_vec(),
+            "abandoned".into(),
+            false,
+            next.handle().clone(),
+            move |reply| finish.send(reply).unwrap(),
+        )
+        .unwrap();
+    assert!(result.recv_timeout(timeout).unwrap().unwrap().is_none());
+}
+
+#[test]
 fn catalog_delete_publishes_before_reply_and_same_name_gets_a_new_generation() {
     for disk in [false, true] {
         let directory = Directory::new();

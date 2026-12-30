@@ -1,6 +1,7 @@
 use super::super::{ChildBrowsingContextBootstrap, ChildBrowsingContextSnapshot, PageScriptHost};
 use crate::document_response_decoder::decode_document_response;
 use crate::document_runtime::{DocumentPolicyContainer, DomHandle};
+use crate::network_host::LocalUrlAccess;
 use moli_web_mime::{
     is_html_document_mime, resource_mime_essence_for_url, response_document_content_type,
 };
@@ -24,9 +25,21 @@ impl PageScriptHost {
         handle: DomHandle,
         url: &Url,
     ) -> Option<ChildBrowsingContextSnapshot> {
-        let snapshot = self.apply_page_csp_bypass_to_child_snapshot(
-            self.materialize_local_child_snapshot_for_url(url)?,
-        );
+        let loader = self
+            .owner_dispatch_scope_for_node(handle)
+            .and_then(|scope| self.document_resource_loader_for_dispatch_scope(scope));
+        let key = loader
+            .as_ref()
+            .and_then(|loader| loader.request_client().object_url_access_key());
+        let mut snapshot = self.materialize_local_child_snapshot_for_url(
+            url,
+            Some(handle),
+            LocalUrlAccess::Resource(key),
+        )?;
+        if ChildBrowsingContextBootstrap::Url(url.clone()).content_security_policy_inherited() {
+            snapshot.policy_container = self.inherited_child_policy_container(handle);
+        }
+        let snapshot = self.apply_page_csp_bypass_to_child_snapshot(snapshot);
         if moli_url::is_about_blank(&snapshot.url) {
             Some(snapshot.with_fallback_base_url(self.document_base_url_for_child_context(handle)))
         } else {
@@ -37,6 +50,8 @@ impl PageScriptHost {
     pub(crate) fn materialize_local_child_snapshot_for_url(
         &self,
         url: &Url,
+        owner: Option<DomHandle>,
+        access: LocalUrlAccess<'_>,
     ) -> Option<ChildBrowsingContextSnapshot> {
         match url.scheme() {
             "about" if url.path() == "blank" => Some(ChildBrowsingContextSnapshot::html(
@@ -44,41 +59,44 @@ impl PageScriptHost {
                 "<!DOCTYPE html><html><head></head><body></body></html>".into(),
             )),
             "http" | "https" => None,
-            "blob" => {
-                let (body, mime_type) = crate::blob::object_url_body_and_type(url.as_str())?;
-                if !mime_type.is_empty() && !is_html_document_mime(&mime_type) {
-                    return None;
-                }
-                let character_set = self.document_character_set().to_owned();
-                Some(ChildBrowsingContextSnapshot::with_character_set(
-                    url.clone(),
-                    body,
-                    child_document_content_type_from_header_value(&mime_type)
-                        .or_else(|| Some("text/html".to_owned())),
-                    character_set,
-                ))
-            }
-            "data" => crate::network_host::local_url_response(url).map(|response| {
+            "blob" | "data" => access.resolve(url, "GET")?.ok().and_then(|response| {
                 let head = response.head();
                 let content_type = child_document_content_type_from_headers(&head.headers);
+                if url.scheme() == "blob"
+                    && content_type
+                        .as_deref()
+                        .is_some_and(|mime| !is_html_document_mime(mime))
+                {
+                    return None;
+                }
+                let policy_container = DocumentPolicyContainer::from_navigation_response_headers(
+                    &head.headers,
+                    &head.final_url,
+                );
+                let encoding_context = owner
+                    .map(|handle| self.child_document_encoding_context(handle))
+                    .unwrap_or_default();
+                let fallback = encoding_context.fallback_encoding(
+                    &head.final_url,
+                    content_type.as_deref(),
+                    policy_container.sandbox.forces_opaque_origin,
+                );
                 let (body, character_set) = decode_document_response(
                     response.body_bytes(),
                     &head.headers,
                     content_type.as_deref(),
                     &head.final_url,
-                    Some(self.document_character_set()),
+                    fallback,
                 );
-                let policy_container = DocumentPolicyContainer::from_navigation_response_headers(
-                    &head.headers,
-                    &head.final_url,
-                );
-                ChildBrowsingContextSnapshot::with_character_set(
-                    head.final_url,
-                    body,
-                    content_type,
-                    character_set,
+                Some(
+                    ChildBrowsingContextSnapshot::with_character_set(
+                        head.final_url,
+                        body,
+                        content_type,
+                        character_set,
+                    )
+                    .with_policy_container(policy_container),
                 )
-                .with_policy_container(policy_container)
             }),
             _ => None,
         }
@@ -89,29 +107,20 @@ impl PageScriptHost {
         handle: DomHandle,
         bootstrap: &ChildBrowsingContextBootstrap,
     ) -> Option<ChildBrowsingContextSnapshot> {
-        match bootstrap {
-            ChildBrowsingContextBootstrap::AboutBlank => {
-                let policy_container =
-                    self.initial_child_about_blank_policy_container_from_parent(handle);
-                Some(
-                    self.apply_page_csp_bypass_to_child_snapshot(
-                        ChildBrowsingContextSnapshot::about_blank(
-                            self.document_base_url_for_child_context(handle),
-                        )
-                        .with_policy_container(policy_container),
-                    ),
-                )
-            }
+        let snapshot = match bootstrap {
+            ChildBrowsingContextBootstrap::AboutBlank => ChildBrowsingContextSnapshot::about_blank(
+                self.document_base_url_for_child_context(handle),
+            ),
             ChildBrowsingContextBootstrap::Srcdoc { base_url, markup } => {
-                Some(self.apply_page_csp_bypass_to_child_snapshot(
-                    ChildBrowsingContextSnapshot::srcdoc(base_url.clone(), markup.clone()),
-                ))
+                ChildBrowsingContextSnapshot::srcdoc(base_url.clone(), markup.clone())
             }
             ChildBrowsingContextBootstrap::Url(url) => {
-                self.materialize_local_child_snapshot_for_navigation_url(handle, url)
+                return self.materialize_local_child_snapshot_for_navigation_url(handle, url);
             }
-            ChildBrowsingContextBootstrap::Request(_) => None,
-        }
+            ChildBrowsingContextBootstrap::Request(_) => return None,
+        };
+        let policy = self.inherited_child_policy_container(handle);
+        Some(self.apply_page_csp_bypass_to_child_snapshot(snapshot.with_policy_container(policy)))
     }
 }
 
@@ -119,10 +128,6 @@ pub(in crate::native_bridge::context_host) fn child_document_content_type_from_h
     headers: &[(String, Vec<u8>)],
 ) -> Option<String> {
     response_document_content_type(headers)
-}
-
-fn child_document_content_type_from_header_value(value: &str) -> Option<String> {
-    moli_web_mime::mime_essence(value)
 }
 
 pub(in crate::native_bridge::context_host) fn child_document_content_type_for_url(

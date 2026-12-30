@@ -101,8 +101,11 @@ pub(super) fn highlight_iterator_factory_callback<'s>(
         throw_type_error(scope, "Invalid Highlight iterator mapper");
         return;
     };
-    let Ok(iterator) = HighlightIteratorObjectDeclaration::new(records, mapper, 0).bind(scope)
-    else {
+    let iterator = moli_webapi_declare::web_api_object(scope);
+    if HighlightIteratorObjectDeclaration::new(records, mapper, 0)
+        .bind_into(scope, iterator)
+        .is_err()
+    {
         throw_type_error(scope, "Failed to create Highlight iterator");
         return;
     };
@@ -190,8 +193,13 @@ fn highlight_iterator_next_callback<'s>(
         }
         // This mapper is captured by the Highlight runtime, not an IDL callback registration.
         // Keep the existing native script-entry microtask policy.
-        let Some(value) = moli_v8_util::with_microtasks_scope(scope, |scope| {
-            mapper.call(scope, v8::undefined(scope).into(), &[record.into()])
+        let Ok(value) = moli_v8_util::with_microtasks_scope(scope, |scope| {
+            moli_v8_util::js::pending::call(
+                scope,
+                mapper,
+                v8::undefined(scope).into(),
+                &[record.into()],
+            )
         }) else {
             return;
         };

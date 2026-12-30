@@ -12,8 +12,7 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_getter(
     else {
         return v8::Intercepted::kNo;
     };
-    let handles = descriptor.resolve(unsafe { &*runtime_ptr });
-    let Some(handle) = handles.get(index as usize).copied() else {
+    let Some(handle) = descriptor.item(unsafe { &*runtime_ptr }, index) else {
         return v8::Intercepted::kNo;
     };
     let Some(node) = wrapped_handle_value_for_receiver(scope, runtime_ptr, args.holder(), handle)
@@ -54,7 +53,7 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_query(
     else {
         return v8::Intercepted::kNo;
     };
-    if descriptor.resolve(unsafe { &*runtime_ptr }).len() <= index as usize {
+    if descriptor.item(unsafe { &*runtime_ptr }, index).is_none() {
         return v8::Intercepted::kNo;
     }
     let attributes = if descriptor.collection_kind == CollectionKind::OptionsCollection {
@@ -77,7 +76,7 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_deleter(
     else {
         return v8::Intercepted::kNo;
     };
-    if descriptor.resolve(unsafe { &*runtime_ptr }).len() <= index as usize {
+    if descriptor.item(unsafe { &*runtime_ptr }, index).is_none() {
         return v8::Intercepted::kNo;
     }
     rv.set_bool(false);
@@ -95,11 +94,7 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_descriptor(
     else {
         return v8::Intercepted::kNo;
     };
-    let Some(handle) = descriptor
-        .resolve(unsafe { &*runtime_ptr })
-        .get(index as usize)
-        .copied()
-    else {
+    let Some(handle) = descriptor.item(unsafe { &*runtime_ptr }, index) else {
         return v8::Intercepted::kNo;
     };
     let Some(value) = wrapped_handle_value_for_receiver(scope, runtime_ptr, args.holder(), handle)
@@ -161,7 +156,7 @@ pub(in crate::native_bridge::collections) fn live_collection_indexed_enumerator(
         rv.set(v8::Array::new(scope, 0));
         return;
     };
-    let keys = (0..descriptor.resolve(unsafe { &*runtime_ptr }).len())
+    let keys = (0..descriptor.len(unsafe { &*runtime_ptr }))
         .map(|index| v8::Integer::new_from_unsigned(scope, index as u32).into())
         .collect::<Vec<_>>();
     rv.set(v8::Array::new_with_elements(scope, &keys));
@@ -196,12 +191,7 @@ pub(in crate::native_bridge::collections) fn live_collection_named_getter(
     else {
         return v8::Intercepted::kNo;
     };
-    if !matches!(
-        descriptor.collection_kind,
-        CollectionKind::HtmlCollection
-            | CollectionKind::FormControlsCollection
-            | CollectionKind::OptionsCollection
-    ) {
+    if !live_collection_has_named_properties(&descriptor) {
         return v8::Intercepted::kNo;
     }
     let Ok(key) = v8::Local::<v8::String>::try_from(key) else {
@@ -226,27 +216,7 @@ pub(in crate::native_bridge::collections) fn live_collection_named_query(
     args: v8::PropertyCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, descriptor)) =
-        live_collection_descriptor_from_object(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
-    };
-    if !matches!(
-        descriptor.collection_kind,
-        CollectionKind::HtmlCollection
-            | CollectionKind::FormControlsCollection
-            | CollectionKind::OptionsCollection
-    ) {
-        return v8::Intercepted::kNo;
-    }
-    let Ok(key) = v8::Local::<v8::String>::try_from(key) else {
-        return v8::Intercepted::kNo;
-    };
-    let key = key.to_rust_string_lossy(scope);
-    if is_array_index_property_name(&key) || key == "length" {
-        return v8::Intercepted::kNo;
-    };
-    if named_item_matches(unsafe { &*runtime_ptr }, &descriptor, &key).is_empty() {
+    if !live_collection_has_named_property(scope, key, args.holder()) {
         return v8::Intercepted::kNo;
     }
     // Direct writes to a supported name are rejected by the setter interceptor.
@@ -332,15 +302,6 @@ pub(in crate::native_bridge::collections) fn live_collection_named_definer(
     v8::Intercepted::kYes
 }
 
-fn live_collection_has_named_properties(descriptor: &LiveCollectionDescriptor) -> bool {
-    matches!(
-        descriptor.collection_kind,
-        CollectionKind::HtmlCollection
-            | CollectionKind::FormControlsCollection
-            | CollectionKind::OptionsCollection
-    )
-}
-
 fn live_collection_has_named_property(
     scope: &mut v8::PinScope<'_, '_>,
     key: v8::Local<'_, v8::Name>,
@@ -357,9 +318,19 @@ fn live_collection_has_named_property(
         return false;
     };
     let key = key.to_rust_string_lossy(scope);
-    !is_array_index_property_name(&key)
-        && key != "length"
-        && !named_item_matches(unsafe { &*runtime_ptr }, &descriptor, &key).is_empty()
+    if is_array_index_property_name(&key) || key == "length" {
+        return false;
+    }
+    let host = unsafe { &*runtime_ptr };
+    if descriptor.collection_kind == CollectionKind::HtmlAllCollection {
+        return !crate::native_bridge::named_access::document_all_named_item_handles(
+            host.dom_host(),
+            descriptor.root,
+            &key,
+        )
+        .is_empty();
+    }
+    matching_items(host, &descriptor, &key).next().is_some()
 }
 
 fn live_collection_named_value<'s>(
@@ -371,22 +342,22 @@ fn live_collection_named_value<'s>(
 ) -> Option<v8::Local<'s, v8::Value>> {
     let context = receiver.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
-    let runtime = unsafe { &mut *runtime_ptr };
-    let matches = named_item_matches(runtime, descriptor, &key);
-    if descriptor.collection_kind == CollectionKind::FormControlsCollection && matches.len() > 1 {
-        let live_descriptor = LiveCollectionDescriptor {
-            collection_kind: CollectionKind::RadioNodeList,
-            query_kind: LiveCollectionQueryKind::FormControlsByName,
-            root: descriptor.root,
-            query: Some(key),
-            include_root: false,
-            tag_name_html_document: None,
-            resolution_cache: Default::default(),
-        };
-        return Some(build_live_collection_wrapper(scope, runtime_ptr, live_descriptor).into());
-    }
-    let handle = matches.first().copied()?;
-    wrapped_handle_value(scope, runtime_ptr, handle)
+    named_item_value(
+        scope,
+        runtime_ptr,
+        descriptor,
+        key,
+        descriptor.collection_kind,
+    )
+}
+
+fn indexed_node_list_item<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::PropertyCallbackArguments<'s>,
+    index: u32,
+) -> Option<(*mut PageScriptHost, DomHandle)> {
+    let (runtime, handle) = static_node_list_item(scope, args.holder(), index as usize)?;
+    Some((runtime, handle?))
 }
 
 pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_getter<'s>(
@@ -395,12 +366,7 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_ge
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let (runtime_ptr, collection_id) =
-        static_handle_collection_id_from_object(scope, args.holder())
-            .expect("handle-backed static NodeList must retain its collection id");
-    let Some(handle) =
-        static_handle_collection_handle_at(runtime_ptr, collection_id, index as usize)
-    else {
+    let Some((runtime_ptr, handle)) = indexed_node_list_item(scope, &args, index) else {
         return v8::Intercepted::kNo;
     };
     let node = wrapped_handle_value_for_receiver(scope, runtime_ptr, args.holder(), handle)
@@ -417,11 +383,7 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_qu
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    let (runtime_ptr, collection_id) =
-        static_handle_collection_id_from_object(scope, args.holder())
-            .expect("handle-backed static NodeList must retain its collection id");
-    let length = static_handle_collection_len(runtime_ptr, collection_id)
-        .expect("handle-backed static NodeList id must resolve to its handle store");
+    let length = static_node_list_length(scope, args.holder());
     if length <= index as usize {
         return v8::Intercepted::kNo;
     }
@@ -446,11 +408,7 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_de
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
-    let (runtime_ptr, collection_id) =
-        static_handle_collection_id_from_object(scope, args.holder())
-            .expect("handle-backed static NodeList must retain its collection id");
-    let length = static_handle_collection_len(runtime_ptr, collection_id)
-        .expect("handle-backed static NodeList id must resolve to its handle store");
+    let length = static_node_list_length(scope, args.holder());
     if length <= index as usize {
         return v8::Intercepted::kNo;
     }
@@ -464,12 +422,7 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_de
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let (runtime_ptr, collection_id) =
-        static_handle_collection_id_from_object(scope, args.holder())
-            .expect("handle-backed static NodeList must retain its collection id");
-    let Some(handle) =
-        static_handle_collection_handle_at(runtime_ptr, collection_id, index as usize)
-    else {
+    let Some((runtime_ptr, handle)) = indexed_node_list_item(scope, &args, index) else {
         return v8::Intercepted::kNo;
     };
     let value = wrapped_handle_value_for_receiver(scope, runtime_ptr, args.holder(), handle)
@@ -500,11 +453,7 @@ pub(in crate::native_bridge::collections) fn static_handle_collection_indexed_en
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Array>,
 ) {
-    let (runtime_ptr, collection_id) =
-        static_handle_collection_id_from_object(scope, args.holder())
-            .expect("handle-backed static NodeList must retain its collection id");
-    let length = static_handle_collection_len(runtime_ptr, collection_id)
-        .expect("handle-backed static NodeList id must resolve to its handle store");
+    let length = static_node_list_length(scope, args.holder());
     let keys = (0..length)
         .map(|index| v8::Integer::new_from_unsigned(scope, index as u32).into())
         .collect::<Vec<_>>();

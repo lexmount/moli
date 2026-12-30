@@ -52,7 +52,7 @@ pub use playback::{
     PlaybackNotification, PlaybackNotificationKind, ReadyPromiseUpdate, TimelineState,
 };
 pub use timing::{
-    AnimationPhase, CssTime, EffectDuration, EffectProgress, EffectTiming, FillMode, SamplingMode,
-    active_duration, duration,
+    AnimationPhase, CssTime, EffectDuration, EffectProgress, EffectTiming, FillMode,
+    PlaybackDirection, SamplingMode, active_duration, duration,
 };
 pub use transition::{ReversalTiming, reverse_transition_timing};

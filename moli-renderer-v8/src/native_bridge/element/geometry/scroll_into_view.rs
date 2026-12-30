@@ -26,8 +26,15 @@ struct ScrollIntoViewParams {
     horizontal: ScrollIntoViewAlignment,
     vertical: ScrollIntoViewAlignment,
     center_if_fully_hidden: bool,
-    crosses_origins: bool,
+    fragment_navigation: bool,
 }
+
+const FRAGMENT_SCROLL: ScrollIntoViewParams = ScrollIntoViewParams {
+    horizontal: ScrollIntoViewAlignment::Nearest,
+    vertical: ScrollIntoViewAlignment::Start,
+    center_if_fully_hidden: false,
+    fragment_navigation: true,
+};
 
 #[derive(Clone, Copy)]
 struct AxisRange {
@@ -168,7 +175,7 @@ pub(crate) fn scroll_node_into_view_if_needed(
             horizontal: ScrollIntoViewAlignment::Nearest,
             vertical: ScrollIntoViewAlignment::Nearest,
             center_if_fully_hidden: true,
-            crosses_origins: true,
+            fragment_navigation: false,
         },
     )
 }
@@ -190,7 +197,7 @@ pub(super) fn scroll_node_into_view(
             horizontal,
             vertical,
             center_if_fully_hidden: false,
-            crosses_origins: true,
+            fragment_navigation: false,
         },
     )
 }
@@ -237,39 +244,55 @@ pub(crate) fn scroll_node_into_view_at_center(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> Result<Option<bool>, moli_layout::LayoutError> {
-    scroll_node_into_view_with_params(
+    scroll_node_into_view(
         scope,
         runtime_ptr,
         handle,
         None,
-        ScrollIntoViewParams {
-            horizontal: ScrollIntoViewAlignment::Center,
-            vertical: ScrollIntoViewAlignment::Center,
-            center_if_fully_hidden: false,
-            crosses_origins: true,
-        },
+        ScrollIntoViewAlignment::Center,
+        ScrollIntoViewAlignment::Center,
     )
 }
 
-/// Scrolls to the target of a URL fragment, but never scrolls a parent page of
-/// another origin.
+/// The top of a document has no target element. Its viewport origin still
+/// needs to be exposed in same-origin ancestor scrollports.
+pub(crate) fn scroll_document_to_start(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+) -> Result<(), moli_layout::LayoutError> {
+    let runtime = unsafe { &mut *runtime_ptr };
+    if let Some(endpoint) = runtime.window_endpoint_for_document(document) {
+        runtime.scroll_window_endpoint_to(scope, endpoint, 0.0, 0.0);
+    }
+    if document == runtime.document_handle() {
+        return Ok(());
+    }
+    let origin = moli_layout::LayoutTransform2D::IDENTITY
+        .map_rect(moli_layout::LayoutRect::new(0.0, 0.0, 1.0, 1.0));
+    // The viewport was scrolled above. Only ancestor scrollports remain.
+    let geometry = moli_layout::LayoutScrollIntoViewGeometry {
+        target_rects: vec![origin],
+        scroll_containers: Vec::new(),
+    };
+    perform_bubbling_scroll_into_view(
+        scope,
+        runtime_ptr,
+        document,
+        geometry,
+        ScrollInsets::default(),
+        FRAGMENT_SCROLL,
+        0,
+    )?;
+    Ok(())
+}
+
 pub(crate) fn scroll_node_into_view_at_start(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> Result<Option<bool>, moli_layout::LayoutError> {
-    scroll_node_into_view_with_params(
-        scope,
-        runtime_ptr,
-        handle,
-        None,
-        ScrollIntoViewParams {
-            horizontal: ScrollIntoViewAlignment::Nearest,
-            vertical: ScrollIntoViewAlignment::Start,
-            center_if_fully_hidden: false,
-            crosses_origins: false,
-        },
-    )
+    scroll_node_into_view_with_params(scope, runtime_ptr, handle, None, FRAGMENT_SCROLL)
 }
 
 /// Blink's `PerformBubblingScrollIntoView` follows the same shape: scroll the
@@ -387,7 +410,7 @@ fn perform_bubbling_scroll_into_view(
     let Some(frame) = runtime.child_browsing_context_host_for_document_handle(document) else {
         return Ok(changed);
     };
-    if !params.crosses_origins && !parent_shares_origin(runtime, frame) {
+    if params.fragment_navigation && !parent_shares_origin(runtime, frame) {
         return Ok(changed);
     }
     let Some(frame_content) = read_box_model(runtime, frame)?.map(|model| model.content) else {

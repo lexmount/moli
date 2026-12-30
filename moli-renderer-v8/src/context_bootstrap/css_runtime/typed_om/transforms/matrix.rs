@@ -56,14 +56,10 @@ pub(super) fn component<'s>(
         Kind::SkewY => DomMatrixComponents::skew_y(number(scope, 0, "rad")?.tan()),
         Kind::Perspective => {
             let value = item(scope, items, 0)?;
-            if web_api_interfaces::CSSKeywordValue::is_instance(scope, value) {
-                if !values::serialize(scope, value)?.eq_ignore_ascii_case("none") {
-                    throw_type_error(scope, "Invalid perspective keyword");
-                    return None;
-                }
+            if arguments::perspective_is_none(scope, value)? {
                 DomMatrixComponents::identity()
             } else {
-                let length = number(scope, 0, "px")?;
+                let length = math::to_unit_number(scope, value, "px")?;
                 // CSS Transforms 2 clamps depths below one pixel for matrix
                 // conversion. Preserve NaN instead of f64::max's suppression.
                 DomMatrixComponents::perspective(if length < 1.0 { 1.0 } else { length })

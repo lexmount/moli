@@ -129,24 +129,9 @@ impl BrowserCookieStore {
     ) -> CookieStorageClearReport {
         self.purge_expired();
         let replaced_state = self.cookie_storage_state_snapshot();
-        let cookie_keys = self
-            .full_core
-            .iter_unexpired()
-            .filter(|&cookie| clear_scope_matches_cookie(scope, cookie.is_persistent()))
-            .map(|cookie| {
-                let cookie = super::super::model::stored_cookie_from_core(cookie);
-                (cookie.domain, cookie.path, cookie.name)
-            })
-            .collect::<Vec<_>>();
-        let mut removed = 0;
-        for (domain, path, name) in cookie_keys {
-            if self.full_core.remove(&domain, &path, &name).is_some() {
-                removed += 1;
-            }
-        }
-        if removed > 0 {
-            self.bump_document_cookie_generation();
-        }
+        let removed = self.delete_cookies_matching(|cookie| {
+            clear_scope_matches_cookie(scope, cookie.expires.is_some())
+        });
         let resulting_state = self.cookie_storage_state_snapshot();
         CookieStorageClearReport {
             target: CookieStorageClearTarget::WholeStore,
@@ -393,27 +378,11 @@ impl BrowserCookieStore {
         // same browser-boundary API here so site-scoped state management has
         // one stable entry point even though the core still owns canonical
         // cookie matching and deletion.
-        let cookie_keys = self
-            .full_core
-            .iter_unexpired()
-            .filter_map(|cookie| {
-                let is_persistent = cookie.is_persistent();
-                let cookie = super::super::model::stored_cookie_from_core(cookie);
-                let site = site_key_for_host(&cookie.domain)?;
-                (wanted_sites.contains(&site) && clear_scope_matches_cookie(scope, is_persistent))
-                    .then_some((cookie.domain, cookie.path, cookie.name))
-            })
-            .collect::<Vec<_>>();
-
-        let mut removed = 0;
-        for (domain, path, name) in cookie_keys {
-            if self.full_core.remove(&domain, &path, &name).is_some() {
-                removed += 1;
-            }
-        }
-        if removed > 0 {
-            self.bump_document_cookie_generation();
-        }
+        let removed = self.delete_cookies_matching(|cookie| {
+            clear_scope_matches_cookie(scope, cookie.expires.is_some())
+                && site_key_for_host(&cookie.domain)
+                    .is_some_and(|site| wanted_sites.contains(&site))
+        });
         let resulting_state = self.cookie_storage_state_snapshot_for_site_keys(Some(&wanted_sites));
         CookieSiteDataClearReport {
             scope,

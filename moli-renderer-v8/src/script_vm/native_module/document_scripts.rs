@@ -896,10 +896,8 @@ impl ScriptVm {
         &mut self,
         script: &PreparedScript,
         dynamic_script_owner_id: crate::dynamic_script_owner::DynamicScriptOwnerId,
-    ) -> RuntimeModuleScriptGraphStart {
-        if script.kind != crate::types::ScriptKind::Module || script.url.scheme() == "data" {
-            return RuntimeModuleScriptGraphStart::NotModuleScript;
-        }
+    ) -> NativeModuleOwnerActions {
+        debug_assert_eq!(script.kind, crate::types::ScriptKind::Module);
         let document_owner = self
             .current_main_document_task_owner()
             .expect("runtime module graph start requires a current main Document owner");
@@ -911,18 +909,16 @@ impl ScriptVm {
         let job = match runtime_owned_module_script_graph_job_for_prepared_script(self, script) {
             Ok(job) => job,
             Err(error) => {
-                let actions = self
+                return self
                     .notify_module_script_graph_failure_for_owner(continuation, error)
                     .map(|(continuation, error)| {
                         NativeModuleOwnerActions::from_runtime_module_failure(continuation, error)
                     })
                     .unwrap_or_else(NativeModuleOwnerActions::empty);
-                return RuntimeModuleScriptGraphStart::Started(actions);
             }
         };
         let continuation = continuation.with_resumed_graph_job(job);
         let advance = continuation.advance_graph(self);
-        let actions = self.handle_runtime_module_script_graph_advance_for_dynamic_owner(advance);
-        RuntimeModuleScriptGraphStart::Started(actions)
+        self.handle_runtime_module_script_graph_advance_for_dynamic_owner(advance)
     }
 }

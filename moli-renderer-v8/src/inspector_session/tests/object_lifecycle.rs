@@ -311,7 +311,7 @@ impl NativeInspector {
             .dispatch_protocol_message(v8::inspector::StringView::from(
                 request.to_string().as_bytes(),
             ));
-        scope.perform_microtask_checkpoint();
+        moli_v8_util::js::pending::checkpoint(scope).unwrap();
         std::mem::take(&mut *session.output.0.borrow_mut())
     }
 

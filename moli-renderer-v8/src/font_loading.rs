@@ -18,18 +18,24 @@ pub(crate) mod usage;
 pub(crate) type FontFaceLoad = Rc<RefCell<FontFaceResource>>;
 pub(crate) type FontSourceLoad = Rc<RefCell<FontSourceResource>>;
 
-pub(crate) fn script_font_descriptor(
-    family: &str,
-    weight: &str,
-    stretch: &str,
-    style: &str,
-    unicode_range: &str,
-) -> WebFontFace {
-    WebFontFace::new(moli_css_parse::unquote_css_string(family))
-        .with_css_descriptors(weight, stretch, style)
-        .with_unicode_ranges(
-            crate::css_resource_urls::parse_font_unicode_ranges(unicode_range).unwrap_or_default(),
-        )
+/// Stylo compares URL values by destination. FontFace.source also exposes
+/// the specified spelling, even when two paths load the same resource.
+pub(crate) fn same_font_face_descriptors(
+    left: &style::font_face::Descriptors,
+    right: &style::font_face::Descriptors,
+) -> bool {
+    use style::font_face::{Descriptors, Source};
+    fn specified_urls(descriptors: &Descriptors) -> impl Iterator<Item = &str> {
+        descriptors
+            .src
+            .iter()
+            .flat_map(|sources| &sources.0)
+            .filter_map(|source| match source {
+                Source::Url(value) => Some(value.url.as_specified_str()),
+                Source::Local(_) => None,
+            })
+    }
+    left == right && specified_urls(left).eq(specified_urls(right))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -224,7 +230,7 @@ impl FontFaceResource {
 
     /// Advance after starting or after a failed URL. Local lookup and source
     /// exhaustion are terminal here; only actual URL requests leave this layer.
-    pub(crate) fn next_url(&mut self, services: &mut DocumentLayoutServices) -> Option<String> {
+    pub(crate) fn next_url(&mut self, services: &mut DocumentLayoutServices) -> Option<url::Url> {
         if self.status() != FontFaceStatus::Loading {
             return None;
         }
@@ -238,7 +244,7 @@ impl FontFaceResource {
                         return None;
                     }
                 }
-                CssFontSource::Url(url) => return Some(url),
+                CssFontSource::Url(url) => return Some((*url).clone()),
             }
         }
         *state = LoadState::Error(FontFaceError {

@@ -20,7 +20,7 @@ pub(super) fn text_control_text_from_html(
                 runtime.document_url().clone(),
                 "http://www.w3.org/1999/xhtml",
                 "body",
-                markup.to_owned(),
+                markup,
             );
     let root = parsed
         .body_node_id()

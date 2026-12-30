@@ -6073,6 +6073,41 @@ async fn resolve_node_context_id_alias_patchright_xpath_engine_returns_live_elem
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn resolve_node_defaults_to_the_iframe_realm_for_guarded_clicks() {
+    let mut ctx = TestContext::new();
+    load_bc(&mut ctx, "BID-CHILD-CLICK");
+    navigate_to_data_html_async(&mut ctx, 1,
+        r#"<!doctype html><iframe srcdoc="<button onclick='this.disabled=true'>Go</button>"></iframe>"#,
+    ).await;
+    ctx.process_async(json!({
+        "id": 2, "method": "DOM.getDocument", "params": {"depth": -1, "pierce": true}
+    }))
+    .await;
+    let document = take_response_by_id(&mut ctx, 2);
+    let frame = find_cdp_node_by_local_name(&document["result"]["root"], "iframe").unwrap();
+    let button = find_cdp_node_by_local_name(&frame["contentDocument"], "button").unwrap();
+    for key in ["nodeId", "backendNodeId"] {
+        ctx.process_async(json!({
+            "id": 3, "method": "DOM.resolveNode", "params": {(key): button[key]}
+        }))
+        .await;
+        let resolved = take_response_by_id(&mut ctx, 3);
+        ctx.process_async(json!({
+            "id": 4, "method": "Runtime.callFunctionOn", "params": {
+                "objectId": resolved["result"]["object"]["objectId"],
+                "functionDeclaration": "function() { if (!(this instanceof HTMLElement)) return false; this.disabled = false; this.click(); return this.disabled && this.ownerDocument === document && window !== top; }",
+                "returnByValue": true
+            }
+        })).await;
+        let clicked = take_response_by_id(&mut ctx, 4);
+        assert_eq!(
+            clicked["result"]["result"]["value"], true,
+            "{key}: {clicked}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn resolve_node_with_child_default_execution_context_uses_child_document_backend_ids() {
     let mut ctx = TestContext::new();
     load_bc(&mut ctx, "BID-CHILD-RESOLVE");

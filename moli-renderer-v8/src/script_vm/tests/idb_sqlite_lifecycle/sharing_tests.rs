@@ -167,11 +167,13 @@ async fn idb_sqlite_metadata_is_shared_across_aliases_realms_and_readonly_commit
             .concat(Array.from({length:64}, () => realm.IDBTransaction.prototype.objectStore.call(tx,'records')));
         globalThis.indexAliases = aliases.map(store => store.index('compound'));
         return [Object.getPrototypeOf(indexAliases[0].keyPath) === Array.prototype,
-            Object.getPrototypeOf(indexAliases[64].keyPath) === realm.Array.prototype,
-            indexAliases[0].keyPath !== indexAliases[1].keyPath].join(',');
+            Object.getPrototypeOf(indexAliases[64].keyPath) === Array.prototype,
+            aliases.every(store => store === aliases[0]) &&
+            indexAliases.every(index => index === indexAliases[0]) &&
+            indexAliases[0].keyPath === indexAliases[1].keyPath].join(',');
     })()"#).unwrap(), "true,true,true");
     let before = probe(&mut vm);
-    assert_eq!([before.store_handles, before.index_handles], [128, 128]);
+    assert_eq!([before.store_handles, before.index_handles], [1, 1]);
     assert_eq!(before.live_nodes(), [1, 1, 2]);
     backend.drain(&mut vm, &loader).await;
     // The same schema must survive a normal commit: refreshing surfaces must
@@ -299,5 +301,41 @@ async fn idb_sqlite_deleted_index_definition_is_released_at_last_wrapper_gc() {
         definitions.live_nodes()[2],
         1,
         "a deleted index owns its definition until its final wrapper is collected"
+    );
+}
+
+#[tokio::test]
+async fn idb_sqlite_replaced_store_does_not_pin_its_indexes_after_commit() {
+    let (mut vm, loader, backend) = fixture();
+    backend.upgrade(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            globalThis.removed = upgrade.objectStore('records');
+            const oldIndex = removed.index('unique');
+            db.deleteObjectStore('records');
+            const replacement = db.createObjectStore('records');
+            const current = replacement.createIndex('unique', 'id');
+            const sibling = db.createObjectStore('sibling');
+            const other = sibling.createIndex('unique', 'group');
+            return [removed !== replacement, oldIndex !== current, current !== other,
+                    upgrade.objectStore('records') === replacement,
+                    replacement.index('unique') === current, sibling.index('unique') === other,
+                    oldIndex.objectStore === removed, current.objectStore === replacement,
+                    other.objectStore === sibling].every(Boolean);
+        })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+    backend.drain(&mut vm, &loader).await;
+    collect(&mut vm);
+    // Both the upgrade transaction and the removed store are still reachable.
+    // None of the index wrappers should be retained by either one.
+    assert_eq!(probe(&mut vm).live_handles(), [1, 0]);
+    assert_eq!(
+        vm.eval("removed.name + ':' + removed.indexNames.length")
+            .unwrap(),
+        "records:0"
     );
 }

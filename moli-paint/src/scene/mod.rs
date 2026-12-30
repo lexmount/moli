@@ -32,9 +32,10 @@ pub(crate) use image::{
 use moli_layout::{PaintBlendMode, PaintColor, PaintCompositeMode, PaintFragment, PaintSnapshot};
 use peniko::kurbo::Rect;
 use peniko::{BlendMode, Color, Compose, Mix};
+pub(crate) use text::paint_text_shadow;
 #[cfg(feature = "pdf")]
 pub(crate) use text::{glyph_pixel_snap, text_decoration_bounds};
-use text::{paint_glyph_run, paint_text_decoration, paint_text_shadow};
+use text::{paint_glyph_run, paint_text_decoration};
 
 pub(crate) fn paint_fragment(
     scene: &mut impl PaintScene,
@@ -120,7 +121,13 @@ pub(crate) fn paint_fragment(
         PaintFragment::TextDecoration(decoration) => {
             paint_text_decoration(scene, decoration, scale)
         }
-        PaintFragment::TextShadow(shadow) => paint_text_shadow(scene, snapshot, shadow, scale),
+        PaintFragment::TextShadow(shadow) => {
+            #[cfg(feature = "molio")]
+            if resources.draw_cached_shadow(scene, snapshot, shadow, scale, output) {
+                return Ok(());
+            }
+            paint_text_shadow(scene, snapshot, shadow, scale);
+        }
         PaintFragment::GlyphRun(run) => paint_glyph_run(scene, snapshot, run, run.color, scale),
         PaintFragment::Image(image) => {
             paint_image(scene, snapshot, image, scale, input, resources)?

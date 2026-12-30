@@ -922,3 +922,128 @@ fn space_activates_a_focused_editable_control_but_types_in_a_nested_editor() {
         "true"
     );
 }
+
+#[test]
+fn nested_controls_recompute_activation_after_click_listeners() {
+    let mut vm = new_parsed_test_vm(
+        "https://link-control.test/",
+        r##"<!doctype html><form><a id="link" href="#link"></a></form><input type="checkbox" id="box"><div id="target"></div>"##,
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const link = document.getElementById('link');
+  const box = document.getElementById('box');
+  const events = [];
+  document.forms[0].onsubmit = e => { e.preventDefault(); events.push('submit'); };
+  for (const dispatch of [false, true]) {
+    for (const [markup, change] of [
+      ['<button type=button>go</button>', b => b.type = 'submit'],
+      ['<input type=checkbox>', () => {}],
+      ['<label>check</label>', l => l.htmlFor = 'box'],
+      ['<label for=box><a href="#inner">check</a></label>', a => a.removeAttribute('href')],
+    ]) {
+      history.replaceState(null, '', location.pathname);
+      link.innerHTML = markup;
+      box.checked = false;
+      const control = link.querySelector('a') || link.firstChild;
+      control.onclick = () => change(control);
+      if (dispatch) control.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true}));
+      else control.click();
+      events.push(location.hash || (box.checked || control.checked ? 'checked' : 'none'));
+    }
+  }
+  return events.join(',');
+})()
+"##,
+        )
+        .unwrap();
+    let expected = "submit,none,checked,checked,checked";
+    assert_eq!(result, format!("{expected},{expected}"));
+}
+
+#[test]
+fn button_step_commands_respect_live_number_input_constraints() {
+    let mut vm = new_parsed_test_vm(
+        "https://number-command.test/",
+        r#"<!doctype html>
+        <input id="amount" type="number" value="0" min="0" max="0.5" step="0.25">
+        <button type="button" commandfor="amount"></button>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const input = document.querySelector('input');
+        const button = document.querySelector('button');
+        const commands = [], edits = [];
+        input.addEventListener('command', e => {
+            commands.push([e.command, e.source === button, e.cancelable]);
+        });
+        for (const name of ['beforeinput', 'input', 'change']) {
+            input.addEventListener(name, () => edits.push(name));
+        }
+        const values = [];
+        function step(command) {
+            button.command = command;
+            button.click();
+            values.push(input.value);
+        }
+        step('StEp-Up');
+        const reflected = button.command;
+        input.addEventListener('command', e => e.preventDefault(), {once: true});
+        step('STEP-DOWN');
+        step('step-down');
+        step('step-down');
+        input.addEventListener('command', () => input.step = '0.5', {once: true});
+        step('step-up');
+        step('step-up');
+        return JSON.stringify({reflected, values, edits, up: commands[0], down: commands[1]});
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"{"reflected":"step-up","values":["0.25","0.25","0","0","0.5","0.5"],"edits":[],"up":["step-up",true,true],"down":["step-down",true,true]}"#
+    );
+}
+
+#[test]
+fn button_step_commands_recheck_the_number_input_after_dispatch() {
+    let mut vm = new_parsed_test_vm(
+        "https://number-command-mutations.test/",
+        r#"<!doctype html><fieldset><input id="n" type="number" value="1"></fieldset>
+        <button type="button" command="step-up" commandfor="n"></button>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const fieldset = document.querySelector('fieldset');
+        const input = document.querySelector('input');
+        const button = document.querySelector('button');
+        let commands = 0;
+        input.addEventListener('command', () => ++commands);
+        for (const mutate of [
+            () => input.readOnly = true,
+            () => fieldset.disabled = true,
+            () => input.step = 'any',
+            () => input.type = 'range',
+            () => input.remove(),
+        ]) {
+            input.addEventListener('command', mutate, {once: true});
+            button.click();
+            if (input.value !== '1') throw new Error('Unexpected step after ' + mutate);
+            input.readOnly = false;
+            input.step = '1';
+            input.type = 'number';
+            fieldset.disabled = false;
+        }
+        fieldset.append(input);
+        input.type = 'text';
+        button.click();
+        return commands;
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "5");
+}

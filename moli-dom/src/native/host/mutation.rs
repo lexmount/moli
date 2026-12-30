@@ -2,6 +2,8 @@ use super::*;
 
 mod attributes;
 mod effects;
+mod forms;
+pub use forms::DomToolFormChange;
 mod owner_lifecycle;
 mod state;
 mod tree;

@@ -309,9 +309,7 @@ fn materialized_xhr_initializes_separate_listener_registries_on_its_instances() 
         );
         let mut registries: Vec<v8::Local<v8::Object>> = Vec::new();
         for _ in 0..2 {
-            let xhr = interface
-                .constructor
-                .new_instance(scope, &[])
+            let xhr = moli_v8_util::js::pending::construct(scope, interface.constructor, &[])
                 .expect("XHR instance");
             let upload = xhr
                 .get(scope, v8str(scope, "upload").into())

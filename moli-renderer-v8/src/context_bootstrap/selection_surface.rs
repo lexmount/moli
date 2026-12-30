@@ -162,20 +162,22 @@ pub(super) fn window_get_selection_callback<'s>(
 
 pub(super) fn document_get_selection_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(default_view) = args.this().get(scope, v8str(scope, "defaultView").into()) else {
+    let Some(window) = crate::native_bridge::document::associated_window_for_document_receiver(
+        scope,
+        instance.target(),
+    ) else {
+        rv.set_null();
         return;
     };
-    if default_view.is_null_or_undefined() {
-        rv.set(v8::null(scope).into());
-        return;
-    }
-    let Ok(window) = v8::Local::<v8::Object>::try_from(default_view) else {
-        rv.set(v8::null(scope).into());
+    let Some(context) = window.get_creation_context(scope) else {
+        rv.set_null();
         return;
     };
+    let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(selection) = selection_value_for_window(scope, window) {
         rv.set(selection.into());
     } else {

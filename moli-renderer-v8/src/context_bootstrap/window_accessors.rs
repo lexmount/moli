@@ -27,7 +27,9 @@ pub(crate) use document::{
     bind_current_child_window_document, retain_window_document_in_retired_realm,
 };
 pub(super) use helpers::{observable_window_scroll_axis, realtime_scroll_root};
-pub(super) use helpers::{window_child_context_handle, window_current_dispatch_scope};
+pub(super) use helpers::{
+    window_child_context_handle, window_current_dispatch_scope, window_current_document,
+};
 pub(crate) use helpers::{window_host_ptr, window_scroll_position};
 pub(super) use interceptors::{
     window_indexed_property_definer, window_indexed_property_deleter,
@@ -44,7 +46,8 @@ pub(super) use surface::{
     window_navigator_getter, window_opener_setter, window_outer_height_getter,
     window_outer_width_getter, window_performance_getter, window_screen_getter,
     window_scroll_x_getter, window_scroll_y_getter, window_self_getter,
-    window_speech_synthesis_getter, window_visual_viewport_getter, window_window_getter,
+    window_speech_synthesis_getter, window_viewport_getter, window_visual_viewport_getter,
+    window_window_getter,
 };
 pub(crate) use surface::{
     window_closed_getter, window_opener_getter, window_parent_getter, window_top_getter,

@@ -111,6 +111,15 @@ pub(in crate::context_bootstrap) fn install_worker_exposed_interfaces<'s>(
             v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter),
         )?;
     }
+    install_lazy_global(
+        scope,
+        global,
+        "CSS",
+        0,
+        v8::LazyDataPropertyConfiguration::new(
+            moli_webapi::css_values::worker_css_namespace_getter,
+        ),
+    )?;
     if secure_context {
         install_webgpu_globals(scope, global, &registry)?;
     }
@@ -380,7 +389,6 @@ pub(crate) fn capture_eager_intrinsic_interfaces<'s>(
                 },
                 abort_signal_owner: crate::abort_signal_route::resolve_abort_signal_owner,
                 structured_clone_value: crate::context_bootstrap::structured_clone_value,
-                owner_terminating: crate::worker::worker_termination_requested,
                 trace_callback: |scope, callback| {
                     crate::v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction::new(
                         scope, callback,
@@ -434,12 +442,14 @@ pub(in crate::context_bootstrap) fn is_lazy_exposed_interface(
 pub(in crate::context_bootstrap) fn install_interface_template_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
-    name: &'static str,
-) {
+    interface: moli_webapi_declare::WebApiInterfaceDescriptor,
+) -> Result<()> {
+    moli_webapi_declare::register_web_api_constructor(scope, interface, template)?;
+    let name = interface.name();
     if name == "WebSocket" {
         // WebSocket exposes a legacy dynamic @@toStringTag accessor which
         // distinguishes the prototype object from ordinary instances.
-        return;
+        return Ok(());
     }
     let prototype = template.prototype_template(scope);
     prototype.set_with_attr(
@@ -447,6 +457,7 @@ pub(in crate::context_bootstrap) fn install_interface_template_metadata<'s>(
         v8str(scope, name).into(),
         v8::PropertyAttribute::DONT_ENUM | v8::PropertyAttribute::READ_ONLY,
     );
+    Ok(())
 }
 
 #[cfg(test)]

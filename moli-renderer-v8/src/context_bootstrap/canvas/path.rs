@@ -1,7 +1,8 @@
 //! Path geometry shared by Canvas 2D contexts and detached Path2D objects.
 
 use moli_layout::{
-    LayoutPoint, LayoutRect, LayoutTransform2D, PaintPath, PaintPathElement, PaintRect,
+    LayoutPoint, LayoutRect, LayoutTransform2D, PaintLineJoin, PaintPath, PaintPathElement,
+    PaintRect, PaintStroke,
 };
 
 /// A Bezier path in the same flat form as a kurbo path: one `MoveTo` starts a
@@ -478,6 +479,52 @@ impl Canvas2dPathState {
     }
 }
 
+pub(super) fn stroke_raster_region(surface: kurbo::Rect, stroke: &PaintStroke) -> kurbo::Rect {
+    // Wrapped textures often repeat a short stroke just beyond the opposite
+    // canvas edge. Clip each subpath before taking the union, but rasterize
+    // the original path once so overlapping strokes share a single mask.
+    let elements = &stroke.path.elements;
+    elements
+        .chunk_by(|_, next| !matches!(next, PaintPathElement::MoveTo(_)))
+        .map(|subpath| {
+            let bounds = if subpath.len() == elements.len() {
+                stroke.path.bounds
+            } else {
+                path_bounds(subpath)
+            };
+            // A single open segment has no joins. One line width also
+            // encloses the corners of a square cap at any angle.
+            let mut outset = f64::from(stroke.width);
+            if stroke.join == PaintLineJoin::Miter && subpath.len() > 2 {
+                outset *= f64::from(stroke.miter_limit.max(1.0));
+            }
+            canvas_raster_region(surface, bounds, outset, stroke.transform)
+        })
+        .filter(|region| !region.is_zero_area())
+        .reduce(|a, b| a.union(b))
+        .unwrap_or(kurbo::Rect::ZERO)
+}
+
+pub(super) fn canvas_raster_region(
+    surface: kurbo::Rect,
+    rect: PaintRect,
+    outset: f64,
+    transform: LayoutTransform2D,
+) -> kurbo::Rect {
+    let bounds = kurbo::Rect::from_origin_size(
+        (f64::from(rect.x), f64::from(rect.y)),
+        (f64::from(rect.width), f64::from(rect.height)),
+    )
+    .inflate(outset, outset);
+    let transformed = kurbo::Affine::new(transform.coefficients).transform_rect_bbox(bounds);
+    if bounds.is_finite() && transformed.is_finite() && transform.is_finite() {
+        // Retain the antialiased fringe and preserve the canvas pixel grid.
+        surface.intersect(transformed.inflate(1.0, 1.0).expand())
+    } else {
+        surface
+    }
+}
+
 fn path_bounds(elements: &[PaintPathElement]) -> PaintRect {
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
@@ -628,6 +675,36 @@ mod tests {
             PaintPathElement::Close,
         ]);
         assert_eq!(rect, LayoutRect::new(-1.0, 2.0, 6.0, 2.0));
+    }
+
+    #[test]
+    fn wrapped_single_segment_strokes_only_rasterize_the_visible_curve() {
+        use moli_layout::{PaintColor, PaintLineCap};
+
+        let surface = kurbo::Rect::new(0., 0., 1024., 192.);
+        let mut path = Canvas2dPathState::default();
+        for x in [8., 1032.] {
+            path.move_to(x, 0.);
+            path.quadratic_curve_to(x + 8., 10., x + 16., 1.);
+        }
+        let mut stroke = PaintStroke {
+            path: path.paint_path(),
+            color: PaintColor::BLACK,
+            width: 2.,
+            join: PaintLineJoin::Miter,
+            start_cap: PaintLineCap::Round,
+            end_cap: PaintLineCap::Round,
+            miter_limit: 1000.,
+            dash_pattern: vec![],
+            dash_offset: 0.,
+            transform: LayoutTransform2D::translation(4., 64.),
+        };
+        let expected = kurbo::Rect::new(9., 61., 31., 77.);
+        assert_eq!(stroke_raster_region(surface, &stroke), expected);
+        stroke.transform = LayoutTransform2D::translation(4. - 1024., 64.);
+        assert_eq!(stroke_raster_region(surface, &stroke), expected);
+        stroke.transform = LayoutTransform2D::translation(0., 256.);
+        assert!(stroke_raster_region(surface, &stroke).is_zero_area());
     }
 
     #[test]

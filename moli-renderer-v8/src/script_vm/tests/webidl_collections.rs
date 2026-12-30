@@ -69,6 +69,38 @@ fn dom_token_list_noop_toggle_and_replacement_serialize_differently() {
 }
 
 #[test]
+fn borrowed_headers_collections_preserve_cookie_order_and_live_iterator_realms() {
+    let mut vm = new_parsed_test_vm(
+        "https://headers-borrowed-collections.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const headers = new w.Headers([['x-b','two'], ['x-a','one']]);
+  const p = Headers.prototype;
+  const pairs = p.entries.call(headers);
+  if (Object.getPrototypeOf(pairs) !== Object.getPrototypeOf(headers.entries())) return 'prototype';
+  const pair = pairs.next().value;
+  if (!(pair instanceof w.Array) || pair.join() !== 'x-a,one') return 'pair';
+  headers.append('x-c','three');
+  if (pairs.next().value[0] !== 'x-b' || pairs.next().value[0] !== 'x-c') return 'live';
+  headers.append('Set-Cookie','a=1');
+  const first = p.getSetCookie.call(headers);
+  headers.append('set-cookie','b=2');
+  const next = p.getSetCookie.call(headers);
+  if (!(first instanceof w.Array) || !(next instanceof w.Array)) return 'array';
+  return first.join() === 'a=1' && next.join() === 'a=1,b=2' ? 'ok' : 'cookies';
+})()
+"##,
+        )
+        .expect("allocate Headers iterators and cookie lists in the Headers realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn generated_maplike_and_setlike_for_each_use_typed_callback_semantics() {
     let mut vm = new_storage_test_vm("https://generated-collection-callback.test/");
 
@@ -179,6 +211,37 @@ fn generated_maplike_and_setlike_for_each_use_typed_callback_semantics() {
     );
 }
 
+#[test]
+fn borrowed_query_params_collections_stay_live_and_use_the_parameter_list_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://query-params-borrowed-collections.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const url = new w.URL('https://host.test/?q=a&q=b');
+  const list = url.searchParams;
+  const p = URLSearchParams.prototype;
+  const snapshot = p.getAll.call(list, 'q');
+  if (!(snapshot instanceof w.Array) || snapshot.join() !== 'a,b') return 'array';
+  const pairs = p.entries.call(list);
+  if (Object.getPrototypeOf(pairs) !== Object.getPrototypeOf(list.entries())) return 'iterator';
+  const first = pairs.next().value;
+  if (!(first instanceof w.Array) || first.join() !== 'q,a') return 'pair';
+  url.search = '?q=changed&q=next&q=last';
+  if (pairs.next().value.join() !== 'q,next' || snapshot.join() !== 'a,b') return 'live';
+  try { p.getAll.call(list, Symbol()); return 'key'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'realm'; }
+})()
+"##,
+        )
+        .expect("allocate URLSearchParams results in their owner realm");
+    assert_eq!(result, "ok");
+}
+
 #[tokio::test]
 async fn generated_maplike_and_setlike_for_each_use_callback_relevant_realm() {
     let mut vm = new_storage_test_vm("https://generated-collection-callback-realm.test/");
@@ -263,6 +326,38 @@ async fn generated_maplike_and_setlike_for_each_use_callback_relevant_realm() {
         result,
         r#"{"setCallbackRealm":true,"mapCallbackRealm":true,"seen":["child:parent-this:states:--state:--state:true","child:parent-this:featureValues:feature:9:true"]}"#
     );
+}
+
+#[test]
+fn highlight_collection_mutations_validate_native_values_and_keep_previous_entries() {
+    let mut vm = new_parsed_test_vm(
+        "https://highlight-collection-value-brands.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const range = document.createRange();
+  const other = document.createRange();
+  class Derived extends Highlight { add() { throw Error('override'); } }
+  if (new Derived(range, other, range).size !== 2) return 'constructor';
+  const h = new Highlight();
+  if (h.add.length !== 1 || h.add(range, other) !== h || h.size !== 1 || h.has(other)) return 'add';
+  const registry = CSS.highlights;
+  registry.set('saved', h);
+  for (const bad of [() => new Highlight({}), () => h.add(), () => h.has({}), () => h.delete(null),
+                     () => registry.set('saved', Object.create(Highlight.prototype)),
+                     () => registry.get(), () => registry.has(), () => registry.delete(),
+                     () => registry.set(Symbol(), h)]) {
+    try { bad(); return 'accepted'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  return registry.get('saved') === h && h.size === 1 ? 'ok' : 'mutated';
+})()
+"##,
+        )
+        .expect("validate Highlight ranges and registry values before mutation");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -503,6 +598,35 @@ fn explicit_collection_for_each_uses_typed_call_semantics() {
         result,
         r#"{"style":{"countMatchesSize":true,"applyMatchesSize":true,"ownCallCount":0,"shapeIsExact":true,"omittedThisIsUndefined":true,"abruptCount":1,"abruptIdentity":true},"font":{"seen":["callback-font-a","callback-font-b"],"applyCount":2,"ownCallCount":0,"shapeIsExact":true,"omittedThisIsUndefined":true,"abruptCount":1,"abruptIdentity":true},"currentFonts":["callback-font-a","callback-font-c"],"eventCounts":{"countMatchesSize":true,"applyMatchesSize":true,"ownCallCount":0,"shapeIsExact":true,"omittedThisIsUndefined":true,"abruptCount":1,"abruptIdentity":true},"highlight":{"seen":["range-a","range-c"],"applyCount":2,"ownCallCount":0,"shapeIsExact":true,"omittedThisIsUndefined":true,"abruptCount":1,"abruptIdentity":true},"highlightRegistry":{"seen":["highlight-a","highlight-c"],"applyCount":2,"ownCallCount":0,"shapeIsExact":true,"omittedThisIsUndefined":true,"abruptCount":1,"abruptIdentity":true},"emptyNonCallableErrors":["TypeError","TypeError"],"revokedErrors":["TypeError","TypeError"]}"#
     );
+}
+
+#[test]
+fn highlight_collection_descriptors_preserve_default_iterator_identity_and_tags() {
+    let mut vm = new_parsed_test_vm(
+        "https://highlight-prototype-descriptors.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const h = new Highlight();
+  const registry = CSS.highlights;
+  for (const [x, type, primary, keys] of [[h, Highlight, 'values', ['type','add','size','has']],
+        [registry, HighlightRegistry, 'entries', ['get','set','size','highlightsFromPoint']]]) {
+    const proto = type.prototype;
+    const names = Object.keys(proto);
+    if (!keys.every(name => names.includes(name)) || names.includes('constructor')) return 'keys';
+    if (x[Symbol.iterator] !== x[primary]) return 'iterator';
+    if (Object.prototype.propertyIsEnumerable.call(proto, Symbol.iterator)) return 'symbol';
+    if (Object.prototype.toString.call(x) !== '[object ' + type.name + ']') return 'tag';
+  }
+  return Reflect.set(HighlightRegistry, 'prototype', {}) ? 'prototype' : 'ok';
+})()
+"##,
+        )
+        .expect("align Highlight and registry collection prototype descriptors");
+    assert_eq!(result, "ok");
 }
 
 #[tokio::test]

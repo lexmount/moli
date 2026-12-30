@@ -133,6 +133,7 @@ pub(in crate::native_bridge) use self::form_element::{
     form_no_validate_getter_function, form_no_validate_setter_function,
 };
 pub(crate) use self::form_element::{form_control_elements, form_data_control_elements};
+pub(in crate::native_bridge::element) use self::input::apply_input_step;
 #[cfg(feature = "devtools")]
 pub(crate) use self::input::cache_input_files_from_selected_files;
 pub(crate) use self::input::input_files_for_object;
@@ -176,11 +177,11 @@ pub(in crate::native_bridge) use self::input::{
     textarea_rows_setter_function, textarea_text_length_getter_function,
     textarea_type_getter_function, textarea_wrap_getter_function, textarea_wrap_setter_function,
 };
-pub(crate) use self::labels::control_label_handles;
+pub(crate) use self::labels::{control_label_handles, label_control_handle};
 pub(in crate::native_bridge) use self::labels::{
     control_labels_getter_function, label_activation_control_handle, label_control_getter_function,
-    label_control_handle, label_form_getter_function, label_html_for_getter_function,
-    label_html_for_setter_function, label_receives_programmatic_focus,
+    label_form_getter_function, label_html_for_getter_function, label_html_for_setter_function,
+    label_receives_programmatic_focus,
 };
 pub(in crate::native_bridge) use self::owner::form_associated_form_getter_function;
 pub(crate) use self::owner::{
@@ -228,7 +229,7 @@ pub(in crate::native_bridge) use self::simple_controls::{
     progress_value_getter_function, progress_value_setter_function,
 };
 pub(in crate::native_bridge::element) use self::simple_controls::{
-    is_dialog_command, normalized_button_command, popover_command_action,
+    is_dialog_command, normalized_button_command, number_step_direction, popover_command_action,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use self::submission::perform_implicit_submission_from_control;

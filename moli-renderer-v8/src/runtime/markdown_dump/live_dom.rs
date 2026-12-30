@@ -82,12 +82,16 @@ impl Iterator for ProjectedChildren {
     }
 }
 
-enum ChildNodes<Native> {
-    Projected(ProjectedChildren),
+pub(super) enum ChildNodes<Native, Projected> {
+    Projected(Projected),
     Native(Native),
 }
 
-impl<Native: Iterator<Item = NativeNodeId>> Iterator for ChildNodes<Native> {
+impl<Native, Projected> Iterator for ChildNodes<Native, Projected>
+where
+    Native: Iterator<Item = NativeNodeId>,
+    Projected: Iterator<Item = NativeNodeId>,
+{
     type Item = NativeNodeId;
 
     fn next(&mut self) -> Option<Self::Item> {

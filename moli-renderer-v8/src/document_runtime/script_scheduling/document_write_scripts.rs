@@ -6,10 +6,7 @@ use crate::host::{
 use crate::planning::ScriptSource;
 use crate::script_vm::perform_window_microtask_checkpoint;
 use crate::types::ScriptKind;
-use crate::v8_execution_watchdog::{
-    SCRIPT_TURN_WATCHDOG_TIMEOUT, V8ExecutionWatchdog, V8ExecutionWatchdogKind,
-    V8ExecutionWatchdogOutcome,
-};
+use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 use crate::{context_bootstrap, native_bridge};
 use tracing::debug;
 
@@ -152,6 +149,8 @@ impl DocumentRuntime {
         let scope = &mut v8::ContextScope::new(scope, default_context);
         let run_result = {
             let _parser_script_nesting = self.enter_parser_script_nesting();
+            let _ignore_writes = (script.source_kind == crate::ScriptSourceKind::External)
+                .then(|| self.ignore_destructive_writes(self.document_handle()));
             // A written script is an independent script execution. Report its
             // exception to its Window, then continue the caller's write and
             // parser completion, including load for a fetched classic script.
@@ -187,16 +186,13 @@ impl DocumentRuntime {
                 }
             }
         }
-        let watchdog = V8ExecutionWatchdog::arm(
-            V8ExecutionWatchdogKind::ScriptTurn,
-            scope.thread_safe_handle(),
-            SCRIPT_TURN_WATCHDOG_TIMEOUT,
-        );
-        perform_document_write_microtask_checkpoints(scope);
-        if watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut {
+        if let Err(timeout) = V8ExecutionWatchdog::with_script_budget(
+            scope,
+            perform_document_write_microtask_checkpoints,
+        ) {
             tracing::warn!(
                 host_script_handle,
-                timeout = ?SCRIPT_TURN_WATCHDOG_TIMEOUT,
+                ?timeout,
                 "document.write script microtask checkpoint exceeded its deadline and was terminated"
             );
         }

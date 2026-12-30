@@ -14,18 +14,15 @@ pub fn invoke_synchronous_webidl_callback_function<'s>(
     callback: &PreparedWebIdlCallbackFunction,
     receiver: v8::Local<'s, v8::Value>,
     arguments: &[v8::Local<'s, v8::Value>],
-) -> Option<v8::Global<v8::Value>> {
+) -> moli_v8_util::js::PendingResult<v8::Global<v8::Value>> {
     invoke_webidl_callback_function(
         scope,
         callback,
         receiver,
         arguments,
         |scope, callback, receiver, arguments| {
-            callback
-                .call(scope, receiver, arguments)
+            moli_v8_util::js::pending::call(scope, callback, receiver, arguments)
                 .map(|value| v8::Global::new(scope, value))
-                .ok_or(())
         },
     )
-    .ok()
 }

@@ -23,6 +23,7 @@ mod html_serialization;
 mod image_map;
 mod inheritance;
 pub use inheritance::{CssDirection, first_strong_text_direction, html_auto_directionality_root};
+mod labels;
 mod layout_tracking;
 mod mutation;
 mod parser;
@@ -34,10 +35,12 @@ mod svg_use;
 mod types;
 
 pub use adoption::{DomAdoptionTarget, DomAssociatedTreeEdgeKind};
+pub use document::FragmentTarget;
 pub use focus::DomFocusStateChange;
 pub use html_serialization::{
     ShadowRootInclusion, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy,
 };
+pub use labels::LabelAssociation;
 pub use stylesheet_candidates::StylesheetCandidateTreeScopeSnapshots;
 pub(crate) use stylesheet_candidates::{StylesheetCandidateChanges, StylesheetCandidateRegistries};
 
@@ -46,7 +49,7 @@ pub use self::mutation::{
     DomMutationRecord, DomMutationRecordBatch, DomMutationRecordKind, DomScriptMutationEffects,
     DomSlotAssignmentChange, DomSlotMutationEffects, DomStyleInvalidationInputs,
     DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind, DomStylesheetOwnerTransitions,
-    DomStylesheetOwnerTreeScopes, DomTreeMutationEffects, ScriptPrepareTrigger,
+    DomStylesheetOwnerTreeScopes, DomToolFormChange, DomTreeMutationEffects, ScriptPrepareTrigger,
     ScriptPrepareTriggerKind,
 };
 

@@ -590,6 +590,16 @@ impl NativeDocumentModulator {
         self.entry(entry_id).state()
     }
 
+    pub(crate) fn fail_interrupted_evaluation(
+        &mut self,
+        entry_id: ModuleEntryId,
+        error: ModuleLoadError,
+    ) {
+        // The map is indexed by the original request, even after redirects.
+        let key = self.entry(entry_id).key().clone();
+        self.mark_failed(key, error);
+    }
+
     pub(crate) fn mark_failed(
         &mut self,
         key: ModuleMapKey,
@@ -766,6 +776,20 @@ impl NativeDocumentModulator {
 
     pub(crate) fn entry(&self, entry_id: ModuleEntryId) -> &ModuleMapEntry {
         self.core.entry(entry_id)
+    }
+
+    pub(crate) fn evaluated_target(
+        &self,
+        key: &ModuleMapKey,
+    ) -> Option<DynamicModuleEvaluationTarget> {
+        let entry = self.entry_id(key)?;
+        // V8 can report Evaluated while top-level await is still pending.
+        // The module map records success only after the owner sees fulfillment.
+        if self.entry(entry).state() != super::ModuleMapEntryState::Evaluated {
+            return None;
+        }
+        let module = self.compiled_record(entry)?.compiled_module().clone();
+        Some(DynamicModuleEvaluationTarget::new(entry, module))
     }
 
     pub(crate) fn compiled_record(&self, entry_id: ModuleEntryId) -> Option<&ModuleRecordEntry> {

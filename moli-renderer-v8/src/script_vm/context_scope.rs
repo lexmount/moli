@@ -121,6 +121,19 @@ impl ScriptVm {
         })
     }
 
+    pub(crate) fn initialize_crash_report_buffer(
+        &mut self,
+        identity: crate::native_bridge::WindowExecutionContextIdentity,
+    ) -> Result<bool> {
+        self.with_default_context_scope(|scope, host_ptr| {
+            Ok(
+                crate::context_bootstrap::crash_report::finish_initialization(
+                    scope, host_ptr, identity,
+                ),
+            )
+        })
+    }
+
     /// Update an already-materialized JavaScript surface without creating one.
     pub(super) fn with_current_main_world_scope<T>(
         &mut self,

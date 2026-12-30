@@ -142,7 +142,7 @@ impl OrderIndex {
                     let (owner, mut slots) = stack.pop().unwrap();
                     debug_assert_eq!(owner, id);
                     let mut end = i;
-                    while matches!(events[end - 1], BoxOutline(_) | Scrollbar(_)) {
+                    while matches!(events[end - 1], Scrollbar(_)) {
                         end -= 1;
                     }
                     slots.end = end;
@@ -162,7 +162,7 @@ impl OrderIndex {
     }
     /// Top-layer and positive contexts that own a complete storage suffix
     /// can use the same sequence from first publication through removal.
-    /// Base events retain the permanent phases, including trailing outlines.
+    /// Base events retain the permanent phases.
     pub(crate) fn group_contexts<N: Copy + Debug + Eq + Hash>(
         &mut self,
         world: &LayoutWorld<N>,
@@ -236,11 +236,6 @@ impl OrderIndex {
             next = group.key.1 + group.count;
             group.slot = end;
             group.key.1 = predecessor;
-        }
-        for [_, _, outline] in self.flows.values_mut() {
-            if *outline > root.end {
-                *outline -= root.end - end;
-            }
         }
         events.drain(end..root.end);
         root.end = end;

@@ -154,11 +154,7 @@ fn mutate_history_object<'s>(
         return;
     };
     let can_rewrite = if initial_empty {
-        let mut current = current_url.clone();
-        let mut next = url.clone();
-        current.set_fragment(None);
-        next.set_fragment(None);
-        current == next
+        moli_url::equal_ignoring_fragment(&current_url, &url)
     } else {
         moli_url::same_origin(&url, &current_url)
     };
@@ -270,6 +266,8 @@ fn mutate_history_object<'s>(
         },
     );
     pruned.extend(super::session_history::prune_views(scope, owner));
+    // Reentrant navigation from currententrychange must see the committed URL.
+    sync_child_navigation_entry_seed_from_owner(scope, owner);
     if let Some(navigation) = window_navigation_for_holder(scope, owner) {
         dispatch_navigation_currententrychange(
             scope,
@@ -310,14 +308,12 @@ fn mutate_history_object<'s>(
                 scope,
                 navigation,
                 navigate_outcome.as_ref().and_then(|outcome| outcome.signal),
-                None,
             );
         }
     }
     for entry in pruned {
         dispatch_navigation_entry_dispose(scope, entry);
     }
-    sync_child_navigation_entry_seed_from_owner(scope, owner);
     if runtime_window_is_global(scope, owner) {
         let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
             return;

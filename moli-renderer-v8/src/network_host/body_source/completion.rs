@@ -165,11 +165,11 @@ fn complete<'s>(
         set_private_value(scope, data, slot, null);
     }
     if !succeeded {
-        let _ = resolver.reject(scope, result);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, result);
         return;
     }
     if kind == "value" {
-        let _ = resolver.resolve(scope, result);
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, result);
         return;
     }
     let kind = match kind.as_str() {
@@ -181,6 +181,12 @@ fn complete<'s>(
         "formData" => PendingBodyMaterializationKind::FormData { headers },
         _ => unreachable!("body completion kind is private"),
     };
-    let bytes = blob::buffer_source_bytes_from_value(scope, result).expect("body completion bytes");
+    // The private, fixed backing store is never exposed to script. Borrow it
+    // for this task and only copy for conversions that take ownership.
+    let buffer = v8::Local::<v8::ArrayBuffer>::try_from(result).expect("body completion buffer");
+    let view =
+        v8::Uint8Array::new(scope, buffer, 0, buffer.byte_length()).expect("body completion view");
+    let mut storage = [0; v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP];
+    let bytes = view.get_contents(&mut storage);
     resolve_body_materialization(scope, resolver, bytes, kind, None);
 }

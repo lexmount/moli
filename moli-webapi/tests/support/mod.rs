@@ -17,7 +17,7 @@ pub fn finish_template<'s>(
     interface: WebApiInterfaceDescriptor,
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
-    interface.register(scope).unwrap();
+    moli_webapi_declare::register_web_api_constructor(scope, interface, template).unwrap();
     template.set_class_name(v8str(scope, interface.name()));
     template.read_only_prototype();
     let constructor = template.get_function(scope).unwrap();
