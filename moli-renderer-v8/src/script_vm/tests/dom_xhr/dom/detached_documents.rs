@@ -586,6 +586,38 @@ fn dom_parser_native_query_selector_all_declares_node_list_shell() {
 }
 
 #[test]
+fn dom_parser_preserves_element_properties_on_both_sides_of_the_eager_limit() {
+    let mut vm = new_storage_html_test_vm("https://dom-parser-element-properties.test/");
+    let result = vm.eval(r#"
+(() => {
+  // The parser inserts document, html, head and body before these four nodes.
+  for (const count of [0, 992, 993, 1500]) {
+    const d = new DOMParser().parseFromString(
+      "<section></section><select><option>x</option></select>" + "<br>".repeat(count),
+      "text/html"
+    );
+    const element = d.querySelector("section");
+    const symbol = Symbol("extra");
+    for (const name of ["href", "src", "name", "customValue", symbol]) {
+      const value = {};
+      if (!Reflect.set(element, name, value) || element[name] !== value ||
+          !Object.hasOwn(element, name) || !(name in element)) throw Error("write " + count);
+    }
+    const method = () => "override";
+    element.querySelector = method;
+    if (element.querySelector !== method || d.body.firstElementChild !== element) throw Error("identity");
+    document.body.appendChild(element);
+    if (element[symbol] === undefined || element.querySelector !== method) throw Error("adoption");
+    delete element.querySelector;
+    if (element.querySelector !== Element.prototype.querySelector) throw Error("prototype");
+  }
+  return "ok";
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_parser_import_uses_native_attributes_after_attribute_method_tamper() {
     let mut vm = new_storage_test_vm("https://dom-parser-import-native-attributes.test/");
 
@@ -608,19 +640,25 @@ fn dom_parser_import_uses_native_attributes_after_attribute_method_tamper() {
   );
   const imported = target.body.appendChild(section);
   return [
+    imported === section,
     imported.getAttribute('id'),
-    imported.getAttribute('data-real'),
-    imported.getAttribute('data-fake'),
-    imported.getAttributeNS('urn:attr', 'flag'),
-    imported.hasAttributeNS('urn:attr', 'flag'),
-    imported.getAttributeNames().join(',')
+    imported.getAttributeNames().join(','),
+    Element.prototype.getAttribute.call(imported, 'id'),
+    Element.prototype.getAttribute.call(imported, 'data-real'),
+    Element.prototype.getAttribute.call(imported, 'data-fake'),
+    Element.prototype.getAttributeNS.call(imported, 'urn:attr', 'flag'),
+    Element.prototype.hasAttributeNS.call(imported, 'urn:attr', 'flag'),
+    Element.prototype.getAttributeNames.call(imported).join(',')
   ].join('|');
 })()
 "#,
         )
         .expect("DOMParser import should use native source attributes after method tamper");
 
-    assert_eq!(result, "source|native||value|true|id,data-real,a:flag");
+    assert_eq!(
+        result,
+        "true|tampered|data-fake|source|native||value|true|id,data-real,a:flag"
+    );
 }
 
 #[test]

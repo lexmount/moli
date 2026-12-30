@@ -18,7 +18,6 @@ const DETACHED_ADOPT_MAX_DEPTH: usize = 512;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DetachedNodeProjection {
     AdoptSubtree,
-    ImportSubtree,
     NativeView,
 }
 
@@ -329,7 +328,7 @@ pub(in crate::native_bridge::document) fn adopt_attached_imported_node_as_detach
         node,
         Some(parent),
         0,
-        DetachedNodeProjection::ImportSubtree,
+        DetachedNodeProjection::AdoptSubtree,
     )
 }
 
@@ -369,7 +368,7 @@ fn detach_live_native_node_from_parent_appending_to_current_reaction_queue(
 fn adopt_live_node_as_detached_with_parent<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner_document: v8::Local<'s, v8::Object>,
-    mut node: v8::Local<'s, v8::Object>,
+    node: v8::Local<'s, v8::Object>,
     allowed_parent: Option<v8::Local<'s, v8::Object>>,
     depth: usize,
     projection: DetachedNodeProjection,
@@ -450,7 +449,6 @@ fn adopt_live_node_as_detached_with_parent<'s>(
                 .and_then(|snapshot| snapshot.prefix.clone())
                 .or_else(|| object_string_property(scope, node, "prefix"));
             let raw_namespace_uri = namespace_uri.clone();
-            let raw_prefix = prefix.clone();
             let qualified_name = match prefix.as_deref() {
                 Some(prefix) if !prefix.is_empty() => format!("{prefix}:{local_name}"),
                 _ => local_name.clone(),
@@ -504,11 +502,6 @@ fn adopt_live_node_as_detached_with_parent<'s>(
             // A native view only attaches internal state and pairing. Reading
             // a relationship must preserve the existing object's own members.
             if projection != DetachedNodeProjection::NativeView {
-                // Generic HTMLElement proxies forward property access to their
-                // target. Install reflected element accessors before proxying so
-                // custom-element constructors that later receive the proxy through
-                // the construction stack can still read/write id, style, and the
-                // other own detached element surface.
                 let uses_native_form_bindings =
                     local_name == "form" && raw_namespace_uri.as_deref() == Some(XHTML_NS);
                 // Native form templates already keep interface members on prototypes.
@@ -516,17 +509,6 @@ fn adopt_live_node_as_detached_with_parent<'s>(
                 if !uses_native_form_bindings {
                     install_detached_element_instance_properties(scope, node);
                     remove_detached_element_instance_selector_matching_methods(scope, node);
-                }
-                if document_kind == "html"
-                    && raw_namespace_uri
-                        .as_deref()
-                        .is_none_or(|namespace| namespace == XHTML_NS)
-                    && raw_prefix.as_deref().is_none_or(str::is_empty)
-                    && html_element_constructor_name(&local_name) == Some("HTMLElement")
-                    && projection == DetachedNodeProjection::ImportSubtree
-                    && let Some(proxy) = generic_html_element_proxy(scope, node)
-                {
-                    node = proxy;
                 }
                 let preserve_custom_element_identity =
                     native_handle.is_some_and(|(runtime_ptr, handle)| {
