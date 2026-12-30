@@ -7167,3 +7167,26 @@ fn a_shadow_stylesheet_has_no_title_after_attribute_updates() {
         .unwrap();
     assert_eq!(result, "[null,null,null]");
 }
+
+#[test]
+fn cloned_template_reference_targets_remain_independent() {
+    let mut vm = new_parsed_test_vm(
+        "https://cloned-template-reference-targets.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const template = document.createElement('template');
+          template.shadowRootReferenceTarget = 'a&"b';
+          const copy = template.cloneNode(true);
+          const initial = copy.shadowRootReferenceTarget;
+          template.shadowRootReferenceTarget = null;
+          return [initial, copy.getAttribute('shadowrootreferencetarget'), template.shadowRootReferenceTarget];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["a&\"b","a&\"b",null]"#);
+}
