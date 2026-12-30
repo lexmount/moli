@@ -660,3 +660,27 @@ fn adopted_template_keeps_label_text_and_tracks_attribute_removal() {
         .unwrap();
     assert_eq!(result, r#"["a😀b","a😀b",""]"#);
 }
+
+#[test]
+fn customized_templates_keep_their_content_after_a_for_attribute_is_set() {
+    let mut vm = new_parsed_test_vm(
+        "https://customized-templates-keep-their.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          class Custom extends HTMLTemplateElement {}
+          customElements.define('x-tpl', Custom, {extends: 'template'});
+          const template = document.createElement('template', {is: 'x-tpl'});
+          template.setAttribute('for', 'target');
+          template.innerHTML = '<b>kept</b>';
+          document.body.append(template);
+          return [template instanceof Custom, template.content.firstChild.localName === 'b', !template.firstChild];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,true,true]");
+}
