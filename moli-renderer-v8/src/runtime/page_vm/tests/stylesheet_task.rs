@@ -3488,6 +3488,9 @@ impl LateStylesheetFixture {
     async fn finish_parsing(&mut self) -> anyhow::Result<()> {
         self.page_vm
             .vm_mut()
+            .queue_initial_connected_style_loads_for_current_owner();
+        self.page_vm
+            .vm_mut()
             .prime_document_lifecycle_and_publish_stylesheets();
         super::rendering_update::dispatch_main_document_domcontentloaded_for_rendering_test(
             &mut self.page_vm,
