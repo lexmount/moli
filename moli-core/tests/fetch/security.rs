@@ -133,7 +133,9 @@ fn fixture_response(request: &IncomingRequest) -> (u16, String, String) {
         };
         return (
             200,
-            format!("Content-Type: text/html\r\n{policy}\r\n"),
+            format!(
+                "Content-Type: text/html\r\n{policy}\r\nSet-Cookie: theme=dark; Path=/; SameSite=Lax\r\n"
+            ),
             "<!doctype html><title>Origin test</title>".to_owned(),
         );
     }
@@ -947,13 +949,16 @@ async fn top_level_csp_sandbox_applies_to_document_and_fetch_origins() -> Result
         server.requests.lock().clear();
         let url = format!("{}/sandbox-origin?{mode}", server.origin);
         let mut page = browser.fetch(&url).await?;
+        let stored = browser.cookies()?;
+        assert!(stored.iter().any(|cookie| cookie.name == "theme"));
         let result = page
             .evaluate_runtime_expression_with_await_async(
                 r#"(async () => {
-                    const get = path => fetch(path).then(r => r.text(), e => e.name);
+                    const get = (path, init) => fetch(path, init).then(r => r.text(), e => e.name);
                     return JSON.stringify([self.origin, location.origin, document.URL,
                         await get('/xhr-origin/top-blocked'),
-                        await get('/xhr-origin/top-allowed')]);
+                        await get('/xhr-origin/top-allowed'),
+                        await get('/top-include', {credentials: 'include'})]);
                 })()"#,
                 true,
             )
@@ -962,21 +967,31 @@ async fn top_level_csp_sandbox_applies_to_document_and_fetch_origins() -> Result
         let blocked = if opaque { "TypeError" } else { "ok" };
         assert_eq!(
             result["value"],
-            json!([origin, server.origin, url, blocked, "ok"]).to_string(),
+            json!([origin, server.origin, url, blocked, "ok", "ok"]).to_string(),
             "{mode}"
         );
         let requests = server.requests.lock();
-        let origins = requests
+        let observed = requests
             .iter()
-            .filter(|request| request.path.starts_with("/xhr-origin/"))
-            .map(|request| (request.path.as_str(), request.origin.as_deref()))
+            .filter(|request| {
+                request.path.starts_with("/xhr-origin/") || request.path == "/top-include"
+            })
+            .map(|request| {
+                (
+                    request.path.as_str(),
+                    request.origin.as_deref(),
+                    request.cookie.as_deref(),
+                )
+            })
             .collect::<Vec<_>>();
-        let expected = opaque.then_some("null");
+        let expected_origin = opaque.then_some("null");
+        let expected_cookie = (!opaque).then_some("theme=dark");
         assert_eq!(
-            origins,
+            observed,
             [
-                ("/xhr-origin/top-blocked", expected),
-                ("/xhr-origin/top-allowed", expected)
+                ("/xhr-origin/top-blocked", expected_origin, expected_cookie),
+                ("/xhr-origin/top-allowed", expected_origin, expected_cookie),
+                ("/top-include", expected_origin, expected_cookie),
             ],
             "{mode}"
         );

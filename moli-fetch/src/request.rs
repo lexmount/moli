@@ -1680,16 +1680,26 @@ impl Request {
     pub fn network_cookie_context(&self) -> NetworkCookieRequestContext {
         let mut context = self.cookie_context.clone();
         context.set_request_method(&self.method);
-        if let Some(WebOrigin::Tuple(origin)) = self.request_origin() {
-            let origin_url =
-                Url::parse(origin.ascii_serialization()).expect("a tuple origin is a valid URL");
-            if context
-                .initiator_url
-                .as_ref()
-                .is_none_or(|url| !same_origin(url, &origin_url))
-            {
-                context = context.with_cookie_initiator_origin(&self.url, &origin_url);
+        let origin = match self.request_origin() {
+            None => return context,
+            Some(WebOrigin::Opaque) => {
+                // Browser-initiated top-level loads also use an opaque origin
+                // as a placeholder when there is no initiating document.
+                if context.is_top_level_navigation() && context.initiator_url.is_none() {
+                    return context;
+                }
+                return context.with_opaque_initiator();
             }
+            Some(WebOrigin::Tuple(origin)) => origin,
+        };
+        let origin_url =
+            Url::parse(origin.ascii_serialization()).expect("a tuple origin is a valid URL");
+        if context
+            .initiator_url
+            .as_ref()
+            .is_none_or(|url| !same_origin(url, &origin_url))
+        {
+            context = context.with_cookie_initiator_origin(&self.url, &origin_url);
         }
         context
     }
