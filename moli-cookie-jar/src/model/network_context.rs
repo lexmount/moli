@@ -109,6 +109,15 @@ enum NetworkCookieRequestType {
     TopLevelNavigation,
 }
 
+impl NetworkCookieRequestType {
+    fn cross_site_context(self) -> NetworkSameSiteContext {
+        match self {
+            Self::Subresource => NetworkSameSiteContext::CrossSite,
+            Self::TopLevelNavigation => NetworkSameSiteContext::SameSiteLax,
+        }
+    }
+}
+
 /// Storage Access API status supplied by the embedding browser facade.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NetworkStorageAccessStatus {
@@ -473,6 +482,15 @@ impl NetworkCookieRequestContext {
         self
     }
 
+    /// An opaque initiator cannot be same-site with any target. Keep stricter
+    /// frame/redirect limits and let the current method refine top-level Lax.
+    pub fn with_opaque_initiator(mut self) -> Self {
+        let limit = self.request_type.cross_site_context();
+        self.history.site_is_limit = true;
+        self.replace_site(NetworkSiteContext::new(limit, limit));
+        self
+    }
+
     pub fn with_site_context(mut self, site_context: NetworkSiteContext) -> Self {
         self.replace_site(site_context.without_method());
         self
@@ -801,10 +819,8 @@ fn approximate_same_site_context(
                 == normalized_network_same_site_scheme(initiator_url.scheme()));
     if same_site {
         NetworkSameSiteContext::SameSiteStrict
-    } else if matches!(request_type, NetworkCookieRequestType::TopLevelNavigation) {
-        NetworkSameSiteContext::SameSiteLax
     } else {
-        NetworkSameSiteContext::CrossSite
+        request_type.cross_site_context()
     }
 }
 

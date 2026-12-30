@@ -178,6 +178,88 @@ fn opaque_request_origin_disallows_same_origin_credentials_for_same_url_origin()
 }
 
 #[test]
+fn opaque_subresource_keeps_only_cross_site_cookies_across_redirects() {
+    let document = Url::parse("https://example.test/page").unwrap();
+    let cookies = new_shared_browser_cookie_store();
+    cookies.lock().unwrap().store_response_headers(
+        &document,
+        &[
+            ("set-cookie".into(), b"default=1; Secure".to_vec()),
+            (
+                "set-cookie".into(),
+                b"strict=1; Secure; SameSite=Strict".to_vec(),
+            ),
+            ("set-cookie".into(), b"lax=1; Secure; SameSite=Lax".to_vec()),
+            (
+                "set-cookie".into(),
+                b"none=1; Secure; SameSite=None".to_vec(),
+            ),
+        ],
+    );
+    let mut request = Request::new("GET", "https://example.test/first", None, vec![])
+        .unwrap()
+        .with_request_origin(moli_url::WebOrigin::Opaque)
+        .with_initiator_url(&document)
+        .with_credentials_mode(RequestCredentialsMode::Include);
+    let check = |request: &Request| {
+        assert!(request.allows_credentials_for_url(&request.url));
+        let context = request.network_cookie_context();
+        assert!(context.site_context().is_cross_site());
+        assert_eq!(
+            context.browser_context,
+            request.cookie_context.browser_context
+        );
+        assert_eq!(
+            cookie_header_for_request(&cookies, &request.url, context)
+                .unwrap()
+                .as_deref(),
+            Some("none=1")
+        );
+    };
+    check(&request);
+    follow_cookie_redirect(&mut request, &document.join("/second").unwrap());
+    check(&request);
+}
+
+#[test]
+fn opaque_document_and_browser_navigations_have_distinct_cookie_contexts() {
+    let document = Url::parse("https://example.test/page").unwrap();
+    let browser = Request::get("https://example.test/next")
+        .unwrap()
+        .with_request_origin(moli_url::WebOrigin::Opaque);
+    assert_eq!(
+        browser.network_cookie_context().site_context(),
+        NetworkSiteContext::same_site()
+    );
+    let navigation = browser.with_initiator_url(&document);
+    assert_eq!(
+        navigation
+            .network_cookie_context()
+            .site_context()
+            .schemeful_context,
+        NetworkSameSiteContext::SameSiteLax
+    );
+    let post = Request::new("POST", "https://example.test/next", None, vec![])
+        .unwrap()
+        .with_top_level_navigation_cookie_context()
+        .with_initiator_url(&document)
+        .with_request_origin(moli_url::WebOrigin::Opaque);
+    assert_eq!(
+        post.network_cookie_context()
+            .site_context()
+            .schemeful_context,
+        NetworkSameSiteContext::SameSiteLaxMethodUnsafe
+    );
+    assert!(
+        navigation
+            .with_cross_site_cookie_context()
+            .network_cookie_context()
+            .site_context()
+            .is_cross_site()
+    );
+}
+
+#[test]
 fn explicit_same_site_override_sets_both_site_context_tracks() {
     let context = NetworkCookieRequestContext::subresource("GET")
         .with_same_site_context(NetworkSameSiteContext::CrossSite);
