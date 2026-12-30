@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use moli_module_script_tree as module_tree;
@@ -15,7 +16,6 @@ use crate::frame_owner_model::{
     FrameDocumentParserRootTerminalClient,
 };
 
-use super::NativeModuleOwnerEvent;
 use super::dynamic_resolver::{
     DynamicModuleEvaluationTarget, DynamicModuleExecutionContextRetirement,
     DynamicModuleFetchContinuation, DynamicModuleFetchFailure, DynamicModuleFetchOwnerAdvance,
@@ -35,7 +35,12 @@ use super::parser_tree_registry::{
 };
 use super::record::{ModuleRecordEntry, ModuleRecordState, WasmModuleRecord};
 use super::record_resolver::NativeModuleRecordResolver;
+use super::resolver::{
+    ResolverScopeGuard, resolve_static_module_callback, resolve_static_source_callback,
+};
 use super::single_module_fetch::{NativeModuleSingleFetchQueue, NativeModuleSingleFetchRequest};
+use super::wasm_synthetic::link_wasm_imports;
+use super::{ModuleImportPhase, NativeModuleOwnerEvent};
 
 #[derive(Debug, Default)]
 pub(crate) struct NativeDocumentModulator {
@@ -678,32 +683,68 @@ impl NativeDocumentModulator {
             .set_record_state_for_entry(self.core.entry(entry_id), ModuleRecordState::Evaluated);
     }
 
-    /// Retain resolved inputs in the compiled records before entering V8.
-    /// Evaluation callbacks can then find them after the modulator is restored
-    /// to its owner or after an asynchronous dependency settles.
-    pub(crate) fn register_wasm_evaluation_graph(
+    pub(crate) fn instantiate_module_graph<'s>(
         &self,
-        scope: &mut v8::PinScope<'_, '_>,
-        graph: &super::ModuleGraphHandle,
-    ) {
-        for entry_id in &graph.entries {
-            let Some(record) = self.compiled_record(*entry_id) else {
-                continue;
-            };
+        scope: &mut v8::PinScope<'s, '_>,
+        root: v8::Local<'s, v8::Module>,
+        has_wasm_entry: bool,
+    ) -> Option<bool> {
+        let _resolver_scope = ResolverScopeGuard::new(self);
+        let instantiate = |scope: &v8::PinScope<'s, '_>, module: v8::Local<'s, v8::Module>| {
+            module.instantiate_module2(
+                scope,
+                resolve_static_module_callback,
+                resolve_static_source_callback,
+            )
+        };
+        if !has_wasm_entry {
+            return instantiate(scope, root);
+        }
+
+        // Only evaluation edges need to be linked. In particular, importing
+        // a Wasm source must not bind its imports or cache empty dependencies
+        // for a later evaluation of the same module.
+        let mut pending = vec![self.compiled_record(self.module_entry_id_for(root)?)?];
+        let mut seen = HashSet::new();
+        while let Some(record) = pending.pop() {
             let module = v8::Local::new(scope, record.compiled_module());
-            let dependencies = record
-                .requests()
-                .iter()
-                .filter_map(|request| {
-                    self.resolved_dependency_module_for(
-                        module,
-                        request.specifier(),
-                        request.attributes(),
-                    )
-                    .map(|dependency| (request.clone(), dependency))
-                })
-                .collect();
+            if !seen.insert(module) {
+                continue;
+            }
+            let mut dependencies = Vec::new();
+            for request in record.requests() {
+                if request.phase() != ModuleImportPhase::Evaluation {
+                    continue;
+                }
+                let dependency = self.resolve_static_dependency(
+                    module,
+                    request.specifier(),
+                    request.attributes(),
+                )?;
+                pending.push(dependency);
+                dependencies.push((request.clone(), dependency.compiled_module().clone()));
+            }
+            if let Some(wasm) = record.wasm_module()
+                && !record.requests().is_empty()
+                && !link_wasm_imports(
+                    scope,
+                    wasm,
+                    |specifier| {
+                        dependencies.iter().find_map(|(request, module)| {
+                            (request.specifier() == specifier).then_some(module)
+                        })
+                    },
+                    instantiate,
+                )?
+            {
+                return Some(false);
+            }
             record.register_evaluation(scope, dependencies);
+        }
+        if root.get_status() == v8::ModuleStatus::Uninstantiated {
+            instantiate(scope, root)
+        } else {
+            Some(true)
         }
     }
 
@@ -741,16 +782,6 @@ impl NativeDocumentModulator {
             }
         }
         None
-    }
-
-    pub(crate) fn resolved_dependency_module_for(
-        &self,
-        referrer: v8::Local<'_, v8::Module>,
-        specifier: &str,
-        attributes: &ModuleAttributesKey,
-    ) -> Option<v8::Global<v8::Module>> {
-        self.resolve_static_dependency(referrer, specifier, attributes)
-            .map(|record| record.compiled_module().clone())
     }
 
     pub(crate) fn entry_url(&self, entry_id: ModuleEntryId) -> Url {

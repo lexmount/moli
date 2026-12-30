@@ -3663,6 +3663,66 @@ async fn worker_module_dynamic_import_source_rejects_without_hanging() {
 }
 
 #[tokio::test]
+async fn worker_ambiguous_wasm_import_rejects_before_evaluating_siblings() {
+    use source_phase::ModuleSourceServer;
+
+    ensure_v8();
+    let mut server = ModuleSourceServer::start().await;
+    let mut handle = server.worker(
+        r#"
+        const outcomes = [];
+        for (let i = 0; i < 2; ++i) {
+            try { await import("./entry.js"); outcomes.push("loaded"); }
+            catch (e) { outcomes.push(e instanceof SyntaxError); }
+        }
+        postMessage([...outcomes, "ran" in self]);
+        "#
+        .into(),
+        WorkerScriptKind::Module,
+    );
+    server
+        .respond(
+            "/worker/entry.js",
+            "200 OK",
+            "text/javascript",
+            "import './side.js'; import './worker.wasm';",
+        )
+        .await;
+    let (side, wasm) = server
+        .request_pair("/worker/side.js", "/worker/worker.wasm")
+        .await;
+    ModuleSourceServer::write(side, "200 OK", "text/javascript", "self.ran = true;").await;
+    ModuleSourceServer::write(
+        wasm,
+        "200 OK",
+        "application/wasm",
+        &worker_wasm_import_pm_body(),
+    )
+    .await;
+    server
+        .respond(
+            "/worker/worker-helper.js",
+            "200 OK",
+            "text/javascript",
+            "export * from './a.js'; export * from './b.js';",
+        )
+        .await;
+    let (a, b) = server.request_pair("/worker/a.js", "/worker/b.js").await;
+    for stream in [a, b] {
+        ModuleSourceServer::write(
+            stream,
+            "200 OK",
+            "text/javascript",
+            "export function pm() {}",
+        )
+        .await;
+    }
+    assert_eq!(recv_post_json(&mut handle).await, "[true,true,false]");
+    handle.terminate_and_join();
+    server.assert_no_more_requests();
+}
+
+#[tokio::test]
 async fn worker_module_static_wasm_import_executes_start_function() {
     ensure_v8();
     let (base_url, server) = spawn_path_response_http_server(vec![

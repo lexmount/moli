@@ -7,7 +7,7 @@ use super::{
     NativeChildModuleScriptReactionDataDeclaration, NativeDynamicModuleReactionDataDeclaration,
     NativeModuleScriptReactionDataDeclaration, ScriptVmCheckpointingMainNativeModuleTaskBody,
     get_u64_reaction_data_slot, native_child_module_script_reaction_data,
-    native_module_script_reaction_data, preserve_current_v8_module_exception,
+    native_module_script_reaction_data,
 };
 use crate::dom::native::{DomHost, NativeDom};
 use crate::ensure_v8_for_test as ensure_v8;
@@ -23,6 +23,7 @@ use crate::module_runtime::{
     ModuleGraphHandle, ModuleImportPhase, ModuleKind, ModuleLoadError, ModuleLoadStage,
     ModuleMapEntryState, ModuleMapKey, ModuleSource, NativeModuleGraphFetchRequest,
     NativeModuleGraphJob, NativeModuleGraphJobAdvance, PendingDynamicModuleImport,
+    preserve_current_v8_module_exception,
 };
 use crate::module_script_continuation::NativeDynamicModuleTerminalFanout;
 use crate::network::ResourceRequestClient;

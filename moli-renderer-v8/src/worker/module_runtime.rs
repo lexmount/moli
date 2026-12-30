@@ -22,9 +22,8 @@ use crate::exception_reporting::{
 use crate::module_runtime::{
     ModuleAttributesKey, ModuleImportPhase, WasmDependencyModuleMessages, WasmImportRecord,
     WasmModuleRecord, ensure_wasm_dependency_module_namespace_ready,
-    evaluate_wasm_synthetic_module, preserve_current_v8_module_exception,
-    set_synthetic_default_export, throw_synthetic_module_error, throw_wasm_link_error,
-    wasm_dependency_export_value,
+    evaluate_wasm_synthetic_module, link_wasm_imports, set_synthetic_default_export,
+    throw_wasm_link_error, wasm_dependency_export_value,
 };
 use crate::network_host::CapturedBlobResource;
 use crate::util::{v8_string, v8str};
@@ -528,6 +527,49 @@ enum WorkerModuleFinish {
     PendingEvaluation,
 }
 
+fn instantiate_worker_module_graph<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    graph: &module_tree::ModuleGraphHandle,
+    modules: &WorkerModuleMap,
+    root_module: v8::Local<'s, v8::Module>,
+) -> Option<bool> {
+    let instantiate = |scope: &v8::PinScope<'s, '_>, module: v8::Local<'s, v8::Module>| {
+        module.instantiate_module2(
+            scope,
+            worker_resolve_static_module_callback,
+            worker_resolve_static_source_callback,
+        )
+    };
+    for entry in &graph.entries {
+        let index = entry.0 as usize;
+        let record = modules.record(index);
+        if let Some(wasm) = &record.wasm_module
+            && !record.requests.is_empty()
+            && graph.entry_phases.get(entry) == Some(&module_tree::ModuleImportPhase::Evaluation)
+            && !link_wasm_imports(
+                scope,
+                wasm,
+                |specifier| {
+                    let id = modules.dependency_entry(
+                        index,
+                        specifier,
+                        &ModuleAttributesKey::empty(),
+                    )?;
+                    Some(modules.module(id))
+                },
+                instantiate,
+            )?
+        {
+            return Some(false);
+        }
+    }
+    if root_module.get_status() == v8::ModuleStatus::Uninstantiated {
+        instantiate(scope, root_module)
+    } else {
+        Some(true)
+    }
+}
+
 fn finish_worker_module_bootstrap(
     scope: &mut v8::PinScope<'_, '_>,
     graph: &module_tree::ModuleGraphHandle,
@@ -566,11 +608,7 @@ fn finish_worker_module_bootstrap(
         )));
     }
 
-    match root_module.instantiate_module2(
-        scope,
-        worker_resolve_static_module_callback,
-        worker_resolve_static_source_callback,
-    ) {
+    match instantiate_worker_module_graph(scope, graph, &modules.borrow(), root_module) {
         Some(true) => {}
         Some(false) => {
             return Err(Box::new(worker_bootstrap_error(
@@ -1018,7 +1056,7 @@ fn finish_worker_dynamic_module_tree(
         resolve_worker_dynamic_module_import(scope, job, root_entry);
         return;
     }
-    match finish_worker_dynamic_module_import_evaluation(scope, root_entry, job.tree_id) {
+    match finish_worker_dynamic_module_import_evaluation(scope, &graph, job.tree_id) {
         Ok(WorkerModuleFinish::Complete) => {
             resolve_worker_dynamic_module_import(scope, job, root_entry)
         }
@@ -1144,24 +1182,22 @@ fn finish_worker_dynamic_module_evaluation_reaction(
 
 fn finish_worker_dynamic_module_import_evaluation(
     scope: &mut v8::PinScope<'_, '_>,
-    root_entry: usize,
+    graph: &module_tree::ModuleGraphHandle,
     tree_id: module_tree::ModuleTreeId,
 ) -> WorkerDynamicModuleImportResult<WorkerModuleFinish> {
     let try_catch = pin!(v8::TryCatch::new(scope));
     let mut scope = try_catch.init();
     let scope = &mut scope;
     let context = scope.get_current_context();
-    let graph = context
+    let modules = context
         .get_slot::<RefCell<WorkerModuleMap>>()
         .ok_or_else(|| "worker module graph is not available".to_owned())?;
-    let root_module_global = graph.borrow().module(root_entry).clone();
-    let root_module = v8::Local::new(scope, &root_module_global);
-    if root_module.get_status() == v8::ModuleStatus::Uninstantiated {
-        match root_module.instantiate_module2(
-            scope,
-            worker_resolve_static_module_callback,
-            worker_resolve_static_source_callback,
-        ) {
+    let root_module = v8::Local::new(scope, modules.borrow().module(graph.root_entry.0 as usize));
+    if matches!(
+        root_module.get_status(),
+        v8::ModuleStatus::Uninstantiated | v8::ModuleStatus::Instantiated
+    ) {
+        match instantiate_worker_module_graph(scope, graph, &modules.borrow(), root_module) {
             Some(true) => {}
             Some(false) => {
                 return Err(WorkerDynamicModuleImportError::type_error(
@@ -2490,25 +2526,6 @@ fn ensure_worker_dependency_module_namespace_ready<'s>(
     ensure_wasm_dependency_module_namespace_ready(
         scope,
         module,
-        |scope: &mut v8::PinScope<'s, '_>, module: v8::Local<'s, v8::Module>| match module
-            .instantiate_module2(
-                scope,
-                worker_resolve_static_module_callback,
-                worker_resolve_static_source_callback,
-            ) {
-            Some(true) => Some(()),
-            Some(false) => {
-                throw_synthetic_module_error(
-                    scope,
-                    "worker module dependency instantiate returned false",
-                );
-                None
-            }
-            None => {
-                preserve_current_v8_module_exception(scope);
-                None
-            }
-        },
         &mut dependency_modules_for,
         |scope| {
             moli_v8_util::js::pending::checkpoint(scope).ok()?;
@@ -2516,7 +2533,6 @@ fn ensure_worker_dependency_module_namespace_ready<'s>(
             Some(())
         },
         WasmDependencyModuleMessages {
-            instantiating: "worker module dependency is still instantiating",
             already_failed: "worker module dependency already failed",
             evaluation_failed: "worker module dependency evaluation failed",
             not_instantiated: "worker module dependency is not instantiated",

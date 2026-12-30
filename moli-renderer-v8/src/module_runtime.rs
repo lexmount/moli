@@ -57,10 +57,6 @@ pub(crate) use self::modulator::{
 };
 pub(crate) use self::parser_tree_registry::NativeParserModuleTreeJobResume;
 pub(crate) use self::record::{ModuleRecordEntry, WasmImportRecord, WasmModuleRecord};
-pub(crate) use self::resolver::{
-    ResolverScopeGuard, resolve_evaluation_module_callback, resolve_evaluation_source_callback,
-    resolve_static_module_callback, resolve_static_source_callback,
-};
 pub(crate) use self::response_mime::{
     validate_css_module_response_mime, validate_json_module_response_mime,
 };
@@ -90,9 +86,11 @@ pub(crate) use host_callbacks::{
     dynamic_import_callback, dynamic_import_with_phase_callback, enqueue_cached_import,
     initialize_import_meta_object_callback,
 };
+#[cfg(test)]
+pub(crate) use wasm_synthetic::preserve_current_v8_module_exception;
 pub(crate) use wasm_synthetic::{
     WasmDependencyModuleMessages, ensure_wasm_dependency_module_namespace_ready,
-    evaluate_wasm_synthetic_module, preserve_current_v8_module_exception, throw_wasm_link_error,
+    evaluate_wasm_synthetic_module, link_wasm_imports, throw_wasm_link_error,
     wasm_dependency_export_value,
 };
 

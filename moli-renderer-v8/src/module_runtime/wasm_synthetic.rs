@@ -13,6 +13,50 @@ use super::{
     throw_synthetic_module_error,
 };
 
+/// V8 cannot see the import edges of a synthetic module. Link those edges
+/// before evaluating any part of the graph, including earlier JS siblings.
+pub(crate) fn link_wasm_imports<'s, 'a>(
+    scope: &mut v8::PinScope<'s, '_>,
+    wasm: &WasmModuleRecord,
+    resolve: impl Fn(&str) -> Option<&'a v8::Global<v8::Module>>,
+    instantiate: impl Fn(&v8::PinScope<'s, '_>, v8::Local<'s, v8::Module>) -> Option<bool>,
+) -> Option<bool> {
+    for import in wasm.imports() {
+        let Some(dependency) = resolve(import.module()) else {
+            throw_wasm_link_error(scope, "wasm import dependency is not available");
+            return None;
+        };
+        let dependency = v8::Local::new(scope, dependency);
+        if dependency.get_status() == v8::ModuleStatus::Uninstantiated
+            && !instantiate(scope, dependency)?
+        {
+            return Some(false);
+        }
+        if dependency.get_status() == v8::ModuleStatus::Instantiating {
+            return Some(false);
+        }
+        // Module namespace [[HasProperty]] excludes ambiguous star exports
+        // and does not read a binding that is still uninitialized.
+        let namespace =
+            v8::Local::<v8::Object>::try_from(dependency.get_module_namespace()).ok()?;
+        let name = v8_string(scope, import.name())?;
+        if !namespace.has(scope, name.into())? {
+            let message = v8_string(
+                scope,
+                &format!(
+                    "The requested module '{}' does not provide an export named '{}'",
+                    import.module(),
+                    import.name()
+                ),
+            )?;
+            let exception = v8::Exception::syntax_error(scope, message);
+            scope.throw_exception(exception);
+            return None;
+        }
+    }
+    Some(true)
+}
+
 pub(crate) fn evaluate_wasm_synthetic_module<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     module: v8::Local<'s, v8::Module>,
@@ -195,14 +239,8 @@ pub(crate) fn wasm_dependency_export_value<'s>(
     throw_wasm_link_error(scope, missing_error)
 }
 
-enum WasmDependencyModuleReadiness {
-    NeedsEvaluation,
-    Ready,
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct WasmDependencyModuleMessages {
-    pub(crate) instantiating: &'static str,
     pub(crate) already_failed: &'static str,
     pub(crate) evaluation_failed: &'static str,
     pub(crate) not_instantiated: &'static str,
@@ -211,54 +249,9 @@ pub(crate) struct WasmDependencyModuleMessages {
     pub(crate) pending: &'static str,
 }
 
-fn wasm_dependency_module_readiness<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    module: v8::Local<'s, v8::Module>,
-    instantiate: impl FnOnce(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Module>) -> Option<()>,
-    messages: WasmDependencyModuleMessages,
-) -> Option<WasmDependencyModuleReadiness> {
-    match module.get_status() {
-        v8::ModuleStatus::Uninstantiated => instantiate(scope, module)?,
-        v8::ModuleStatus::Instantiating => {
-            throw_synthetic_module_error(scope, messages.instantiating);
-            return None;
-        }
-        v8::ModuleStatus::Instantiated
-        | v8::ModuleStatus::Evaluating
-        | v8::ModuleStatus::Evaluated => {}
-        v8::ModuleStatus::Errored => {
-            throw_wasm_module_exception_or_synthetic_fallback(
-                scope,
-                module,
-                messages.already_failed,
-            );
-            return None;
-        }
-    }
-    match module.get_status() {
-        v8::ModuleStatus::Instantiated => Some(WasmDependencyModuleReadiness::NeedsEvaluation),
-        v8::ModuleStatus::Evaluating | v8::ModuleStatus::Evaluated => {
-            Some(WasmDependencyModuleReadiness::Ready)
-        }
-        v8::ModuleStatus::Errored => {
-            throw_wasm_module_exception_or_synthetic_fallback(
-                scope,
-                module,
-                messages.evaluation_failed,
-            );
-            None
-        }
-        v8::ModuleStatus::Uninstantiated | v8::ModuleStatus::Instantiating => {
-            throw_synthetic_module_error(scope, messages.not_instantiated);
-            None
-        }
-    }
-}
-
 pub(crate) fn ensure_wasm_dependency_module_namespace_ready<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     module: v8::Local<'s, v8::Module>,
-    instantiate: impl FnOnce(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Module>) -> Option<()>,
     dependency_modules_for: &mut impl FnMut(
         &mut v8::PinScope<'s, '_>,
         v8::Local<'s, v8::Module>,
@@ -266,34 +259,38 @@ pub(crate) fn ensure_wasm_dependency_module_namespace_ready<'s>(
     perform_microtasks: impl FnOnce(&mut v8::PinScope<'s, '_>) -> Option<()>,
     messages: WasmDependencyModuleMessages,
 ) -> Option<()> {
-    // V8 recursively prepares dependencies during instantiation. Re-entering
-    // an evaluating module is fatal there, before Evaluate can reject a cycle.
-    if matches!(
-        module.get_status(),
-        v8::ModuleStatus::Uninstantiated | v8::ModuleStatus::Instantiated
-    ) {
-        match wasm_dependency_graph_reaches_evaluating_module(
-            scope,
-            module,
-            &mut HashSet::new(),
-            dependency_modules_for,
-        ) {
-            Some(false) => {}
-            Some(true) => {
-                throw_synthetic_module_error(scope, messages.cyclic);
-                return None;
-            }
-            None => {
-                throw_synthetic_module_error(scope, messages.graph_unavailable);
-                return None;
-            }
+    match module.get_status() {
+        v8::ModuleStatus::Instantiated => {}
+        v8::ModuleStatus::Evaluating | v8::ModuleStatus::Evaluated => return Some(()),
+        v8::ModuleStatus::Errored => {
+            return throw_wasm_module_exception_or_synthetic_fallback(
+                scope,
+                module,
+                messages.already_failed,
+            );
+        }
+        v8::ModuleStatus::Uninstantiated | v8::ModuleStatus::Instantiating => {
+            throw_synthetic_module_error(scope, messages.not_instantiated);
+            return None;
         }
     }
-    match wasm_dependency_module_readiness(scope, module, instantiate, messages)? {
-        WasmDependencyModuleReadiness::NeedsEvaluation => {
-            evaluate_wasm_dependency_module(scope, module, perform_microtasks, messages)
+    // Synthetic modules evaluate their dependencies explicitly. Do not
+    // re-enter an evaluating module through a JS dependency cycle.
+    match wasm_dependency_graph_reaches_evaluating_module(
+        scope,
+        module,
+        &mut HashSet::new(),
+        dependency_modules_for,
+    ) {
+        Some(false) => evaluate_wasm_dependency_module(scope, module, perform_microtasks, messages),
+        Some(true) => {
+            throw_synthetic_module_error(scope, messages.cyclic);
+            None
         }
-        WasmDependencyModuleReadiness::Ready => Some(()),
+        None => {
+            throw_synthetic_module_error(scope, messages.graph_unavailable);
+            None
+        }
     }
 }
 

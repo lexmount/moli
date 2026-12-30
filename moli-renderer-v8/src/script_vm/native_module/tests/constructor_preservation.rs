@@ -92,6 +92,65 @@ fn cached_module_graph_errors_preserve_their_native_constructors() {
 }
 
 #[test]
+fn wasm_imports_resolve_exports_at_instantiation_without_reading_bindings() {
+    // (module (import "./dep.js" "f" (func)))
+    const IMPORT: &[u8] = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x02\x0e\x01\x08./dep.js\x01f\0\0";
+    for (dependency, missing) in [
+        (
+            ModuleSource::text("globalThis.ran = true; export const g = 1;"),
+            true,
+        ),
+        (ModuleSource::binary(b"\0asm\x01\0\0\0".to_vec()), true),
+        // The binding exists but is still uninitialized during linking.
+        (
+            ModuleSource::text("globalThis.ran = true; export const f = undefined;"),
+            false,
+        ),
+    ] {
+        let mut vm = new_test_vm("https://module-errors.test/page.html");
+        let mut job = dynamic_import_job_in_vm(
+            &mut vm,
+            "./import.wasm",
+            Url::parse("https://module-errors.test/page.html").unwrap(),
+            ModuleImportPhase::Evaluation,
+        );
+        let mut advance = job.advance_dynamic_import_owner_lane(&mut vm).unwrap();
+        for source in [ModuleSource::binary(IMPORT), dependency] {
+            let NativeModuleGraphJobAdvance::NeedFetches(requests) = advance else {
+                panic!("expected a module fetch");
+            };
+            assert_eq!(requests.len(), 1);
+            let request = &requests[0];
+            advance = job
+                .finish_dynamic_import_fetch_for_request(
+                    &mut vm,
+                    request,
+                    Ok(ModuleGraphFetchedSource::new(
+                        request.source_url().clone(),
+                        source,
+                    )),
+                )
+                .unwrap();
+        }
+        let NativeModuleGraphJobAdvance::Complete(graph) = advance else {
+            panic!("expected the complete Wasm graph");
+        };
+        let result = vm.instantiate_native_module_graph(&graph);
+        if missing {
+            let error = result.expect_err("the dependency does not export f");
+            assert_eq!(error.stage(), ModuleLoadStage::Instantiate);
+            assert_eq!(
+                error.error_constructor(),
+                Some(ScriptErrorConstructorKind::SyntaxError)
+            );
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(vm.eval("typeof globalThis.ran").unwrap(), "undefined");
+    }
+}
+
+#[test]
 fn wasm_compile_error_survives_module_graph_and_rejection() {
     let mut vm = new_test_vm("https://module-errors.test/page.html");
     let url = Url::parse("https://module-errors.test/invalid.wasm").unwrap();

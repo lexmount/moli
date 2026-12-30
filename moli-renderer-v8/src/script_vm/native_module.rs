@@ -49,13 +49,10 @@ use crate::module_runtime::{
     NativeDocumentModulator, NativeDynamicImportSingleModuleClient, NativeDynamicModuleImportReady,
     NativeModuleGraphJob, NativeModuleGraphJobAdvance, NativeModuleMapSingleModuleClient,
     NativeModuleOwnerEvent, NativeModuleScriptSingleModuleClient, NativeModuleSingleFetchRequest,
-    PendingDynamicModuleImport, ResolverScopeGuard, WasmDependencyModuleMessages, WasmImportRecord,
-    WasmModuleRecord, ensure_wasm_dependency_module_namespace_ready,
-    evaluate_wasm_synthetic_module, module_identity_hash_from_v8_module,
-    preserve_current_v8_module_exception, resolve_evaluation_module_callback,
-    resolve_evaluation_source_callback, resolve_static_module_callback,
-    resolve_static_source_callback, set_synthetic_default_export, throw_synthetic_module_error,
-    throw_wasm_link_error, wasm_dependency_export_value,
+    PendingDynamicModuleImport, WasmDependencyModuleMessages, WasmImportRecord, WasmModuleRecord,
+    ensure_wasm_dependency_module_namespace_ready, evaluate_wasm_synthetic_module,
+    module_identity_hash_from_v8_module, set_synthetic_default_export,
+    throw_synthetic_module_error, throw_wasm_link_error, wasm_dependency_export_value,
 };
 use crate::module_script_continuation::{
     MainParserDeferredClassicSourceLoadCompletion, MainParserDocumentOwner,
@@ -993,22 +990,6 @@ fn ensure_dependency_module_namespace_ready<'s>(
     ensure_wasm_dependency_module_namespace_ready(
         scope,
         module,
-        |scope: &mut v8::PinScope<'s, '_>, module: v8::Local<'s, v8::Module>| match module
-            .instantiate_module2(
-                scope,
-                resolve_evaluation_module_callback,
-                resolve_evaluation_source_callback,
-            ) {
-            Some(true) => Some(()),
-            Some(false) => {
-                throw_synthetic_module_error(scope, "module dependency instantiate returned false");
-                None
-            }
-            None => {
-                preserve_current_v8_module_exception(scope);
-                None
-            }
-        },
         &mut dependency_modules_for,
         |scope| {
             if ScriptVm::perform_microtask_checkpoints(scope, None).is_err() {
@@ -1021,7 +1002,6 @@ fn ensure_dependency_module_namespace_ready<'s>(
             Some(())
         },
         WasmDependencyModuleMessages {
-            instantiating: "module dependency is still instantiating",
             already_failed: "module dependency already failed",
             evaluation_failed: "module dependency evaluation failed",
             not_instantiated: "module dependency is not instantiated",

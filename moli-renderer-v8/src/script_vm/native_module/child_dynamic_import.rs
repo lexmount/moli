@@ -849,7 +849,6 @@ impl ScriptVm {
             .entries
             .iter()
             .any(|entry_id| document_modulator.module_wasm_record(*entry_id).is_some());
-        let document_modulator_ptr = document_modulator as *const NativeDocumentModulator;
         let root_module = document_modulator
             .compiled_record(root_entry)
             .map(|record| record.compiled_module().clone())
@@ -870,14 +869,10 @@ impl ScriptVm {
                 let mut scope = try_catch.init();
 
                 let root_module = v8::Local::new(&scope, &root_module);
-                if has_wasm_entry {
-                    document_modulator.register_wasm_evaluation_graph(&mut scope, graph);
-                }
-                let _resolver_scope = ResolverScopeGuard::new(document_modulator_ptr);
-                match root_module.instantiate_module2(
-                    &scope,
-                    resolve_static_module_callback,
-                    resolve_static_source_callback,
+                match document_modulator.instantiate_module_graph(
+                    &mut scope,
+                    root_module,
+                    has_wasm_entry,
                 ) {
                     Some(true) => Ok(()),
                     Some(false) => Err(anyhow::anyhow!("v8 reported module instantiate failure")),
