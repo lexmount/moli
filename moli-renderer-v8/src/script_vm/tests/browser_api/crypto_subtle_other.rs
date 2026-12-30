@@ -80,14 +80,9 @@ fn crypto_subtle_prototype_methods_reject_wrong_receiver() {
               info: new Uint8Array([8])
             };
             const callName = (method, ...args) => {
-              try {
-                return Promise.resolve(prototype[method].call({}, ...args)).then(
-                  () => "resolved",
-                  (error) => error.name
-                );
-              } catch (error) {
-                return Promise.resolve(error.name);
-              }
+              const result = prototype[method].call({}, ...args);
+              if (!(result instanceof Promise)) return "missing promise";
+              return result.then(() => "resolved", error => error.name);
             };
 
             // WebIDL instance operations require a SubtleCrypto receiver before
