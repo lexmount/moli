@@ -14,8 +14,9 @@ use crate::{
         FrameDocumentTaskOwner, FrameRealmId,
     },
     native_bridge::{
-        PendingWindowMessageEndpoint, document::DETACHED_STATE_SLOT,
-        element::scroll_to_url_fragment_or_top,
+        PendingWindowMessageEndpoint,
+        document::DETACHED_STATE_SLOT,
+        element::{scroll_to_moved_url_fragment, scroll_to_url_fragment_or_top},
     },
     util::{context_host_ptr_from_global_bridge, get_private_object, v8_string, v8str},
 };
@@ -840,8 +841,9 @@ impl PageScriptHost {
                 && self
                     .frame_owner_store
                     .child_document_task_owner_is_current(child, owner)
+                && let Err(error) = scroll_to_moved_url_fragment(scope, self, document, &url)
             {
-                self.scroll_child_document_to_fragment(scope, document, &url);
+                tracing::warn!(%error, "failed to follow the fragment of a child document");
             }
             return;
         }

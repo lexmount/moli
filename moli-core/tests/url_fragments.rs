@@ -312,6 +312,7 @@ const SLOW_FRAME: &str = "<!doctype html>
     <div id=box style='position:absolute; top:3000px; width:200px; height:100px; overflow:auto'>
       <p id=e style='top:700px'>e</p><p style='top:2000px'>end</p>
     </div>
+    <details id=fold><p id=f style='top:1200px'>f</p></details>
     <iframe src='/wait-until-very-slow-data' style='position:absolute; top:0'></iframe>
     <script>
       const positions = [];
@@ -421,6 +422,27 @@ async fn a_frame_goes_to_its_fragment_after_parsing_and_again_at_load_if_nothing
             "afterParsing(() => { box.scrollTop = 50; c.style.top = '1500px' })",
             1000,
             1000,
+        ),
+        (
+            "target moves after a scroll of the page around the frame",
+            "#c",
+            "afterParsing(() => { parent.scrollTo(0, 50); c.style.top = '1500px' })",
+            1000,
+            1500,
+        ),
+        (
+            "target moves in a details element",
+            "#f",
+            "afterParsing(() => { f.style.top = '1500px' })",
+            1200,
+            1500,
+        ),
+        (
+            "target moves after its details element is closed",
+            "#f",
+            "afterParsing(() => { fold.open = false; f.style.top = '1500px' })",
+            1200,
+            1200,
         ),
         (
             "target added after parsing",
