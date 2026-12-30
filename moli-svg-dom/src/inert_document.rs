@@ -488,6 +488,23 @@ mod tests {
     }
 
     #[test]
+    fn image_document_paints_typed_css_function_results() {
+        let parsed = image(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="4">
+                <style><![CDATA[
+                    @function --span(--n <length>) returns <length> { result: calc(var(--n) * 2); }
+                    @function --ink() returns <color> { result: red; }
+                    rect { width: --span(4px); fill: --ink(); }
+                ]]></style>
+                <rect width="12" height="4" fill="blue"/>
+            </svg>"#,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(12.0, 4.0)).unwrap());
+        assert_eq!(at(&rendered, 7, 2), [255, 0, 0, 255]);
+        assert_eq!(at(&rendered, 8, 2), [0; 4]);
+    }
+
+    #[test]
     fn image_document_uses_generic_family_defaults_for_em_lengths() {
         let parsed = image(
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="8">
