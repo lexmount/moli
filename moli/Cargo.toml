@@ -33,10 +33,11 @@ moli-process-signal = { path = "../moli-process-signal" }
 moli-protocol-server = { path = "../moli-protocol-server" }
 moli-robots = { path = "../moli-robots" }
 moli-system-locale = { path = "../moli-system-locale" }
+moli-v8-init = { path = "../moli-v8-init", features = ["desktop-allocator"] }
 parking_lot = "0.13.0"
 regex = "1.12.3"
 serde_json = "1.0.145"
-tokio = { version = "1.51.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+tokio = { version = "1.51.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["fmt"] }
 url = "2.5.7"
@@ -47,9 +48,8 @@ libc = "0.2"
 [target.'cfg(all(target_os = "macos", target_pointer_width = "64"))'.dependencies]
 moli-audio = { path = "../multi-media/moli-audio", features = ["media-ext", "system-output"], optional = true }
 
-# GNU/Linux and macOS x64 and arm64 use the V8 PartitionAlloc shim.
-# Windows and OHOS keep their system allocators. Keep in sync with src/main.rs.
-[target.'cfg(not(any(target_os = "windows", target_env = "ohos", all(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")), any(target_arch = "x86_64", target_arch = "aarch64")))))'.dependencies]
+# Keep jemalloc only on targets outside the PA release matrix.
+[target.'cfg(not(any(target_os = "windows", target_env = "ohos", target_os = "macos", all(target_os = "linux", target_env = "gnu", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))))'.dependencies]
 tikv-jemalloc-sys = { version = "0.7.1", optional = true, default-features = false }
 tikv-jemallocator = { version = "0.7.0", optional = true, default-features = false, features = ["override_allocator_on_supported_platforms"] }
 

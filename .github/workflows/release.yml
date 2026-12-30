@@ -127,6 +127,9 @@ jobs:
 
       - name: Build and package
         if: matrix.arch != 'armv7'
+        # The packaged --version check must acquire the PA malloc shim.
+        env:
+          MOLI_PA_THREAD_CACHE: "1"
         shell: bash
         run: >-
           python3 scripts/release.py
@@ -137,6 +140,7 @@ jobs:
         if: matrix.arch == 'armv7'
         shell: bash
         env:
+          MOLI_PA_THREAD_CACHE: "1"
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
@@ -180,6 +184,7 @@ jobs:
             artifact: release-macos-aarch64
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
+      MOLI_PA_THREAD_CACHE: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -258,9 +263,12 @@ jobs:
           }
 
       - name: Build and package
+        env:
+          MOLI_PA_THREAD_CACHE: "1"
         shell: pwsh
         run: >-
           python scripts/release.py
+          --target "${{ matrix.target }}"
           --version "${{ needs.validate.outputs.version }}"
           --expected-target "${{ matrix.target }}"
 
