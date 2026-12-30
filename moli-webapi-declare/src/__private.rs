@@ -1,7 +1,7 @@
 pub use crate::brand::{plain_instance, prototype_signature, signed_instance};
 pub use crate::callback::{
-    invoke_member_callback, invoke_promise_callback, invoke_web_api_constructor,
-    throw_illegal_invocation,
+    invoke_checked_member_callback, invoke_member_callback, invoke_promise_callback,
+    invoke_web_api_constructor, throw_illegal_invocation,
 };
 pub use crate::snapshot::return_snapshot;
 pub use moli_v8_util::{global_constructor_prototype, v8_string, v8str};
