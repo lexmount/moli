@@ -67,6 +67,26 @@
     };
   }
 
+  // WebGL 2 also exposes this attribute on builds predating the WebGL 1 binding.
+  function colorContext() {
+    const gl = new OffscreenCanvas(4, 4).getContext('webgl2');
+    if (gl?.drawingBufferColorSpace !== 'srgb') throw Error('WebGL2 drawing buffer color space');
+    return gl;
+  }
+
+  function colorRead(expected) {
+    return workload(() => {
+      const gl = colorContext();
+      if (expected !== 'srgb') gl.drawingBufferColorSpace = expected;
+      return gl;
+    }, gl => {
+      let hits = 0;
+      for (let i = 0; i < count; ++i) hits += gl.drawingBufferColorSpace === expected;
+      if (hits !== count) throw Error('WebGL2 color space read');
+      return hits;
+    }, 'reads');
+  }
+
   const cases = {
     canvasAlpha: workload(() => new OffscreenCanvas(4, 4).getContext('2d'), context => {
       let sum = 0;
@@ -90,6 +110,13 @@
     }, 'calls'),
     ...webglCases('webgl'),
     ...webglCases('webgl2'),
+    webgl2ColorDefault: colorRead('srgb'),
+    webgl2ColorRead: colorRead('display-p3'),
+    webgl2ColorWrite: workload(colorContext, gl => {
+      for (let i = 0; i < count; ++i) gl.drawingBufferColorSpace = i & 1 ? 'display-p3' : 'srgb';
+      if (gl.drawingBufferColorSpace !== 'display-p3') throw Error('WebGL2 color space write');
+      return count;
+    }, 'writes'),
     unitRead: workload(
       () => Array.from({length: 128}, (_, i) => CSS.px(i)),
       values => {

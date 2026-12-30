@@ -15,18 +15,29 @@
         for (const [own, other] of [[gl1, gl2], [gl2, gl1]]) {
             const proto = Object.getPrototypeOf(own);
             const width = Object.getOwnPropertyDescriptor(proto, "drawingBufferWidth").get;
-            const color = Object.getOwnPropertyDescriptor(proto, "unpackColorSpace");
             rejects(() => proto.isContextLost.call(other), "borrowed isContextLost");
             rejects(() => proto.clear.call(other, argument), "borrowed clear");
             rejects(() => width.call(other), "borrowed drawingBufferWidth");
-            rejects(() => color.set.call(other, argument), "borrowed unpackColorSpace");
+            for (const name of ["drawingBufferColorSpace", "unpackColorSpace"]) {
+                const color = Object.getOwnPropertyDescriptor(proto, name);
+                rejects(() => color.set.call(other, argument), "borrowed " + name);
+                rejects(() => color.get.call(other), "borrowed " + name);
+                if (own[name] !== "srgb") throw Error("default " + name);
+                own[name] = "display-p3";
+                own[name] = "unknown";
+                if (color.get.call(own, argument) !== "display-p3" || other[name] !== "srgb")
+                    throw Error("state " + name);
+                own[name] = "srgb";
+            }
             if (conversions) throw Error("converted before receiver check");
             const expectedWidth = own.drawingBufferWidth;
             Object.setPrototypeOf(own, null);
-            color.set.call(own, "srgb");
+            const color = Object.getOwnPropertyDescriptor(proto, "unpackColorSpace");
+            color.set.call(own, "display-p3");
             if (proto.isContextLost.call(own) || width.call(own) !== expectedWidth ||
-                color.get.call(own) !== "srgb")
+                color.get.call(own) !== "display-p3")
                 throw Error("detached WebGL prototype");
+            color.set.call(own, "srgb");
             Object.setPrototypeOf(own, proto);
         }
         const vao = gl1.getExtension("OES_vertex_array_object");
@@ -185,12 +196,14 @@
     const restored = new Promise(resolve => canvas.addEventListener("webglcontextrestored", resolve));
     loss.loseContext();
     check(!order.length && gl.isContextLost(), "loss before event");
+    check(gl.drawingBufferWidth === 0 && gl.drawingBufferHeight === 0, "lost drawing buffer");
     check(gl.getError() === gl.CONTEXT_LOST_WEBGL && !gl.getError(), "single loss error");
     check(await lost && gl.isContextLost(), "context loss");
     loss.restoreContext();
     check(gl.isContextLost(), "deferred restore");
     await restored;
     check(!gl.isContextLost(), "context restore");
+    check(gl.drawingBufferWidth === 16 && gl.drawingBufferHeight === 16, "restored drawing buffer");
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     check(gl.getError() === gl.INVALID_OPERATION, "stale buffer");
 

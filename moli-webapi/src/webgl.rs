@@ -1,8 +1,7 @@
 use crate::interfaces as web_api_interfaces;
 use crate::webgl_values as interfaces;
 use moli_v8_util::{
-    CachedPrivateSlot, callback_data_index_value, callback_data_item, get_private_value,
-    set_private_value, throw_type_error, v8_string, v8str,
+    CachedPrivateSlot, get_private_value, set_private_value, throw_type_error, v8_string, v8str,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiValue};
 use moli_webidl as webidl;
@@ -69,12 +68,6 @@ const WEBGL_INVALID_ENUM: u32 = 0x0500;
 const WEBGL_INVALID_VALUE: u32 = 0x0501;
 const WEBGL_INVALID_OPERATION: u32 = 0x0502;
 const WEBGL_MAX_VIEWPORT_DIMS: [i32; 2] = [8192, 8192];
-const WEBGL2_DRAWING_BUFFER_COLOR_SPACE_SLOT: &str = "__moliWebGl2DrawingBufferColorSpace";
-const WEBGL2_UNPACK_COLOR_SPACE_SLOT: &str = "__moliWebGl2UnpackColorSpace";
-const WEBGL2_COLOR_SPACE_SLOTS: &[&str] = &[
-    WEBGL2_DRAWING_BUFFER_COLOR_SPACE_SLOT,
-    WEBGL2_UNPACK_COLOR_SPACE_SLOT,
-];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, strum::EnumString)]
 enum WebGlExtension {
@@ -423,15 +416,6 @@ struct WebGlFramebufferHandleDeclaration {}
     fallback_to_string_tag = "WebGLRenderbuffer"
 )]
 struct WebGlRenderbufferHandleDeclaration {}
-
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::WebGL2RenderingContext, require_prototype)]
-struct WebGl2ContextObjectDeclaration {
-    #[webapi(slot = WEBGL2_DRAWING_BUFFER_COLOR_SPACE_SLOT)]
-    drawing_buffer_color_space: String,
-    #[webapi(slot = WEBGL2_UNPACK_COLOR_SPACE_SLOT)]
-    unpack_color_space: String,
-}
 
 pub const WEBGL_CONSTANTS: &[(&str, u32)] = &[
     ("VIEWPORT", WEBGL_VIEWPORT),
@@ -1388,69 +1372,6 @@ pub fn webgl_lose_context_noop_callback(
 ) {
 }
 
-fn webgl2_color_space_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(slot) = callback_data_item(
-        scope,
-        &args,
-        WEBGL2_COLOR_SPACE_SLOTS,
-        "WebGL2RenderingContext color-space slots",
-    ) else {
-        rv.set_undefined();
-        return;
-    };
-    let value = get_private_value(scope, args.this(), slot)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_else(|| "srgb".to_owned());
-    rv.set(
-        v8_string(scope, &value)
-            .unwrap_or_else(|| v8::String::empty(scope))
-            .into(),
-    );
-}
-
-fn webgl2_color_space_setter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(slot) = callback_data_item(
-        scope,
-        &args,
-        WEBGL2_COLOR_SPACE_SLOTS,
-        "WebGL2RenderingContext color-space slots",
-    ) else {
-        rv.set_undefined();
-        return;
-    };
-    let value = match webidl::convert::<webidl::DomString>(
-        scope,
-        args.get(0),
-        webidl::Context::member("WebGL2RenderingContext", "colorSpace"),
-    ) {
-        Ok(value) => value.0,
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            return;
-        }
-    };
-    if !matches!(value.as_str(), "srgb" | "display-p3") {
-        throw_type_error(
-            scope,
-            &format!("'{value}' is not a valid enum value of type PredefinedColorSpace."),
-        );
-        return;
-    }
-    if let Some(value) = v8_string(scope, &value) {
-        set_private_value(scope, args.this(), slot, value.into());
-    }
-    rv.set_undefined();
-}
-
 pub fn initialize_viewport<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     dimensions: Option<(u32, u32)>,
@@ -1509,8 +1430,8 @@ pub fn build_webgl_context_object<'s>(
 pub fn build_webgl2_context_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = WebGl2ContextObjectDeclaration::new("srgb".to_owned(), "srgb".to_owned())
-        .bind(scope)
+    let object = web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR
+        .new_instance(scope)
         .ok()?;
     init_webgl_context_object(scope, object);
     Some(object)
@@ -1863,24 +1784,6 @@ struct WebGl2RenderingContextTemplateDeclaration {
         callback = webgl2_get_internalformat_parameter_callback
     )]
     get_internalformat_parameter: (),
-
-    #[webapi(
-        accessor_property,
-        enumerable,
-        getter = webgl2_color_space_getter_callback,
-        setter = webgl2_color_space_setter_callback,
-        data = callback_data_index_value(scope, 0)
-    )]
-    drawing_buffer_color_space: (),
-
-    #[webapi(
-        accessor_property,
-        enumerable,
-        getter = webgl2_color_space_getter_callback,
-        setter = webgl2_color_space_setter_callback,
-        data = callback_data_index_value(scope, 1)
-    )]
-    unpack_color_space: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

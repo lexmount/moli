@@ -4,7 +4,7 @@ use super::super::blob::build_blob_object;
 use super::super::native_bridge::element;
 use super::super::util::{throw_type_error, v8_string};
 use crate::web_api_interfaces;
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 pub(crate) use moli_webapi::canvas_context_values::{
     CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT, CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
@@ -115,18 +115,48 @@ pub(crate) use offscreen::{
 pub(crate) use path2d::path_2d_constructor_callback;
 pub(crate) use pattern::canvas_context_create_pattern_callback;
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebGLRenderingContext, enumerable, signature)]
-struct WebGlCanvasDeclaration {
-    #[webapi(accessor_property, resolved_getter = canvas_context_owner_getter)]
-    canvas: (),
+macro_rules! webgl_canvas_attributes {
+    ($declaration:ident, $interface:ident) => {
+        #[derive(WebApiFunctionTemplate)]
+        #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
+        struct $declaration {
+            #[webapi(accessor_property, resolved_getter = canvas_context_owner_getter)]
+            canvas: (),
+            #[webapi(accessor_property, resolved_getter = drawing_buffer_size::<true>)]
+            drawing_buffer_width: (),
+            #[webapi(accessor_property, resolved_getter = drawing_buffer_size::<false>)]
+            drawing_buffer_height: (),
+        }
+    };
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebGL2RenderingContext, enumerable, signature)]
-struct WebGl2CanvasDeclaration {
-    #[webapi(accessor_property, resolved_getter = canvas_context_owner_getter)]
-    canvas: (),
+webgl_canvas_attributes!(WebGlCanvasDeclaration, WebGLRenderingContext);
+webgl_canvas_attributes!(WebGl2CanvasDeclaration, WebGL2RenderingContext);
+
+fn drawing_buffer_dimensions<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> Option<(u32, u32)> {
+    #[cfg(feature = "webgl")]
+    if native_webgl_enabled() {
+        return webgl::drawing_buffer_dimensions(scope, context);
+    }
+    let canvas = backing_store::canvas_owner_from_context(scope, context)?;
+    canvas_like_dimensions(scope, canvas)
+}
+
+fn drawing_buffer_size<'s, const WIDTH: bool>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    // A live buffer has at least one pixel on each axis, even for an empty
+    // canvas. A lost context reports zero on both axes.
+    let size = drawing_buffer_dimensions(scope, instance.target()).map_or(0, |(width, height)| {
+        if WIDTH { width } else { height }.max(1)
+    });
+    rv.set_uint32(size);
 }
 
 #[cfg(feature = "webgpu")]
