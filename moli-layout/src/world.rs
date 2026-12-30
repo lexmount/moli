@@ -484,7 +484,11 @@ impl<N> LayoutBox<N> {
 
         let computed = self.style.stylo_computed_values()?;
         let container_type = computed.clone_container_type();
-        if self.source.is_none()
+        // The UA details content box has no source node. Its collapsed
+        // descendants must not contribute to the disclosure's intrinsic size.
+        let contained_details =
+            self.pseudo == Some(LayoutPseudo::DetailsContent) && contain.contains(Contain::SIZE);
+        if (self.source.is_none() && !contained_details)
             || !(container_type.is_size_container_type() || contain.contains(Contain::INLINE_SIZE))
             || self.inline_flattened
             || self.kind.is_internal_table_box()

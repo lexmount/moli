@@ -1114,6 +1114,8 @@ pub type LayoutSourceUpdates<'a, N> = dyn Fn(N) -> Option<LayoutSourceUpdate> + 
 pub struct LayoutDetailsSlots<N> {
     pub summary: Option<N>,
     pub content: ResolvedLayoutPseudoStyle,
+    /// Keep the collapsed pseudo box, but defer its descendants for a passive frame.
+    pub defer_children: bool,
 }
 
 /// Renderer-owned access to element, lazy marker, and anonymous styles.

@@ -211,7 +211,7 @@ impl PageScriptHost {
             return Ok(());
         };
         if self
-            .prepare_screen_document_update(input, context.viewport, false, true)
+            .prepare_screen_document_update(input, context.viewport, false, true, reason)
             .is_none()
         {
             return Ok(());
@@ -257,6 +257,11 @@ impl PageScriptHost {
         resume_viewport: Option<LayoutViewport>,
         feedback: &mut LayoutPassFeedback<'_>,
     ) -> ScreenPassWork {
+        // A partially constructed subtree cannot seed a new measurement.
+        if self.style_engine.has_deferred_details(input.document) {
+            slot.clear_work();
+            return (None, None);
+        }
         if let Some(viewport) = resume_viewport
             && let Some(measured) = slot.take_measurement_for_publication(input, viewport, feedback)
         {
@@ -310,9 +315,17 @@ impl PageScriptHost {
         viewport: LayoutViewport,
         retain_paint: bool,
         numeric_only: bool,
+        reason: LayoutFlushReason,
     ) -> Option<bool> {
         let document = input.document;
         let style_dirty = self.style_engine.has_screen_style_invalidation(document);
+        // Geometry reads and retained paint both need the complete subtree.
+        if (retain_paint || reason != LayoutFlushReason::RenderingOpportunity)
+            && self.style_engine.has_deferred_details(document)
+        {
+            self.drain_pending_style_invalidations_for_computed_style_read_for_document(document);
+            return Some(style_dirty);
+        }
         let may_reuse_publication = if numeric_only {
             let layout = self.document_layout_state.borrow();
             if !style_dirty
@@ -499,7 +512,7 @@ impl PageScriptHost {
                 ));
             }
             let update_style =
-                self.prepare_screen_document_update(input, viewport, retain_paint, false);
+                self.prepare_screen_document_update(input, viewport, retain_paint, false, reason);
             if let Some(style_dirty) = update_style {
                 let request = screen_pass_request(viewport, reason, retain_paint);
                 let (work, measured) = {

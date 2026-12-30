@@ -256,6 +256,12 @@ impl MoliStyleEngine {
             .computed_cache_generation
     }
 
+    pub(crate) fn has_deferred_details(&self, document: DomHandle) -> bool {
+        self.document_worlds
+            .active_world(document)
+            .is_some_and(|world| world.document_state.has_deferred_details())
+    }
+
     pub(crate) fn has_screen_style_invalidation(&self, document: DomHandle) -> bool {
         self.document_worlds
             .active_world(document)
