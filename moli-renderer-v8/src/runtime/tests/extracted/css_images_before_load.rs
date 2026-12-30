@@ -118,8 +118,8 @@ async fn load_waits_for_a_background_image_of_a_style_added_by_script() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn load_waits_for_the_images_of_a_late_stylesheet_only_in_the_body() {
-    assert_late_stylesheet_delays_load_only_in_the_body(
+async fn load_waits_for_the_images_of_a_late_stylesheet_in_the_body() {
+    assert_load_waits_after_late_stylesheet_in_body(
         "p { display: block !important }",
         |url| url.to_owned(),
         "",
@@ -128,8 +128,8 @@ async fn load_waits_for_the_images_of_a_late_stylesheet_only_in_the_body() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn load_waits_for_the_images_of_a_late_import_only_in_the_body() {
-    assert_late_stylesheet_delays_load_only_in_the_body(
+async fn load_waits_for_the_images_of_a_late_import_in_the_body() {
+    assert_load_waits_after_late_stylesheet_in_body(
         "p { display: block !important }",
         |url| format!("data:text/css,@import%20url({url});"),
         "",
@@ -138,14 +138,54 @@ async fn load_waits_for_the_images_of_a_late_import_only_in_the_body() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn load_waits_for_the_images_of_a_late_link_that_moves_away_only_in_the_body() {
-    assert_late_stylesheet_delays_load_only_in_the_body(
+async fn load_waits_for_the_images_of_a_late_link_that_moves_out_of_the_body() {
+    assert_load_waits_after_late_stylesheet_in_body(
         "",
         |url| url.to_owned(),
         "document.querySelector('p').style.display = 'block';
          document.implementation.createHTMLDocument().head.append(this);",
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn load_waits_for_the_images_of_a_late_stylesheet_in_the_head_while_an_img_loads() {
+    for is_added_by_script in [false, true] {
+        let (stylesheet_origin, stylesheet_server) = spawn_owner_wake_server_with_content_type(
+            "/late.css",
+            "p { display: block !important }",
+            "text/css",
+            Duration::from_millis(300),
+        )
+        .await;
+        let (img_origin, _img_request_seen, release_img, img_server) =
+            spawn_gated_image("/other.png").await;
+        let link = if is_added_by_script {
+            format!(
+                "<script>
+                     const late = document.createElement('link');
+                     late.rel = 'stylesheet';
+                     late.href = '{stylesheet_origin}/late.css';
+                     document.head.append(late);
+                 </script>"
+            )
+        } else {
+            format!("<link rel=stylesheet href='{stylesheet_origin}/late.css'>")
+        };
+        let html = format!(
+            "<!doctype html>{LOAD_PROBE}{link}<body>{HIDDEN_IMAGE_BOX}
+             <img src='{img_origin}/other.png' onload='globalThis.hasOtherImage = true'>"
+        );
+
+        assert_load_waits_for_held_image_after(&html, async |page, loader| {
+            release_img.send(()).unwrap();
+            wait_until_truthy(page, loader, "globalThis.hasOtherImage").await;
+        })
+        .await;
+
+        stylesheet_server.await.unwrap();
+        img_server.await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -212,71 +252,43 @@ async fn load_does_not_wait_for_a_background_image_that_failed() {
 }
 
 /// The stylesheet arrives after `DOMContentLoaded`. It, or its event handler,
-/// shows the element with the held image. Outside of the body Chromium waits in
-/// some runs, so these cases check the choice made here, not a fixed behavior.
-async fn assert_late_stylesheet_delays_load_only_in_the_body(
+/// shows the element with the held image.
+async fn assert_load_waits_after_late_stylesheet_in_body(
     css: &'static str,
-    href: impl Fn(&str) -> String,
+    href: impl FnOnce(&str) -> String,
     onload: &str,
 ) {
-    for (is_in_body, is_added_by_script, waits) in [
-        (false, false, false),
-        (false, true, false),
-        (true, false, true),
-        (true, true, false),
-    ] {
-        let (origin, stylesheet_server) = spawn_owner_wake_server_with_content_type(
-            "/late.css",
-            css,
-            "text/css",
-            Duration::from_millis(300),
-        )
-        .await;
-        let href = href(&format!("{origin}/late.css"));
-        let link = if is_added_by_script {
-            let parent = if is_in_body { "body" } else { "head" };
-            format!(
-                r#"<script>
-                    const late = document.createElement('link');
-                    late.rel = 'stylesheet';
-                    late.href = '{href}';
-                    late.setAttribute('onload', `{onload}`);
-                    document.{parent}.append(late);
-                </script>"#
-            )
-        } else {
-            format!(r#"<link rel=stylesheet href="{href}" onload="{onload}">"#)
-        };
-        let content = if is_in_body {
-            format!("<body>{HIDDEN_IMAGE_BOX}{link}")
-        } else {
-            format!("{link}<body>{HIDDEN_IMAGE_BOX}")
-        };
+    let (origin, stylesheet_server) = spawn_owner_wake_server_with_content_type(
+        "/late.css",
+        css,
+        "text/css",
+        Duration::from_millis(300),
+    )
+    .await;
+    let href = href(&format!("{origin}/late.css"));
+    let html = format!(
+        r#"<!doctype html>{LOAD_PROBE}<body>{HIDDEN_IMAGE_BOX}
+         <link rel=stylesheet href="{href}" onload="{onload}">"#
+    );
 
-        assert_held_image_delays_load(&format!("<!doctype html>{LOAD_PROBE}{content}"), waits)
-            .await;
+    assert_load_waits_for_held_image(&html).await;
 
-        stylesheet_server.await.unwrap();
-    }
+    stylesheet_server.await.unwrap();
 }
 
 async fn assert_load_waits_for_held_image(html: &str) {
-    assert_held_image_delays_load(html, true).await;
+    assert_load_waits_for_held_image_after(html, async |_, _| {}).await;
 }
 
 /// The page requests `/held.png`, which stays unanswered until `load` had time
-/// to fire.
-async fn assert_held_image_delays_load(html: &str, expected: bool) {
+/// to fire after `finish_other_loads`.
+async fn assert_load_waits_for_held_image_after(
+    html: &str,
+    finish_other_loads: impl AsyncFnOnce(&RendererPageHandle, &ResourceRequestClient),
+) {
     let runtime = realtime_runtime();
     let loader = image_loader();
-    let red = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
-    let (origin, request_seen, release_image, server) =
-        spawn_owner_wake_gated_binary_server_with_content_type(
-            "/held.png",
-            moli_image::encode_png(&red).unwrap().bytes,
-            "image/png",
-        )
-        .await;
+    let (origin, request_seen, release_image, server) = spawn_gated_image("/held.png").await;
     let mut page = create_test_html_page_at_document_commit(
         &runtime,
         &loader,
@@ -289,35 +301,50 @@ async fn assert_held_image_delays_load(html: &str, expected: bool) {
         .await
         .expect("the image should be requested")
         .unwrap();
-    if expected {
-        wait_until_truthy(&page, &loader, "isSettled").await;
-        wait_until_truthy(
-            &page,
-            &loader,
-            "performance.now() - (globalThis.waitStart ??= performance.now()) > 50",
-        )
-        .await;
-        let (reply, _) = page
-            .run_async_command(RendererPageCommand::EvaluateExpression {
-                expression: "isLoaded".to_owned(),
-                await_promise: false,
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            renderer_json_value(reply),
-            Some(serde_json::json!(false)),
-            "{html}"
-        );
-    } else {
-        wait_until_truthy(&page, &loader, "isLoaded").await;
-    }
+    finish_other_loads(&page, &loader).await;
+    wait_until_truthy(&page, &loader, "isSettled").await;
+    wait_until_truthy(
+        &page,
+        &loader,
+        "performance.now() - (globalThis.waitStart ??= performance.now()) > 50",
+    )
+    .await;
+    let (reply, _) = page
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "isLoaded".to_owned(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        renderer_json_value(reply),
+        Some(serde_json::json!(false)),
+        "{html}"
+    );
 
     release_image.send(()).unwrap();
     server.await.unwrap();
     wait_until_truthy(&page, &loader, "isLoaded").await;
 
     page.close_async().await.unwrap();
+}
+
+async fn spawn_gated_image(
+    path: &'static str,
+) -> (
+    String,
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let red = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
+
+    spawn_owner_wake_gated_binary_server_with_content_type(
+        path,
+        moli_image::encode_png(&red).unwrap().bytes,
+        "image/png",
+    )
+    .await
 }
 
 fn realtime_runtime() -> JsRuntimeOwner {

@@ -586,29 +586,16 @@ impl ScriptVm {
         )
     }
 
-    pub(super) fn request_css_images_before_load(
-        &mut self,
-        document: DomHandle,
-        delays_load: bool,
-    ) {
+    pub(super) fn request_css_images_before_load(&mut self, document: DomHandle) {
         let references = self._context_host.borrow().css_images_before_load(document);
 
-        self.prepare_css_images(&references, true, delays_load);
+        self.prepare_css_images_for_paint(&references, true);
     }
 
     fn prepare_css_images_for_paint(
         &mut self,
         references: &[moli_layout::LayoutCssImageReference<DomHandle>],
         include_backgrounds: bool,
-    ) {
-        self.prepare_css_images(references, include_backgrounds, true);
-    }
-
-    fn prepare_css_images(
-        &mut self,
-        references: &[moli_layout::LayoutCssImageReference<DomHandle>],
-        include_backgrounds: bool,
-        delays_load: bool,
     ) {
         if references.is_empty()
             || !DocumentRuntime::css_image_fetch_enabled(&self._context_host.borrow())
@@ -621,7 +608,6 @@ impl ScriptVm {
                 host_ptr,
                 references,
                 include_backgrounds,
-                delays_load,
             );
             Ok(())
         }) {

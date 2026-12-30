@@ -171,21 +171,20 @@ impl ScriptVm {
             .parser_found_in_body(ready.owner());
 
         let dispatched = self.dispatch_connected_style_load(ready);
-        if let Some(binding) = binding {
-            self.request_css_images_of_late_stylesheet(binding, was_found_in_body);
+        if was_found_in_body && let Some(binding) = binding {
+            self.request_css_images_of_late_stylesheet(binding);
         }
 
         (dispatched, self.settle_connected_style_load(binding))
     }
 
-    /// Chromium's parser waits for a stylesheet in the body, so the images that
-    /// it needs are requested before `DOMContentLoaded` ends and hold `load`.
-    /// The images of other late stylesheets race with `load` there, and `load`
-    /// usually wins. Here it always does.
+    /// The images take over the hold on `load` of a stylesheet in the body.
+    /// Chromium's parser waits for such a stylesheet, so it requests them before
+    /// the end of `DOMContentLoaded`. After other late stylesheets the next frame
+    /// requests them. That frame races with `load`, in Chromium too.
     fn request_css_images_of_late_stylesheet(
         &mut self,
         binding: crate::frame_owner_model::DocumentStyleLoadEventBinding,
-        delays_load: bool,
     ) {
         let document = {
             let host = self._context_host.borrow();
@@ -195,7 +194,7 @@ impl ScriptVm {
         };
 
         if let Some(document) = document {
-            self.request_css_images_before_load(document, delays_load);
+            self.request_css_images_before_load(document);
         }
     }
 

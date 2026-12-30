@@ -14,34 +14,6 @@ impl PageScriptHost {
         if document == self.document_handle() {
             return self.accept_current_main_stylesheet_subresource_load_delay();
         }
-        let (child_handle, owner) = self.current_child_document_owner(document)?;
-        self.accept_current_child_stylesheet_subresource_load_delay(child_handle, owner)
-    }
-
-    /// For a request that `load` does not wait for.
-    pub(crate) fn stylesheet_subresource_binding_without_load_delay(
-        &self,
-        document: DomHandle,
-    ) -> Option<StylesheetSubresourceLoadDelayBinding> {
-        if document == self.document_handle() {
-            return Some(StylesheetSubresourceLoadDelayBinding::Main {
-                owner: self.current_main_document_task_owner()?,
-                load_delay_token: None,
-            });
-        }
-
-        let (child_handle, owner) = self.current_child_document_owner(document)?;
-        Some(StylesheetSubresourceLoadDelayBinding::Child {
-            child_handle,
-            owner,
-            load_delay_token: None,
-        })
-    }
-
-    fn current_child_document_owner(
-        &self,
-        document: DomHandle,
-    ) -> Option<(DomHandle, FrameDocumentTaskOwner)> {
         let child_handle = self.child_browsing_context_host_for_document_handle(document)?;
         let snapshot = self.frame_owner_current_child_snapshot(child_handle)?;
         if snapshot.document_handle != document {
@@ -52,7 +24,7 @@ impl PageScriptHost {
             snapshot.local_window_id,
             snapshot.document_id,
         );
-        Some((child_handle, owner))
+        self.accept_current_child_stylesheet_subresource_load_delay(child_handle, owner)
     }
 
     pub(crate) fn accept_current_main_stylesheet_subresource_load_delay(
