@@ -8162,3 +8162,25 @@ fn form_controls_named_item_retains_a_live_duplicate_name_list() {
         .unwrap();
     assert_eq!(result, "[true,true,true,1]");
 }
+
+#[test]
+fn customized_selectedcontent_uses_the_registered_constructor_only_with_is() {
+    let mut vm = new_parsed_test_vm(
+        "https://customized-selectedcontent-uses-the.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          class Custom extends HTMLSelectedContentElement {}
+          customElements.define('x-choice', Custom, {extends: 'selectedcontent'});
+          const custom = document.createElement('selectedcontent', {is: 'x-choice'});
+          const plain = document.createElement('selectedcontent');
+          return [custom instanceof Custom, plain instanceof HTMLSelectedContentElement, !(plain instanceof Custom)];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,true,true]");
+}
