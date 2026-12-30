@@ -26,7 +26,7 @@ pub(in crate::native_bridge::document) use self::builders::{
     build_detached_html_document_object, build_detached_processing_instruction_object,
     build_detached_text_object, copy_detached_element_bridge_members, generic_html_element_proxy,
     html_element_constructor_name, new_detached_state_object, new_map_object,
-    remove_detached_element_instance_selector_matching_methods, select_html_element_proxy,
+    remove_detached_element_instance_selector_matching_methods,
 };
 pub(in crate::native_bridge::document) use self::clone::*;
 pub(in crate::native_bridge::document) use self::collections::*;
@@ -98,9 +98,8 @@ pub(in crate::native_bridge::document) use self::state_tree::{
     detached_set_owner_document_appending_to_current_reaction_queue, detached_set_parent,
     detached_sibling_object, detached_state_kind, detached_state_object, detached_state_string,
     detached_tree_query_version, detached_tree_root_object,
-    detached_update_existing_children_projection, pair_detached_native_handle_with_wrapper,
-    read_detached_native_text_content, sync_detached_native_insert,
-    sync_detached_native_insert_appending_to_current_reaction_queue,
+    detached_update_existing_children_projection, read_detached_native_text_content,
+    sync_detached_native_insert, sync_detached_native_insert_appending_to_current_reaction_queue,
     sync_detached_native_set_attribute, sync_detached_native_set_attribute_ns,
     with_detached_tree_reaction_scope, write_detached_native_text_content,
     write_detached_native_text_content_appending_to_current_reaction_queue,

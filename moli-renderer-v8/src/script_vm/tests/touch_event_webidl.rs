@@ -87,6 +87,7 @@ fn touch_native_proxies_retain_identity_while_author_proxies_are_rejected() {
     let mut vm = new_storage_html_test_vm("https://touch-native.test/");
     vm.eval("document.body.innerHTML='<iframe></iframe>';globalThis.child=document.querySelector('iframe').contentWindow;globalThis.touch=new Touch({identifier:7,target:document,clientX:2.5});globalThis.event=new TouchEvent('touchstart',{touches:[touch],altKey:true,modifierAltGraph:true});globalThis.list=event.touches;")
         .unwrap();
+    install_test_element_proxy(&mut vm, "nativeTouchTarget");
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
         let global = scope.get_current_context().global(scope);
         for (name, proxy_name) in [
@@ -127,7 +128,7 @@ fn touch_native_proxies_retain_identity_while_author_proxies_are_rejected() {
           !realm.TouchEvent.prototype.getModifierState.call(native_event,'AltGraph'))throw Error('native Proxy method');
         const copied=new realm.TouchEvent('copy',{touches:[native_touch]});
         if(copied.touches[0]!==native_touch || copied.touches.item(0)!==native_touch)throw Error('native Proxy sequence');
-        const target=new realm.Touch({identifier:1,target:document.implementation.createHTMLDocument('').createElement('select')});
+        const target=new realm.Touch({identifier:1,target:nativeTouchTarget});
         if(target.target.localName!=='select')throw Error('native EventTarget proxy');
       }
       return true;

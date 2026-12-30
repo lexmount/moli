@@ -34,13 +34,6 @@ struct GenericHtmlElementProxyHandlerDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(plain)]
-struct SelectHtmlElementProxyHandlerDeclaration {
-    #[webapi(method, length = 3, callback = select_html_element_proxy_get_callback)]
-    get: (),
-}
-
-#[derive(WebApiObject)]
 #[webapi(plain, scope_lifetime = 'scope)]
 struct DetachedElementObjectDeclaration<'scope, 'tag> {
     #[webapi(prototype)]
@@ -99,25 +92,6 @@ pub(in crate::native_bridge::document) fn generic_html_element_proxy<'s>(
     moli_webapi_declare::register_web_api_proxy(scope, proxy).ok()?;
     // This factory publishes the canonical wrapper. Native aliases register
     // their brand separately and do not replace this identity association.
-    set_private_value(
-        scope,
-        target,
-        crate::dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-        proxy.into(),
-    );
-    let proxy: v8::Local<'s, v8::Value> = proxy.into();
-    v8::Local::<v8::Object>::try_from(proxy).ok()
-}
-
-pub(in crate::native_bridge::document) fn select_html_element_proxy<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let handler = SelectHtmlElementProxyHandlerDeclaration { get: () }
-        .bind(scope)
-        .ok()?;
-    let proxy = v8::Proxy::new(scope, target, handler)?;
-    moli_webapi_declare::register_web_api_proxy(scope, proxy).ok()?;
     set_private_value(
         scope,
         target,
@@ -266,39 +240,6 @@ fn generic_html_element_proxy_set_callback<'s>(
     );
 }
 
-fn select_html_element_proxy_get_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(target) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        rv.set_undefined();
-        return;
-    };
-    let key = element_proxy_string_key(scope, args.get(1));
-    if key.as_deref() == Some("remove")
-        && let Some(function) =
-            v8::Function::builder(crate::native_bridge::element::select_remove_callback)
-                .length(0)
-                .build(scope)
-    {
-        function.set_name(v8str(scope, "remove"));
-        rv.set(function.into());
-        return;
-    }
-    if let Some(key) = key
-        && let Some(method) = detached_element_proxy_bridge_method(scope, &key)
-    {
-        rv.set(method);
-        return;
-    }
-    let receiver = v8::Local::<v8::Object>::try_from(args.get(2)).unwrap_or(target);
-    match target.get_with_receiver(scope, args.get(1), receiver) {
-        Some(value) => rv.set(value),
-        None => rv.set_undefined(),
-    }
-}
-
 pub(in crate::native_bridge::document) fn copy_detached_element_bridge_members<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
@@ -399,7 +340,7 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
     } else {
         mathml_interface
     };
-    let mut object = if let Some(proto) =
+    let object = if let Some(proto) =
         element_interface_prototype(scope, owner_document, prototype_name, html_interface_like)
     {
         let declaration = DetachedElementObjectDeclaration::new(proto, to_string_tag);
@@ -541,12 +482,6 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
     }
     if html_like && local_name == "select" {
         install_detached_select_instance_properties(scope, object);
-        if let Some(proxy) = select_html_element_proxy(scope, object) {
-            if let Some((_, handle)) = native_handle {
-                pair_detached_native_handle_with_wrapper(scope, proxy, handle);
-            }
-            object = proxy;
-        }
     }
 
     // Native allocation already establishes template contents and their inert

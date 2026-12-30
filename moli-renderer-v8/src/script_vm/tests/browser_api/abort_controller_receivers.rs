@@ -31,10 +31,11 @@ fn abort_controller_receivers_accept_registered_native_proxies_and_preserve_reas
           get() {nativeControllerTraps++; throw new Error('get trap');},
           getPrototypeOf() {nativeControllerTraps++; throw new Error('prototype trap');}
         });
-        globalThis.nativeAbortReason = document.implementation.createHTMLDocument('').createElement('select');
+        "ok";
         "#,
     )
     .unwrap();
+    install_test_element_proxy(&mut vm, "nativeAbortReason");
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
         let global = scope.get_current_context().global(scope);
         let key = v8::String::new(scope, "nativeController").unwrap();
@@ -45,9 +46,6 @@ fn abort_controller_receivers_accept_registered_native_proxies_and_preserve_reas
             scope,
             proxy.into()
         ));
-        let key = v8::String::new(scope, "nativeAbortReason").unwrap();
-        let reason = global.get(scope, key.into()).unwrap();
-        assert!(reason.is_proxy(), "reason must exercise a native Proxy");
         Ok(())
     })
     .unwrap();

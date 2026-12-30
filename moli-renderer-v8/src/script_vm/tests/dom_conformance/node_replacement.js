@@ -142,7 +142,6 @@
         }
       }
       run([name, borrowed, "genuine native select wrapper"].join("/"), () => {
-        // Windowless select elements use Moli's registered native Proxy.
         const html = localName => owner.createElementNS("http://www.w3.org/1999/xhtml", localName);
         const parent = owner.createElement("parent"), old = parent.appendChild(html("select"));
         const input = html("select"); input.appendChild(html("option"));
