@@ -11,7 +11,9 @@ use crate::util::{
 };
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_webapi::canvas_context_values::build_offscreen_canvas_rendering_context_2d_object;
+use moli_webapi::canvas_context_values::{
+    CANVAS_2D_CONTEXT_SLOT, build_offscreen_canvas_rendering_context_2d_object,
+};
 use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
@@ -178,22 +180,27 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
     let Some(gl_settings) = super::webgl::options(scope, kind, args.get(1)) else {
         return;
     };
-    let settings = if kind == CanvasContextKind::TwoD {
-        let Some(settings) = moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(
-            scope,
-            args.get(1),
-        ) else {
+    // Without an options object the context already has the default settings.
+    let options = args.get(1);
+    let settings = if kind == CanvasContextKind::TwoD && options.is_object() {
+        let Some(settings) =
+            moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(scope, options)
+        else {
             return;
         };
         Some(settings)
     } else {
         None
     };
-    if let Some(context) = get_private_value(scope, args.this(), OFFSCREEN_CANVAS_CONTEXT_SLOT) {
-        let same_kind = get_private_value(scope, args.this(), OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT)
-            .and_then(|value| value.to_string(scope))
-            .is_some_and(|value| value.to_rust_string_lossy(scope) == kind.label());
-        if same_kind {
+    let slot = if kind == CanvasContextKind::TwoD {
+        CANVAS_2D_CONTEXT_SLOT
+    } else {
+        OFFSCREEN_CANVAS_CONTEXT_SLOT
+    };
+    if let Some(mode) = get_private_value(scope, args.this(), OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT) {
+        if mode.strict_equals(v8str(scope, kind.label()).into())
+            && let Some(context) = get_private_value(scope, args.this(), slot)
+        {
             rv.set(context);
         } else {
             rv.set_null();
@@ -225,23 +232,18 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
     }
     // Reacquiring a context must retain its GL state, and an OffscreenCanvas
     // cannot switch context modes after the first successful acquisition.
-    set_private_value(
-        scope,
-        args.this(),
-        OFFSCREEN_CANVAS_CONTEXT_SLOT,
-        context.into(),
-    );
-    let kind = v8str(scope, kind.label());
+    set_private_value(scope, args.this(), slot, context.into());
+    let kind_name = v8str(scope, kind.label());
     set_private_value(
         scope,
         args.this(),
         OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT,
-        kind.into(),
+        kind_name.into(),
     );
     if let Some(settings) = settings {
         settings.initialize(scope, context);
     }
-    attach_canvas_like_context_object(scope, args.this(), context);
+    attach_canvas_like_context_object(scope, args.this(), context, kind);
     rv.set(context.into());
 }
 

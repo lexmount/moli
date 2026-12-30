@@ -36,6 +36,8 @@ impl CanvasImageSource {
 }
 
 pub const CANVAS_BACKING_STORE_SLOT: &str = "__moliCanvasBackingStore";
+// Both forms of canvas keep the same 2D context for getContext and resize.
+pub const CANVAS_2D_CONTEXT_SLOT: &str = "__moliCanvas2DContext";
 pub const OFFSCREEN_CANVAS_WIDTH_SLOT: &str = "__moliOffscreenCanvasWidth";
 pub const OFFSCREEN_CANVAS_HEIGHT_SLOT: &str = "__moliOffscreenCanvasHeight";
 pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT: &str =

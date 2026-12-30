@@ -367,21 +367,6 @@ struct CanvasStrokePathArgs<'s> {
     path: v8::Local<'s, v8::Object>,
 }
 
-pub(super) fn is_canvas_context_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> bool {
-    WebApiInstance::resolve_any(
-        scope,
-        receiver,
-        &[
-            web_api_interfaces::CanvasRenderingContext2D::DESCRIPTOR,
-            web_api_interfaces::OffscreenCanvasRenderingContext2D::DESCRIPTOR,
-        ],
-    )
-    .is_some()
-}
-
 pub(crate) fn canvas_context_fill_style_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
