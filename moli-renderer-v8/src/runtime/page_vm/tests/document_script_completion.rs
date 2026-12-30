@@ -32,6 +32,105 @@ async fn run_main_document_runtime_action_after_wake_for_test(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn runtime_module_joins_pending_modulepreload_before_firing_load() -> anyhow::Result<()> {
+    run_page_vm_async_test(async move {
+        let source = "events.push('executed')";
+        let (base_url, server) = spawn_path_response_http_server(vec![(
+            "/m.js",
+            "HTTP/1.1 200 OK",
+            source.to_owned(),
+            Duration::ZERO,
+        )])
+        .await;
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let document_url = Url::parse(&format!("{base_url}/page.html"))?;
+        let url = document_url.join("/m.js")?;
+        let (mut page_vm, _resources, mut wake) =
+            page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url.clone());
+        let runtime = &mut page_vm.vm_mut().document_runtime;
+        runtime.note_dom_content_loaded_dispatched();
+        let request = NativeModuleSingleFetchRequest::new(
+            url.clone(),
+            document_url,
+            ModuleMapKey::java_script(url.clone()),
+            ModuleFetchMetadata::default(),
+        );
+        let crate::module_runtime::NativeModulepreloadFetchStart::Started(request) = runtime
+            .fetch_single_native_module_for_modulepreload(request)
+            .expect("reserve preload")
+        else {
+            panic!("the preload should own the module fetch");
+        };
+        let load_id = runtime.suspend_native_modulepreload_fetch(*request);
+
+        // Deliver the script element's bytes first, then complete the preload
+        // between graph preparation and evaluation without racing a timer.
+        page_vm.vm_mut().eval(
+            r#"
+            globalThis.events = [];
+            const script = document.createElement('script');
+            script.type = 'module';
+            script.src = '/m.js';
+            script.onload = () => events.push('load');
+            script.onerror = () => events.push('error');
+            document.body.append(script);
+            "#,
+        )?;
+        for kind in [
+            PageMainDocumentRuntimeActionKind::RuntimeScriptAdmission,
+            PageMainDocumentRuntimeActionKind::RuntimeScriptContinuation,
+        ] {
+            run_main_document_runtime_action_after_wake_for_test(
+                &mut page_vm,
+                &loader,
+                &mut wake,
+                kind,
+                "runtime module",
+            )
+            .await;
+        }
+        server.await?;
+        assert!(
+            page_vm
+                .vm()
+                .document_runtime
+                .has_native_module_script_fetch_waiters()
+        );
+        page_vm
+            .vm_mut()
+            .complete_native_module_graph_fetch(ModuleGraphFetchCompletion {
+                load_id,
+                requester: ModuleGraphFetchRequester::ModulePreload,
+                ordering: ModuleGraphFetchOrdering::BackgroundPreload,
+                request_url: url.clone(),
+                result: Ok(ModuleGraphFetchedSource::new(
+                    url,
+                    ModuleSource::text(source.to_owned()),
+                )),
+                network_result: None,
+            })?;
+        run_next_native_module_owner_event_for_test(&mut page_vm, &loader, "runtime modulepreload")
+            .await;
+        assert!(
+            page_vm
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::MainDocumentRuntime(
+                        PageMainDocumentRuntimeActionKind::RuntimeOwnedModuleContinuation,
+                    ),
+                    &loader,
+                )
+                .await?
+        );
+        assert_eq!(
+            page_vm.vm_mut().eval("events.join(' > ')")?,
+            "executed > load"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn selected_runtime_classic_document_script_owns_terminal_task_completion() {
     run_page_vm_async_test(async move {
         let (base_url, server) = spawn_path_response_http_server(vec![(
