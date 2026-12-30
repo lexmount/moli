@@ -302,8 +302,72 @@ struct CheckedBaseTemplate {
     target: (),
     #[webapi(accessor_property, receiver = [interfaces::NativeConstructor, interfaces::TestBase], resolved_getter = resolved_target, setter = convert_argument)]
     shared_target: (),
+    #[webapi(accessor_property, resolved_getter = missing_field, getter_field_offset = 1, data = 1)]
+    stored: (),
     #[webapi(method, callback = convert_argument, receiver = false)]
     unchecked_convert: (),
+}
+
+fn missing_field<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    _receiver: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    rv.set_null();
+}
+
+#[test]
+fn indexed_getter_checks_the_brand_and_stop_before_reading_live_fields() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let template = CheckedBaseTemplate::build(scope);
+    let layout = moli_webapi_declare::web_api_object_template(scope, 3);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let global = context.global(scope);
+    let constructor = template.get_function(scope).unwrap();
+    let real = layout.new_instance(scope).unwrap();
+    let other = layout.new_instance(scope).unwrap();
+    initialize_web_api_object(scope, real, "TestBase").unwrap();
+    initialize_web_api_object(scope, other, "Unrelated").unwrap();
+    let small = Base::new().bind(scope).unwrap();
+    for object in [real, other] {
+        assert!(object.set_internal_field(2, v8::Integer::new(scope, 42).into()));
+    }
+    for (name, value) in [
+        ("TestBase", constructor.into()),
+        ("real", real),
+        ("other", other),
+        ("small", small),
+    ] {
+        let key = v8::String::new(scope, name).unwrap();
+        global.set(scope, key.into(), value.into());
+    }
+    assert!(
+        eval(
+            scope,
+            r#"
+        const get = Object.getOwnPropertyDescriptor(TestBase.prototype, "stored").get;
+        (() => {
+            for (const fake of [other, Object.create(real), new Proxy(real, {})]) {
+                try { get.call(fake); return false; }
+                catch (e) { if (!(e instanceof TypeError)) return false; }
+            }
+            return get.call(real) === 42 && get.call(small) === null;
+        })()
+    "#
+        )
+        .is_true()
+    );
+    assert!(real.set_internal_field(2, v8::Integer::new(scope, 17).into()));
+    assert!(eval(scope, "get.call(real) === 17").is_true());
+    moli_v8_util::js::install_termination_check(context, |_| true);
+    assert!(eval(scope, "get.call(real) === undefined").is_true());
+    moli_v8_util::js::install_termination_check(context, |_| false);
+    assert!(eval(scope, "get.call(real) === 17").is_true());
 }
 
 fn resolved_target<'s>(

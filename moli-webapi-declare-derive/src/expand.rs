@@ -1726,10 +1726,28 @@ fn expand_callback(
             }
         }
     });
-    let invoke = if returns_promise {
-        quote!(::moli_webapi_declare::__private::invoke_promise_callback)
+    let invoke = if !is_setter && let Some(offset) = attrs.getter_field_offset {
+        let Some(ReceiverAttr::Interfaces(interfaces)) = &attrs.receiver else {
+            unreachable!("indexed field requires an interface");
+        };
+        let interface = &interfaces[0];
+        quote!(::moli_webapi_declare::__private::invoke_field_getter(
+            scope, args, rv, #interface::DESCRIPTOR, #offset, __webapi_callback
+        ))
+    } else if returns_promise {
+        quote!(::moli_webapi_declare::__private::invoke_promise_callback(
+            scope,
+            args,
+            rv,
+            __webapi_callback
+        ))
     } else {
-        quote!(::moli_webapi_declare::__private::invoke_member_callback)
+        quote!(::moli_webapi_declare::__private::invoke_member_callback(
+            scope,
+            args,
+            rv,
+            __webapi_callback
+        ))
     };
     quote! {{
         fn __webapi_callback<'s>(
@@ -1742,7 +1760,7 @@ fn expand_callback(
             #callback(scope, #receiver_arg args, rv);
         }
         ::moli_webapi_declare::__private::member_adapter(
-            |scope, args, rv| #invoke(scope, args, rv, __webapi_callback)
+            |scope, args, rv| #invoke
         )
     }}
 }

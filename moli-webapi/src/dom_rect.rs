@@ -30,6 +30,7 @@ struct DomRectReadOnlyPrototypeDeclaration {
     #[webapi(
         accessor_property,
         resolved_getter = dom_rect_writable_getter_callback,
+        getter_field_offset = 1,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
@@ -37,6 +38,7 @@ struct DomRectReadOnlyPrototypeDeclaration {
     #[webapi(
         accessor_property,
         resolved_getter = dom_rect_writable_getter_callback,
+        getter_field_offset = 1,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
@@ -44,6 +46,7 @@ struct DomRectReadOnlyPrototypeDeclaration {
     #[webapi(
         accessor_property,
         resolved_getter = dom_rect_writable_getter_callback,
+        getter_field_offset = 1,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
@@ -51,6 +54,7 @@ struct DomRectReadOnlyPrototypeDeclaration {
     #[webapi(
         accessor_property,
         resolved_getter = dom_rect_writable_getter_callback,
+        getter_field_offset = 1,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
@@ -93,6 +97,7 @@ struct DomRectPrototypeDeclaration {
     #[webapi(
         accessor_property,
         resolved_getter = dom_rect_writable_getter_callback,
+        getter_field_offset = 1,
         resolved_setter = dom_rect_setter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
@@ -101,6 +106,7 @@ struct DomRectPrototypeDeclaration {
     #[webapi(
         accessor_property,
         resolved_getter = dom_rect_writable_getter_callback,
+        getter_field_offset = 1,
         resolved_setter = dom_rect_setter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
@@ -109,6 +115,7 @@ struct DomRectPrototypeDeclaration {
     #[webapi(
         accessor_property,
         resolved_getter = dom_rect_writable_getter_callback,
+        getter_field_offset = 1,
         resolved_setter = dom_rect_setter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
@@ -117,6 +124,7 @@ struct DomRectPrototypeDeclaration {
     #[webapi(
         accessor_property,
         resolved_getter = dom_rect_writable_getter_callback,
+        getter_field_offset = 1,
         resolved_setter = dom_rect_setter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable

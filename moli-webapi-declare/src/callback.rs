@@ -18,6 +18,35 @@ pub fn invoke_member_callback<'s>(
     moli_v8_util::js::invoke_native(scope, |scope| callback(scope, args, rv));
 }
 
+/// A value field is already a V8 handle. Reading it on a branded, non-proxy
+/// object cannot invoke script, convert arguments, throw or run native cleanup.
+/// Keep the full exception boundary for every actual getter invocation.
+#[inline(never)]
+pub fn invoke_field_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+    interface: crate::WebApiInterfaceDescriptor,
+    offset: usize,
+    fallback: MemberCallback,
+) {
+    if moli_v8_util::js::is_stopping(scope) {
+        return;
+    }
+    let receiver = args.this();
+    if !receiver.is_proxy()
+        && let Ok(index) = v8::Local::<v8::Uint32>::try_from(args.data())
+        && let Some(field) = offset.checked_add(index.value() as usize)
+        && let Some(instance) = interface.resolve_instance(scope, receiver)
+        && let Some(data) = instance.target().get_internal_field(scope, field)
+        && let Ok(value) = v8::Local::<v8::Value>::try_from(data)
+    {
+        rv.set(value);
+        return;
+    }
+    invoke_member_callback(scope, args, rv, fallback);
+}
+
 /// Completes native constructor identity only after a successful callback.
 /// Callback data, subclass receivers, and replacement return objects retain
 /// their original V8 semantics.
