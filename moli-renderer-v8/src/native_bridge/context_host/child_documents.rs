@@ -35,6 +35,7 @@ pub(in crate::native_bridge::context_host) use snapshots::child_document_content
 fn configure_child_document_navigation_request(
     request: moli_fetch::Request,
     initiator_url: &Url,
+    parent: Option<&crate::network::context::DocumentResourceLoader>,
     browser_context: &moli_cookie_jar::BrowserCookieFacadeContext,
 ) -> moli_fetch::Request {
     let request = request
@@ -47,9 +48,14 @@ fn configure_child_document_navigation_request(
     if request.request_origin().is_some() {
         request
     } else {
+        // An owner document can inherit its origin or be sandboxed independently
+        // of its URL. Use the same committed origin as its subresource loads.
+        let origin = parent.map_or(moli_url::WebOrigin::Opaque, |loader| {
+            loader.fetch_context().request_origin()
+        });
         request
             .with_initiator_url(initiator_url)
-            .with_request_origin(moli_url::WebOrigin::from_url(initiator_url))
+            .with_request_origin(origin)
     }
 }
 

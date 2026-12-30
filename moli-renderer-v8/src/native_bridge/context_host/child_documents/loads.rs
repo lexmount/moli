@@ -231,13 +231,12 @@ impl PageScriptHost {
             redirect: None,
             request: child_document_load_request(bootstrap)
                 .map(|request| {
+                    let parent = self.parent_document_resource_loader_for_child_context(handle);
                     let file_from_frame_owner = target_url.scheme() == "file"
                         && initiator == ChildDocumentNavigationInitiator::FrameOwnerElement
-                        && self
-                            .parent_document_resource_loader_for_child_context(handle)
-                            .is_some_and(|loader| {
-                                loader.request_client().has_document_file_access()
-                            });
+                        && parent.as_ref().is_some_and(|loader| {
+                            loader.request_client().has_document_file_access()
+                        });
                     let request = if file_from_frame_owner {
                         request.with_local_file_navigation_access(
                             moli_fetch::LocalFileNavigationAccess::BrowserGranted,
@@ -248,6 +247,7 @@ impl PageScriptHost {
                     configure_child_document_navigation_request(
                         request,
                         &initiator_url,
+                        parent.as_ref(),
                         &browser_context,
                     )
                     .with_page_network_policy()
