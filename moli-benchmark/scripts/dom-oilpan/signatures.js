@@ -87,7 +87,7 @@
     }, 'reads');
   }
 
-  const cases = {
+  const shared = {
     canvasAlpha: workload(() => new OffscreenCanvas(4, 4).getContext('2d'), context => {
       let sum = 0;
       for (let i = 0; i < count; ++i) sum += context.globalAlpha;
@@ -175,7 +175,40 @@
         return hits;
       }, 'calls'),
   };
-  for (const [name, test] of Object.entries(cases)) {
+  // Window bindings can return different values across engines. Snapshot
+  // each receiver outside the timing loop and verify repeat reads.
+  function stable(make, read, unit = 'reads') {
+    return workload(() => {
+      const value = make();
+      return {value, expected: read(value)};
+    }, ({value, expected}) => {
+      let hits = 0;
+      for (let i = 0; i < count; ++i) hits += read(value) === expected;
+      if (hits !== count) throw Error('Window receiver changed during measurement');
+      return hits;
+    }, unit);
+  }
+
+  const svgX = () => document.createElementNS('http://www.w3.org/2000/svg', 'rect').x;
+  const cases = {
+    ...shared,
+    historyLength: stable(() => history, v => v.length),
+    visualViewportWidth: stable(() => visualViewport, v => v.width),
+    pluginArrayLength: stable(() => navigator.plugins, v => v.length),
+    pluginItem: stable(() => navigator.plugins, v => v.item(0), 'calls'),
+    svgBaseVal: stable(svgX, v => v.baseVal),
+    svgNumberValue: stable(
+      () => document.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGNumber(),
+      v => v.value),
+    mediaMetadataTitle: stable(() => new MediaMetadata({title: 'example'}), v => v.title),
+    internalsRoot: stable(() => {
+      customElements.define('x-internals', class extends HTMLElement {
+        constructor() { super(); this.internals = this.attachInternals(); }
+      });
+      return document.createElement('x-internals').internals;
+    }, v => v.shadowRoot),
+  };
+  for (const [name, test] of Object.entries(shared)) {
     cases[name + 'Worker'] = {...test, worker: true};
   }
   // Keep Window-only factories out of the Worker workloads.
