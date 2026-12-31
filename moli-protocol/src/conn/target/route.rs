@@ -195,10 +195,11 @@ impl CdpConnection {
     }
 
     pub(crate) fn session_route(&self, session_id: Option<&str>) -> Option<CdpSessionRoute> {
-        let session_id = session_id?;
-        self.target_control
-            .attached_session_route(session_id)
-            .cloned()
+        self.session_route_ref(session_id?).cloned()
+    }
+
+    pub(crate) fn session_route_ref(&self, session_id: &str) -> Option<&CdpSessionRoute> {
+        self.target_control.attached_session_route(session_id)
     }
 
     pub(crate) fn target_session_route_for_target_id(

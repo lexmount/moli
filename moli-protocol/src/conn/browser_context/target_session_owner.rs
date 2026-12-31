@@ -36,7 +36,7 @@ pub(super) struct TargetSessionOwnerMut<'a> {
 
 pub(super) struct TargetSessionOwnerRef<'a> {
     pub(super) browser_context: &'a BrowserContext,
-    pub(super) target_id: String,
+    pub(super) target_id: &'a str,
     pub(super) session_key: DevToolsSessionKey,
 }
 
@@ -503,7 +503,7 @@ fn renderer_runtime_inspector_session_id(session_key: &DevToolsSessionKey) -> Op
 impl<'a> TargetSessionOwnerRef<'a> {
     fn target(&self) -> &'a crate::conn::PageTargetHost {
         self.browser_context
-            .page_target(&self.target_id)
+            .page_target(self.target_id)
             .expect("resolved Page target owner must remain live")
     }
 
@@ -566,7 +566,7 @@ impl<'a> TargetSessionOwnerRef<'a> {
     pub(super) fn owner_identity(&self) -> (String, Option<String>) {
         (
             self.browser_context.id.clone(),
-            Some(self.target_id.clone()),
+            Some(self.target_id.to_owned()),
         )
     }
 
@@ -608,7 +608,7 @@ impl<'a> TargetSessionOwnerRef<'a> {
     pub(super) fn navigation_load_inputs(&self) -> TargetNavigationLoadInputs {
         TargetNavigationLoadInputs::from_browser_context_target(
             self.browser_context,
-            &self.target_id,
+            self.target_id,
         )
     }
 }
@@ -2835,19 +2835,6 @@ impl CdpConnection {
         self.target_session_owner_ref_for_owner(&owner)
     }
 
-    pub(super) fn target_session_owner_ref_for_owner(
-        &self,
-        owner: &CommandOwnerScope,
-    ) -> Option<TargetSessionOwnerRef<'_>> {
-        let resolved = self.target_session_owner_for_owner(owner)?;
-        self.browser_context_by_id(&resolved.browser_context_id)
-            .map(|browser_context| TargetSessionOwnerRef {
-                browser_context,
-                target_id: resolved.target_id,
-                session_key: resolved.session_key,
-            })
-    }
-
     pub(super) fn with_target_session_owner_mut<R>(
         &mut self,
         session_id: Option<&str>,
@@ -3746,7 +3733,7 @@ mod tests {
 
         let owner = TargetSessionOwnerRef {
             browser_context: &background,
-            target_id: "TID-background".to_owned(),
+            target_id: "TID-background",
             session_key: DevToolsSessionKey::Primary,
         };
         let inputs = owner.navigation_load_inputs();
@@ -3846,7 +3833,7 @@ mod tests {
 
         let inputs = TargetSessionOwnerRef {
             browser_context: &background,
-            target_id: "TID-background".to_owned(),
+            target_id: "TID-background",
             session_key: DevToolsSessionKey::Primary,
         }
         .navigation_load_inputs();

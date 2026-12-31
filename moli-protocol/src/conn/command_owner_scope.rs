@@ -93,9 +93,16 @@ impl CommandOwnerScope {
     /// cannot express the old invalid combinations of an absent authority or
     /// both a session and an explicit route.
     pub(crate) fn resolve_route(&self, conn: &CdpConnection) -> Option<CdpSessionRoute> {
+        self.route_for_lookup(conn).cloned()
+    }
+
+    pub(super) fn route_for_lookup<'a>(
+        &'a self,
+        conn: &'a CdpConnection,
+    ) -> Option<&'a CdpSessionRoute> {
         match &self.identity {
-            CommandOwnerIdentity::Session(session_id) => conn.session_route(Some(session_id)),
-            CommandOwnerIdentity::Route(route) => Some(route.clone()),
+            CommandOwnerIdentity::Session(id) => conn.session_route_ref(id),
+            CommandOwnerIdentity::Route(route) => Some(route),
         }
     }
 
@@ -184,6 +191,19 @@ mod tests {
 
         assert_eq!(owner.session_id(), Some("SID-attached"));
         assert!(owner.explicit_route().is_none());
+        let bound = owner.route_for_lookup(&conn).expect("live session");
+        assert!(std::ptr::eq(
+            bound,
+            conn.session_route_ref("SID-attached").unwrap()
+        ));
+        let explicit = CommandOwnerScope::for_route(bound.clone());
+        assert!(std::ptr::eq(
+            explicit.route_for_lookup(&conn).unwrap(),
+            explicit.explicit_route().unwrap()
+        ));
+        assert_eq!(owner.resolve_route(&conn), explicit.resolve_route(&conn));
+        let missing = CommandOwnerScope::for_session("SID-missing");
+        assert!(missing.route_for_lookup(&conn).is_none());
     }
 
     #[test]
