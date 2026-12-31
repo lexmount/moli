@@ -199,6 +199,8 @@ fn extension<'s>(
     if let Some(ext) = get_private_value(scope, owner, &key) {
         return Some(ext);
     }
+    let realm = ctx.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, realm);
     let ext = match name {
         "WEBGL_debug_renderer_info" => {
             moli_webapi::webgl::build_webgl_debug_renderer_info_object(scope)?

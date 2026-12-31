@@ -70,11 +70,16 @@ const WEBGL_INVALID_OPERATION: u32 = 0x0502;
 const WEBGL_MAX_VIEWPORT_DIMS: [i32; 2] = [8192, 8192];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, strum::EnumString)]
+#[strum(ascii_case_insensitive)]
 enum WebGlExtension {
     #[strum(serialize = "WEBGL_debug_renderer_info")]
     DebugRendererInfo,
     #[strum(serialize = "WEBGL_lose_context")]
     LoseContext,
+    #[strum(serialize = "EXT_color_buffer_float")]
+    ColorBufferFloat,
+    #[strum(serialize = "EXT_color_buffer_half_float")]
+    ColorBufferHalfFloat,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -654,50 +659,109 @@ pub fn webgl2_get_supported_extensions_callback<'s>(
     rv.set(value);
 }
 
-webgl_query!(
-    webgl_get_extension_callback,
-    webgl1_get_extension_callback,
-    webgl2_get_extension_callback
-);
-
-fn webgl1_get_extension_callback<'s>(
+pub fn webgl_get_extension_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(parsed) = webidl::parse_args::<WebGlGetExtensionArgs>(scope, &args) else {
-        rv.set_undefined();
-        return;
+    let Some(instance) = moli_webapi_declare::WebApiInstance::from_object(scope, args.this())
+    else {
+        return throw_type_error(scope, "Illegal invocation");
     };
-    let value = match parsed.name.parse::<WebGlExtension>() {
-        Ok(WebGlExtension::DebugRendererInfo) => build_webgl_debug_renderer_info_object(scope),
-        Ok(WebGlExtension::LoseContext) => build_webgl_lose_context_object(scope),
-        Err(_) => None,
+    if instance.implements(
+        scope,
+        web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR,
+    ) {
+        webgl2_get_extension(scope, instance, args, rv);
+    } else if instance.implements(scope, web_api_interfaces::WebGLRenderingContext::DESCRIPTOR) {
+        webgl1_get_extension(scope, instance, args, rv);
+    } else {
+        throw_type_error(scope, "Illegal invocation");
     }
-    .map(Into::into)
-    .unwrap_or_else(|| v8::null(scope).into());
-    rv.set(value);
 }
 
 pub fn webgl2_get_extension_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(instance) =
+        web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR.resolve_instance(scope, args.this())
+    else {
+        return throw_type_error(scope, "Illegal invocation");
+    };
+    webgl2_get_extension(scope, instance, args, rv);
+}
+
+fn webgl1_get_extension<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(parsed) = webidl::parse_args::<WebGlGetExtensionArgs>(scope, &args) else {
+        return;
+    };
+    match parsed.name.parse::<WebGlExtension>() {
+        Ok(ext @ (WebGlExtension::DebugRendererInfo | WebGlExtension::LoseContext)) => {
+            ext.get(scope, instance.target(), rv);
+        }
+        _ => rv.set_null(),
+    }
+}
+
+fn webgl2_get_extension<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<WebGl2GetExtensionArgs>(scope, &args) else {
-        rv.set_undefined();
         return;
     };
-    let value = match parsed.name.as_str() {
-        "WEBGL_lose_context" => build_webgl_lose_context_object(scope),
-        "EXT_color_buffer_float" | "EXT_color_buffer_half_float" => {
-            build_webgl_extension_object(scope, &parsed.name)
-        }
-        _ => None,
+    match parsed.name.parse::<WebGlExtension>() {
+        Ok(WebGlExtension::DebugRendererInfo) | Err(_) => rv.set_null(),
+        Ok(ext) => ext.get(scope, instance.target(), rv),
     }
-    .map(Into::into)
-    .unwrap_or_else(|| v8::null(scope).into());
-    rv.set(value);
+}
+
+impl WebGlExtension {
+    fn get<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Object>,
+        mut rv: v8::ReturnValue<'_, v8::Value>,
+    ) {
+        // Web IDL conversion has already run and can itself have enabled the extension.
+        let slot = match self {
+            Self::LoseContext => "__moliWebGLLoseContext",
+            Self::DebugRendererInfo => "__moliWebGLDebugRendererInfo",
+            Self::ColorBufferFloat => "__moliWebGLColorBufferFloat",
+            Self::ColorBufferHalfFloat => "__moliWebGLColorBufferHalfFloat",
+        };
+        if let Some(extension) = get_private_value(scope, context, slot) {
+            rv.set(extension);
+            return;
+        }
+        let Some(realm) = context.get_creation_context(scope) else {
+            return rv.set_null();
+        };
+        let scope = &mut v8::ContextScope::new(scope, realm);
+        let object = match self {
+            Self::LoseContext => build_webgl_lose_context_object(scope),
+            Self::DebugRendererInfo => build_webgl_debug_renderer_info_object(scope),
+            Self::ColorBufferFloat => build_webgl_extension_object(scope, "EXT_color_buffer_float"),
+            Self::ColorBufferHalfFloat => {
+                build_webgl_extension_object(scope, "EXT_color_buffer_half_float")
+            }
+        };
+        if let Some(extension) = object {
+            set_private_value(scope, context, slot, extension.into());
+            rv.set(extension.into());
+        } else {
+            rv.set_null();
+        }
+    }
 }
 
 fn build_webgl_extension_object<'s>(
@@ -1674,7 +1738,7 @@ macro_rules! webgl_context_methods {
             )]
             get_supported_extensions: (),
 
-            #[webapi(method = "getExtension", length = 1, callback = $extension)]
+            #[webapi(method = "getExtension", length = 1, resolved_callback = $extension)]
             get_extension: (),
 
             #[webapi(method = "getParameter", length = 1, callback = $parameter)]
@@ -1751,7 +1815,7 @@ webgl_context_methods!(
     WebGLRenderingContext,
     false,
     webgl1_get_supported_extensions_callback,
-    webgl1_get_extension_callback,
+    webgl1_get_extension,
     webgl1_get_parameter_callback
 );
 webgl_context_methods!(
@@ -1759,7 +1823,7 @@ webgl_context_methods!(
     WebGL2RenderingContext,
     true,
     webgl2_get_supported_extensions_callback,
-    webgl2_get_extension_callback,
+    webgl2_get_extension,
     webgl2_get_parameter_callback
 );
 
@@ -1825,7 +1889,7 @@ mod tests {
     use super::WebGlExtension;
 
     #[test]
-    fn webgl_extension_names_are_case_sensitive() {
+    fn webgl_extension_names_ignore_ascii_case() {
         assert_eq!(
             "WEBGL_debug_renderer_info".parse::<WebGlExtension>(),
             Ok(WebGlExtension::DebugRendererInfo)
@@ -1834,7 +1898,10 @@ mod tests {
             "WEBGL_lose_context".parse::<WebGlExtension>(),
             Ok(WebGlExtension::LoseContext)
         );
-        assert!("webgl_lose_context".parse::<WebGlExtension>().is_err());
+        assert_eq!(
+            "webgl_lose_context".parse::<WebGlExtension>(),
+            Ok(WebGlExtension::LoseContext)
+        );
         assert!("WEBGL_debug_shaders".parse::<WebGlExtension>().is_err());
     }
 }

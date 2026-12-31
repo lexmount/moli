@@ -6360,3 +6360,30 @@ async fn display_p3_bitmap_survives_a_canvas_round_trip() {
     .await;
     assert_eq!(vm.eval("bitmapColor").unwrap(), "true");
 }
+
+#[test]
+fn webgl_extension_identity_follows_context_and_survives_reentrant_conversion() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://webgl-extension-identity.test/");
+    let result = vm.eval(r#"(() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        for (const type of ['webgl', 'webgl2']) {
+            const gl = child.document.createElement('canvas').getContext(type);
+            const other = document.createElement('canvas').getContext(type);
+            const get = other.getExtension;
+            let nested, conversions = 0;
+            const extension = get.call(gl, {toString() {
+                conversions++;
+                nested = gl.getExtension('WEBGL_LOSE_CONTEXT');
+                return 'webgl_lose_context';
+            }});
+            if (!extension || extension !== nested || extension !== gl.getExtension('WEBGL_lose_context') ||
+                conversions !== 1 || !(extension instanceof child.Object)) return type + '/identity';
+            if (extension === other.getExtension('WEBGL_lose_context')) return type + '/context';
+            try { gl.getExtension({toString() { throw 123; }}); return type + '/conversion'; }
+            catch(e) { if (e !== 123) throw e; }
+            if (gl.getExtension('not-an-extension') !== null) return type + '/null';
+        }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
