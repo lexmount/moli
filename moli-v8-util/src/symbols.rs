@@ -58,12 +58,20 @@ pub fn private_key<'s>(scope: &mut PinScope<'s, '_>, name: &str) -> Option<Local
 pub trait CachedPrivateSlot: Sized + 'static {
     const NAME: &'static str;
 
+    /// A missing cache entry only rules out a value if all writers use
+    /// this marker in the current isolate. Named API keys may also be
+    /// populated independently or come from a V8 snapshot.
+    #[inline]
+    fn cached_key<'s>(scope: &PinScope<'s, '_>) -> Option<Local<'s, Private>> {
+        let key = scope.get_slot::<CachedKey<Self>>()?;
+        Some(Local::new(scope, &key.0))
+    }
+
     /// Resolve the symbol once for a read followed by a write in the same scope.
     #[inline]
     fn key<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Private>> {
-        if let Some(key) = scope.get_slot::<CachedKey<Self>>() {
-            // End the slot borrow before any property access can reenter V8.
-            return Some(Local::new(scope, &key.0));
+        if let Some(key) = Self::cached_key(scope) {
+            return Some(key);
         }
         let key = private_key(scope, Self::NAME)?;
         let cached = CachedKey::<Self>(Global::new(scope, key), PhantomData);
@@ -158,6 +166,7 @@ mod tests {
             let receiver = Object::new(scope);
             let stored = Object::new(scope);
             set_private_value(scope, receiver, TestSlot::NAME, stored.into());
+            assert!(TestSlot::cached_key(scope).is_none());
             assert_eq!(TestSlot::get_object(scope, receiver), Some(stored));
             assert!(scope.get_slot::<CachedKey<TestSlot>>().is_some());
             let scope = &mut v8::ContextScope::new(scope, second);
