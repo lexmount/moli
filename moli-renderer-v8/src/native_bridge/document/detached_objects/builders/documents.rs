@@ -26,14 +26,18 @@ fn new_detached_document_shell<'s>(
     kind: &str,
     content_type: &str,
     url: Url,
+    scripting_enabled: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
     let runtime = unsafe { &mut *runtime_ptr };
     let handle = if kind == "html" {
-        runtime.create_detached_html_document_with_url(url)
+        runtime.create_detached_html_document_with_url_and_scripting(url, scripting_enabled)
     } else {
         runtime.create_detached_xml_document_with_url(url)
     };
+    let _ = runtime
+        .dom_host_mut()
+        .set_document_scripting_enabled_for_handle(handle, scripting_enabled);
     wrap_detached_document(scope, kind, content_type, handle)
 }
 
@@ -88,6 +92,7 @@ pub(in crate::native_bridge::document) fn build_detached_document_clone_shell<'s
         &kind,
         metadata.content_type(),
         metadata.url().clone(),
+        metadata.scripting_enabled(),
     )?;
     let (clone_runtime, clone_handle) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, cloned)
@@ -153,7 +158,7 @@ pub(crate) fn build_inert_document<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
     let metadata = if kind == "html" {
-        moli_dom::native::Document::new_html(url)
+        moli_dom::native::Document::new_html_with_scripting(url, false)
     } else {
         moli_dom::native::Document::new_xml(url)
     };
@@ -182,9 +187,10 @@ pub(crate) fn build_detached_document_object_from_dom_host_with_content_type<'s>
 ) -> Option<v8::Local<'s, v8::Object>> {
     let url = detached_document_url(&parsed);
     let quirks_mode = parsed.dom().document()?.quirks_mode();
+    let scripting_enabled = parsed.dom().document()?.scripting_enabled();
     let content_type = content_type.unwrap_or(parsed.dom().document()?.content_type());
     let character_set = character_set.unwrap_or(parsed.dom().document()?.character_set());
-    let document = new_detached_document_shell(scope, kind, content_type, url)?;
+    let document = new_detached_document_shell(scope, kind, content_type, url, scripting_enabled)?;
     if let Some(document_handle) = detached_native_handle(scope, document)
         && let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
     {
@@ -287,6 +293,7 @@ pub(in crate::native_bridge::document) fn build_detached_html_document_object<'s
         "html",
         "text/html",
         Url::parse("about:blank").expect("static about:blank parses"),
+        false,
     )?;
     populate_native_html_document_shell(scope, document, title)?;
     Some(document)
@@ -312,6 +319,7 @@ pub(in crate::native_bridge::document) fn build_detached_document_object<'s>(
         kind,
         content_type,
         Url::parse("about:blank").expect("static about:blank parses"),
+        false,
     )?;
     if let Some(doctype) = doctype {
         let doctype = if detached_is_node(scope, doctype) {
