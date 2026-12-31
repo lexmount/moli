@@ -1552,3 +1552,31 @@ fn biquad_response_uses_the_rendered_filter_controls() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn audio_context_close_rejects_invalid_receivers() {
+    let mut vm =
+        new_storage_html_test_vm("https://audio-context-close-rejects-invalid-receivers.test/");
+    let result = vm
+        .evaluate_expression_payload_with_await(
+            r#"
+(async () => {
+    const context = new AudioContext();
+    const close = AudioContext.prototype.close;
+    const invalid = close.call(Object.create(context));
+    if (!(invalid instanceof Promise) ||
+        !await invalid.then(() => false, error => error instanceof TypeError)) {
+        return "receiver";
+    }
+    if (context.state === "closed") return "closed by forged receiver";
+    await close.call(context);
+    if (context.state !== "closed") return "still open";
+    return "ok";
+})()
+"#,
+            true,
+            false,
+        )
+        .unwrap();
+    assert_eq!(result["value"], "ok");
+}
