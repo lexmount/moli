@@ -214,6 +214,7 @@ mod tests {
         let delegate = v8::Object::new(scope);
 
         assert_eq!(DetachedLiveDelegate::get_object(scope, backing), None);
+        assert!(DetachedLiveDelegate::cached_key(scope).is_none());
         assert!(set_detached_live_delegate(scope, proxy.into(), delegate).is_none());
         assert_eq!(DetachedLiveDelegate::get_object(scope, backing), None);
         set_detached_live_delegate(scope, backing, delegate).unwrap();
