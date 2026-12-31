@@ -212,6 +212,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
         api::AnimationTimeline::NAME
             | api::AudioData::NAME
             | api::AudioWorkletNode::NAME
+            | api::Blob::NAME
             | api::ByteLengthQueuingStrategy::NAME
             | api::CSSColor::NAME
             | api::CSSHSL::NAME
@@ -260,6 +261,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::Crypto::NAME
             | api::CryptoKey::NAME
             | api::CustomEvent::NAME
+            | api::DOMException::NAME
             | api::DOMMatrix::NAME
             | api::DOMMatrixReadOnly::NAME
             | api::DOMParser::NAME
@@ -276,6 +278,9 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::Event::NAME
             | api::CloseEvent::NAME
             | api::ErrorEvent::NAME
+            | api::File::NAME
+            | api::FileList::NAME
+            | api::FileReader::NAME
             | api::MessageEvent::NAME
             | api::ProgressEvent::NAME
             | api::EventCounts::NAME
@@ -292,6 +297,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::FontFaceSetLoadEvent::NAME
             | api::FormData::NAME
             | api::Headers::NAME
+            | api::QuotaExceededError::NAME
             | api::Request::NAME
             | api::Response::NAME
             | api::Geolocation::NAME
@@ -383,6 +389,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::WebSocket::NAME
             | api::WebSocketError::NAME
             | api::WebSocketStream::NAME
+            | api::WebTransportError::NAME
             | api::XMLHttpRequest::NAME
             | api::XMLHttpRequestEventTarget::NAME
             | api::Worker::NAME
