@@ -1427,6 +1427,39 @@ fn window_media_and_canvas_members_check_the_concrete_receiver() {
 }
 
 #[test]
+fn window_style_mixins_accept_native_elements_across_realms() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const doc = other.document;
+        const svg = tag => doc.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const [owner, target] of [
+          ['HTMLElement', doc.createElement('span')], ['HTMLElement', doc.createElement('select')],
+          ['SVGElement', svg('path')],
+          ['MathMLElement', doc.createElementNS('http://www.w3.org/1998/Math/MathML', 'math')],
+        ]) {
+          getters(realm, owner, target, ['attributeStyleMap']);
+          const getter = Object.getOwnPropertyDescriptor(realm[owner].prototype, 'attributeStyleMap').get;
+          const map = target.attributeStyleMap;
+          Object.setPrototypeOf(target, null);
+          assert(getter.call(target) === map, owner + ' style map');
+        }
+        getters(realm, 'HTMLLinkElement', doc.createElement('link'), ['sheet']);
+        getters(realm, 'HTMLStyleElement', doc.createElement('style'), ['sheet']);
+        getters(realm, 'SVGStyleElement', svg('style'), ['sheet']);
+        getters(realm, 'ProcessingInstruction', doc.createProcessingInstruction('test', ''), ['sheet']);
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn window_html_and_svg_base_members_accept_all_document_factories() {
     let mut vm = receiver_test_vm();
     vm.eval(

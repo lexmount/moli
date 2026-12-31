@@ -9,7 +9,7 @@ const MAP_SLOT: &str = "__moliDeclaredStylePropertyMap";
 macro_rules! inline_map_binding {
     ($declaration:ident, $interface:ident) => {
         #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+        #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
         struct $declaration {
             #[webapi(accessor_property = "attributeStyleMap", getter = map_getter)]
             attribute_style_map: (),
