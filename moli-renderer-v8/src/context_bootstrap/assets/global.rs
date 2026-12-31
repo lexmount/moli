@@ -113,12 +113,82 @@ impl ContextBootstrapAssets {
     }
 }
 
+// These node interfaces use the same native V8 template for live and
+// detached wrappers, including clones. Keep aliases, their ancestors and
+// the private named/indexed wrapper templates on full receiver resolution.
+fn window_node_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor) -> bool {
+    use crate::web_api_interfaces as api;
+    matches!(
+        owner.name(),
+        api::HTMLAnchorElement::NAME
+            | api::HTMLAreaElement::NAME
+            | api::HTMLBRElement::NAME
+            | api::HTMLBaseElement::NAME
+            | api::HTMLDataElement::NAME
+            | api::HTMLDataListElement::NAME
+            | api::HTMLDetailsElement::NAME
+            | api::HTMLDialogElement::NAME
+            | api::HTMLEmbedElement::NAME
+            | api::HTMLFieldSetElement::NAME
+            | api::HTMLFontElement::NAME
+            | api::HTMLFrameElement::NAME
+            | api::HTMLFrameSetElement::NAME
+            | api::HTMLHRElement::NAME
+            | api::HTMLHtmlElement::NAME
+            | api::HTMLIFrameElement::NAME
+            | api::HTMLInputElement::NAME
+            | api::HTMLLIElement::NAME
+            | api::HTMLLabelElement::NAME
+            | api::HTMLLegendElement::NAME
+            | api::HTMLLinkElement::NAME
+            | api::HTMLMapElement::NAME
+            | api::HTMLMarqueeElement::NAME
+            | api::HTMLMetaElement::NAME
+            | api::HTMLMeterElement::NAME
+            | api::HTMLModElement::NAME
+            | api::HTMLOListElement::NAME
+            | api::HTMLObjectElement::NAME
+            | api::HTMLOptGroupElement::NAME
+            | api::HTMLOptionElement::NAME
+            | api::HTMLOutputElement::NAME
+            | api::HTMLParamElement::NAME
+            | api::HTMLPreElement::NAME
+            | api::HTMLProgressElement::NAME
+            | api::HTMLQuoteElement::NAME
+            | api::HTMLScriptElement::NAME
+            | api::HTMLSlotElement::NAME
+            | api::HTMLSourceElement::NAME
+            | api::HTMLStyleElement::NAME
+            | api::HTMLTableCellElement::NAME
+            | api::HTMLTableColElement::NAME
+            | api::HTMLTableElement::NAME
+            | api::HTMLTableRowElement::NAME
+            | api::HTMLTableSectionElement::NAME
+            | api::HTMLTemplateElement::NAME
+            | api::HTMLTextAreaElement::NAME
+            | api::HTMLTimeElement::NAME
+            | api::HTMLTitleElement::NAME
+            | api::HTMLTrackElement::NAME
+            | api::HTMLUListElement::NAME
+            | api::MathMLAnchorElement::NAME
+            | api::MathMLElement::NAME
+            | api::ProcessingInstruction::NAME
+            | api::SVGAElement::NAME
+            | api::SVGScriptElement::NAME
+            | api::SVGStyleElement::NAME
+    )
+}
+
 // A signature rejects valid native proxies and generic wrappers before the
 // callback can unwrap them. Opt in only owners with template-backed factories
 // across all Window realms, including factories for inherited receivers.
 // For example, CSSUnitValue has native aliases, so CSSNumericValue must also
 // keep resolving receivers. WebGPU allocates its exposed types from one table.
 fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor) -> bool {
+    if window_node_signature_owner(owner) {
+        return true;
+    }
+
     use crate::web_api_interfaces as api;
     matches!(
         owner.name(),
