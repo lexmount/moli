@@ -29,7 +29,6 @@ pub(super) use attribute_node::{
 pub(in crate::native_bridge) use attribute_node::{
     detached_get_attribute_node_method_callback, detached_get_attribute_node_ns_method_callback,
 };
-pub(in crate::native_bridge) use named_node_map::build_named_node_map_wrapper_template;
 pub(crate) use named_node_map::install_named_node_map_template_bindings;
 pub(crate) use named_node_map::live_named_node_map_wrapper;
 

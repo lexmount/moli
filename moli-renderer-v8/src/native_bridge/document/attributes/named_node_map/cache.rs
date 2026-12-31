@@ -26,7 +26,6 @@ fn set_live_named_node_map_cache<'s>(
 
 pub(crate) fn live_named_node_map_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    runtime_ptr: *mut PageScriptHost,
     element: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
     let element = crate::native_bridge::document::canonical_detached_node_object(scope, element)
@@ -41,25 +40,12 @@ pub(crate) fn live_named_node_map_wrapper<'s>(
         .get_creation_context(scope)
         .expect("element wrapper must have a creation context");
     let scope = &mut v8::ContextScope::new(scope, context);
-    // The attributes getter already resolved this host from the receiver.
-    // The public bridge can be absent while that host is still installed.
-    let template = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .named_node_map_wrapper_template();
-    let wrapper = template
+    let wrapper = web_api_interfaces::NamedNodeMap::DESCRIPTOR
         .new_instance(scope)
         .expect("failed to instantiate NamedNodeMap wrapper");
     assert!(
         wrapper.set_internal_field(1, element.into()),
         "NamedNodeMap wrapper must expose its owner element field"
-    );
-    web_api_interfaces::NamedNodeMap::DESCRIPTOR
-        .initialize(scope, wrapper)
-        .expect("NamedNodeMap wrapper must have native identity");
-    super::super::super::super::bindings::set_named_constructor_prototype(
-        scope,
-        wrapper,
-        "NamedNodeMap",
     );
     refresh_named_node_map_wrapper(scope, wrapper, element);
     set_live_named_node_map_cache(scope, element, wrapper);

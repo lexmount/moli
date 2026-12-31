@@ -6,7 +6,7 @@ use moli_webapi_declare::WebApiObjectTemplate;
 use super::super::context_bootstrap::bridge_descriptor::{
     BridgeDescriptor, WrapperKind, node_bridge_descriptors,
 };
-use super::{BridgeHandle, PageScriptHost, ReflectorId, collections, document, element, window};
+use super::{BridgeHandle, PageScriptHost, ReflectorId, collections, element, window};
 
 mod native_template;
 mod node_template;
@@ -216,7 +216,6 @@ pub(crate) struct NativeBridgeTemplates {
     static_handle_node_list_wrapper_template: v8::Global<v8::ObjectTemplate>,
     live_collection_wrapper_template: v8::Global<v8::ObjectTemplate>,
     dom_string_map_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    named_node_map_wrapper_template: v8::Global<v8::ObjectTemplate>,
 }
 
 fn open_object_template<'a>(
@@ -298,8 +297,6 @@ impl NativeBridgeTemplates {
         let live_collection_wrapper_template =
             collections::build_live_collection_wrapper_template(scope);
         let dom_string_map_wrapper_template = element::build_dom_string_map_wrapper_template(scope);
-        let named_node_map_wrapper_template =
-            document::build_named_node_map_wrapper_template(scope);
 
         Self {
             isolate_ptr,
@@ -321,10 +318,6 @@ impl NativeBridgeTemplates {
             dom_string_map_wrapper_template: v8::Global::new(
                 scope,
                 dom_string_map_wrapper_template,
-            ),
-            named_node_map_wrapper_template: v8::Global::new(
-                scope,
-                named_node_map_wrapper_template,
             ),
         }
     }
@@ -505,10 +498,6 @@ impl NativeBridgeTemplates {
 
     fn dom_string_map_wrapper_template(&mut self) -> &v8::ObjectTemplate {
         open_object_template(&mut self.isolate_ptr, &self.dom_string_map_wrapper_template)
-    }
-
-    pub(super) fn named_node_map_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.named_node_map_wrapper_template)
     }
 }
 

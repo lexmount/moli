@@ -523,6 +523,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::IntersectionObserverEntry::NAME
             | api::MutationObserver::NAME
             | api::MutationRecord::NAME
+            | api::NamedNodeMap::NAME
             | api::Navigation::NAME
             | api::Performance::NAME
             | api::PerformanceEntry::NAME

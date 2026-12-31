@@ -12,8 +12,4 @@ impl NativeDomBridge {
     pub(crate) fn live_collection_wrapper_template(&mut self) -> &v8::ObjectTemplate {
         self.bindings.live_collection_wrapper_template()
     }
-
-    pub(crate) fn named_node_map_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        self.bindings.named_node_map_wrapper_template()
-    }
 }
