@@ -19,8 +19,17 @@ impl ParserFragmentContent {
     /// match exactly, so context validation continues to use `for_tag`.
     #[inline]
     pub fn for_start_tag<'a>(name: &'a str, scratch: &'a mut [u8; 16]) -> Option<(&'a str, Self)> {
-        if let Some(content) = Self::for_tag(name) {
-            return Some((name, content));
+        let (lower, content, _) = Self::start(name, scratch)?;
+        Some((lower, content))
+    }
+
+    #[inline]
+    fn start<'a>(
+        name: &'a str,
+        scratch: &'a mut [u8; 16],
+    ) -> Option<(&'a str, Self, html5ever::LocalName)> {
+        if let Some((content, atom)) = Self::classify(name) {
+            return Some((name, content, atom));
         }
         // All supported names fit in this buffer. Longer or non-ASCII
         // spellings are left to the ordinary tokenizer.
@@ -28,22 +37,46 @@ impl ParserFragmentContent {
         folded.copy_from_slice(name.as_bytes());
         folded.make_ascii_lowercase();
         let lower = std::str::from_utf8(folded).ok()?;
-        Some((lower, Self::for_tag(lower)?))
+        let (content, atom) = Self::classify(lower)?;
+        Some((lower, content, atom))
     }
 
     pub fn for_tag(name: &str) -> Option<Self> {
-        Some(match name {
-            "address" | "article" | "aside" | "blockquote" | "div" | "figcaption" | "figure"
-            | "footer" | "header" | "li" | "main" | "nav" | "section" => Self::Flow,
-            "ol" | "ul" => Self::List,
-            "abbr" | "b" | "bdi" | "bdo" | "cite" | "code" | "data" | "dfn" | "em" | "i"
-            | "kbd" | "label" | "mark" | "output" | "q" | "s" | "samp" | "small" | "span"
-            | "strong" | "sub" | "sup" | "time" | "u" | "var" | "p" | "h1" | "h2" | "h3" | "h4"
-            | "h5" | "h6" => Self::Phrasing,
-            "br" | "wbr" | "hr" => Self::Void,
-            _ => return None,
-        })
+        Self::classify(name).map(|(content, _)| content)
     }
+}
+
+/// Classify a literal once and use its static HTML atom when building
+/// the element. Keep validation and construction on the same allowlist.
+macro_rules! fragment_tags {
+    ($($kind:ident => [$($tag:tt),+ $(,)?]),+ $(,)?) => {
+        impl ParserFragmentContent {
+            #[inline]
+            fn classify(name: &str) -> Option<(Self, html5ever::LocalName)> {
+                match name {
+                    $($($tag => Some((Self::$kind, html5ever::local_name!($tag))),)+)+
+                    _ => None,
+                }
+            }
+
+            #[cfg(test)]
+            pub(in crate::native) const TAGS: &[&str] = &[$($($tag,)+)+];
+        }
+    }
+}
+
+fragment_tags! {
+    Flow => [
+        "address", "article", "aside", "blockquote", "div", "figcaption", "figure",
+        "footer", "header", "li", "main", "nav", "section",
+    ],
+    List => ["ol", "ul"],
+    Phrasing => [
+        "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "i", "kbd",
+        "label", "mark", "output", "q", "s", "samp", "small", "span", "strong", "sub",
+        "sup", "time", "u", "var", "p", "h1", "h2", "h3", "h4", "h5", "h6",
+    ],
+    Void => ["br", "wbr", "hr"],
 }
 
 /// The last directly parsed, connected subtree. Keep no heap references.
@@ -299,8 +332,8 @@ impl ParserFragment<'_> {
             "preflighted initial HTML"
         );
         let mut scratch = [0; 16];
-        let (name, content) =
-            ParserFragmentContent::for_start_tag(name, &mut scratch).expect("preflighted HTML tag");
+        let (_, content, local_name) =
+            ParserFragmentContent::start(name, &mut scratch).expect("preflighted HTML tag");
         let void = content == ParserFragmentContent::Void;
         self.children.node_count += 1;
         for &(name, _) in attrs {
@@ -308,8 +341,7 @@ impl ParserFragment<'_> {
             self.children.has_nonce |= name == "nonce";
             self.children.has_style |= name.eq_ignore_ascii_case("style");
         }
-        let name = html5ever::QualName::new(None, html5ever::ns!(html), name.into());
-        let mut element = Element::parser_token(name);
+        let mut element = Element::fragment_token(local_name);
         assert!(!element.begin_parsing_children() && !element.is_html_element("template"));
         debug_assert!(!is_html_frame_owner_candidate(
             element.local_name(),

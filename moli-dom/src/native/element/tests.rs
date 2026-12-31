@@ -5,6 +5,25 @@ use super::{
 use crate::native::NativeNodeId;
 
 #[test]
+fn literal_fragment_tags_start_with_plain_parser_state() {
+    use crate::native::ParserFragmentContent;
+    for &name in ParserFragmentContent::TAGS {
+        let mut element = Element::parser_token(html5ever::QualName::new(
+            None,
+            html5ever::ns!(html),
+            name.into(),
+        ));
+        assert!(!element.rare_data.is_materialized(), "{name}");
+        assert!(!element.begin_parsing_children(), "{name}");
+        assert!(!element.rare_data.is_materialized(), "{name}");
+        let mut scratch = [0; 16];
+        let upper = name.to_ascii_uppercase();
+        let (folded, _) = ParserFragmentContent::for_start_tag(&upper, &mut scratch).unwrap();
+        assert_eq!(folded, element.local_name());
+    }
+}
+
+#[test]
 fn ordinary_elements_keep_control_state_unmaterialized_until_needed() {
     let mut div = Element::new_html("div");
     assert!(!div.rare_data.is_materialized());

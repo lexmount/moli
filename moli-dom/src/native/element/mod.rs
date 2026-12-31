@@ -170,6 +170,18 @@ impl Element {
         Self::new_with_creation_source(name, Vec::new(), ElementCreationSource::Parser)
     }
 
+    /// Ordinary HTML fragment tags have no parser-specific state or
+    /// custom element name. The builder applies attributes afterwards.
+    pub(in crate::native) fn fragment_token(local_name: LocalName) -> Self {
+        debug_assert!(crate::native::ParserFragmentContent::for_tag(&local_name).is_some());
+        Self {
+            local_name,
+            namespace: html5ever::ns!(html),
+            attributes: ThinVec::new(),
+            rare_data: ElementRareData::default(),
+        }
+    }
+
     fn new_with_creation_source(
         name: QualName,
         attributes: Vec<Attribute>,

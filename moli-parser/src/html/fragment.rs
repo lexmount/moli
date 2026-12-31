@@ -53,6 +53,9 @@ enum Token<'a> {
     Text(&'a str),
 }
 
+// The validator and the builder use different parts of the token.
+// Inline both loops so borrowed slices need not cross a call boundary.
+#[inline(always)]
 fn token<'a>(source: &mut &'a str) -> Option<Token<'a>> {
     if let Some(rest) = source.strip_prefix('<') {
         // A name without attributes needs only one scan. Either ASCII

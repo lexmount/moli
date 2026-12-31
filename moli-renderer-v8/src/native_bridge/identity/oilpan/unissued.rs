@@ -277,7 +277,17 @@ impl Arena {
         let record = unsafe {
             cppgc::make_garbage_collected(&*self.heap, HeapNode::new(None, payload, Some(links)))
         };
-        self.set_pending_count(parent, count + 1);
+        if count == 0 {
+            self.set_pending_count(parent, 1);
+        } else {
+            // The page and this owner are already marked. The bit counts
+            // the first node, so the previous total is the new excess.
+            let block = self.blocks[parent.index() / PAGE]
+                .as_mut()
+                .expect("staging owner");
+            debug_assert_eq!(block.pending_count(parent), count);
+            block.additional_count.store(parent.index() % PAGE, count);
+        }
         self.numbers.set_unissued(self.numbers.unissued() + 1);
         self.immediate += 1;
         self.allocated += 1;
