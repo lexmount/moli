@@ -125,3 +125,42 @@ fn touch_constructor_retains_subclass_prototype_and_native_receiver_identity() {
         })()
     "#).unwrap(), "true");
 }
+
+#[test]
+fn window_touch_members_keep_the_native_point_after_prototype_removal() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const target = other.document.body;
+        const point = new other.Touch({identifier: 2, target, clientX: 4.5});
+        const event = new other.TouchEvent('touchstart', {touches: [point]});
+        receiverChecks.getters(realm, 'Touch', point, ['identifier', 'target', 'clientX', 'force']);
+        const read = name => Object.getOwnPropertyDescriptor(realm.Touch.prototype, name).get;
+        assert(event.touches[0] === point, 'touch identity');
+        Object.setPrototypeOf(point, null);
+        assert(read('target').call(point) === target && read('clientX').call(point) === 4.5, 'bare point');
+        "#,
+    );
+}
+
+#[test]
+fn window_touch_lists_keep_their_indexed_surface_on_the_native_receiver() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const touch = new other.Touch({identifier: 5, target: other.document.body});
+        const event = new other.TouchEvent('touchmove', {touches: [touch], changedTouches: [touch]});
+        const proto = realm.TouchList.prototype;
+        const get = Object.getOwnPropertyDescriptor(proto, 'length').get;
+        for (const list of [event.touches, event.changedTouches, event.targetTouches]) {
+          const count = list.length;
+          check(realm, list, get);
+          check(realm, list, proto.item);
+          Object.setPrototypeOf(list, null);
+          assert(get.call(list) === count && proto.item.call(list, count) === null, 'length and bounds');
+          if (count) {
+            assert(proto.item.call(list, 0) === touch && list[0] === touch, 'touch identity');
+            assert(Object.hasOwn(list, '0') && !Reflect.deleteProperty(list, '0'), 'index descriptor');
+          }
+        }
+        "#,
+    );
+}

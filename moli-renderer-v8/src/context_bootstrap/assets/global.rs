@@ -398,6 +398,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::TextEncoder::NAME
             | api::TextMetrics::NAME
             | api::TextEncoderStream::NAME
+            | api::Touch::NAME
+            | api::TouchList::NAME
             | api::TransformStream::NAME
             | api::TransformStreamDefaultController::NAME
             | api::TrustedTypePolicy::NAME
