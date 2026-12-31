@@ -54,8 +54,7 @@ struct EventCountsObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-// Missing native counter data projects as zero counts.
-#[webapi(interface = web_api_interfaces::EventCounts, enumerable, receiver = false)]
+#[webapi(interface = web_api_interfaces::EventCounts, enumerable, signature)]
 struct EventCountsPrototypeMethodsDeclaration {
     #[webapi(accessor_property, getter = event_counts_size_getter)]
     size: (),
