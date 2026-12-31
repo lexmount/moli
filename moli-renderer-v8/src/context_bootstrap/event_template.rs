@@ -524,8 +524,19 @@ fn event_template_declaration(interface: &str) -> Option<EventTemplateDeclaratio
 }
 
 pub(super) fn event_has_prototype_attribute(interface: &str, property: &str) -> bool {
+    // Every Event wrapper has the same base fields. Check their declaration
+    // once before walking any subclass templates for payload fields.
+    if EventTemplateDeclaration::new::<EventBaseTemplateMethodsDeclaration>()
+        .attributes
+        .contains(&property)
+    {
+        return true;
+    }
     let mut interface = Some(interface);
     while let Some(name) = interface {
+        if name == "Event" {
+            break;
+        }
         if name == "TouchEvent"
             && super::touch_runtime::TOUCH_EVENT_PROTOTYPE_ATTRIBUTES.contains(&property)
         {
