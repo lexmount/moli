@@ -38,7 +38,7 @@ pub(crate) fn pair_iterator_result<'s>(
 
 // Iterators have no public constructor. Share the native owner across realms
 // for borrowed next(), and hide the constructor once on each realm's prototype.
-fn new_iterator<'s, T: WebApiFunctionTemplateDeclaration + 'static>(
+pub(crate) fn new_iterator<'s, T: WebApiFunctionTemplateDeclaration + 'static>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     struct Owner<T>(v8::Global<v8::FunctionTemplate>, PhantomData<T>);

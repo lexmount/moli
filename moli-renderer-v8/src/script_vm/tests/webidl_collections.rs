@@ -368,14 +368,25 @@ fn borrowed_highlight_iterators_preserve_range_and_registry_entries() {
         CSS.highlights.set('two', new Highlight(b));
         const ranges = mark.values();
         const items = CSS.highlights.entries();
-        const rangesProto = Object.getPrototypeOf(ranges);
-        const itemsProto = Object.getPrototypeOf(items);
-        if (rangesProto.next.call(ranges).value !== a) return 'first';
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const nextRange = Object.getPrototypeOf(new child.Highlight().values()).next;
+        const nextItem = Object.getPrototypeOf(child.CSS.highlights.entries()).next;
+        for (const [next, it, wrong] of [[nextRange, ranges, items], [nextItem, items, ranges]]) {
+            const proto = Object.getPrototypeOf(it);
+            if (Object.hasOwn(proto, 'constructor')) return 'constructor';
+            for (const bad of [wrong, proto, Object.create(it), new Proxy(it, {})]) {
+                try { next.call(bad); return 'accepted'; }
+                catch (e) { if (!(e instanceof child.TypeError)) return e.name; }
+            }
+        }
+        if (ranges.next().value !== a) return 'first';
         mark.delete(b);
-        if (ranges.next().value !== c || !rangesProto.next.call(ranges).done) return 'deletion';
-        const [key, value] = itemsProto.next.call(items).value;
+        Object.setPrototypeOf(ranges, null);
+        if (nextRange.call(ranges).value !== c || !nextRange.call(ranges).done) return 'deletion';
+        const [key, value] = items.next().value;
         if (key !== 'one' || value !== mark) return 'entry';
-        if (items.next().value[0] !== 'two' || !itemsProto.next.call(items).done) return 'registry';
+        Object.setPrototypeOf(items, null);
+        if (nextItem.call(items).value[0] !== 'two' || !nextItem.call(items).done) return 'registry';
         return 'ok';
     })()"#,
         )
