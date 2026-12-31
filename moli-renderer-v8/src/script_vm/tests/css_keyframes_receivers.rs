@@ -102,3 +102,78 @@ fn css_keyframes_receivers_keep_live_rules_mutable_after_stylesheet_removal() {
 })()
 "#).unwrap(), "true");
 }
+
+#[test]
+fn window_css_at_rules_keep_concrete_prototypes_and_keyframe_indices() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const sheet = new other.CSSStyleSheet();
+        sheet.replaceSync('@media all {p {color:blue}} @keyframes show {from {opacity:0} to {opacity:1}}');
+        const [media, animation] = [sheet.cssRules[0], sheet.cssRules[1]];
+        assert(Object.getPrototypeOf(media) === other.CSSMediaRule.prototype, "media kind");
+        assert(Object.getPrototypeOf(animation) === other.CSSKeyframesRule.prototype, "animation kind");
+        const proto = realm.CSSKeyframesRule.prototype;
+        const length = Object.getOwnPropertyDescriptor(proto, 'length').get;
+        check(realm, animation, length);
+        check(realm, animation, proto.findRule);
+        const first = animation[0];
+        assert(first === animation.cssRules[0] && first.parentRule === animation, "keyframe identity");
+        Object.setPrototypeOf(animation, null);
+        assert(animation[0] === first && proto.findRule.call(animation, "from") === first, "access");
+        proto.deleteRule.call(animation, "from");
+        assert(length.call(animation) === 1 && animation[0] !== first && animation[1] === undefined, "delete");
+        assert(!Reflect.deleteProperty(animation, "0"), "index");
+        "#,
+    );
+}
+
+#[test]
+fn window_css_rule_base_members_keep_subtype_and_parent_identity() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const sheet = new other.CSSStyleSheet();
+        sheet.replaceSync('@media all {p { color:red }} @supports (color:blue) {}');
+        const media = sheet.cssRules[0], nested = media.cssRules[0], supports = sheet.cssRules[1];
+        for (const rule of [media, nested, supports]) {
+            receiverChecks.getters(realm, 'CSSRule', rule, ['type','parentRule','parentStyleSheet']);
+        }
+        for (const grouping of [media, supports]) {
+            receiverChecks.getters(realm, 'CSSGroupingRule', grouping, ['cssRules']);
+            receiverChecks.getters(realm, 'CSSConditionRule', grouping, ['conditionText']);
+        }
+        const read = (name, key, value) =>
+            Object.getOwnPropertyDescriptor(realm[name].prototype, key).get.call(value);
+        Object.setPrototypeOf(media, null);
+        Object.setPrototypeOf(nested, null);
+        assert(read('CSSRule', 'parentRule', nested) === media, "parent");
+        assert(read('CSSGroupingRule', 'cssRules', media)[0] === nested, "nested");
+        assert(read('CSSRule', 'parentStyleSheet', media) === sheet, "sheet");
+        "#,
+    );
+}
+
+#[test]
+fn window_css_at_rule_getters_require_their_declaring_interface() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const sheet = new other.CSSStyleSheet();
+        sheet.replaceSync('@media all {} @keyframes show {to {opacity:1}} @counter-style chips {system: cyclic; symbols: "x";} @layer first {}');
+        for (const [i, name, key] of [
+            [0, 'CSSMediaRule', 'media'],
+            [1, 'CSSKeyframesRule', 'length'],
+            [2, 'CSSCounterStyleRule', 'name'],
+            [3, 'CSSLayerBlockRule', 'name']
+        ]) {
+            const rule = sheet.cssRules[i];
+            const get = Object.getOwnPropertyDescriptor(realm[name].prototype, key).get;
+            check(realm, rule, get);
+            const expected = rule[key];
+            Object.setPrototypeOf(rule, null);
+            assert(get.call(rule) === expected, name + " getter");
+            let error;
+            try { get.call(sheet.cssRules[(i + 1) % 4]); } catch (e) { error = e; }
+            assert(error instanceof realm.TypeError, name + " owner");
+        }
+        "#,
+    );
+}

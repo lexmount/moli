@@ -23,16 +23,6 @@ pub(super) fn configure<L: IndexedList>(template: v8::Local<'_, v8::ObjectTempla
     );
 }
 
-pub(super) fn new_object<'s, L: IndexedList>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
-    let template = moli_webapi_declare::web_api_object_template(scope, 1);
-    configure::<L>(template);
-    template
-        .new_instance(scope)
-        .expect("indexed list should instantiate")
-}
-
 fn indexed_getter<'s, L: IndexedList>(
     scope: &mut v8::PinScope<'s, '_>,
     index: u32,
