@@ -97,6 +97,15 @@ struct PrecisionAttributes {
 }
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::WEBGLDebugRendererInfo, enumerable)]
+struct DebugRendererInfoConstants {
+    #[webapi(constant = "UNMASKED_VENDOR_WEBGL", value = 0x9245u32)]
+    vendor: (),
+    #[webapi(constant = "UNMASKED_RENDERER_WEBGL", value = 0x9246u32)]
+    renderer: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::WebGLActiveInfo, enumerable, signature)]
 struct ActiveInfoAttributes {
     #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, ACTIVE_SIZE))]
@@ -137,6 +146,9 @@ pub fn install_value_template_bindings<'s>(
             PrecisionAttributes::initialize_prototype_template(scope, prototype)
         }
         "WebGLActiveInfo" => ActiveInfoAttributes::initialize_prototype_template(scope, prototype),
+        "WEBGL_debug_renderer_info" => {
+            DebugRendererInfoConstants::initialize_prototype_template(scope, prototype)
+        }
         _ => {}
     }
 }
