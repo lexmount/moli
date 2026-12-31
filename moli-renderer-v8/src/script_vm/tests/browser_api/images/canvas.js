@@ -50,6 +50,15 @@ async function checkCanvas(image) {
         snapshot: draw(await createImageBitmap(strip)),
         transfer: draw(strip.transferToImageBitmap()),
     };
+    if (results.direct === 'SecurityError') {
+        for (const transfer of [[], [copy]]) {
+            try { structuredClone(copy, { transfer }); return 'unexpected bitmap export'; }
+            catch (error) { if (error.name !== 'DataCloneError') throw error; }
+        }
+    } else {
+        results.clone = draw(structuredClone(copy));
+    }
+    results.afterClone = draw(copy);
     if (results.direct !== 'SecurityError' && ctx.getImageData(0, 0, 1, 1).data[3] !== 0) return 'uncleared canvas';
     return Object.values(results).every(value => value === results.direct)
         ? results.direct : JSON.stringify(results);

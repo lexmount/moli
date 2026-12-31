@@ -476,7 +476,7 @@ fn parse_transfer_values<'s>(
                     entries.push(WireTransfer::VideoFrame(object));
                     continue;
                 }
-                Some("AudioData") => {
+                Some(kind @ ("AudioData" | "ImageBitmap")) => {
                     let target = moli_webapi_declare::web_api_object_target(scope, object)?;
                     if seen
                         .iter()
@@ -489,7 +489,11 @@ fn parse_transfer_values<'s>(
                         return None;
                     }
                     seen.push(target.into());
-                    entries.push(WireTransfer::AudioData(target));
+                    entries.push(if kind == "ImageBitmap" {
+                        WireTransfer::ImageBitmap(target)
+                    } else {
+                        WireTransfer::AudioData(target)
+                    });
                     continue;
                 }
                 Some("MessagePort") => {

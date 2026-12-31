@@ -98,10 +98,10 @@ pub fn snapshot_image_bitmap<'s>(
     }
 }
 
-pub fn image_bitmap_pixels_copy<'s>(
+fn image_bitmap_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     bitmap: v8::Local<'s, v8::Object>,
-) -> Option<(Vec<u8>, u32, u32, bool)> {
+) -> Option<(v8::Local<'s, v8::ArrayBuffer>, u32, u32, bool)> {
     let bitmap = web_api_interfaces::ImageBitmap::DESCRIPTOR
         .resolve_instance(scope, bitmap)?
         .target();
@@ -111,6 +111,24 @@ pub fn image_bitmap_pixels_copy<'s>(
     let width = get_private_value(scope, bitmap, IMAGE_BITMAP_WIDTH_SLOT)?.uint32_value(scope)?;
     let height = get_private_value(scope, bitmap, IMAGE_BITMAP_HEIGHT_SLOT)?.uint32_value(scope)?;
     let origin_clean = get_private_value(scope, bitmap, IMAGE_BITMAP_ORIGIN_CLEAN_SLOT)?.is_true();
+    Some((rgba, width, height, origin_clean))
+}
+
+/// Closing a bitmap clears its private buffer. Only origin-clean pixels may
+/// leave the source realm through structured cloning or transfer.
+pub fn clone_payload_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bitmap: v8::Local<'s, v8::Object>,
+) -> Option<(u32, u32, v8::Local<'s, v8::ArrayBuffer>)> {
+    let (rgba, width, height, clean) = image_bitmap_pixels(scope, bitmap)?;
+    clean.then_some((width, height, rgba))
+}
+
+pub fn image_bitmap_pixels_copy<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bitmap: v8::Local<'s, v8::Object>,
+) -> Option<(Vec<u8>, u32, u32, bool)> {
+    let (rgba, width, height, origin_clean) = image_bitmap_pixels(scope, bitmap)?;
     let rgba = rgba
         .get_backing_store()
         .iter()
@@ -146,19 +164,18 @@ fn image_bitmap_close_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    close_object(scope, instance.target());
+    rv.set_undefined();
+}
+
+pub fn close_object<'s>(scope: &mut v8::PinScope<'s, '_>, bitmap: v8::Local<'s, v8::Object>) {
     for slot in IMAGE_BITMAP_DIMENSION_SLOTS {
-        set_private_value(
-            scope,
-            instance.target(),
-            slot,
-            v8::Number::new(scope, 0.0).into(),
-        );
+        set_private_value(scope, bitmap, slot, v8::Number::new(scope, 0.0).into());
     }
     set_private_value(
         scope,
-        instance.target(),
+        bitmap,
         IMAGE_BITMAP_RGBA_SLOT,
         v8::undefined(scope).into(),
     );
-    rv.set_undefined();
 }
