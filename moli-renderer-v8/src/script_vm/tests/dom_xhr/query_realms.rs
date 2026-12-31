@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn node_list_length_observes_overrides_and_keeps_live_receivers_live() {
+    let mut vm = new_parsed_test_vm(
+        "https://node-list.test/",
+        "<!doctype html><body><div><span></span><span></span></div></body>",
+    );
+    let lengths = vm.eval(r#"
+(() => {
+  const root = document.querySelector("div");
+  const list = root.querySelectorAll("span");
+  const live = root.childNodes;
+  const getter = Object.getOwnPropertyDescriptor(NodeList.prototype, "length").get;
+  const read = nodes => nodes.length;
+  const results = [read(list), read(live)];
+  root.append(document.createElement("span"));
+  results.push(read(list), read(live));
+  Object.defineProperty(list, "length", {get: () => 0, configurable: true});
+  results.push(read(list), getter.call(list));
+  delete list.length;
+  Object.defineProperty(NodeList.prototype, "length", {get: () => 1});
+  results.push(read(list), getter.call(live));
+  for (const invalid of [root.children, Object.create(NodeList.prototype), Object.create(list), new Proxy(list, {})]) {
+    try { getter.call(invalid); results.push("accepted"); }
+    catch (e) { results.push(e.name); }
+  }
+  return results.join();
+})()
+"#).unwrap();
+    assert_eq!(
+        lengths,
+        "2,2,2,3,0,2,1,3,TypeError,TypeError,TypeError,TypeError"
+    );
+}
+
+#[test]
 fn class_name_collections_use_the_receivers_current_document_mode() {
     let fixture = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
