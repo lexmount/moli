@@ -284,6 +284,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::IdleDetector::NAME
             | api::ImageCapture::NAME
             | api::MediaMetadata::NAME
+            | api::MediaSource::NAME
             | api::MessageChannel::NAME
             | api::MimeTypeArray::NAME
             | api::NavigationDestination::NAME
@@ -307,6 +308,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::SVGNumber::NAME
             | api::SVGPreserveAspectRatio::NAME
             | api::SecurityPolicyViolationEvent::NAME
+            | api::SourceBuffer::NAME
+            | api::SourceBufferList::NAME
             | api::StorageBucket::NAME
             | api::StylePropertyMap::NAME
             | api::TaskPriorityChangeEvent::NAME

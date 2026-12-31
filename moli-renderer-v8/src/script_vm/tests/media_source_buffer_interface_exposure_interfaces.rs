@@ -165,3 +165,42 @@ fn media_source_buffer_interface_exposure_interfaces_have_realm_local_constructo
 "#).unwrap(), "passed", "{url}");
     }
 }
+
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+#[test]
+fn media_source_receivers_survive_cross_realm_and_prototype_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-source-signatures.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+        const child = document.querySelector('iframe').contentWindow;
+        const source = new child.MediaSource();
+        const list = source.sourceBuffers;
+        const get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+        const pairs = [
+          [get(MediaSource.prototype, 'readyState'), source, 'closed'],
+          [get(MediaSource.prototype, 'sourceBuffers'), source, list],
+          [get(SourceBufferList.prototype, 'length'), list, 0]
+        ];
+        Object.setPrototypeOf(source, null);
+        Object.setPrototypeOf(list, null);
+        for (const [read, receiver, expected] of pairs) {
+          if (read.call(receiver) !== expected) return read.name;
+          for (const invalid of [Object.create(receiver), new Proxy(receiver, {})]) {
+            try { read.call(invalid); return read.name + '/accepted'; }
+            catch (e) { if (!(e instanceof TypeError)) return e.name; }
+          }
+        }
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

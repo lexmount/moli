@@ -28,7 +28,7 @@ const TRACKS: &str = "__moliSourceBufferTracks";
 const MAX_APPEND_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaSource, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaSource, enumerable, signature)]
 struct SourcePrototype {
     #[webapi(accessor_property, resolved_getter = source_state)]
     ready_state: (),
