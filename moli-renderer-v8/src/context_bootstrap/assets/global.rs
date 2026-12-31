@@ -192,8 +192,10 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
         api::AnimationTimeline::NAME
             | api::AudioData::NAME
             | api::AudioWorkletNode::NAME
+            | api::CSSColor::NAME
             | api::CSSHSL::NAME
             | api::CSSHWB::NAME
+            | api::CSSKeywordValue::NAME
             | api::CSSLCH::NAME
             | api::CSSLab::NAME
             | api::CSSMathClamp::NAME
@@ -205,6 +207,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CSSMathSum::NAME
             | api::CSSMathValue::NAME
             | api::CSSMatrixComponent::NAME
+            | api::CSSNumericValue::NAME
             | api::CSSNumericArray::NAME
             | api::CSSOKLCH::NAME
             | api::CSSOKLab::NAME
@@ -215,9 +218,11 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CSSSkew::NAME
             | api::CSSSkewX::NAME
             | api::CSSSkewY::NAME
+            | api::CSSStyleValue::NAME
             | api::CSSTransformComponent::NAME
             | api::CSSTransformValue::NAME
             | api::CSSTranslate::NAME
+            | api::CSSUnitValue::NAME
             | api::CSSUnparsedValue::NAME
             | api::CSSVariableReferenceValue::NAME
             | api::CanvasGradient::NAME
@@ -228,10 +233,15 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::Crypto::NAME
             | api::CryptoKey::NAME
             | api::CustomEvent::NAME
+            | api::DOMMatrix::NAME
+            | api::DOMMatrixReadOnly::NAME
             | api::DOMParser::NAME
             | api::DOMPoint::NAME
             | api::DOMPointReadOnly::NAME
             | api::DOMTokenList::NAME
+            | api::DOMQuad::NAME
+            | api::DOMRect::NAME
+            | api::DOMRectReadOnly::NAME
             | api::DynamicsCompressorNode::NAME
             | api::ElementInternals::NAME
             | api::EncodedAudioChunk::NAME
@@ -281,6 +291,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::StylePropertyMap::NAME
             | api::TaskPriorityChangeEvent::NAME
             | api::TextDecoderStream::NAME
+            | api::TextMetrics::NAME
             | api::TextEncoderStream::NAME
             | api::TrustedTypePolicy::NAME
             | api::VTTRegion::NAME
