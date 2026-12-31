@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn event_counts_track_trusted_dispatch_before_listeners_even_before_first_read() {
+    fn click(vm: &mut StandaloneScriptVmHarness) {
+        for (kind, buttons) in [("mousedown", 1), ("mouseup", 0)] {
+            vm.dispatch_mouse_event_at_point(20.0, 20.0, kind, 0, Some(buttons), 0.0, 0.0)
+                .unwrap();
+        }
+    }
+
+    let mut vm = new_parsed_test_vm(
+        "https://event-counts.test/",
+        r#"<!doctype html><body><button style="position:absolute;left:0;top:0;width:160px;height:90px">click</button>"#,
+    );
+    publish_layout_for_test(&mut vm);
+    // No listeners, and neither Performance nor EventCounts has been requested.
+    click(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"
+            const button = document.querySelector('button');
+            const counts = performance.eventCounts;
+            button.dispatchEvent(new MouseEvent('click'));
+            button.click();
+            let last, during;
+            button.addEventListener('click', event => {
+                last = event;
+                during = counts.get('click');
+            }, {once: true});
+            ['mousedown', 'mouseup', 'click'].map(name => counts.get(name)).join()
+            "#,
+        )
+        .unwrap(),
+        "1,1,1"
+    );
+    click(&mut vm);
+    assert_eq!(
+        vm.eval("button.dispatchEvent(last); [during, last.isTrusted, counts.get('click')].join()")
+            .unwrap(),
+        "2,false,2"
+    );
+}
+
+#[test]
 fn invalid_mark_time_precedes_detail_serialization_and_failed_marks_stay_unbuffered() {
     let mut vm = new_parsed_test_vm(
         "https://mark-errors-before-buffering.test/base.html",

@@ -41,7 +41,7 @@ impl EventPath<'_> {
         let event_type = event_type.ok_or_else(|| {
             "Failed to execute 'dispatchEvent': event type is required.".to_owned()
         })?;
-        normalize_public_event_record(scope, state, target_object.into());
+        normalize_public_event_record(scope, state, target_object.into(), event_type);
         // A listener may adopt the target before the keyboard default action.
         let keyboard_document = if event_type == "keydown" {
             self.dispatch_document(unsafe { &*host })
