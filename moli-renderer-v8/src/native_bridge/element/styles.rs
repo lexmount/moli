@@ -29,10 +29,7 @@ pub(crate) use accessors::{
 };
 pub(in crate::native_bridge::element) use declaration::style_base_url;
 pub(crate) use declaration::{ComputedStyleRead, StyleObservation};
-use declaration::{
-    StyleComputationContext, style_property_count_with_context,
-    style_runtime_and_handle_from_object,
-};
+use declaration::{StyleComputationContext, style_property_count_with_context};
 pub(crate) use declaration::{StyleMode, css_animation_effect_keyframes, with_inline_longhand};
 pub(crate) use methods::{
     computed_style_map_entries_from_object, computed_style_map_has_from_object,
@@ -148,13 +145,6 @@ pub(crate) fn commit_animation_style_values(
             changed.then_some(block)
         });
     });
-}
-
-pub(crate) fn is_live_style_declaration_object(
-    scope: &mut v8::PinScope<'_, '_>,
-    style: v8::Local<'_, v8::Object>,
-) -> bool {
-    style_runtime_and_handle_from_object(scope, style).is_ok()
 }
 
 enum EmptyComputedStyle {
