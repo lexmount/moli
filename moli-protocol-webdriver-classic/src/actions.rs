@@ -64,10 +64,21 @@ const POINTER_INTERVAL: Duration = Duration::from_millis(16);
 struct TimedPointerMove {
     from: ClassicViewportPoint,
     duration: Duration,
+    interval: Duration,
+    last_sample: Duration,
     target: AutomationCommand,
 }
 
 impl TimedPointerMove {
+    fn next_offset(&self) -> Duration {
+        let next = self.last_sample + self.interval;
+        if self.duration <= next + self.interval / 2 {
+            self.duration
+        } else {
+            next
+        }
+    }
+
     fn sample(&self, elapsed: Duration) -> AutomationCommand {
         let mut command = self.target.clone();
         if elapsed < self.duration {
@@ -98,8 +109,12 @@ impl ClassicActionFrames {
         let end = Duration::from_millis(self.tick.duration_ms);
         let mut commands = std::mem::take(&mut self.tick.commands);
         if self.next != Some(Duration::ZERO) || elapsed >= end {
-            self.moves.retain(|movement| {
+            self.moves.retain_mut(|movement| {
+                if elapsed < movement.next_offset() {
+                    return true;
+                }
                 commands.push(movement.sample(elapsed));
+                movement.last_sample = elapsed;
                 elapsed < movement.duration
             });
             commands = coalesce_tick_touch_dispatch_commands(commands);
@@ -109,16 +124,9 @@ impl ClassicActionFrames {
         self.next = (elapsed < end).then(|| {
             self.moves
                 .iter()
-                .map(|movement| movement.duration)
+                .map(TimedPointerMove::next_offset)
                 .min()
-                .map_or(end, |deadline| {
-                    let next = elapsed + POINTER_INTERVAL;
-                    if deadline <= next + POINTER_INTERVAL / 2 {
-                        deadline
-                    } else {
-                        next
-                    }
-                })
+                .unwrap_or(end)
         });
         commands
     }
@@ -784,9 +792,15 @@ impl ClassicActionSequence {
                 && (from.x, from.y) != (pointer.x, pointer.y)
                 && let Some(moves) = moves.as_deref_mut()
             {
+                // Limit interpolation to one sample per CSS pixel on the
+                // longer axis. A one-pixel move still waits for its deadline.
+                let distance = (pointer.x - from.x).abs().max((pointer.y - from.y).abs());
+                let interval = duration.div_f64(distance.floor().max(1.0));
                 moves.push(TimedPointerMove {
                     from,
                     duration,
+                    interval: interval.max(POINTER_INTERVAL),
+                    last_sample: Duration::ZERO,
                     target: commands.pop().unwrap(),
                 });
             }

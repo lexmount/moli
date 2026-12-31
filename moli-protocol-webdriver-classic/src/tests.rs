@@ -2438,6 +2438,56 @@ fn timed_pointer_move_samples_elapsed_time_and_preserves_pen_properties() {
 }
 
 #[test]
+fn timed_pointer_moves_wait_for_distinct_pixels_on_each_source() {
+    use std::time::Duration;
+    let context = ClassicDevToolsCommandContext::with_target_id("session", "page");
+    let origins = ClassicElementOriginViewportPoints::new();
+    let viewport = ClassicViewportBounds::new(400, 400);
+    let mut state = ClassicActionState::default();
+    let params = json!({"actions":[
+        {"type":"pointer","id":"mouse","actions":[
+            {"type":"pointerMove","x":20,"y":20},
+            {"type":"pointerMove","origin":"pointer","x":1,"y":1}
+        ]},
+        {"type":"pointer","id":"pen","parameters":{"pointerType":"pen"},"actions":[
+            {"type":"pointerMove","x":30,"y":30},
+            {"type":"pointerMove","origin":"pointer","x":0,"y":-3,"duration":300}
+        ]}
+    ]});
+    let mut sequence = ClassicActionSequence::prepare(&context, &params, &state).unwrap();
+    let mut next = || {
+        sequence
+            .next_frames(&context, &origins, viewport, &mut state)
+            .unwrap()
+    };
+    assert_eq!(next().advance(Duration::ZERO).len(), 2);
+    let mut movement = next();
+    assert!(movement.advance(Duration::ZERO).is_empty());
+    for (ms, y) in [(100, 29.0), (200, 28.0)] {
+        let offset = Duration::from_millis(ms);
+        assert_eq!(movement.next_offset(), Some(offset));
+        let commands = movement.advance(offset);
+        let [AutomationCommand::DispatchMouseEvent(event)] = &commands[..] else {
+            panic!("expected only the pen to move");
+        };
+        assert_eq!((event.pointer_type, event.y), (DevToolsPointerType::Pen, y));
+    }
+    let deadline = Duration::from_millis(300);
+    assert_eq!(movement.next_offset(), Some(deadline));
+    let commands = movement.advance(deadline);
+    let [
+        AutomationCommand::DispatchMouseEvent(mouse),
+        AutomationCommand::DispatchMouseEvent(pen),
+    ] = &commands[..]
+    else {
+        panic!("expected both endpoints");
+    };
+    assert_eq!((mouse.x, mouse.y), (21.0, 21.0));
+    assert_eq!((pen.x, pen.y), (30.0, 27.0));
+    assert_eq!(movement.next_offset(), None);
+}
+
+#[test]
 fn timed_touch_moves_group_contacts_until_their_individual_endpoints() {
     use std::time::Duration;
     let context = ClassicDevToolsCommandContext::with_target_id("session", "page");
