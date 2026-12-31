@@ -55,8 +55,7 @@ pub(in crate::streams) fn writable_stream_default_writer_constructor_callback<'s
     else {
         return;
     };
-    let stream = moli_webapi_declare::web_api_object_target(scope, parsed.stream)
-        .expect("converted WritableStream argument");
+    let stream = parsed.stream;
     if writable_stream_snapshot(scope, stream).plan_acquire_writer()
         == AcquireWriterPlan::RejectLocked
     {

@@ -26,8 +26,7 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
     // Capture the receiver's owner before conversion can run author code. Popup
     // Navigators share their opener's realm, so the private owner marker is also
     // needed; the ambient dispatch scope belongs to the caller.
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("binding validated Navigator receiver");
+    let receiver = args.this();
     let receiver_context = receiver.get_creation_context(scope);
     let execution_context = receiver_context.and_then(|context| {
         let host_ptr = crate::util::context_host_ptr_from_context_slot(context)?;

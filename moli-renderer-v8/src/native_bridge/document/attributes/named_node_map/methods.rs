@@ -91,8 +91,7 @@ pub(in crate::native_bridge::document) fn named_node_map_set_named_item_method_c
     let Some(parsed) = webidl::parse_args::<NamedNodeMapAttrArgs<'a>>(scope, &args) else {
         return;
     };
-    let attr = moli_webapi_declare::web_api_object_target(scope, parsed.attr)
-        .expect("converted Attr has native identity");
+    let attr = parsed.attr;
     if let Some((runtime_ptr, _)) = detached_native_element_runtime_and_handle(scope, element) {
         crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
             if let Some(value) = detached_native_set_attribute_node(scope, element, attr.into()) {
