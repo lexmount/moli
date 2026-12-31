@@ -3505,3 +3505,39 @@ fn stylesheet_eof_open_var_preserves_cssom_text_views() {
         "var(--open|width: var(--open;|div { width: var(--open; }|var(--retained|span { height: var(--retained; }|var(--written"
     );
 }
+
+#[test]
+fn css_descriptor_accessors_check_their_own_interface_before_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-descriptor-receivers.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm.eval(r#"
+(() => {
+    const child = document.querySelector('iframe').contentWindow;
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('li{color:red} @font-face{font-family:example;src:url(a)} @page{margin-left:1px}');
+    const [style, font, page] = Array.from(sheet.cssRules, r => r.style);
+    for (const [proto, key, valid] of [
+        [child.CSSStyleProperties.prototype, 'color', style],
+        [child.CSSFontFaceDescriptors.prototype, 'fontFamily', font],
+        [child.CSSFontFaceDescriptors.prototype, 'src', font],
+        [child.CSSPageDescriptors.prototype, 'size', page],
+        [child.CSSPageDescriptors.prototype, 'marginLeft', page],
+    ]) {
+        const {get, set} = Object.getOwnPropertyDescriptor(proto, key);
+        if (get.call(valid) !== valid[key]) return 'valid ' + key;
+        const poison = {toString() { throw new Error('converted ' + key); }};
+        for (const wrong of [font, page, style, {}, new Proxy(valid, {})]) {
+            if (wrong === valid) continue;
+            for (const f of [get, set]) {
+                try { f.call(wrong, poison); return 'accepted ' + key; }
+                catch (e) { if (!(e instanceof child.TypeError)) throw e; }
+            }
+        }
+    }
+    return 'ok';
+})()
+"#).expect("CSS property accessors should validate their declaring interface");
+    assert_eq!(result, "ok");
+}
