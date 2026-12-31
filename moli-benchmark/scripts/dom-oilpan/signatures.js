@@ -230,6 +230,8 @@
     iceCandidateMid: stable(() => new RTCIceCandidate({candidate: '', sdpMid: '0'}), v => v.sdpMid),
     readableLocked: stable(() => new ReadableStream(), v => v.locked),
     writableLocked: stable(() => new WritableStream(), v => v.locked),
+    touchClientX: stable(() => new Touch({identifier: 1, target: document, clientX: 5}), v => v.clientX),
+    touchesLength: stable(() => new TouchEvent('touchstart').touches, v => v.length),
     transformReadable: stable(() => new TransformStream(), v => v.readable),
     queueHighWaterMark: stable(() => new CountQueuingStrategy({highWaterMark: 2}), v => v.highWaterMark),
     ...shared,
