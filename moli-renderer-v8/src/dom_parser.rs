@@ -1,5 +1,5 @@
 use crate::web_api_interfaces;
-use moli_web_mime::{is_dom_parser_xml_mime, is_html_document_mime, is_xml_document_mime};
+use moli_web_mime::is_xml_document_mime;
 use moli_webapi_declare::WebApiFunctionTemplate;
 use url::Url;
 
@@ -10,6 +10,7 @@ use crate::{
 };
 
 use super::{
+    native_bridge::WindowEnvironmentSettings,
     native_bridge::document::{
         build_detached_document_object_from_dom_host_with_content_type, build_inert_document,
     },
@@ -124,9 +125,26 @@ pub(super) fn dom_parser_parse_from_string_callback<'s>(
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    let execution_context = unsafe { &*host_ptr }.current_realm_window_for_inert_document(scope);
-    let Some(obj) = parse_detached_document_from_string(scope, &source, parsed.mime.as_mime())
-    else {
+    let host = unsafe { &*host_ptr };
+    let execution_context = host.current_realm_window_for_inert_document(scope);
+    // Read the associated Document's URL at parse time. A retained child
+    // Window keeps its own Document even if the frame is later reused.
+    let url = WindowEnvironmentSettings::for_current_realm(scope)
+        .map(|settings| host.document_url_for_handle(settings.document_handle()))
+        .unwrap_or_else(|| host.document_url().clone());
+    let document = match parsed.mime {
+        DomParserSupportedType::Html => {
+            parse_detached_html_document_from_source(scope, url, &source, false)
+        }
+        xml => parse_detached_xml_document_from_source(
+            scope,
+            url,
+            &source,
+            xml.as_mime(),
+            XmlParseErrorBehavior::ParserErrorDocument,
+        ),
+    };
+    let Some(obj) = document else {
         rv.set(v8::null(scope).into());
         return;
     };
@@ -151,37 +169,6 @@ pub(crate) fn install_dom_parser_template_bindings<'s>(
         scope,
         template.prototype_template(scope),
     );
-}
-
-pub(super) fn parse_detached_document_from_string<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    source: &str,
-    mime: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let is_html = is_html_document_mime(mime);
-    let is_xml = is_dom_parser_xml_mime(mime);
-    if !is_html && !is_xml {
-        return None;
-    }
-
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    let runtime = unsafe { &*host_ptr };
-    if is_html {
-        return parse_detached_html_document_from_source(
-            scope,
-            runtime.document_url().clone(),
-            source,
-            false,
-        );
-    }
-
-    parse_detached_xml_document_from_source(
-        scope,
-        runtime.document_url().clone(),
-        source,
-        mime,
-        XmlParseErrorBehavior::ParserErrorDocument,
-    )
 }
 
 #[derive(Clone, Copy)]
