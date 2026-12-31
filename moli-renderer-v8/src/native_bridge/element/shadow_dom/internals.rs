@@ -1,5 +1,4 @@
 use crate::{
-    context_bootstrap::exposed_interfaces::ensure_intrinsic_interface_prototype,
     custom_elements,
     document_runtime::DomHandle,
     dom::native::Node,
@@ -463,14 +462,14 @@ struct ElementInternalsFormPrototypeDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(prototype = "Object", interface = web_api_interfaces::CustomStateSet)]
+#[webapi(interface = web_api_interfaces::CustomStateSet)]
 struct CustomStateSetObjectDeclaration<'s> {
     #[webapi(slot = CUSTOM_STATE_SET_BACKING_SLOT)]
     backing: v8::Local<'s, v8::Set>,
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CustomStateSet, enumerable)]
+#[webapi(interface = web_api_interfaces::CustomStateSet, enumerable, signature)]
 struct CustomStateSetPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = custom_state_set_size_getter)]
     size: (),
@@ -558,11 +557,9 @@ pub(in crate::native_bridge) fn element_attach_internals_callback<'s>(
 fn custom_state_set_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = ensure_intrinsic_interface_prototype(scope, "CustomStateSet").ok()?;
-    let object = CustomStateSetObjectDeclaration::new(v8::Set::new(scope))
+    CustomStateSetObjectDeclaration::new(v8::Set::new(scope))
         .bind(scope)
-        .ok()?;
-    (object.set_prototype(scope, prototype.into()) == Some(true)).then_some(object)
+        .ok()
 }
 
 fn initialize_custom_state_set_object<'s>(

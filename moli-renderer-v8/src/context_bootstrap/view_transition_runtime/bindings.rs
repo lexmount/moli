@@ -60,7 +60,7 @@ struct ViewTransitionTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ViewTransitionTypeSet, enumerable)]
+#[webapi(interface = web_api_interfaces::ViewTransitionTypeSet, enumerable, signature)]
 struct ViewTransitionTypeSetTemplateDeclaration {
     #[webapi(accessor_property, resolved_getter = view_transition_type_set_size_getter)]
     size: (),

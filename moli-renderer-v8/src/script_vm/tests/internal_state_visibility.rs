@@ -81,3 +81,50 @@ fn document_fonts_stays_identical_after_moving_its_cache_slot() {
         r#"[true,true,["Probe"]]"#
     );
 }
+
+#[test]
+fn window_custom_state_set_shares_the_native_owner_across_realms() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const name = "x-own-states";
+        other.customElements.define(name, class extends other.HTMLElement {});
+        const el = other.document.createElement(name);
+        const internals = el.attachInternals();
+        const states = internals.states;
+        const proto = realm.CustomStateSet.prototype;
+        const size = Object.getOwnPropertyDescriptor(proto, "size").get;
+        check(realm, states, size);
+        check(realm, states, proto.add);
+        check(realm, states, proto.has);
+        Object.setPrototypeOf(states, null);
+        proto.add.call(states, "ready");
+        assert(size.call(states) === 1 && proto.has.call(states, "ready"), "state");
+        assert(proto.values.call(states).next().value === "ready", "iterator");
+        assert(proto.delete.call(states, "ready") && !size.call(states), "clear");
+        assert(internals.states === states, "cached states");
+        "#,
+    );
+}
+
+#[test]
+fn window_view_transition_types_retain_the_native_set_after_prototype_removal() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const transition = other.document.startViewTransition(() => {});
+        transition.ready.catch(() => {});
+        const types = transition.types;
+        const proto = realm.ViewTransitionTypeSet.prototype;
+        const size = Object.getOwnPropertyDescriptor(proto, "size").get;
+        check(realm, types, size);
+        check(realm, types, proto.has);
+        check(realm, types, proto.add);
+        Object.setPrototypeOf(types, null);
+        proto.add.call(types, "opening");
+        assert(size.call(types) === 1 && proto.has.call(types, "opening"), "types");
+        assert(proto.values.call(types).next().value === "opening", "iterator");
+        assert(proto.delete.call(types, "opening") && !size.call(types), "remove");
+        assert(transition.types === types, "transition identity");
+        transition.skipTransition();
+        "#,
+    );
+}
