@@ -1088,7 +1088,8 @@ fn performance_clock_access_keeps_nested_state_lazy_until_its_own_api_is_used() 
     vm.dispatch_window_load_event()
         .expect("load should update pending Performance state");
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
-        crate::context_bootstrap::increment_performance_event_count(scope, "click");
+        let event = v8::Object::new(scope);
+        crate::context_bootstrap::increment_performance_event_count(scope, event, "click");
         Ok(())
     })
     .expect("event count should update pending Performance state");
@@ -1254,7 +1255,8 @@ fn pre_materialization_seed_and_performance_events_survive_lazy_construction() {
     vm.dispatch_window_load_event()
         .expect("load should be recorded before Performance access");
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
-        crate::context_bootstrap::increment_performance_event_count(scope, "click");
+        let event = v8::Object::new(scope);
+        crate::context_bootstrap::increment_performance_event_count(scope, event, "click");
         crate::context_bootstrap::record_resource_performance_entry(
             scope,
             crate::context_bootstrap::ResourcePerformanceEntry::without_network_result(

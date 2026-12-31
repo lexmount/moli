@@ -141,7 +141,7 @@ impl<'s> EventState<'s> {
         let _ = self.backing.set(scope, v8str(scope, key).into(), value);
     }
 
-    fn trusted(self, scope: &mut v8::PinScope<'s, '_>) -> bool {
+    pub fn trusted(self, scope: &mut v8::PinScope<'s, '_>) -> bool {
         Trusted::get(scope, self.backing).is_some_and(|value| value.boolean_value(scope))
     }
 

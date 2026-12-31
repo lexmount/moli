@@ -1,7 +1,6 @@
 use super::{
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT as WINDOW_CHILD_CONTEXT_HANDLE_SLOT,
     context_bootstrap::event_is_mouse_event,
-    context_bootstrap::increment_performance_event_count,
     context_bootstrap::mark_event_trusted,
     context_bootstrap::resolve_event_target,
     context_bootstrap::trusted_script_string_or_type_error,
@@ -451,9 +450,6 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     ) {
         Ok(dispatch) => {
             let return_value = dispatch.dispatch_event_return_value();
-            if let Some(event_type) = event_type.as_deref() {
-                increment_performance_event_count(scope, event_type);
-            }
             if let Some(activation) = legacy_click_activation {
                 finish_legacy_activation_for_dispatched_click(
                     scope,
