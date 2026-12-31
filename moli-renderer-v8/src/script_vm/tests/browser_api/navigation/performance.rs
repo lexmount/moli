@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(feature = "devtools")]
 #[test]
 fn event_counts_track_trusted_dispatch_before_listeners_even_before_first_read() {
     fn click(vm: &mut StandaloneScriptVmHarness) {

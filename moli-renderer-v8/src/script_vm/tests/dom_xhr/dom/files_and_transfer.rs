@@ -41,7 +41,6 @@ fn finish_transfer_view_for_test(vm: &mut StandaloneScriptVmHarness, name: &str)
     .unwrap()
 }
 
-#[cfg(feature = "devtools")]
 #[test]
 fn data_transfer_items_use_the_owner_realm_after_borrowed_mutations() {
     let mut vm = new_storage_html_test_vm("https://transfer-item-realm.test/");
@@ -73,6 +72,7 @@ fn data_transfer_items_use_the_owner_realm_after_borrowed_mutations() {
     assert_eq!(result, "ok");
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn native_drag_store_initialization_is_distinct_from_external_all_mask() {
     use crate::context_bootstrap::DragDataStoreMode;
