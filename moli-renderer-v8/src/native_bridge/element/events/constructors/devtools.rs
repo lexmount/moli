@@ -86,14 +86,15 @@ pub(crate) fn construct_pointer_event<'s>(
     pointer: &RendererPointerEventProperties,
     related_target: Option<v8::Local<'s, v8::Value>>,
     modifiers: u8,
-    samples: impl ExactSizeIterator<Item = (InputEventCoordinates, std::time::Instant)>,
+    samples: impl Iterator<Item = (InputEventCoordinates, std::time::Instant)>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     use moli_webapi::events::state::set_event_time_stamp;
 
     // Samples are trusted snapshots, never independently dispatched. Anchor
     // their monotonic host times to the same clock in the receiving realm.
-    let mut coalesced = Vec::with_capacity(samples.len());
-    let clock = if samples.len() > 0 {
+    let mut samples = samples.peekable();
+    let mut coalesced = Vec::with_capacity(samples.size_hint().0);
+    let clock = if samples.peek().is_some() {
         moli_webapi::performance::clock::current(scope)
     } else {
         None
@@ -189,7 +190,7 @@ pub(crate) fn construct_sampled_pointer_event_for_target<'s>(
     pointer: &RendererPointerEventProperties,
     related_target: Option<v8::Local<'s, v8::Value>>,
     modifiers: u8,
-    samples: impl ExactSizeIterator<Item = (InputEventCoordinates, std::time::Instant)>,
+    samples: impl Iterator<Item = (InputEventCoordinates, std::time::Instant)>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let runtime = unsafe { &*runtime_ptr };
     let document = runtime.dom_host().owner_document_handle(target)?;

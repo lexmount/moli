@@ -1141,21 +1141,25 @@ impl MousePointerInput {
         &self,
         event_name: &str,
         transform: LayoutTransform2D,
-    ) -> impl ExactSizeIterator<Item = (InputEventCoordinates, std::time::Instant)> + '_ {
+        single: Option<(InputEventCoordinates, std::time::Instant)>,
+    ) -> impl Iterator<Item = (InputEventCoordinates, std::time::Instant)> + '_ {
         let mut previous = self.previous_position;
         let samples = if event_name == "mousemove" {
             self.samples.as_slice()
         } else {
             &[]
         };
-        samples.iter().map(move |sample| {
-            let (x, y) = sample.position;
-            let (px, py) = previous.replace((x, y)).unwrap_or((x, y));
-            let point = InputPosition::headless(x, y)
-                .coordinates(Some(transform))
-                .with_movement((x - px, y - py));
-            (point, sample.sampled_at)
-        })
+        samples
+            .iter()
+            .map(move |sample| {
+                let (x, y) = sample.position;
+                let (px, py) = previous.replace((x, y)).unwrap_or((x, y));
+                let point = InputPosition::headless(x, y)
+                    .coordinates(Some(transform))
+                    .with_movement((x - px, y - py));
+                (point, sample.sampled_at)
+            })
+            .chain(single.filter(|_| samples.is_empty()))
     }
 
     fn movement(&self, screen_delta: (f64, f64)) -> (f64, f64) {
@@ -2564,6 +2568,14 @@ impl ScriptVm {
             suppress_compat_mouse_events = false;
         }
 
+        // A direct move has one sample even when the embedder supplied no batch.
+        // Raw and regular updates share its time, but may target different frames.
+        let move_time = (pointer_event_name == Some("pointermove")).then(|| {
+            input
+                .samples
+                .last()
+                .map_or_else(std::time::Instant::now, |sample| sample.sampled_at)
+        });
         let hover_input = HoveringPointerInput {
             position: InputPosition::headless(x, y),
             button,
@@ -2613,6 +2625,9 @@ impl ScriptVm {
             let mut pointer_dispatch_target =
                 pointer_hit(unsafe { &*runtime_ptr }, pointer_id, handle, hit);
             let raw_point = pointer_dispatch_target.root_to_frame.map_point(root_point);
+            let raw_coordinates = InputEventCoordinates::from_root(x, y)
+                .with_client(f64::from(raw_point.x), f64::from(raw_point.y))
+                .with_movement(movement);
             // Without a raw update, this move must not process capture twice.
             // A release requested by gotpointercapture waits for the next event.
             if event_name == "mousemove"
@@ -2628,15 +2643,17 @@ impl ScriptVm {
                     runtime_ptr,
                     pointer_dispatch_target.handle,
                     "pointerrawupdate",
-                    InputEventCoordinates::from_root(x, y)
-                        .with_client(f64::from(raw_point.x), f64::from(raw_point.y))
-                        .with_movement(movement),
+                    raw_coordinates,
                     button,
                     buttons,
                     pointer,
                     None,
                     modifiers,
-                    input.move_samples(event_name, pointer_dispatch_target.root_to_frame),
+                    input.move_samples(
+                        event_name,
+                        pointer_dispatch_target.root_to_frame,
+                        move_time.map(|time| (raw_coordinates, time)),
+                    ),
                 )
             {
                 let before_raw = unsafe { &*runtime_ptr }.pointer_origin(pointer_id);
@@ -2717,19 +2734,24 @@ impl ScriptVm {
                 .active_pointer_capture_target(pointer_id)
                 .is_some();
             let captured_release = pointer_event_name == Some("pointerup") && pointer_was_captured;
+            let pointer_coordinates = coordinates.with_movement(movement);
             if let Some(pointer_event_name) = pointer_event_name
                 && let Some(event) = construct_sampled_pointer_event_for_target(
                     scope,
                     runtime_ptr,
                     pointer_dispatch_handle,
                     pointer_event_name,
-                    coordinates.with_movement(movement),
+                    pointer_coordinates,
                     button,
                     buttons,
                     pointer,
                     None,
                     modifiers,
-                    input.move_samples(event_name, pointer_dispatch_target.root_to_frame),
+                    input.move_samples(
+                        event_name,
+                        pointer_dispatch_target.root_to_frame,
+                        move_time.map(|time| (pointer_coordinates, time)),
+                    ),
                 )
             {
                 if pointer_event_name != "pointermove"
@@ -3831,6 +3853,7 @@ impl ScriptVm {
                 if runtime().layout_policy().is_realtime() {
                     runtime().ensure_observable_layout()?;
                 }
+                let move_time = (event_name == "touchmove").then(std::time::Instant::now);
                 let mut pointer_trigger = None;
                 let mut movement = (0., 0.);
                 let pending_capture_events = {
@@ -3885,24 +3908,23 @@ impl ScriptVm {
                         root_to_frame,
                     }),
                 );
+                let coordinates = touch
+                    .position
+                    .for_target(unsafe { &*runtime_ptr }, pointer_handle, sampled.as_deref())
+                    .with_movement(movement);
                 if let Some(pointer_event_name) = pointer_event_name
-                    && let Some(event) = construct_pointer_event_with_related_target_for_target(
+                    && let Some(event) = construct_sampled_pointer_event_for_target(
                         scope,
                         runtime_ptr,
                         pointer_handle,
                         pointer_event_name,
-                        InputPosition::headless(point.x, point.y)
-                            .for_target(
-                                unsafe { &*runtime_ptr },
-                                pointer_handle,
-                                sampled.as_deref(),
-                            )
-                            .with_movement(movement),
+                        coordinates,
                         button,
                         buttons,
                         &pointer,
                         None,
                         0,
+                        move_time.map(|time| (coordinates, time)).into_iter(),
                     )
                 {
                     inherit_pointer_input_timestamp(scope, event, &mut pointer_trigger);
