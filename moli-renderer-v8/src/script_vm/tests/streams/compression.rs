@@ -65,6 +65,37 @@ JSON.stringify([CompressionStream, DecompressionStream].map(C => {
     );
 }
 
+#[test]
+fn compression_endpoints_do_not_make_their_owner_transferable() {
+    let mut vm = new_storage_html_test_vm("https://compression-transfer.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        for (const C of [CompressionStream, DecompressionStream]) {
+            const stream = new C('gzip');
+            const {readable, writable} = stream;
+            Object.setPrototypeOf(stream, TransformStream.prototype);
+            try {
+                structuredClone(stream, {transfer: [stream]});
+                return 'transferred';
+            } catch (e) {
+                if (e.name !== 'DataCloneError') throw e;
+            }
+            if (readable.locked || writable.locked) return 'locked';
+            for (const [key, value] of Object.entries({readable, writable})) {
+                const get = Object.getOwnPropertyDescriptor(C.prototype, key).get;
+                if (get.call(stream) !== value) return 'changed endpoint';
+                try { stream[key]; return 'transform getter'; }
+                catch (e) { if (!(e instanceof TypeError)) throw e; }
+            }
+        }
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn compression_streams_roundtrip_through_response_and_multiple_buffer_sources() {
     let loader = static_http_loader(std::iter::empty::<String>());

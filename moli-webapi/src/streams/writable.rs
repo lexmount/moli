@@ -173,6 +173,24 @@ struct TextDecoderStreamPrototypeAttributesDeclaration {
     writable: (),
 }
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CompressionStream, enumerable, signature)]
+struct CompressionPrototype {
+    #[webapi(accessor_property, resolved_getter = transform_stream_readable_getter_callback)]
+    readable: (),
+    #[webapi(accessor_property, resolved_getter = transform_stream_writable_getter_callback)]
+    writable: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::DecompressionStream, enumerable, signature)]
+struct DecompressionPrototype {
+    #[webapi(accessor_property, resolved_getter = transform_stream_readable_getter_callback)]
+    readable: (),
+    #[webapi(accessor_property, resolved_getter = transform_stream_writable_getter_callback)]
+    writable: (),
+}
+
 pub(super) fn install_transform_stream_template_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     prototype: v8::Local<'s, v8::ObjectTemplate>,
@@ -193,6 +211,12 @@ pub(super) fn install_transform_stream_template_bindings<'s>(
             TextDecoderStreamPrototypeAttributesDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
+        }
+        "CompressionStream" => {
+            CompressionPrototype::initialize_prototype_template(scope, prototype)
+        }
+        "DecompressionStream" => {
+            DecompressionPrototype::initialize_prototype_template(scope, prototype)
         }
         _ => {}
     }

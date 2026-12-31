@@ -88,7 +88,6 @@ enum StreamPrototypeInstaller {
     Controller,
     QueuingStrategy,
     TransformFamily,
-    Compression,
 }
 
 #[derive(Clone, Copy)]
@@ -216,7 +215,7 @@ const STREAM_INTERFACE_SPECS: &[StreamInterfaceSpec] = &[
                 .length(1)
                 .build(scope)
         }),
-        prototype_installer: StreamPrototypeInstaller::Compression,
+        prototype_installer: StreamPrototypeInstaller::TransformFamily,
     },
     StreamInterfaceSpec {
         interface: web_api_interfaces::DecompressionStream::DESCRIPTOR,
@@ -225,7 +224,7 @@ const STREAM_INTERFACE_SPECS: &[StreamInterfaceSpec] = &[
                 .length(1)
                 .build(scope)
         }),
-        prototype_installer: StreamPrototypeInstaller::Compression,
+        prototype_installer: StreamPrototypeInstaller::TransformFamily,
     },
     StreamInterfaceSpec {
         interface: web_api_interfaces::ReadableStreamBYOBReader::DESCRIPTOR,
@@ -459,9 +458,6 @@ pub fn install_stream_template_bindings<'s>(
         }
         StreamPrototypeInstaller::TransformFamily => {
             writable::install_transform_stream_template_bindings(scope, prototype, interface_name);
-        }
-        StreamPrototypeInstaller::Compression => {
-            compression::install_template_bindings(scope, prototype, interface_name);
         }
     }
 }
