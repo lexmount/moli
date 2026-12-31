@@ -1953,3 +1953,49 @@ fn detached_elements_use_the_document_realm_without_reading_default_view() {
     })
     .unwrap();
 }
+
+#[test]
+fn named_and_indexed_nodes_share_their_intrinsic_template_in_each_realm() {
+    let mut vm = new_storage_html_test_vm("https://node-template.test/");
+    let result = vm.eval(r#"(() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const wrappers = globalThis.wrappers = [];
+        for (const w of [window, child]) {
+            const detached = w.document.implementation.createHTMLDocument('');
+            for (const doc of [w.document, detached]) {
+                const form = doc.createElement('form');
+                const select = doc.createElement('select');
+                const option = doc.createElement('option');
+                select.name = 'choice';
+                select.append(option);
+                form.append(select);
+                doc.body.append(form);
+                if (form.choice !== select || form[0] !== select || select[0] !== option) return 'handler';
+                for (const [node, ctor] of [
+                    [doc, w.HTMLDocument], [form, w.HTMLFormElement], [select, w.HTMLSelectElement],
+                ]) {
+                    if (Object.getPrototypeOf(node) !== ctor.prototype) return ctor.name;
+                    wrappers.push(node);
+                }
+            }
+        }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "wrappers");
+        let wrappers =
+            v8::Local::<v8::Array>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        assert_eq!(wrappers.length(), 12);
+        for i in 0..wrappers.length() {
+            let name = ["HTMLDocument", "HTMLFormElement", "HTMLSelectElement"][i as usize % 3];
+            let (template, _) =
+                crate::context_bootstrap::IntrinsicInterface::constructor_template(scope, name)?;
+            let value = wrappers.get_index(scope, i).unwrap();
+            assert!(template.has_instance(value), "{name} at index {i}");
+        }
+        Ok(())
+    })
+    .unwrap();
+}
