@@ -90,7 +90,7 @@ fn string_charge(value: &str) -> usize {
     value.len().saturating_mul(2)
 }
 
-fn json_charge(value: &serde_json::Value) -> usize {
+pub(super) fn json_charge(value: &serde_json::Value) -> usize {
     match value {
         serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
             std::mem::size_of::<serde_json::Value>()
@@ -373,7 +373,7 @@ fn child_frame_document_network_charge(
     snapshot.renderer_transport_charge_bytes()
 }
 
-fn runtime_inspector_message_transport_charge_bytes(
+pub(super) fn runtime_inspector_message_transport_charge_bytes(
     message: &crate::runtime::RendererRuntimeInspectorMessage,
 ) -> usize {
     message.renderer_transport_charge_bytes_with(json_charge, string_charge)

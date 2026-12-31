@@ -137,6 +137,15 @@ impl InspectorJson {
         }
     }
 
+    /// Borrow opaque event parameters for consumers that need to skip
+    /// large subtrees without materializing the whole Inspector message.
+    pub fn raw_params(&self) -> Option<&RawValue> {
+        match self {
+            Self::Parsed(_) => None,
+            Self::Raw(raw) => raw.source.fields.get("params").map(Box::as_ref),
+        }
+    }
+
     pub fn has_field(&self, key: &str) -> bool {
         match self {
             Self::Parsed(value) => value.get(key).is_some(),
