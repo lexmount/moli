@@ -258,6 +258,8 @@
     timeOrigin: stable(() => performance, v => v.timeOrigin),
     historyLength: stable(() => history, v => v.length),
     emptyStreamTracks: stable(() => new MediaStream(), s => s.getTracks().length, 'calls'),
+    imageDataWidth: stable(() => new ImageData(4, 4), v => v.width),
+    inlineMapSize: stable(() => document.body.attributeStyleMap, v => v.size),
     canvasVideoTracks: stable(
       () => document.createElement('canvas').captureStream(0), s => s.getVideoTracks().length, 'calls'),
     visualViewportWidth: stable(() => visualViewport, v => v.width),
