@@ -54,7 +54,7 @@ pub(in crate::context_bootstrap) const WINDOW_SECURE_CONTEXT_AVAILABLE_SLOT: &st
     "__moliWindowSecureContextAvailable";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 pub(super) struct DocumentRuntimeDeclaration {
     #[webapi(
         static_method = "parseHTMLUnsafe",
@@ -88,18 +88,21 @@ pub(super) struct DocumentRuntimeDeclaration {
     )]
     adopted_style_sheets: (),
     #[webapi(
+        signature = false,
         accessor_property = "fullscreenEnabled",
         getter = document_fullscreen_enabled_getter,
         setter = document_fullscreen_enabled_lenient_setter
     )]
     fullscreen_enabled: (),
     #[webapi(
+        signature = false,
         accessor_property = "fullscreen",
         getter = native_bridge::fullscreen::document_fullscreen_getter,
         setter = native_bridge::fullscreen::fullscreen_element_setter
     )]
     fullscreen: (),
     #[webapi(
+        signature = false,
         accessor_property = "fullscreenElement",
         getter = native_bridge::fullscreen::fullscreen_element_getter,
         setter = native_bridge::fullscreen::fullscreen_element_setter

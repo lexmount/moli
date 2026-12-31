@@ -42,7 +42,7 @@ struct ModelContextPrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentModelContextPrototype {
     #[webapi(accessor_property = "modelContext", getter = model_context_getter)]
     model_context: (),

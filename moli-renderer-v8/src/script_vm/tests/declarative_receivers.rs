@@ -45,6 +45,8 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::DOMMatrix::DESCRIPTOR, true),
             (api::DOMMatrixReadOnly::DESCRIPTOR, true),
             (api::DOMQuad::DESCRIPTOR, true),
+            (api::Document::DESCRIPTOR, true),
+            (api::ShadowRoot::DESCRIPTOR, true),
             (api::DOMRect::DESCRIPTOR, true),
             (api::DOMRectReadOnly::DESCRIPTOR, true),
             (api::TextMetrics::DESCRIPTOR, true),
@@ -758,6 +760,40 @@ fn window_streams_use_native_receivers_and_preserve_promise_getters() {
         }
         respond.call(request, 1);
         assert(pending instanceof other.Promise, 'BYOB read realm');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_document_and_shadow_root_members_use_their_native_identity() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const html = other.document.implementation.createHTMLDocument('title');
+        const xml = new other.DOMParser().parseFromString('<root/>', 'application/xml');
+        const parser = new other.DOMParser();
+        const root = Object.getOwnPropertyDescriptor(realm.Document.prototype, 'documentElement').get;
+        for (const doc of [other.document, html, xml, parser.parseFromString('<b>ok</b>', 'text/html')]) {
+          const expected = doc.documentElement;
+          for (const member of [root, realm.Document.prototype.getElementById, realm.Document.prototype.createElement])
+            check(realm, doc, member);
+          if (doc !== other.document) Object.setPrototypeOf(doc, null);
+          assert(root.call(doc) === expected, 'wrong document root');
+          const node = realm.Document.prototype.createElement.call(doc, 'item');
+          assert(node.ownerDocument === doc, 'wrong creation document');
+        }
+        const host = other.document.createElement('div');
+        const shadow = host.attachShadow({mode: 'open'});
+        const get = Object.getOwnPropertyDescriptor(realm.ShadowRoot.prototype, 'host').get;
+        check(realm, shadow, get);
+        Object.setPrototypeOf(shadow, null);
+        assert(get.call(shadow) === host, 'wrong host');
       }
     })()"#,
     )
