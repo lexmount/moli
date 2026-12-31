@@ -178,5 +178,26 @@
   for (const [name, test] of Object.entries(cases)) {
     cases[name + 'Worker'] = {...test, worker: true};
   }
+  // Keep Window-only factories out of the Worker workloads.
+  for (const [name, tag, read, expected] of [
+    ['InputValue', 'input', v => v.value, ''],
+    ['InputType', 'input', v => v.type, 'text'],
+    ['InputDisabled', 'input', v => v.disabled, false],
+    ['TextAreaValue', 'textarea', v => v.value, ''],
+    ['AnchorHref', 'a', v => v.href, ''],
+  ]) {
+    for (const detached of [false, true]) {
+      const key = (detached ? 'detached' : 'window') + name;
+      cases[key] = workload(() => {
+        const doc = detached ? document.implementation.createHTMLDocument('') : document;
+        return Array.from({length: 128}, () => doc.createElement(tag));
+      }, values => {
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += read(values[i & 127]) === expected;
+        if (hits !== count) throw Error(key);
+        return hits;
+      }, 'reads');
+    }
+  }
   return cases;
 })()
