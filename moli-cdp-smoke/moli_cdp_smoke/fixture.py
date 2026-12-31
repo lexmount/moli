@@ -22,6 +22,9 @@ from .config import REPO_ROOT
 from .web_security_fixture import WebSecurityFixture
 
 
+NAVIGATION_SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><title>navigation</title></svg>'
+
+
 def websocket_accept_key(key: str) -> str:
     digest = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
     return base64.b64encode(digest).decode("ascii")
@@ -1865,6 +1868,8 @@ class FixtureServer:
                     )
                 elif route == "/download":
                     self._send_download("smoke-download.txt", b"download contents")
+                elif route == "/navigation.svg":
+                    self._send_common(HTTPStatus.OK, "image/svg+xml", NAVIGATION_SVG)
                 elif route == "/navigation-download-html":
                     self._send_common(
                         HTTPStatus.OK,
