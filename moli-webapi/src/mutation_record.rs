@@ -47,7 +47,7 @@ pub struct MutationRecordDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MutationRecord, enumerable)]
+#[webapi(interface = web_api_interfaces::MutationRecord, enumerable, signature)]
 struct MutationRecordPrototypeDeclaration {
     #[webapi(accessor_property = "type", resolved_getter = attribute_getter, data = callback_data_index_value(scope, 0))]
     record_type: (),

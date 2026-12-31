@@ -22,7 +22,7 @@ struct HistoryTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Navigation, enumerable)]
+#[webapi(interface = web_api_interfaces::Navigation, enumerable, signature)]
 struct NavigationTemplateMethodsDeclaration {
     #[webapi(method, length = 1, callback = navigation_navigate_callback)]
     navigate: (),

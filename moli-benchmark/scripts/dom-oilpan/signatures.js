@@ -244,6 +244,11 @@
     detachedClassListLength: stable(
       () => classTokens(document.implementation.createHTMLDocument('')), v => v.length),
     messageData: stable(() => new MessageEvent('message', {data: 'x'}), v => v.data),
+    timingStart: stable(() => performance.timing, v => v.navigationStart),
+    navigationType: stable(() => performance.navigation, v => v.type),
+    intersectionRoot: stable(() => new IntersectionObserver(() => {}), v => v.root),
+    markDuration: stable(() => performance.mark('moli-signature'), v => v.duration),
+    timeOrigin: stable(() => performance, v => v.timeOrigin),
     historyLength: stable(() => history, v => v.length),
     emptyStreamTracks: stable(() => new MediaStream(), s => s.getTracks().length, 'calls'),
     canvasVideoTracks: stable(
