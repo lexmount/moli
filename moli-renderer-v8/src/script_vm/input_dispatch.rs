@@ -2628,9 +2628,9 @@ impl ScriptVm {
             let raw_coordinates = InputEventCoordinates::from_root(x, y)
                 .with_client(f64::from(raw_point.x), f64::from(raw_point.y))
                 .with_movement(movement);
-            // Without a raw update, this move must not process capture twice.
-            // A release requested by gotpointercapture waits for the next event.
-            if event_name == "mousemove"
+            // Chorded button changes also produce pointermove. Only a delivered
+            // raw update can process pending capture again before that move.
+            if pointer_event_name == Some("pointermove")
                 && unsafe { &*runtime_ptr }.dom_host().is_connected(handle)
                 && unsafe { &*runtime_ptr }.has_listener_on_event_path(
                     runtime_ptr,

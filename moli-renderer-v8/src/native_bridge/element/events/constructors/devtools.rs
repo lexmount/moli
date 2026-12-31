@@ -197,6 +197,12 @@ pub(crate) fn construct_sampled_pointer_event_for_target<'s>(
     runtime.input_owner_for_document(document)?;
     let context = node_owner_document_relevant_context(scope, runtime_ptr, target)?;
     let scope = &mut v8::ContextScope::new(scope, context);
+    if event_type == "pointerrawupdate" {
+        let window = context.global(scope);
+        if !crate::context_bootstrap::window_realm_secure_context_available(scope, window) {
+            return None;
+        }
+    }
     construct_pointer_event(
         scope,
         event_type,
