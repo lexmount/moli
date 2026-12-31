@@ -805,11 +805,10 @@ pub(crate) fn window_event_access<'s>(
         unsafe { &*target_host }
             .window_execution_context_can_access(accessing_identity, target_identity)
     } else {
-        unsafe { &*accessing_host }.window_execution_context_can_access_other_host(
-            accessing_identity,
-            unsafe { &*target_host },
-            target_identity,
-        )
+        // An initial about:blank can inherit its opener's opaque origin
+        // across Pages. Use the same token and origin checks as Window
+        // property access, after checking both contexts are still current.
+        crate::native_bridge::window_contexts_allow_access(scope, accessing, target_context)
     };
     if allowed {
         WindowEventAccess::Allowed

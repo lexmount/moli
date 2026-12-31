@@ -463,6 +463,44 @@ async fn auxiliary_page_messages_and_rejections_reach_the_actual_page() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opener_listener_runs_on_the_initial_blank_window_with_its_inherited_origin() {
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(
+        discover_browser_websocket_url(addr)
+            .await
+            .expect("discover browser endpoint"),
+    )
+    .await
+    .unwrap();
+    let opener_id = create_dynamic_target(&mut browser, 1).await;
+    let mut opener = connect_dynamic_page(addr, &opener_id).await;
+    let (_id, _popup) = open_auxiliary(addr, &mut opener, "").await;
+    assert_eq!(
+        evaluate_window_name_probe(
+            &mut opener,
+            2,
+            r#"
+            (() => {
+                const calls = [];
+                const listener = function(event) {
+                    calls.push(this === p && event.target === p && event.currentTarget === p &&
+                        event.composedPath()[0] === p);
+                };
+                p.addEventListener('verify', listener);
+                p.dispatchEvent(new p.Event('verify'));
+                p.removeEventListener('verify', listener);
+                p.dispatchEvent(new p.Event('verify'));
+                return [p.opener === window, p.origin === origin, calls];
+            })()
+            "#,
+        )
+        .await,
+        json!([true, true, [true]])
+    );
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auxiliary_page_created_by_a_link_has_the_live_opener() {
     let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
         Router::new().fallback(get(|| async { axum::response::Html("<p>page</p>") })),
