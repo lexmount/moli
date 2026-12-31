@@ -1,6 +1,5 @@
 //! FormData bindings. The runtime supplies live form entries and platform wrappers.
 
-use crate::url_api::callback_value_string;
 use moli_v8_util::{global_constructor_object, throw_type_error, v8_string};
 
 mod callbacks;

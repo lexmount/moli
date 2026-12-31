@@ -413,6 +413,25 @@ fn canvas_styles_round_trip_hsl_and_hwb_with_non_finite_components() {
 }
 
 #[test]
+fn window_webgl_members_check_their_own_interface() {
+    if crate::context_bootstrap::canvas::native_webgl_enabled() {
+        return;
+    }
+    let mut vm = new_storage_html_test_vm("https://webgl-receivers.test/");
+    vm.eval(
+        r#"
+        const gl = document.createElement('canvas').getContext('webgl');
+        const gl2 = new OffscreenCanvas(4, 4).getContext('webgl2');
+    "#,
+    )
+    .unwrap();
+    let result = vm
+        .eval(include_str!("../../../tests/fixtures/webgl-receivers.js"))
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn webgl_contexts_expose_their_canvas_as_a_read_only_prototype_attribute() {
     let mut vm = new_storage_html_test_vm("https://webgl-canvas-owner.test/");
     let result = vm.eval(r##"
@@ -1336,17 +1355,37 @@ fn canvas_text_metrics_uses_the_context_realm() {
               const local = childContext.measureText.call(localContext, 'Hello');
               const foreign = localContext.measureText.call(childContext, 'Hello');
               const getter = Object.getOwnPropertyDescriptor(TextMetrics.prototype, 'width').get;
-              return [
+              const childGetter = Object.getOwnPropertyDescriptor(child.TextMetrics.prototype, 'width').get;
+              const width = foreign.width;
+              const vertical = ['actualBoundingBoxAscent', 'actualBoundingBoxDescent'].map(name => [
+                Object.getOwnPropertyDescriptor(TextMetrics.prototype, name).get, foreign[name]
+              ]);
+              const checks = [
                 Object.getPrototypeOf(local) === TextMetrics.prototype,
                 Object.getPrototypeOf(foreign) === child.TextMetrics.prototype,
-                getter.call(foreign) === foreign.width,
-                foreign.width > 0
-              ].join('|');
+                getter.call(foreign) === width, width > 0,
+                Reflect.get(child.TextMetrics.prototype, 'width', local) === local.width
+              ];
+              try {
+                childGetter.call(Object.create(child.TextMetrics.prototype));
+                return 'accepted forged receiver';
+              } catch (error) {
+                checks.push(error instanceof child.TypeError && !(error instanceof TypeError));
+              }
+              child.TextMetrics = function () { throw Error('author constructor'); };
+              checks.push(childContext.measureText('Hello').width === width);
+              Object.setPrototypeOf(foreign, null);
+              frame.remove();
+              checks.push(getter.call(foreign) === width, childGetter.call(foreign) === width);
+              for (const [read, value] of vertical) {
+                checks.push(Number.isFinite(value), read.call(foreign) === value);
+              }
+              return checks.every(Boolean) ? 'ok' : checks.join('|');
             })()
             "#,
         )
         .expect("TextMetrics should use the canvas context's realm");
-    assert_eq!(result, "true|true|true|true");
+    assert_eq!(result, "ok");
 }
 
 #[cfg(feature = "devtools")]
@@ -6185,6 +6224,10 @@ fn registered_text_metrics_keep_their_measured_width_and_bounds() {
             r###"(() => {
         const width = wide.width;
         if (!(width > emptyView.width) || metricsView.width !== width) return 'width';
+        const proto = TextMetrics.prototype;
+        const getter = Object.getOwnPropertyDescriptor(proto, 'width').get;
+        if (getter.call(metricsView) !== width ||
+            Reflect.get(proto, 'width', emptyView) !== empty.width) return 'borrowed';
         for (const key of ['actualBoundingBoxAscent','actualBoundingBoxDescent']) {
             if (metricsView[key] !== wide[key] || emptyView[key] !== empty[key]) return key;
         }

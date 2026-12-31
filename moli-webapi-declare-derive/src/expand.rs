@@ -17,7 +17,38 @@ struct CallbackMappings {
     helpers: Vec<proc_macro2::TokenStream>,
 }
 
+fn can_sign_callback(attrs: &FieldAttrs, setter: bool) -> bool {
+    let access = attrs.receiver_access_check.unwrap_or_default();
+    attrs.signature
+        && attrs.access_policy.is_none()
+        && if setter {
+            !access.checks_setter()
+        } else {
+            !access.checks_getter() && !attrs.returns_promise
+        }
+}
+
 impl CallbackMappings {
+    fn template_callback(
+        &mut self,
+        callback: &MemberCallback,
+        attrs: &FieldAttrs,
+        setter: bool,
+    ) -> proc_macro2::TokenStream {
+        let checked = self.map(expand_callback(callback, attrs, setter));
+        let signed = if can_sign_callback(attrs, setter) {
+            let mapping = self.map(expand_callback_adapter(callback, attrs, setter, true));
+            quote!(::std::option::Option::Some(#mapping))
+        } else {
+            quote!(::std::option::Option::None)
+        };
+        quote! {
+            ::moli_webapi_declare::__private::TemplateCallback {
+                checked: #checked, signed: #signed,
+            }
+        }
+    }
+
     fn map(&mut self, callback: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
         let name = format_ident!("__webapi_callback_mapping_{}", self.helpers.len());
         self.helpers.push(quote! {
@@ -92,10 +123,14 @@ pub(crate) fn expand_webapi_function_template(
         quote!(#name)
     };
     let register_constructor = match (&attrs.constructor, &attrs.interface) {
-        (Some(ConstructorAttr::Callback(_)), Some(interface)) => quote! {
-            ::moli_webapi_declare::register_web_api_constructor(scope, <#interface>::DESCRIPTOR, template)
-                .expect("register Web API constructor template");
-        },
+        (constructor, Some(interface))
+            if attrs.signature || matches!(constructor, Some(ConstructorAttr::Callback(_))) =>
+        {
+            quote! {
+                ::moli_webapi_declare::register_web_api_constructor(scope, <#interface>::DESCRIPTOR, template)
+                    .expect("register Web API constructor template");
+            }
+        }
         _ => quote!(),
     };
     let constructor_callback = match attrs
@@ -157,6 +192,7 @@ pub(crate) fn expand_webapi_function_template(
         attrs.rename_all,
         FieldDefaults {
             receiver: attrs.receiver.as_ref(),
+            signature: attrs.signature,
             receiver_access_check: attrs.receiver_access_check,
             enumerable: attrs.default_enumerable,
             ..FieldDefaults::default()
@@ -217,7 +253,16 @@ pub(crate) fn expand_webapi_function_template(
         template_methods,
         prototype_methods,
     } = template_fields;
-
+    let prototype_signature = if attrs.signature {
+        let interface = attrs.interface.as_ref().expect("validated signature owner");
+        quote!(::moli_webapi_declare::__private::prototype_signature(scope, #interface::DESCRIPTOR, prototype))
+    } else {
+        quote!(
+            ::std::option::Option::<
+                ::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::Signature>,
+            >::None
+        )
+    };
     Ok(quote! {
         impl #impl_generics #struct_name #ty_generics #where_clause {
             #(#callback_mappings)*
@@ -235,9 +280,9 @@ pub(crate) fn expand_webapi_function_template(
                     .build(scope);
                 template.set_class_name(::moli_webapi_declare::__private::v8str(scope, #template_name));
                 Self::initialize_template(scope, template);
+                #register_constructor
                 let prototype = template.prototype_template(scope);
                 Self::initialize_prototype_template(scope, prototype);
-                #register_constructor
                 template
             }
 
@@ -254,6 +299,7 @@ pub(crate) fn expand_webapi_function_template(
                 scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_, ()>,
                 prototype: ::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::ObjectTemplate>,
             ) {
+                let __webapi_signature = #prototype_signature;
                 #initialize_prototype_to_string_tag
                 #(#prototype_methods)*
             }
@@ -374,6 +420,7 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
         attrs.rename_all,
         FieldDefaults {
             receiver: attrs.receiver.as_ref(),
+            signature: attrs.signature,
             receiver_access_check: attrs.receiver_access_check,
             data_properties: attrs.default_data_properties,
             enumerable: attrs.default_enumerable,
@@ -432,8 +479,8 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
                 self.initialize(scope, object)?;
             }
         }
-        ObjectRole::Instance(_) => quote! {
-            let object = ::moli_webapi_declare::web_api_object(scope);
+        ObjectRole::Instance(interface) => quote! {
+            let object = ::moli_webapi_declare::__private::plain_instance(scope, <#interface>::DESCRIPTOR)?;
             self.bind_into(scope, object)?;
         },
         ObjectRole::Plain => quote! {
@@ -580,7 +627,7 @@ fn flush_template_methods(
         let methods = std::mem::take(methods);
         output.push(quote! {
             ::moli_webapi_declare::__private::install_function_template_methods(
-                scope, prototype, const { &[#(#methods),*] },
+                scope, prototype, __webapi_signature, const { &[#(#methods),*] },
             );
         });
     }
@@ -607,7 +654,7 @@ fn static_template_method(
             "method field requires #[webapi(callback = path)]",
         )
     })?;
-    let callback = callback_mappings.map(expand_callback(callback, attrs, false));
+    let callback = callback_mappings.template_callback(callback, attrs, false);
     let length = attrs.length.unwrap_or(0);
     let enumerable = attrs.enumerable;
     let readonly = attrs.readonly;
@@ -637,7 +684,7 @@ fn flush_template_accessors(
         let accessors = std::mem::take(accessors);
         output.push(quote! {
             ::moli_webapi_declare::__private::install_function_template_accessors(
-                scope, prototype, const { &[#(#accessors),*] },
+                scope, prototype, __webapi_signature, const { &[#(#accessors),*] },
             );
         });
     }
@@ -674,10 +721,10 @@ fn static_template_accessor(
             "`accessor_property` field requires #[webapi(getter = path)]",
         )
     })?;
-    let getter = callback_mappings.map(expand_callback(getter, attrs, false));
+    let getter = callback_mappings.template_callback(getter, attrs, false);
     let setter = match attrs.setter.as_ref() {
         Some(setter) => {
-            let setter = callback_mappings.map(expand_callback(setter, attrs, true));
+            let setter = callback_mappings.template_callback(setter, attrs, true);
             quote!(::std::option::Option::Some(#setter))
         }
         None => quote!(::std::option::Option::None),
@@ -751,6 +798,7 @@ fn expand_function_template_fields(
                 field,
                 attrs,
                 template_name,
+                callback_mappings,
                 binding,
             )?);
             continue;
@@ -766,6 +814,7 @@ fn expand_function_template_fields(
                 field,
                 attrs,
                 template_name,
+                callback_mappings,
                 binding,
             )?);
             continue;
@@ -775,6 +824,7 @@ fn expand_function_template_fields(
                 field,
                 attrs,
                 template_name,
+                callback_mappings,
             )?);
             continue;
         }
@@ -854,6 +904,7 @@ fn expand_function_template_method_field(
     field: &Field,
     attrs: &crate::attrs::FieldAttrs,
     template_name: &proc_macro2::TokenStream,
+    callback_mappings: &mut CallbackMappings,
     binding: syn::Ident,
 ) -> Result<proc_macro2::TokenStream, Error> {
     let key = webapi_field_key(field, attrs)?;
@@ -881,9 +932,14 @@ fn expand_function_template_method_field(
     };
     let length = attrs.length.unwrap_or(0);
     let attributes = property_attributes(attrs);
-    let callback = expand_callback(callback, attrs, false);
+    let callback = callback_mappings.template_callback(callback, attrs, false);
+    let signature = if matches!(attrs.kind, FieldKind::StaticMethod) {
+        quote!(::std::option::Option::None)
+    } else {
+        quote!(__webapi_signature)
+    };
     let member = expand_template_function_member(
-        &callback,
+        &quote!(#callback.select(#signature)),
         length,
         attrs.data.as_ref(),
         template_name,
@@ -950,6 +1006,7 @@ fn expand_function_template_accessor_property_field(
     field: &Field,
     attrs: &crate::attrs::FieldAttrs,
     template_name: &proc_macro2::TokenStream,
+    callback_mappings: &mut CallbackMappings,
 ) -> Result<proc_macro2::TokenStream, Error> {
     let key = webapi_field_key(field, attrs)?;
     let getter_class_name = expand_template_accessor_class_name(
@@ -970,8 +1027,9 @@ fn expand_function_template_accessor_property_field(
         } else {
             &getter_class_name
         };
+        let callback = callback_mappings.template_callback(callback, attrs, is_setter);
         expand_template_function_member(
-            callback,
+            &quote!(#callback.select(__webapi_signature)),
             i32::from(is_setter),
             data,
             template_name,
@@ -1342,19 +1400,14 @@ fn expand_accessor_property_field(
     let property_key = key.property_key;
     let (getter, setter) = expand_accessor_callbacks(attrs, |callback, is_setter, data| {
         let accessor_name = if is_setter { "setter" } else { "getter" };
-        let check_receiver = if is_setter {
-            attrs
-                .receiver_access_check
-                .unwrap_or_default()
-                .checks_setter()
-        } else {
-            attrs
-                .receiver_access_check
-                .unwrap_or_default()
-                .checks_getter()
-        };
-        let function =
-            expand_function_builder(callback, i32::from(is_setter), data, &name, check_receiver);
+        let function = expand_function_builder(
+            callback,
+            attrs,
+            is_setter,
+            i32::from(is_setter),
+            data,
+            &name,
+        );
         quote! {
             #function.ok_or_else(|| {
                 ::moli_webapi_declare::BindError::new(
@@ -1443,17 +1496,8 @@ fn expand_object_method_field(
     let enumerable = attrs.enumerable;
     let writable = !attrs.readonly;
     let configurable = !attrs.dont_delete;
-    let callback = expand_callback(callback, attrs, false);
-    let build_function = expand_function_builder(
-        &callback,
-        length,
-        attrs.data.as_ref(),
-        &name,
-        attrs
-            .receiver_access_check
-            .unwrap_or_default()
-            .checks_getter(),
-    );
+    let build_function =
+        expand_function_builder(callback, attrs, false, length, attrs.data.as_ref(), &name);
     let install_method = quote! {
         let function = #build_function.ok_or_else(|| {
             ::moli_webapi_declare::BindError::new(
@@ -1612,11 +1656,7 @@ fn expand_native_data_property_configuration(
 /// function construction and its installation-time failure handling.
 fn expand_accessor_callbacks(
     attrs: &FieldAttrs,
-    mut build: impl FnMut(
-        &proc_macro2::TokenStream,
-        bool,
-        Option<&syn::Expr>,
-    ) -> proc_macro2::TokenStream,
+    mut build: impl FnMut(&MemberCallback, bool, Option<&syn::Expr>) -> proc_macro2::TokenStream,
 ) -> (Option<proc_macro2::TokenStream>, proc_macro2::TokenStream) {
     let mut expand = |callback: &Option<MemberCallback>, is_setter| {
         callback.as_ref().map(|callback| {
@@ -1625,11 +1665,7 @@ fn expand_accessor_callbacks(
             } else {
                 attrs.data.as_ref()
             };
-            build(
-                &expand_callback(callback, attrs, is_setter),
-                is_setter,
-                data,
-            )
+            build(callback, is_setter, data)
         })
     };
     let getter = expand(&attrs.getter, false);
@@ -1677,17 +1713,63 @@ fn resolve_interfaces(
 
 fn expand_callback(
     callback: &MemberCallback,
-    attrs: &crate::attrs::FieldAttrs,
+    attrs: &FieldAttrs,
     is_setter: bool,
 ) -> proc_macro2::TokenStream {
+    expand_callback_adapter(callback, attrs, is_setter, false)
+}
+
+fn expand_callback_adapter(
+    callback: &MemberCallback,
+    attrs: &FieldAttrs,
+    is_setter: bool,
+    signed: bool,
+) -> proc_macro2::TokenStream {
+    if attrs.snapshot {
+        let Some(ReceiverAttr::Interfaces(interfaces)) = &attrs.receiver else {
+            unreachable!("validated snapshot receiver")
+        };
+        let [interface] = interfaces.as_slice() else {
+            unreachable!("validated snapshot owner")
+        };
+        return quote! {{
+            fn __webapi_snapshot<'s>(
+                scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_>,
+                args: ::moli_webapi_declare::v8::FunctionCallbackArguments<'s>,
+                rv: ::moli_webapi_declare::v8::ReturnValue<'s>,
+            ) {
+                ::moli_webapi_declare::__private::return_snapshot(
+                    scope, args.this(), rv, #interface::DESCRIPTOR, #signed,
+                    const { #callback },
+                );
+            }
+            __webapi_snapshot
+        }};
+    }
     let returns_promise = attrs.returns_promise && !is_setter;
-    if attrs.receiver.is_none() && attrs.access_policy.is_none() && !returns_promise {
-        // The closure is zero-sized and can name Self or the enclosing
-        // type parameters. Coerce the member to a fn pointer inside it.
-        return quote!(::moli_webapi_declare::__private::member_adapter(
-            |scope, args, rv| ::moli_webapi_declare::__private::invoke_member_callback(
+    // Signed callbacks must use the template's identity check below, even
+    // when their Rust handler doesn't need a resolved instance.
+    if !signed && attrs.access_policy.is_none() && !returns_promise {
+        let invoke = match &attrs.receiver {
+            Some(ReceiverAttr::Interfaces(interfaces)) if callback.resolved => {
+                let resolve = resolve_interfaces(interfaces, quote!(scope), quote!(object));
+                quote!(::moli_webapi_declare::__private::invoke_checked_member_callback(
+                    scope, args, rv, |scope, object| #resolve, #callback,
+                ))
+            }
+            Some(receiver) => {
+                let check = receiver.check(quote!(scope), quote!(object));
+                quote!(::moli_webapi_declare::__private::invoke_checked_member_callback(
+                    scope, args, rv, |scope, object| (#check).then_some(()),
+                    |scope, (), args, rv| #callback(scope, args, rv),
+                ))
+            }
+            None => quote!(::moli_webapi_declare::__private::invoke_member_callback(
                 scope, args, rv, #callback,
-            )
+            )),
+        };
+        return quote!(::moli_webapi_declare::__private::member_adapter(
+            |scope, args, rv| #invoke
         ));
     }
     let illegal_invocation = quote! {
@@ -1695,15 +1777,26 @@ fn expand_callback(
         return;
     };
     let (receiver_check, receiver_arg) = match &attrs.receiver {
-        Some(ReceiverAttr::Interfaces(interfaces)) if callback.resolved => {
-            let resolve = resolve_interfaces(interfaces, quote!(scope), quote!(args.this()));
+        Some(ReceiverAttr::Interfaces(interfaces)) if callback.resolved || signed => {
+            let resolve = if signed {
+                let [interface] = interfaces.as_slice() else {
+                    unreachable!("validated signature owner")
+                };
+                quote!(::moli_webapi_declare::__private::signed_instance(scope, args.this(), #interface::DESCRIPTOR))
+            } else {
+                resolve_interfaces(interfaces, quote!(scope), quote!(args.this()))
+            };
             (
                 quote! {
                     let Some(__webapi_receiver) = #resolve else {
                         #illegal_invocation
                     };
                 },
-                quote!(__webapi_receiver,),
+                if callback.resolved {
+                    quote!(__webapi_receiver,)
+                } else {
+                    quote!()
+                },
             )
         }
         Some(receiver) => {
@@ -1748,12 +1841,32 @@ fn expand_callback(
 }
 
 fn expand_function_builder(
-    callback: &proc_macro2::TokenStream,
+    callback: &MemberCallback,
+    attrs: &FieldAttrs,
+    setter: bool,
     length: i32,
     data: Option<&syn::Expr>,
     display_name: &proc_macro2::TokenStream,
-    receiver_access_check: bool,
 ) -> proc_macro2::TokenStream {
+    let access = attrs.receiver_access_check.unwrap_or_default();
+    let receiver_access_check = if setter {
+        access.checks_setter()
+    } else {
+        access.checks_getter()
+    };
+    let signed = if can_sign_callback(attrs, setter) {
+        let Some(ReceiverAttr::Interfaces(types)) = &attrs.receiver else {
+            unreachable!("signed fragment receiver")
+        };
+        let interface = &types[0];
+        let adapter = expand_callback_adapter(callback, attrs, setter, true);
+        quote!(::std::option::Option::Some((#interface::DESCRIPTOR, ::moli_webapi_declare::v8::MapFnTo::<
+            ::moli_webapi_declare::v8::FunctionCallback
+        >::map_fn_to(#adapter))))
+    } else {
+        quote!(::std::option::Option::None)
+    };
+    let callback = expand_callback(callback, attrs, setter);
     // Evaluate callback state during installation, where both `scope` and
     // `self` exist. Merely carrying Rust state does not expose a JS property.
     let convert_data = data.map(|data| quote! {
@@ -1782,6 +1895,7 @@ fn expand_function_builder(
             #length,
             #data,
             #receiver_access_check,
+            #signed,
         )
     }}
 }
@@ -1818,9 +1932,7 @@ fn expand_template_function_member(
     };
     quote! {
         ::moli_webapi_declare::__private::FunctionTemplateMember {
-            callback: ::moli_webapi_declare::v8::MapFnTo::<
-                ::moli_webapi_declare::v8::FunctionCallback,
-            >::map_fn_to(#callback),
+            callback: #callback,
             length: #length,
             data: #data,
             class_name: #class_name,
@@ -2122,6 +2234,35 @@ fn named_fields(data: &Data) -> Result<Vec<Field>, Error> {
 #[cfg(test)]
 mod tests {
     use super::{expand_webapi_function_template, expand_webapi_object};
+
+    #[test]
+    fn snapshots_reject_callbacks_and_observable_argument_processing() {
+        for attributes in [
+            quote::quote!(method, snapshot = VALUE, length = 1),
+            quote::quote!(method, snapshot = VALUE, callback = f),
+            quote::quote!(method, snapshot = VALUE, access_policy = allow),
+            quote::quote!(accessor_property, snapshot = VALUE, returns_promise),
+            quote::quote!(accessor_property, snapshot = VALUE, receiver_access_check),
+            quote::quote!(accessor_property, getter = f, snapshot = VALUE),
+            quote::quote!(accessor_property, setter = f, snapshot = VALUE),
+            quote::quote!(accessor_property, snapshot = VALUE, data = 42),
+            quote::quote!(accessor_property, snapshot = VALUE, snapshot = OTHER),
+            quote::quote!(accessor_property, snapshot = VALUE, signature = false),
+            quote::quote!(static_method, snapshot = VALUE),
+        ] {
+            let input = syn::parse_quote! {
+                #[webapi(interface = Example, signature)]
+                struct Invalid {
+                    #[webapi(#attributes)]
+                    value: (),
+                }
+            };
+            assert!(
+                expand_webapi_function_template(input).is_err(),
+                "{attributes}"
+            );
+        }
+    }
 
     #[test]
     fn shared_receiver_uses_a_single_resolution_for_all_declared_interfaces() {

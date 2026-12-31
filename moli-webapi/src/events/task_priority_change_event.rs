@@ -23,7 +23,7 @@ pub enum TaskPriority {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TaskPriorityChangeEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::TaskPriorityChangeEvent, enumerable, signature)]
 struct TaskPriorityChangeEventPrototype {
     #[webapi(accessor_property, getter = previous_priority)]
     previous_priority: (),

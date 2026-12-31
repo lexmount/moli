@@ -586,6 +586,38 @@ fn dom_parser_native_query_selector_all_declares_node_list_shell() {
 }
 
 #[test]
+fn dom_parser_preserves_element_properties_on_both_sides_of_the_eager_limit() {
+    let mut vm = new_storage_html_test_vm("https://dom-parser-element-properties.test/");
+    let result = vm.eval(r#"
+(() => {
+  // The parser inserts document, html, head and body before these four nodes.
+  for (const count of [0, 992, 993, 1500]) {
+    const d = new DOMParser().parseFromString(
+      "<section></section><select><option>x</option></select>" + "<br>".repeat(count),
+      "text/html"
+    );
+    const element = d.querySelector("section");
+    const symbol = Symbol("extra");
+    for (const name of ["href", "src", "name", "customValue", symbol]) {
+      const value = {};
+      if (!Reflect.set(element, name, value) || element[name] !== value ||
+          !Object.hasOwn(element, name) || !(name in element)) throw Error("write " + count);
+    }
+    const method = () => "override";
+    element.querySelector = method;
+    if (element.querySelector !== method || d.body.firstElementChild !== element) throw Error("identity");
+    document.body.appendChild(element);
+    if (element[symbol] === undefined || element.querySelector !== method) throw Error("adoption");
+    delete element.querySelector;
+    if (element.querySelector !== Element.prototype.querySelector) throw Error("prototype");
+  }
+  return "ok";
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_parser_import_uses_native_attributes_after_attribute_method_tamper() {
     let mut vm = new_storage_test_vm("https://dom-parser-import-native-attributes.test/");
 
@@ -608,19 +640,25 @@ fn dom_parser_import_uses_native_attributes_after_attribute_method_tamper() {
   );
   const imported = target.body.appendChild(section);
   return [
+    imported === section,
     imported.getAttribute('id'),
-    imported.getAttribute('data-real'),
-    imported.getAttribute('data-fake'),
-    imported.getAttributeNS('urn:attr', 'flag'),
-    imported.hasAttributeNS('urn:attr', 'flag'),
-    imported.getAttributeNames().join(',')
+    imported.getAttributeNames().join(','),
+    Element.prototype.getAttribute.call(imported, 'id'),
+    Element.prototype.getAttribute.call(imported, 'data-real'),
+    Element.prototype.getAttribute.call(imported, 'data-fake'),
+    Element.prototype.getAttributeNS.call(imported, 'urn:attr', 'flag'),
+    Element.prototype.hasAttributeNS.call(imported, 'urn:attr', 'flag'),
+    Element.prototype.getAttributeNames.call(imported).join(',')
   ].join('|');
 })()
 "#,
         )
         .expect("DOMParser import should use native source attributes after method tamper");
 
-    assert_eq!(result, "source|native||value|true|id,data-real,a:flag");
+    assert_eq!(
+        result,
+        "true|tampered|data-fake|source|native||value|true|id,data-real,a:flag"
+    );
 }
 
 #[test]
@@ -1760,4 +1798,135 @@ fn fragment_query_methods_require_one_selector_on_both_document_kinds() {
         )
         .unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn detached_wrappers_inherit_dom_members_and_keep_author_properties_when_moved() {
+    let mut vm = new_storage_html_test_vm("https://detached-properties.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+                const doc = document.implementation.createHTMLDocument("");
+                for (const [node, names] of [
+                    [doc.createElement("select"), ["item", "remove", "options", "length"]],
+                    [doc.createElement("input"), ["value", "checked", "form"]],
+                    [doc.createElement("section"), ["title", "matches", "querySelector"]],
+                    [doc.createTextNode("hi"), ["data", "length", "parentElement"]],
+                    [doc.createComment("hi"), ["data", "parentNode"]],
+                ]) {
+                    for (const name of names) {
+                        if (!(name in node) || Object.hasOwn(node, name)) return name + " shadowed";
+                        Object.defineProperty(node, name, {configurable: true, value: node});
+                    }
+                    doc.body.appendChild(node);
+                    document.body.appendChild(node);
+                    doc.adoptNode(node);
+                    for (const name of names) {
+                        if (node[name] !== node || !Object.hasOwn(node, name)) return name + " lost";
+                    }
+                }
+                return "ok";
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn detached_nodes_inherit_their_interface_tag() {
+    let mut vm = new_storage_html_test_vm("https://detached-tag.test/");
+    let result = vm.eval(r#"(() => {
+        const doc = document.implementation.createHTMLDocument('');
+        const xml = document.implementation.createDocument('urn:example', 'root');
+        const tag = Symbol.toStringTag;
+        const host = doc.createElement('div');
+        for (const [node, name] of [
+            [doc, 'HTMLDocument'], [xml, 'XMLDocument'], [xml.documentElement, 'Element'],
+            [doc.createElement('input'), 'HTMLInputElement'],
+            [doc.createElement('select'), 'HTMLSelectElement'],
+            [doc.createElement('form'), 'HTMLFormElement'],
+            [doc.createElementNS('http://www.w3.org/2000/svg', 'circle'), 'SVGCircleElement'],
+            [doc.createElementNS('http://www.w3.org/1998/Math/MathML', 'mrow'), 'MathMLElement'],
+            [doc.implementation.createDocumentType('html', '', ''), 'DocumentType'],
+            [host.attachShadow({mode: 'open'}), 'ShadowRoot'],
+        ]) {
+            if (Object.hasOwn(node, tag) || node[tag] !== name) return name;
+        }
+        Object.defineProperty(HTMLInputElement.prototype, tag, {configurable: true, value: 'Override'});
+        const input = doc.createElement('input');
+        if (Object.prototype.toString.call(input) !== '[object Override]') return 'overridden';
+        Object.defineProperty(input, tag, {value: 'own'});
+        document.adoptNode(input);
+        return input[tag] === 'own' ? 'ok' : 'adopted';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn detached_doctypes_and_shadow_roots_use_their_own_interface_prototypes() {
+    let mut vm = new_storage_html_test_vm("https://detached-prototypes.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const doc = document.implementation.createHTMLDocument('');
+        const type = doc.implementation.createDocumentType('html', '', '');
+        for (const node of [type, type.cloneNode(), doc.doctype.cloneNode()]) {
+            if (Object.getPrototypeOf(node) !== DocumentType.prototype ||
+                node.remove !== DocumentType.prototype.remove ||
+                node.cloneNode !== Node.prototype.cloneNode ||
+                'append' in node || 'replaceChildren' in node) return 'doctype';
+        }
+        doc.doctype.remove();
+        if (doc.doctype !== null) return 'remove';
+        const host = doc.body.appendChild(doc.createElement('div'));
+        const root = host.attachShadow({mode: 'open'});
+        if (Object.getPrototypeOf(root) !== ShadowRoot.prototype ||
+            root.getRootNode !== Node.prototype.getRootNode ||
+            root.append !== DocumentFragment.prototype.append ||
+            'remove' in root || 'before' in root || 'replaceWith' in root) return 'shadow';
+        root.append('hello', doc.createElement('i'));
+        if (root.getRootNode() !== root || root.getRootNode({composed: true}) !== doc ||
+            root.lastChild.getRootNode() !== root || root.textContent !== 'hello') return 'root';
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn detached_elements_use_the_document_realm_without_reading_default_view() {
+    let mut vm = new_storage_html_test_vm("https://detached-realm.test/");
+    let result = vm.eval(r#"(() => {
+        const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const doc = w.document.implementation.createHTMLDocument('');
+        let reads = 0;
+        Object.defineProperty(doc, 'defaultView', {get() { ++reads; return window; }, configurable: true});
+        globalThis.detachedInput = Document.prototype.createElement.call(doc, 'input');
+        for (const node of [detachedInput, Node.prototype.cloneNode.call(detachedInput)]) {
+            if (node.ownerDocument !== doc || Object.getPrototypeOf(node) !== w.HTMLInputElement.prototype) return 'realm';
+        }
+        Object.defineProperty(doc, 'defaultView', {get() { throw Error('public defaultView'); }});
+        for (const [node, ctor] of [
+            [doc.createElement('form'), w.HTMLFormElement],
+            [doc.createElement('select'), w.HTMLSelectElement],
+            [doc.createElementNS('http://www.w3.org/2000/svg', 'circle'), w.SVGCircleElement],
+        ]) {
+            if (Object.getPrototypeOf(node) !== ctor.prototype) return ctor.name;
+        }
+        return reads === 0 ? 'ok' : 'observed';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "detachedInput");
+        let input = global.get(scope, key.into()).unwrap();
+        let (template, _) = crate::context_bootstrap::IntrinsicInterface::constructor_template(
+            scope,
+            "HTMLInputElement",
+        )?;
+        assert!(template.has_instance(input));
+        Ok(())
+    })
+    .unwrap();
 }

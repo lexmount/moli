@@ -93,7 +93,7 @@ struct ResizeObserverTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PerformanceObserver, enumerable)]
+#[webapi(interface = web_api_interfaces::PerformanceObserver, enumerable, signature)]
 struct PerformanceObserverTemplateMethodsDeclaration {
     #[webapi(method, length = 0, resolved_callback = performance_observer_observe_callback)]
     observe: (),

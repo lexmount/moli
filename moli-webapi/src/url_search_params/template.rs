@@ -13,6 +13,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, v8};
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::URLSearchParams,
+    signature,
     constructor_callback = url_search_params_constructor_callback,
     constructor_length = 0,
     enumerable

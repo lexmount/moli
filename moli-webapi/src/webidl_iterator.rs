@@ -3,30 +3,21 @@ use crate::interfaces as web_api_interfaces;
 use anyhow::{Result, anyhow};
 use moli_v8_util::js::{self, JsFailure};
 use moli_v8_util::{
-    get_private_object, get_private_value, materialize_hidden_function_template_prototype,
+    CachedPrivateSlot, get_private_value, materialize_hidden_function_template_prototype,
     set_private_value, throw_type_error, v8str,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, v8};
+use moli_webapi_declare::{
+    WebApiFunctionTemplate, WebApiFunctionTemplateDeclaration, WebApiObject, v8,
+};
 use moli_webidl as webidl;
+use std::{marker::PhantomData, rc::Rc};
 
-const SNAPSHOT_ITERATOR_VALUES_SLOT: &str = "__moliWebIdlIteratorValues";
-const SNAPSHOT_ITERATOR_INDEX_SLOT: &str = "__moliWebIdlIteratorIndex";
-const NATIVE_COLLECTION_ITERATOR_SLOT: &str = "__moliWebIdlNativeCollectionIterator";
-const NATIVE_COLLECTION_ITERATOR_NEXT_SLOT: &str = "__moliWebIdlNativeCollectionIteratorNext";
 const NATIVE_SET_ENTRIES_INTRINSIC_SLOT: &str = "__moliSetEntriesIntrinsic";
 const NATIVE_SET_KEYS_INTRINSIC_SLOT: &str = "__moliSetKeysIntrinsic";
 const NATIVE_SET_VALUES_INTRINSIC_SLOT: &str = "__moliSetValuesIntrinsic";
 const NATIVE_SET_ITERATOR_NEXT_INTRINSIC_SLOT: &str = "__moliSetIteratorNextIntrinsic";
 const NATIVE_REFLECT_APPLY_INTRINSIC_SLOT: &str = "__moliReflectApplyIntrinsic";
 const NATIVE_REFLECT_CONSTRUCT_INTRINSIC_SLOT: &str = "__moliReflectConstructIntrinsic";
-const STYLE_PROPERTY_MAP_ITERATOR_PROTOTYPE_SLOT: &str = "__moliStylePropertyMapIteratorPrototype";
-const EVENT_COUNTS_ITERATOR_PROTOTYPE_SLOT: &str = "__moliEventCountsIteratorPrototype";
-const FONT_FACE_SET_ITERATOR_PROTOTYPE_SLOT: &str = "__moliFontFaceSetIteratorPrototype";
-const VIEW_TRANSITION_TYPE_SET_ITERATOR_PROTOTYPE_SLOT: &str =
-    "__moliViewTransitionTypeSetIteratorPrototype";
-const CUSTOM_STATE_SET_ITERATOR_PROTOTYPE_SLOT: &str = "__moliCustomStateSetIteratorPrototype";
-const CSS_FONT_FEATURE_VALUES_MAP_ITERATOR_PROTOTYPE_SLOT: &str =
-    "__moliCssFontFeatureValuesMapIteratorPrototype";
 
 #[derive(WebApiObject)]
 #[webapi(plain, data_properties, enumerable)]
@@ -45,19 +36,37 @@ pub(crate) fn pair_iterator_result<'s>(
         .expect("pair iterator result should bind")
 }
 
-pub(crate) fn pair_iterator_prototype<'s>(
+// Iterators have no public constructor. Share the native owner across realms
+// for borrowed next(), and hide the constructor once on each realm's prototype.
+fn new_iterator<'s, T: WebApiFunctionTemplateDeclaration + 'static>(
     scope: &mut v8::PinScope<'s, '_>,
-    slot: &str,
-    build_template: impl FnOnce(&mut v8::PinScope<'s, '_, ()>) -> v8::Local<'s, v8::FunctionTemplate>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    if let Some(prototype) = get_private_object(scope, global, slot) {
-        return Some(prototype);
-    }
-    let template = build_template(scope);
-    let prototype = materialize_hidden_function_template_prototype(scope, template)?;
-    set_private_value(scope, global, slot, prototype.into());
-    Some(prototype)
+    struct Owner<T>(v8::Global<v8::FunctionTemplate>, PhantomData<T>);
+    struct Instances<T>(v8::Global<v8::ObjectTemplate>, PhantomData<T>);
+
+    let context = scope.get_current_context();
+    let template = if let Some(cached) = context.get_slot::<Instances<T>>() {
+        v8::Local::new(scope, &cached.0)
+    } else {
+        let owner = if let Some(cached) = scope.get_slot::<Owner<T>>() {
+            v8::Local::new(scope, &cached.0)
+        } else {
+            let owner = T::build(scope);
+            let cached = Owner::<T>(v8::Global::new(scope, owner), PhantomData);
+            scope.set_slot(cached);
+            owner
+        };
+        materialize_hidden_function_template_prototype(scope, owner)?;
+        let template = owner.instance_template(scope);
+        context.set_slot(Rc::new(Instances::<T>(
+            v8::Global::new(scope, template),
+            PhantomData,
+        )));
+        template
+    };
+    let iterator = template.new_instance(scope)?;
+    web_api_interfaces::initialize(scope, iterator, T::NAME).ok()?;
+    Some(iterator)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -69,36 +78,18 @@ pub enum SnapshotWebIdlIteratorKind {
 }
 
 impl SnapshotWebIdlIteratorKind {
-    const fn interface(self) -> &'static str {
-        match self {
-            Self::StylePropertyMapReadOnly => "StylePropertyMapReadOnly Iterator",
-            Self::EventCounts => "EventCounts Iterator",
-            Self::FontFaceSet => "FontFaceSet Iterator",
-            Self::CssFontFeatureValuesMap => "CSSFontFeatureValuesMap Iterator",
-        }
-    }
-
-    const fn prototype_slot(self) -> &'static str {
-        match self {
-            Self::StylePropertyMapReadOnly => STYLE_PROPERTY_MAP_ITERATOR_PROTOTYPE_SLOT,
-            Self::EventCounts => EVENT_COUNTS_ITERATOR_PROTOTYPE_SLOT,
-            Self::FontFaceSet => FONT_FACE_SET_ITERATOR_PROTOTYPE_SLOT,
-            Self::CssFontFeatureValuesMap => CSS_FONT_FEATURE_VALUES_MAP_ITERATOR_PROTOTYPE_SLOT,
-        }
-    }
-
-    fn build_template<'s>(
+    fn new_instance<'s>(
         self,
-        scope: &mut v8::PinScope<'s, '_, ()>,
-    ) -> v8::Local<'s, v8::FunctionTemplate> {
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
         match self {
             Self::StylePropertyMapReadOnly => {
-                StylePropertyMapReadOnlyIteratorPrototypeDeclaration::build(scope)
+                new_iterator::<StylePropertyMapReadOnlyIteratorPrototypeDeclaration>(scope)
             }
-            Self::EventCounts => EventCountsIteratorPrototypeDeclaration::build(scope),
-            Self::FontFaceSet => FontFaceSetIteratorPrototypeDeclaration::build(scope),
+            Self::EventCounts => new_iterator::<EventCountsIteratorPrototypeDeclaration>(scope),
+            Self::FontFaceSet => new_iterator::<FontFaceSetIteratorPrototypeDeclaration>(scope),
             Self::CssFontFeatureValuesMap => {
-                CssFontFeatureValuesMapIteratorPrototypeDeclaration::build(scope)
+                new_iterator::<CssFontFeatureValuesMapIteratorPrototypeDeclaration>(scope)
             }
         }
     }
@@ -113,35 +104,19 @@ pub enum SetlikeWebIdlIteratorKind {
 }
 
 impl SetlikeWebIdlIteratorKind {
-    const fn interface(self) -> &'static str {
-        match self {
-            Self::ViewTransitionTypeSet => "ViewTransitionTypeSet Iterator",
-            Self::CustomStateSet => "CustomStateSet Iterator",
-            Self::WgslLanguageFeatures => crate::webgpu::WGSLLanguageFeaturesIterator::NAME,
-            Self::GpuSupportedFeatures => crate::webgpu::GPUSupportedFeaturesIterator::NAME,
-        }
-    }
-
-    const fn prototype_slot(self) -> &'static str {
-        match self {
-            Self::ViewTransitionTypeSet => VIEW_TRANSITION_TYPE_SET_ITERATOR_PROTOTYPE_SLOT,
-            Self::CustomStateSet => CUSTOM_STATE_SET_ITERATOR_PROTOTYPE_SLOT,
-            Self::WgslLanguageFeatures => "__moliWgslLanguageFeaturesIteratorPrototype",
-            Self::GpuSupportedFeatures => "__moliGpuSupportedFeaturesIteratorPrototype",
-        }
-    }
-
-    fn build_template<'s>(
+    fn new_instance<'s>(
         self,
-        scope: &mut v8::PinScope<'s, '_, ()>,
-    ) -> v8::Local<'s, v8::FunctionTemplate> {
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
         match self {
             Self::ViewTransitionTypeSet => {
-                ViewTransitionTypeSetIteratorPrototypeDeclaration::build(scope)
+                new_iterator::<ViewTransitionTypeSetIteratorPrototypeDeclaration>(scope)
             }
-            Self::CustomStateSet => CustomStateSetIteratorPrototypeDeclaration::build(scope),
-            Self::WgslLanguageFeatures => WgslLanguageFeaturesIterator::build(scope),
-            Self::GpuSupportedFeatures => GpuSupportedFeaturesIterator::build(scope),
+            Self::CustomStateSet => {
+                new_iterator::<CustomStateSetIteratorPrototypeDeclaration>(scope)
+            }
+            Self::WgslLanguageFeatures => new_iterator::<WgslLanguageFeaturesIterator>(scope),
+            Self::GpuSupportedFeatures => new_iterator::<GpuSupportedFeaturesIterator>(scope),
         }
     }
 }
@@ -170,22 +145,78 @@ pub enum MaplikeWebIdlIteratorMethod {
     Values,
 }
 
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct SnapshotWebIdlIteratorDeclaration<'s> {
-    #[webapi(slot = SNAPSHOT_ITERATOR_VALUES_SLOT)]
-    values: v8::Local<'s, v8::Array>,
-    #[webapi(slot = SNAPSHOT_ITERATOR_INDEX_SLOT)]
-    index: i32,
+// A live pair iterator holds the original collection, a snapshot holds
+// its array, and a setlike iterator holds the native Set iterator. Only
+// cache the private keys. The backing object and position are per cursor.
+struct IteratorTarget;
+impl CachedPrivateSlot for IteratorTarget {
+    const NAME: &'static str = "__moliWebIdlIteratorTarget";
 }
 
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct NativeCollectionWebIdlIteratorDeclaration<'s> {
-    #[webapi(slot = NATIVE_COLLECTION_ITERATOR_SLOT)]
+struct IteratorIndex;
+impl CachedPrivateSlot for IteratorIndex {
+    const NAME: &'static str = "__moliWebIdlIteratorIndex";
+}
+
+struct PairMethod;
+impl CachedPrivateSlot for PairMethod {
+    const NAME: &'static str = "__moliWebIdlIteratorMethod";
+}
+
+struct NativeNext;
+impl CachedPrivateSlot for NativeNext {
+    const NAME: &'static str = "__moliWebIdlNativeCollectionIteratorNext";
+}
+
+pub(crate) fn new_pair_iterator<'s, T: WebApiFunctionTemplateDeclaration + 'static>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    method: MaplikeWebIdlIteratorMethod,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let context = target.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let iterator = new_iterator::<T>(scope)?;
+    IteratorTarget::set(scope, iterator, target.into());
+    set_iterator_index(scope, iterator, 0);
+    let kind = match method {
+        MaplikeWebIdlIteratorMethod::Entries => 0,
+        MaplikeWebIdlIteratorMethod::Keys => 1,
+        MaplikeWebIdlIteratorMethod::Values => 2,
+    };
+    let kind = v8::Integer::new(scope, kind);
+    PairMethod::set(scope, iterator, kind.into());
+    Some(iterator.into())
+}
+
+pub(crate) fn pair_iterator_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
     iterator: v8::Local<'s, v8::Object>,
-    #[webapi(slot = NATIVE_COLLECTION_ITERATOR_NEXT_SLOT)]
-    next: v8::Local<'s, v8::Function>,
+) -> Option<(
+    v8::Local<'s, v8::Object>,
+    usize,
+    MaplikeWebIdlIteratorMethod,
+)> {
+    let target = IteratorTarget::get_object(scope, iterator)?;
+    let index = IteratorIndex::get(scope, iterator)?.integer_value(scope)?;
+    let method = match PairMethod::get(scope, iterator)?.integer_value(scope)? {
+        0 => MaplikeWebIdlIteratorMethod::Entries,
+        1 => MaplikeWebIdlIteratorMethod::Keys,
+        2 => MaplikeWebIdlIteratorMethod::Values,
+        _ => return None,
+    };
+    Some((target, usize::try_from(index).ok()?, method))
+}
+
+pub(crate) fn set_iterator_index(
+    scope: &mut v8::PinScope<'_, '_>,
+    iterator: v8::Local<'_, v8::Object>,
+    index: u32,
+) {
+    IteratorIndex::set(
+        scope,
+        iterator,
+        v8::Integer::new_from_unsigned(scope, index).into(),
+    );
 }
 
 #[derive(WebApiObject)]
@@ -198,6 +229,7 @@ struct SnapshotWebIdlIteratorResultDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::StylePropertyMapReadOnlyIterator,
+    signature,
     intrinsic_prototype_parent = v8::Intrinsic::IteratorPrototype,
     prototype_to_string_tag = "StylePropertyMapReadOnly Iterator",
     readonly_prototype,
@@ -211,6 +243,7 @@ struct StylePropertyMapReadOnlyIteratorPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::EventCountsIterator,
+    signature,
     intrinsic_prototype_parent = v8::Intrinsic::MapIteratorPrototype,
     prototype_to_string_tag = "EventCounts Iterator",
     readonly_prototype,
@@ -224,6 +257,7 @@ struct EventCountsIteratorPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::FontFaceSetIterator,
+    signature,
     intrinsic_prototype_parent = v8::Intrinsic::SetIteratorPrototype,
     prototype_to_string_tag = "FontFaceSet Iterator",
     readonly_prototype,
@@ -237,6 +271,7 @@ struct FontFaceSetIteratorPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::ViewTransitionTypeSetIterator,
+    signature,
     intrinsic_prototype_parent = v8::Intrinsic::SetIteratorPrototype,
     prototype_to_string_tag = "ViewTransitionTypeSet Iterator",
     readonly_prototype,
@@ -254,6 +289,7 @@ struct ViewTransitionTypeSetIteratorPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::CustomStateSetIterator,
+    signature,
     intrinsic_prototype_parent = v8::Intrinsic::SetIteratorPrototype,
     prototype_to_string_tag = "CustomStateSet Iterator",
     readonly_prototype,
@@ -271,6 +307,7 @@ struct CustomStateSetIteratorPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = crate::webgpu::WGSLLanguageFeaturesIterator,
+    signature,
     intrinsic_prototype_parent = v8::Intrinsic::SetIteratorPrototype,
     prototype_to_string_tag = "WGSLLanguageFeatures Iterator",
     readonly_prototype,
@@ -284,6 +321,7 @@ struct WgslLanguageFeaturesIterator {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = crate::webgpu::GPUSupportedFeaturesIterator,
+    signature,
     intrinsic_prototype_parent = v8::Intrinsic::SetIteratorPrototype,
     prototype_to_string_tag = "GPUSupportedFeatures Iterator",
     readonly_prototype,
@@ -297,6 +335,7 @@ struct GpuSupportedFeaturesIterator {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::CSSFontFeatureValuesMapIterator,
+    signature,
     intrinsic_prototype_parent = v8::Intrinsic::MapIteratorPrototype,
     prototype_to_string_tag = "CSSFontFeatureValuesMap Iterator",
     readonly_prototype,
@@ -385,13 +424,10 @@ pub fn new_snapshot_webidl_iterator<'s>(
     values: v8::Local<'s, v8::Array>,
     kind: SnapshotWebIdlIteratorKind,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let iterator = moli_webapi_declare::web_api_object(scope);
-    SnapshotWebIdlIteratorDeclaration::new(values, 0)
-        .bind_into(scope, iterator)
-        .ok()?;
-    web_api_interfaces::initialize(scope, iterator, kind.interface()).ok()?;
-    let prototype = snapshot_webidl_iterator_prototype(scope, kind)?;
-    (iterator.set_prototype(scope, prototype.into()) == Some(true)).then_some(iterator)
+    let iterator = kind.new_instance(scope)?;
+    IteratorTarget::set(scope, iterator, values.into());
+    set_iterator_index(scope, iterator, 0);
+    Some(iterator)
 }
 
 pub fn new_setlike_webidl_iterator<'s>(
@@ -401,17 +437,10 @@ pub fn new_setlike_webidl_iterator<'s>(
     method: SetlikeWebIdlIteratorMethod,
 ) -> js::PendingResult<v8::Local<'s, v8::Object>> {
     let (native_iterator, next) = new_native_set_iterator(scope, set, method)?;
-    let iterator = moli_webapi_declare::web_api_object(scope);
-    NativeCollectionWebIdlIteratorDeclaration::new(native_iterator, next)
-        .bind_into(scope, iterator)
-        .map_err(|_| JsFailure::Exception(()))?;
-    web_api_interfaces::initialize(scope, iterator, kind.interface())
-        .map_err(|_| JsFailure::Exception(()))?;
-    let prototype =
-        setlike_webidl_iterator_prototype(scope, kind).ok_or(JsFailure::Exception(()))?;
-    (iterator.set_prototype(scope, prototype.into()) == Some(true))
-        .then_some(iterator)
-        .ok_or(JsFailure::Exception(()))
+    let iterator = kind.new_instance(scope).ok_or(JsFailure::Exception(()))?;
+    IteratorTarget::set(scope, iterator, native_iterator.into());
+    NativeNext::set(scope, iterator, next.into());
+    Ok(iterator)
 }
 
 pub fn call_setlike_webidl_for_each<'s>(
@@ -567,38 +596,6 @@ fn advance_native_collection_iterator<'s>(
         .map(NativeCollectionIteratorStep::Value)
 }
 
-fn snapshot_webidl_iterator_prototype<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    kind: SnapshotWebIdlIteratorKind,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private_value(scope, global, kind.prototype_slot())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        return Some(existing);
-    }
-    let template = kind.build_template(scope);
-    let prototype = materialize_hidden_function_template_prototype(scope, template)?;
-    set_private_value(scope, global, kind.prototype_slot(), prototype.into());
-    Some(prototype)
-}
-
-fn setlike_webidl_iterator_prototype<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    kind: SetlikeWebIdlIteratorKind,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private_value(scope, global, kind.prototype_slot())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        return Some(existing);
-    }
-    let template = kind.build_template(scope);
-    let prototype = materialize_hidden_function_template_prototype(scope, template)?;
-    set_private_value(scope, global, kind.prototype_slot(), prototype.into());
-    Some(prototype)
-}
-
 fn snapshot_webidl_iterator_next_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
@@ -606,7 +603,7 @@ fn snapshot_webidl_iterator_next_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let iterator = instance.target();
-    let Some(values) = get_private_object(scope, iterator, SNAPSHOT_ITERATOR_VALUES_SLOT)
+    let Some(values) = IteratorTarget::get_object(scope, iterator)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     else {
         throw_type_error(
@@ -615,7 +612,7 @@ fn snapshot_webidl_iterator_next_callback<'s>(
         );
         return;
     };
-    let Some(index) = get_private_value(scope, iterator, SNAPSHOT_ITERATOR_INDEX_SLOT)
+    let Some(index) = IteratorIndex::get(scope, iterator)
         .and_then(|value| value.integer_value(scope))
         .and_then(|value| u32::try_from(value).ok())
     else {
@@ -633,12 +630,7 @@ fn snapshot_webidl_iterator_next_callback<'s>(
     let value = values
         .get_index(scope, index)
         .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(
-        scope,
-        iterator,
-        SNAPSHOT_ITERATOR_INDEX_SLOT,
-        v8::Integer::new_from_unsigned(scope, index.saturating_add(1)).into(),
-    );
+    set_iterator_index(scope, iterator, index.saturating_add(1));
     let result = SnapshotWebIdlIteratorResultDeclaration::new(value, false)
         .bind(scope)
         .expect("WebIDL iterator result declaration should bind");
@@ -651,21 +643,16 @@ fn native_collection_webidl_iterator_next_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(iterator) =
-        get_private_object(scope, instance.target(), NATIVE_COLLECTION_ITERATOR_SLOT)
-    else {
+    let Some(iterator) = IteratorTarget::get_object(scope, instance.target()) else {
         throw_type_error(
             scope,
             "WebIDL collection iterator next called on an incompatible receiver.",
         );
         return;
     };
-    let Some(next) = get_private_value(
-        scope,
-        instance.target(),
-        NATIVE_COLLECTION_ITERATOR_NEXT_SLOT,
-    )
-    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok()) else {
+    let Some(next) = NativeNext::get(scope, instance.target())
+        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+    else {
         throw_type_error(scope, "WebIDL collection iterator state is unavailable.");
         return;
     };

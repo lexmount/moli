@@ -55,7 +55,7 @@ struct VideoColorSpaceJsonDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::VideoColorSpace, enumerable)]
+#[webapi(interface = web_api_interfaces::VideoColorSpace, enumerable, signature)]
 struct VideoColorSpacePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, PRIMARIES_SLOT))]
     primaries: (),

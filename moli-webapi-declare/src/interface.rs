@@ -116,6 +116,13 @@ impl WebApiInterfaceDescriptor {
         }
     }
 
+    pub(crate) const fn static_identity(self) -> Option<(&'static StaticInterfaceCatalog, usize)> {
+        match self.0 {
+            Descriptor::Static(catalog, id) => Some((catalog, id)),
+            Descriptor::Dynamic(..) => None,
+        }
+    }
+
     /// Register the full ancestry even in a realm without exposed constructors.
     /// Each edge is validated before following it; repeated metadata is cheap,
     /// and invalid cyclic native descriptors fail rather than looping forever.
@@ -146,6 +153,32 @@ impl WebApiInterfaceDescriptor {
         let (object, _) = self.allocate(scope, true)?;
         self.initialize(scope, object)?;
         Ok(object)
+    }
+
+    /// Managed realms install indexed handlers on the interface template.
+    /// Only standalone hosts need a private template with the same handlers.
+    pub fn bind_indexed<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        fields: impl crate::WebApiObjectDeclaration<'s>,
+        install: fn(v8::Local<'_, v8::ObjectTemplate>),
+    ) -> Result<v8::Local<'s, v8::Object>, BindError> {
+        use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup, lookup_web_api_intrinsic};
+        let failed = || BindError::new(format!("failed to allocate `{}`", self.name()));
+        match lookup_web_api_intrinsic(scope, self.name(), WebApiIntrinsicKind::Instance) {
+            WebApiIntrinsicLookup::Managed(instance) => {
+                let object = instance.ok_or_else(failed)?;
+                fields.initialize(scope, object)?;
+                Ok(object)
+            }
+            WebApiIntrinsicLookup::Unmanaged => {
+                let template = crate::web_api_object_template(scope, 1);
+                install(template);
+                let object = template.new_instance(scope).ok_or_else(failed)?;
+                fields.bind_into(scope, object)?;
+                Ok(object)
+            }
+        }
     }
 
     /// The derive installs the declared fields before committing the brand.

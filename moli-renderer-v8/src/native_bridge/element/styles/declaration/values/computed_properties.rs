@@ -22,9 +22,6 @@ pub(super) fn computed_style_property_value_after_style_update(
     {
         return matrix;
     }
-    // Stylo's computed serializer covers longhands and regular two- and
-    // four-sided shorthands. For the remaining shorthand grammars use its
-    // declaration serializer with longhands from this same observation.
     if let Some(shorthand) = match property {
         "background" => Some(ShorthandId::Background),
         "mask" | "-webkit-mask" => Some(ShorthandId::Mask),
@@ -38,13 +35,7 @@ pub(super) fn computed_style_property_value_after_style_update(
                 .resolved_shorthand_css(shorthand)
         });
     }
-    if let Some(value) = resolved_box_property(
-        runtime,
-        handle,
-        property,
-        prepared_style.map(StyloComputedStyleSnapshot::computed_values_ref),
-        resolution,
-    ) {
+    if let Some(value) = resolved_box_property(property, id, resolution) {
         return value;
     }
     let raw_value = prepared_style

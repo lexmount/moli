@@ -2,6 +2,54 @@
     function check(ok, label) {
         if (!ok) throw Error(label);
     }
+    function checkReceivers(gl1, gl2) {
+        function rejects(call, label) {
+            try { call(); } catch (e) {
+                if (e instanceof TypeError) return;
+                throw e;
+            }
+            throw Error(label);
+        }
+        let conversions = 0;
+        const argument = { [Symbol.toPrimitive]() { conversions++; return 0; } };
+        for (const [own, other] of [[gl1, gl2], [gl2, gl1]]) {
+            const proto = Object.getPrototypeOf(own);
+            const width = Object.getOwnPropertyDescriptor(proto, "drawingBufferWidth").get;
+            rejects(() => proto.isContextLost.call(other), "borrowed isContextLost");
+            rejects(() => proto.clear.call(other, argument), "borrowed clear");
+            rejects(() => width.call(other), "borrowed drawingBufferWidth");
+            for (const name of ["drawingBufferColorSpace", "unpackColorSpace"]) {
+                const color = Object.getOwnPropertyDescriptor(proto, name);
+                rejects(() => color.set.call(other, argument), "borrowed " + name);
+                rejects(() => color.get.call(other), "borrowed " + name);
+                if (own[name] !== "srgb") throw Error("default " + name);
+                own[name] = "display-p3";
+                own[name] = "unknown";
+                if (color.get.call(own, argument) !== "display-p3" || other[name] !== "srgb")
+                    throw Error("state " + name);
+                own[name] = "srgb";
+            }
+            if (conversions) throw Error("converted before receiver check");
+            const expectedWidth = own.drawingBufferWidth;
+            Object.setPrototypeOf(own, null);
+            const color = Object.getOwnPropertyDescriptor(proto, "unpackColorSpace");
+            color.set.call(own, "display-p3");
+            if (proto.isContextLost.call(own) || width.call(own) !== expectedWidth ||
+                color.get.call(own) !== "display-p3")
+                throw Error("detached WebGL prototype");
+            color.set.call(own, "srgb");
+            Object.setPrototypeOf(own, proto);
+        }
+        const vao = gl1.getExtension("OES_vertex_array_object");
+        if (vao) {
+            rejects(() => vao.bindVertexArrayOES.call(gl1, null), "borrowed VAO extension");
+            const array = vao.createVertexArrayOES();
+            vao.bindVertexArrayOES(array);
+            if (!vao.isVertexArrayOES(array)) throw Error("WebGL 1 VAO extension");
+            vao.bindVertexArrayOES(null);
+            vao.deleteVertexArrayOES(array);
+        }
+    }
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 16;
     document.body.appendChild(canvas);
@@ -86,6 +134,7 @@
 
     const off = new OffscreenCanvas(2, 2);
     const gl1 = off.getContext("webgl");
+    checkReceivers(gl1, gl);
     gl1.clearColor(0, 0, 1, 1);
     gl1.clear(gl1.COLOR_BUFFER_BIT);
     ctx.drawImage(off.transferToImageBitmap(), 0, 0);
@@ -147,12 +196,14 @@
     const restored = new Promise(resolve => canvas.addEventListener("webglcontextrestored", resolve));
     loss.loseContext();
     check(!order.length && gl.isContextLost(), "loss before event");
+    check(gl.drawingBufferWidth === 0 && gl.drawingBufferHeight === 0, "lost drawing buffer");
     check(gl.getError() === gl.CONTEXT_LOST_WEBGL && !gl.getError(), "single loss error");
     check(await lost && gl.isContextLost(), "context loss");
     loss.restoreContext();
     check(gl.isContextLost(), "deferred restore");
     await restored;
     check(!gl.isContextLost(), "context restore");
+    check(gl.drawingBufferWidth === 16 && gl.drawingBufferHeight === 16, "restored drawing buffer");
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     check(gl.getError() === gl.INVALID_OPERATION, "stale buffer");
 
@@ -165,6 +216,7 @@
 
     const workerUrl = URL.createObjectURL(new Blob([`onmessage = () => {
         const gl = new OffscreenCanvas(4, 4).getContext("webgl2");
+        (${checkReceivers})(new OffscreenCanvas(4, 4).getContext("webgl"), gl);
         if (typeof WEBGL_debug_renderer_info !== "undefined" ||
             typeof WEBGL_lose_context !== "undefined" ||
             !gl.getExtension("WEBGL_debug_renderer_info").UNMASKED_VENDOR_WEBGL ||

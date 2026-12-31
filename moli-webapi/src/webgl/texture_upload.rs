@@ -1,22 +1,19 @@
 //! Convert the texture upload overloads at the WebIDL boundary.
 
-use super::{is_webgl2_context, web_api_interfaces};
+use super::web_api_interfaces;
 use moli_webidl as webidl;
 
 const TEX_IMAGE_2D: &str = "WebGLRenderingContext.texImage2D";
 const TEX_IMAGE_3D: &str = "WebGL2RenderingContext.texImage3D";
 
-pub(super) fn tex_image_2d<'s>(
+pub(super) fn tex_image_2d<'s, const WEBGL2: bool>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let result = match args.length() {
         6 => validate_image_source_upload(scope, &args),
-        9.. => {
-            let webgl2 = is_webgl2_context(scope, args.this());
-            validate_sized_upload(scope, &args, TEX_IMAGE_2D, 6, webgl2)
-        }
+        9.. => validate_sized_upload(scope, &args, TEX_IMAGE_2D, 6, WEBGL2),
         _ => Err(webidl::WebIdlError::custom_message(
             "WebGLRenderingContext.texImage2D: No overload matches the number of arguments",
         )),

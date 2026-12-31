@@ -270,9 +270,6 @@ impl Browser {
             .subscribe_diagnostics()
     }
 
-    // Browser's public page-loading API starts a new navigation without a caller
-    // Document. An HTTP request supplied here enters browser semantics with that
-    // opaque initiator; renderer subresources must already carry their environment.
     // The embedder chose this URL, so it may open a file when the browser grants it.
     fn initial_navigation_request(&self, request: Request) -> Request {
         let request = if request.url.scheme() == "file"
@@ -288,12 +285,7 @@ impl Browser {
         } else {
             request
         };
-        let request = request.with_request_mode(moli_fetch::RequestMode::Navigate);
-        if request.request_origin().is_none() {
-            request.with_request_origin(moli_url::WebOrigin::Opaque)
-        } else {
-            request
-        }
+        request.into_top_level_navigation()
     }
 
     /// Returns a client for subresource requests in this browser's network session.

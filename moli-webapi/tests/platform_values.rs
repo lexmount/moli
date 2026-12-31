@@ -125,7 +125,7 @@ fn install_values(scope: &mut v8::PinScope<'_, '_>) {
         );
         dom_string_list::install_dom_string_list_template_bindings(
             scope,
-            prototype,
+            template,
             interface.name(),
         );
         geolocation::install(scope, template, interface.name());

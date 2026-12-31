@@ -117,6 +117,7 @@ pub(crate) enum RenameRule {
 
 #[derive(Default)]
 pub(crate) struct ObjectAttrs {
+    pub(crate) signature: bool,
     pub(crate) receiver: Option<ReceiverAttr>,
     pub(crate) receiver_access_check: bool,
     pub(crate) role: Option<ObjectRole>,
@@ -135,6 +136,7 @@ pub(crate) struct ObjectAttrs {
 #[derive(Default)]
 pub(crate) struct FunctionTemplateAttrs {
     pub(crate) interface: Option<Path>,
+    pub(crate) signature: bool,
     pub(crate) receiver: Option<ReceiverAttr>,
     pub(crate) receiver_access_check: bool,
     pub(crate) name: Option<LitStr>,
@@ -213,6 +215,7 @@ impl ReceiverAccessCheck {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FieldDefaults<'a> {
     pub(crate) receiver: Option<&'a ReceiverAttr>,
+    pub(crate) signature: bool,
     pub(crate) receiver_access_check: bool,
     pub(crate) data_properties: bool,
     pub(crate) enumerable: bool,
@@ -234,6 +237,8 @@ pub(crate) struct FieldAttrs {
     pub(crate) length: Option<i32>,
     pub(crate) callback: Option<MemberCallback>,
     pub(crate) getter: Option<MemberCallback>,
+    pub(crate) snapshot: bool,
+    pub(crate) signature: bool,
     pub(crate) getter_value: Option<Expr>,
     pub(crate) setter: Option<MemberCallback>,
     pub(crate) data: Option<Expr>,
@@ -304,6 +309,10 @@ pub(crate) fn parse_object_attrs(attrs: &[syn::Attribute]) -> Result<ObjectAttrs
     let mut receiver = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("webapi")) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("signature") {
+                parsed.signature = true;
+                return Ok(());
+            }
             if meta.path.is_ident("receiver_access_check") {
                 parsed.receiver_access_check = true;
                 return Ok(());
@@ -379,6 +388,15 @@ pub(crate) fn parse_object_attrs(attrs: &[syn::Attribute]) -> Result<ObjectAttrs
             .cloned()
             .map(|interface| ReceiverAttr::Interfaces(vec![interface]))
     });
+    if parsed.signature
+        && !(matches!(parsed.role, Some(ObjectRole::Fragment))
+            && matches!(&parsed.receiver, Some(ReceiverAttr::Interfaces(types)) if types.len() == 1))
+    {
+        return Err(Error::new_spanned(
+            &attrs[0],
+            "a signed object fragment requires a single interface receiver",
+        ));
+    }
     Ok(parsed)
 }
 
@@ -389,6 +407,10 @@ pub(crate) fn parse_function_template_attrs(
     let mut receiver = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("webapi")) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("signature") {
+                parsed.signature = true;
+                return Ok(());
+            }
             if meta.path.is_ident("receiver_access_check") {
                 parsed.receiver_access_check = true;
                 return Ok(());
@@ -463,6 +485,13 @@ pub(crate) fn parse_function_template_attrs(
             Err(meta.error("unsupported #[webapi(...)] function template attribute"))
         })?;
     }
+    let uses_interface_receiver = receiver.is_none() && parsed.interface.is_some();
+    if parsed.signature && !uses_interface_receiver {
+        return Err(Error::new_spanned(
+            &attrs[0],
+            "signature requires the declared interface receiver",
+        ));
+    }
     parsed.receiver = resolve_receiver(receiver, || {
         parsed
             .interface
@@ -492,8 +521,12 @@ pub(crate) fn parse_field_attrs_with_defaults(
     field: &Field,
     defaults: FieldDefaults<'_>,
 ) -> Result<FieldAttrs, Error> {
-    let mut parsed = FieldAttrs::default();
+    let mut parsed = FieldAttrs {
+        signature: defaults.signature,
+        ..Default::default()
+    };
     let mut receiver = None;
+    let mut snapshot = None;
     for attr in field
         .attrs
         .iter()
@@ -648,6 +681,21 @@ pub(crate) fn parse_field_attrs_with_defaults(
                 parsed.length = Some(length.base10_parse()?);
                 return Ok(());
             }
+            if meta.path.is_ident("signature") {
+                if !defaults.signature || meta.value()?.parse::<LitBool>()?.value {
+                    return Err(
+                        meta.error("use signature = false to opt out of a template signature")
+                    );
+                }
+                parsed.signature = false;
+                return Ok(());
+            }
+            if meta.path.is_ident("snapshot") {
+                if snapshot.replace(meta.value()?.parse::<Path>()?).is_some() {
+                    return Err(meta.error("snapshot can only be specified once"));
+                }
+                return Ok(());
+            }
             if meta.path.is_ident("callback") || meta.path.is_ident("resolved_callback") {
                 let callback = MemberCallback {
                     path: meta.value()?.parse()?,
@@ -742,6 +790,10 @@ pub(crate) fn parse_field_attrs_with_defaults(
     {
         parsed.enumerable = true;
     }
+    if receiver.is_some() || !matches!(parsed.kind, FieldKind::Method | FieldKind::AccessorProperty)
+    {
+        parsed.signature = false;
+    }
     if matches!(parsed.kind, FieldKind::Method | FieldKind::AccessorProperty) {
         parsed.receiver = resolve_receiver(receiver, || defaults.receiver.cloned());
     } else if receiver.is_some() {
@@ -749,6 +801,38 @@ pub(crate) fn parse_field_attrs_with_defaults(
             field.span(),
             "receiver is only supported on instance methods and accessor_property fields",
         ));
+    }
+    if let Some(path) = snapshot {
+        if !parsed.signature
+            || !matches!(&parsed.receiver, Some(ReceiverAttr::Interfaces(types)) if types.len() == 1)
+            || parsed.returns_promise
+            || parsed.access_policy.is_some()
+            || parsed.receiver_access_check.map_or(
+                defaults.receiver_access_check,
+                ReceiverAccessCheck::checks_getter,
+            )
+            || parsed.setter.is_some()
+            || parsed.callback.is_some()
+            || parsed.getter.is_some()
+            || parsed.getter_value.is_some()
+            || parsed.data.is_some()
+            || parsed.length.unwrap_or(0) != 0
+        {
+            return Err(Error::new(
+                field.span(),
+                "snapshot requires a synchronous signature-enabled getter or zero-argument method without callbacks, data or access checks",
+            ));
+        }
+        parsed.snapshot = true;
+        let result = Some(MemberCallback {
+            path,
+            resolved: false,
+        });
+        if matches!(parsed.kind, FieldKind::Method) {
+            parsed.callback = result;
+        } else {
+            parsed.getter = result;
+        }
     }
     if !matches!(parsed.receiver, Some(ReceiverAttr::Interfaces(_)))
         && [&parsed.callback, &parsed.getter, &parsed.setter]
@@ -1182,6 +1266,29 @@ mod tests {
     };
     use syn::Field;
     use syn::parse::Parser;
+
+    #[test]
+    fn signatures_cannot_combine_receivers_from_different_interfaces() {
+        let attrs: Vec<syn::Attribute> =
+            syn::parse_quote!(#[webapi(interface = A, receiver = [A, B], signature)]);
+        assert!(parse_function_template_attrs(&attrs).is_err());
+    }
+
+    #[test]
+    fn only_single_interface_fragments_can_sign_late_members() {
+        let attrs: Vec<syn::Attribute> =
+            syn::parse_quote!(#[webapi(fragment, receiver = [Crypto], signature)]);
+        assert!(parse_object_attrs(&attrs).unwrap().signature);
+        let invalid: [Vec<syn::Attribute>; 4] = [
+            syn::parse_quote!(#[webapi(fragment, signature)]),
+            syn::parse_quote!(#[webapi(fragment, receiver = is_current_global, signature)]),
+            syn::parse_quote!(#[webapi(fragment, receiver = [A, B], signature)]),
+            syn::parse_quote!(#[webapi(interface = A, signature)]),
+        ];
+        for attrs in invalid {
+            assert!(parse_object_attrs(&attrs).is_err());
+        }
+    }
 
     #[test]
     fn object_roles_are_exclusive() {

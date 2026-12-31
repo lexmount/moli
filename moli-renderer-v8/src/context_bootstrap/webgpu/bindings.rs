@@ -1,27 +1,34 @@
 use super::*;
-use moli_webapi::interfaces::{Navigator, WorkerNavigator};
+use moli_webapi_declare::{
+    __private::{invoke_promise_callback, member_adapter, prototype_signature, signed_instance},
+    WebApiInterfaceDescriptor,
+};
 
 struct Interface {
-    name: &'static str,
+    interface: WebApiInterfaceDescriptor,
     properties: &'static [&'static str],
     methods: &'static [(&'static str, i32)],
 }
 
 macro_rules! members {
-    ($($name:literal => $fields:expr, [$($method:literal : $len:literal),*];)*) => {
-        const MEMBERS:&[Interface]=&[$(Interface{name:$name,properties:$fields, methods:&[$(($method,$len)),*]}),*];
+    ($($name:ident => $fields:expr, [$($method:literal : $len:literal),*];)*) => {
+        const MEMBERS: &[Interface] = &[$(Interface {
+            interface: crate::web_api_interfaces::$name::DESCRIPTOR,
+            properties: $fields,
+            methods: &[$(($method, $len)),*],
+        }),*];
     }
 }
 members! {
-    "Navigator" => &["gpu"], [];
-    "WorkerNavigator" => &["gpu"], [];
-    "GPU" => &["wgslLanguageFeatures"], ["getPreferredCanvasFormat":0, "requestAdapter":0];
-    "WGSLLanguageFeatures" => &["size"], ["entries":0, "forEach":1, "has":1, "keys":0, "values":0];
-    "GPUSupportedFeatures" => &["size"], ["entries":0, "forEach":1, "has":1, "keys":0, "values":0];
-    "GPUSupportedLimits" => limits::LIMIT_NAMES, [];
-    "GPUAdapter" => &["features", "limits", "info"], ["requestDevice":0];
-    "GPUAdapterInfo" => &["vendor", "architecture", "device", "description", "subgroupMinSize", "subgroupMaxSize", "isFallbackAdapter"], [];
-    "GPUDevice" => &["features", "limits", "adapterInfo", "lost", "queue", "onuncapturederror", "label"], [
+    Navigator => &["gpu"], [];
+    WorkerNavigator => &["gpu"], [];
+    GPU => &["wgslLanguageFeatures"], ["getPreferredCanvasFormat":0, "requestAdapter":0];
+    WGSLLanguageFeatures => &["size"], ["entries":0, "forEach":1, "has":1, "keys":0, "values":0];
+    GPUSupportedFeatures => &["size"], ["entries":0, "forEach":1, "has":1, "keys":0, "values":0];
+    GPUSupportedLimits => limits::LIMIT_NAMES, [];
+    GPUAdapter => &["features", "limits", "info"], ["requestDevice":0];
+    GPUAdapterInfo => &["vendor", "architecture", "device", "description", "subgroupMinSize", "subgroupMaxSize", "isFallbackAdapter"], [];
+    GPUDevice => &["features", "limits", "adapterInfo", "lost", "queue", "onuncapturederror", "label"], [
         "createBindGroup":1, "createBindGroupLayout":1, "createBuffer":1,
         "createCommandEncoder":0, "createComputePipeline":1, "createComputePipelineAsync":1,
         "createPipelineLayout":1, "createQuerySet":1, "createRenderBundleEncoder":1,
@@ -29,47 +36,47 @@ members! {
         "createSampler":0, "createShaderModule":1, "createTexture":1,
         "destroy":0, "importExternalTexture":1, "popErrorScope":0, "pushErrorScope":1
     ];
-    "GPUQueue" => &["label"], [
+    GPUQueue => &["label"], [
         "copyExternalImageToTexture":3, "onSubmittedWorkDone":0, "submit":1,
         "writeBuffer":3, "writeTexture":4
     ];
-    "GPUBuffer" => &["size", "usage", "mapState", "label"], [
+    GPUBuffer => &["size", "usage", "mapState", "label"], [
         "destroy":0, "getMappedRange":0, "mapAsync":1,
         "unmap":0
     ];
-    "GPUTexture" => &["width", "height", "depthOrArrayLayers", "mipLevelCount", "sampleCount", "dimension", "format", "usage", "label"], [
+    GPUTexture => &["width", "height", "depthOrArrayLayers", "mipLevelCount", "sampleCount", "dimension", "format", "usage", "label"], [
         "createView":0, "destroy":0
     ];
-    "GPUExternalTexture" => &["label"], [];
-    "GPUQuerySet" => &["type", "count", "label"], ["destroy":0];
-    "GPURenderBundle" => &["label"], [];
-    "GPURenderBundleEncoder" => &["label"], [
+    GPUExternalTexture => &["label"], [];
+    GPUQuerySet => &["type", "count", "label"], ["destroy":0];
+    GPURenderBundle => &["label"], [];
+    GPURenderBundleEncoder => &["label"], [
         "finish":0, "insertDebugMarker":1, "pushDebugGroup":1, "setIndexBuffer":2,
         "draw":1, "drawIndexed":1, "drawIndexedIndirect":2, "drawIndirect":2,
         "popDebugGroup":0, "setBindGroup":2, "setPipeline":1, "setVertexBuffer":2
     ];
-    "GPUTextureView" => &["label"], [];
-    "GPUSampler" => &["label"], [];
-    "GPUShaderModule" => &["label"], ["getCompilationInfo":0];
-    "GPUCompilationInfo" => &["messages"], [];
-    "GPUCompilationMessage" => &["message", "type", "lineNum", "linePos", "offset", "length"], [];
-    "GPUComputePipeline" => &["label"], ["getBindGroupLayout":1];
-    "GPURenderPipeline" => &["label"], ["getBindGroupLayout":1];
-    "GPUBindGroupLayout" => &["label"], [];
-    "GPUPipelineLayout" => &["label"], [];
-    "GPUBindGroup" => &["label"], [];
-    "GPUCommandEncoder" => &["label"], [
+    GPUTextureView => &["label"], [];
+    GPUSampler => &["label"], [];
+    GPUShaderModule => &["label"], ["getCompilationInfo":0];
+    GPUCompilationInfo => &["messages"], [];
+    GPUCompilationMessage => &["message", "type", "lineNum", "linePos", "offset", "length"], [];
+    GPUComputePipeline => &["label"], ["getBindGroupLayout":1];
+    GPURenderPipeline => &["label"], ["getBindGroupLayout":1];
+    GPUBindGroupLayout => &["label"], [];
+    GPUPipelineLayout => &["label"], [];
+    GPUBindGroup => &["label"], [];
+    GPUCommandEncoder => &["label"], [
         "beginComputePass":0, "beginRenderPass":1, "copyBufferToTexture":3,
         "copyTextureToBuffer":3, "copyTextureToTexture":3, "finish":0,
         "insertDebugMarker":1, "pushDebugGroup":1, "clearBuffer":1,
         "copyBufferToBuffer":2, "popDebugGroup":0, "resolveQuerySet":5
     ];
-    "GPUComputePassEncoder" => &["label"], [
+    GPUComputePassEncoder => &["label"], [
         "insertDebugMarker":1, "pushDebugGroup":1, "dispatchWorkgroups":1,
         "dispatchWorkgroupsIndirect":2, "end":0, "popDebugGroup":0,
         "setBindGroup":2, "setPipeline":1, "writeTimestamp":2
     ];
-    "GPURenderPassEncoder" => &["label"], [
+    GPURenderPassEncoder => &["label"], [
         "executeBundles":1, "insertDebugMarker":1, "pushDebugGroup":1, "setBlendConstant":1,
         "setIndexBuffer":2, "beginOcclusionQuery":1, "draw":1, "drawIndexed":1,
         "drawIndexedIndirect":2, "drawIndirect":2, "end":0, "endOcclusionQuery":0,
@@ -77,15 +84,53 @@ members! {
         "setScissorRect":4, "setStencilReference":1, "setVertexBuffer":2,
         "setViewport":6, "writeTimestamp":2
     ];
-    "GPUCommandBuffer" => &["label"], [];
-    "GPUCanvasContext" => &["canvas"], [
+    GPUCommandBuffer => &["label"], [];
+    GPUCanvasContext => &["canvas"], [
         "configure":1, "getConfiguration":0, "getCurrentTexture":0,
         "unconfigure":0
     ];
-    "GPUDeviceLostInfo" => &["reason", "message"], [];
-    "GPUPipelineError" => &["reason"], [];
-    "GPUError" => &["message"], [];
-    "GPUUncapturedErrorEvent" => &["error"], [];
+    GPUDeviceLostInfo => &["reason", "message"], [];
+    GPUPipelineError => &["reason"], [];
+    GPUError => &["message"], [];
+    GPUUncapturedErrorEvent => &["error"], [];
+}
+
+fn returns_promise(method: &str) -> bool {
+    matches!(
+        method,
+        "requestAdapter"
+            | "requestDevice"
+            | "createComputePipelineAsync"
+            | "createRenderPipelineAsync"
+            | "popErrorScope"
+            | "mapAsync"
+            | "onSubmittedWorkDone"
+            | "getCompilationInfo"
+    )
+}
+
+fn sync_member<'s>(
+    signature: Option<v8::Local<'s, v8::Signature>>,
+    checked: impl v8::MapFnTo<v8::FunctionCallback>,
+    signed: impl v8::MapFnTo<v8::FunctionCallback>,
+) -> v8::FunctionBuilder<'s, v8::FunctionTemplate> {
+    match signature {
+        Some(signature) => v8::FunctionTemplate::builder(signed).signature(signature),
+        None => v8::FunctionTemplate::builder(checked),
+    }
+}
+
+fn member_template<'s>(
+    scope: &v8::PinScope<'s, '_, ()>,
+    data: v8::Local<'s, v8::Integer>,
+    length: i32,
+    builder: v8::FunctionBuilder<'s, v8::FunctionTemplate>,
+) -> v8::Local<'s, v8::FunctionTemplate> {
+    builder
+        .data(data.into())
+        .length(length)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
 }
 
 pub(crate) fn install<'s>(
@@ -93,25 +138,33 @@ pub(crate) fn install<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     name: &str,
 ) {
-    let Some((i, api)) = MEMBERS.iter().enumerate().find(|(_, d)| d.name == name) else {
+    let Some((i, api)) = MEMBERS
+        .iter()
+        .enumerate()
+        .find(|(_, d)| d.interface.name() == name)
+    else {
         return;
     };
     let proto = template.prototype_template(scope);
+    let signature = prototype_signature(scope, api.interface, proto);
     for (j, &name) in api.properties.iter().enumerate() {
         let index = v8::Integer::new(scope, ((i << 8) | j) as i32);
-        let getter = v8::FunctionTemplate::builder(get)
-            .data(index.into())
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope);
+        // Promise members must check the receiver inside the rejection boundary.
+        // A V8 signature would throw before the callback runs.
+        let getter = if name == "lost" {
+            v8::FunctionTemplate::builder(member_adapter(|scope, args, rv| {
+                invoke_promise_callback(scope, args, rv, get::<false>)
+            }))
+        } else {
+            sync_member(signature, get::<false>, get::<true>)
+        };
+        let getter = member_template(scope, index, 0, getter);
         if let Some(label) = v8_string(scope, &format!("get {name}")) {
             getter.set_class_name(label);
         }
         let setter = matches!(name, "label" | "onuncapturederror").then(|| {
-            let setter = v8::FunctionTemplate::builder(set)
-                .length(1)
-                .data(index.into())
-                .constructor_behavior(v8::ConstructorBehavior::Throw)
-                .build(scope);
+            let setter = sync_member(signature, set::<false>, set::<true>);
+            let setter = member_template(scope, index, 1, setter);
             if let Some(label) = v8_string(scope, &format!("set {name}")) {
                 setter.set_class_name(label);
             }
@@ -126,11 +179,14 @@ pub(crate) fn install<'s>(
     }
     for (j, &(name, len)) in api.methods.iter().enumerate() {
         let index = v8::Integer::new(scope, ((i << 8) | j) as i32);
-        let method = v8::FunctionTemplate::builder(invoke)
-            .data(index.into())
-            .length(len)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope);
+        let method = if returns_promise(name) {
+            v8::FunctionTemplate::builder(member_adapter(|scope, args, rv| {
+                invoke_promise_callback(scope, args, rv, invoke::<false>)
+            }))
+        } else {
+            sync_member(signature, invoke::<false>, invoke::<true>)
+        };
+        let method = member_template(scope, index, len, method);
         method.set_class_name(v8str(scope, name));
         proto.set_with_attr(
             v8str(scope, name).into(),
@@ -180,16 +236,16 @@ pub(crate) fn namespace_getter<'s>(
     rv.set(obj.into());
 }
 
-fn member_info<'s>(
+fn member_info<'s, const SIGNED: bool>(
     scope: &mut Scope<'s, '_>,
     args: &Args<'s>,
 ) -> Option<(&'static Interface, usize)> {
     let index = args.data().uint32_value(scope)? as usize;
     let api = MEMBERS.get(index >> 8)?;
-    let valid = match api.name {
-        "Navigator" => Navigator::is_instance(scope, args.this()),
-        "WorkerNavigator" => WorkerNavigator::is_instance(scope, args.this()),
-        name => api::descriptor(name)?.is_instance(scope, args.this()),
+    let valid = if SIGNED {
+        signed_instance(scope, args.this(), api.interface).is_some()
+    } else {
+        api.interface.is_instance(scope, args.this())
     };
     if !valid {
         return invalid(scope, "Illegal invocation");
@@ -197,8 +253,12 @@ fn member_info<'s>(
     Some((api, index & 255))
 }
 
-fn get<'s>(scope: &mut Scope<'s, '_>, args: Args<'s>, mut rv: v8::ReturnValue<'s>) {
-    let Some((api, index)) = member_info(scope, &args) else {
+fn get<'s, const SIGNED: bool>(
+    scope: &mut Scope<'s, '_>,
+    args: Args<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let Some((api, index)) = member_info::<SIGNED>(scope, &args) else {
         return;
     };
     let name = api.properties[index];
@@ -236,8 +296,12 @@ fn get<'s>(scope: &mut Scope<'s, '_>, args: Args<'s>, mut rv: v8::ReturnValue<'s
     }
 }
 
-fn set<'s>(scope: &mut Scope<'s, '_>, args: Args<'s>, _rv: v8::ReturnValue<'s>) {
-    let Some((api, index)) = member_info(scope, &args) else {
+fn set<'s, const SIGNED: bool>(
+    scope: &mut Scope<'s, '_>,
+    args: Args<'s>,
+    _rv: v8::ReturnValue<'s>,
+) {
+    let Some((api, index)) = member_info::<SIGNED>(scope, &args) else {
         return;
     };
     let name = api.properties[index];
@@ -256,36 +320,16 @@ fn set<'s>(scope: &mut Scope<'s, '_>, args: Args<'s>, _rv: v8::ReturnValue<'s>) 
     }
 }
 
-fn invoke<'s>(scope: &mut Scope<'s, '_>, args: Args<'s>, mut rv: v8::ReturnValue<'s>) {
-    let Some((api, index)) = member_info(scope, &args) else {
+fn invoke<'s, const SIGNED: bool>(
+    scope: &mut Scope<'s, '_>,
+    args: Args<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let Some((api, index)) = member_info::<SIGNED>(scope, &args) else {
         return;
     };
     let (method, len) = api.methods[index];
-    // WebIDL reports conversion failures for promise-returning operations
-    // through the returned promise, including exceptions from author iterators.
-    if matches!(
-        method,
-        "requestAdapter"
-            | "requestDevice"
-            | "createComputePipelineAsync"
-            | "createRenderPipelineAsync"
-            | "popErrorScope"
-            | "mapAsync"
-            | "onSubmittedWorkDone"
-            | "getCompilationInfo"
-    ) {
-        let caught = std::pin::pin!(v8::TryCatch::new(scope));
-        let mut scope = caught.init();
-        if let Some(value) = dispatch(&mut scope, api, method, len, &args) {
-            rv.set(value);
-        } else if let Some(exception) = scope.exception() {
-            scope.reset();
-            if let Some(resolver) = v8::PromiseResolver::new(&scope) {
-                let _ = moli_v8_util::js::pending::reject(&scope, resolver, exception);
-                rv.set(resolver.get_promise(&scope).into());
-            }
-        }
-    } else if let Some(value) = dispatch(scope, api, method, len, &args) {
+    if let Some(value) = dispatch(scope, api, method, len, &args) {
         rv.set(value);
     }
 }
@@ -300,7 +344,7 @@ fn dispatch<'s>(
     if args.length() < len {
         return invalid(scope, "Not enough arguments for WebGPU method");
     }
-    match (api.name, method) {
+    match (api.interface.name(), method) {
         ("GPU", "getPreferredCanvasFormat") => Some(
             v8str(
                 scope,
@@ -314,10 +358,10 @@ fn dispatch<'s>(
         ),
         ("GPU", "requestAdapter") => request_adapter(scope, args.get(0)),
         ("WGSLLanguageFeatures" | "GPUSupportedFeatures", _) => {
-            feature_set::call(scope, api.name, method, args)
+            feature_set::call(scope, api.interface.name(), method, args)
         }
         ("GPUCanvasContext", _) => backend::canvas::call(scope, method, args),
-        _ => backend::dispatch(scope, api.name, method, args),
+        _ => backend::dispatch(scope, api.interface.name(), method, args),
     }
 }
 

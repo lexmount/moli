@@ -317,11 +317,11 @@ pub(in crate::context_bootstrap) fn event_platform_attribute_getter<'s>(
 
 pub(super) fn event_attribute_in_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    wrapper: v8::Local<'s, v8::Object>,
-    property: &str,
+    state: moli_webapi::events::state::EventState<'s>,
+    property: &'static str,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let value = event_attribute(scope, wrapper, property)?;
-    AttributeProjection::for_property(property).project(scope, wrapper, value)
+    let value = state.get(scope, property)?;
+    AttributeProjection::for_property(property).project(scope, state.event, value)
 }
 
 #[cfg(test)]

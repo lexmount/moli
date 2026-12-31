@@ -158,7 +158,7 @@ struct CryptoKeyObjectDeclaration<'scope, 'value> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CryptoKey)]
+#[webapi(interface = web_api_interfaces::CryptoKey, signature)]
 struct CryptoKeyPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,

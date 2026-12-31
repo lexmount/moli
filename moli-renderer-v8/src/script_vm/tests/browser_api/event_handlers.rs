@@ -493,6 +493,18 @@ fn window_event_handler_accessors_keep_realm_local_identity_and_descriptors() {
     const keys = Object.getOwnPropertyNames(win);
     if (!(keys.indexOf("onabort") < keys.indexOf("onclick") &&
           keys.indexOf("onclick") < keys.indexOf("onwheel"))) return "handler order";
+    for (const [owner, name] of [
+      [win.Document, "onvisibilitychange"],
+      [win.HTMLElement, "oncontentvisibilityautostatechange"],
+      [win.SVGElement, "onclick"],
+      [win.ShadowRoot, "onslotchange"],
+    ]) {
+      const {get, set} = Object.getOwnPropertyDescriptor(owner.prototype, name);
+      if (get.name !== "get " + name || set.name !== "set " + name ||
+          get.length !== 0 || set.length !== 1 ||
+          Object.getPrototypeOf(get) !== win.Function.prototype ||
+          Object.getPrototypeOf(set) !== win.Function.prototype) return name + ": prototype";
+    }
   }
   for (const name of ["onclick", "ondevicemotion", "ondeviceorientation",
                       "ondeviceorientationabsolute", "onpointerrawupdate"]) {

@@ -14,7 +14,7 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebSocket, enumerable)]
+#[webapi(interface = web_api_interfaces::WebSocket, enumerable, signature)]
 struct WebSocketTemplateMethodsDeclaration {
     #[webapi(constant = "CONNECTING", value = CONNECTING)]
     connecting: (),
@@ -45,6 +45,7 @@ struct WebSocketStreamTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::WebSocket,
+    signature,
     prototype_to_string_tag = "WebSocket"
 )]
 struct WebSocketPrototypeAccessorsDeclaration {

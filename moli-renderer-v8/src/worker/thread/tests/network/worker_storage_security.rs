@@ -43,7 +43,7 @@ async fn worker_secure_context_resolves_script_urls_and_creator_state() {
     ] {
         let mut handle = spawn_test_worker_with_options(
             WorkerSpawnOptions::new(
-                "postMessage([isSecureContext, typeof crypto.subtle !== 'undefined']);".into(),
+                "postMessage([isSecureContext, typeof crypto.subtle !== 'undefined', typeof crypto.randomUUID === 'function']);".into(),
                 script_url.into(),
             )
             .with_network_policy(WorkerNetworkPolicy {
@@ -57,7 +57,7 @@ async fn worker_secure_context_resolves_script_urls_and_creator_state() {
             .expect("worker channel must remain open");
         assert_eq!(
             expect_post_json(message),
-            format!("[{expected},{expected}]"),
+            format!("[{expected},{expected},{expected}]"),
             "script URL: {script_url}, secure-context policy: {policy:?}"
         );
         handle.terminate_and_join();

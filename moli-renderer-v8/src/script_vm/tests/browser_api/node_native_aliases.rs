@@ -90,7 +90,6 @@ fn assert_node_private_state_is_backing_only(vm: &mut StandaloneScriptVmHarness)
                         crate::native_bridge::document::DETACHED_STATE_SLOT,
                         crate::native_bridge::document::DETACHED_NATIVE_HANDLE_SLOT,
                         crate::native_bridge::document::DETACHED_LIVE_DELEGATE_SLOT,
-                        "__moliDetachedElementBridgePrototype",
                         "__moliNamedNodeMapCache",
                         "__moliAttrObjectCache",
                         "__moliAriaElementReference:aria-controls",
@@ -215,10 +214,7 @@ fn native_node_factories_keep_private_state_only_on_backing_objects() {
         for index in 0..3 {
             let object =
                 v8::Local::<v8::Object>::try_from(values.get_index(scope, index).unwrap()).unwrap();
-            assert!(
-                object.is_proxy(),
-                "factory {index} must exercise a canonical native Proxy"
-            );
+            assert!(!object.is_proxy(), "unexpected proxy for factory {index}");
             let backing = moli_webapi_declare::web_api_object_target(scope, object).unwrap();
             assert!(
                 crate::util::get_private_object(
@@ -236,16 +232,7 @@ fn native_node_factories_keep_private_state_only_on_backing_objects() {
                 )
                 .is_some()
             );
-            let canonical = crate::util::get_private_object(
-                scope,
-                backing,
-                crate::dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-            )
-            .unwrap();
-            assert_eq!(
-                canonical, object,
-                "backing retains canonical JS identity for factory {index}"
-            );
+            assert_eq!(object, backing);
         }
         Ok(())
     })

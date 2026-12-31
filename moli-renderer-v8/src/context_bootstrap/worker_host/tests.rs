@@ -79,15 +79,6 @@ fn setup_worker_context() -> (v8::OwnedIsolate, v8::Global<v8::Context>) {
             global,
             crate::context_bootstrap::exposed_interfaces::RealmKind::DedicatedWorker,
             false,
-            vec![
-                crate::context_bootstrap::find_constructor_spec("Event").expect("Event spec"),
-                crate::context_bootstrap::find_constructor_spec("MessageEvent")
-                    .expect("MessageEvent spec"),
-                crate::context_bootstrap::find_constructor_spec("ErrorEvent")
-                    .expect("ErrorEvent spec"),
-                crate::context_bootstrap::find_constructor_spec("CloseEvent")
-                    .expect("CloseEvent spec"),
-            ],
         )
         .expect("standalone Worker tests need intrinsic event constructors");
         install_dom_exception(ctx_scope, global);

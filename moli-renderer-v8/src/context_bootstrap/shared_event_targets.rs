@@ -92,13 +92,18 @@ pub(super) fn is_shared_target<'s>(
     shared_owners(scope, target).is_some()
 }
 
-pub(super) fn shared_target_owner<'s>(
+/// Listener registration and removal only need the registry owner. Read the
+/// fixed dispatch target separately when an event is actually dispatched.
+pub(crate) fn shared_target_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
     // Native aliases share the backing registry while dispatch keeps the
     // original wrapper for callback this and Event.target.
-    resolve_event_target(scope, target).map_or(target, |target| target.listener_owner)
+    let Some(native) = native_target(scope, target) else {
+        return target;
+    };
+    ListenerOwner::get_object(scope, native).unwrap_or(native)
 }
 
 /// Share listener storage and register the wrapper for realm projection.

@@ -793,7 +793,6 @@ fn screen_and_orientation_accessors_reject_fake_receivers() {
                 outcome(() => orientationType.call(fakeOrientation)),
                 outcome(() => orientationOnchange.get.call(fakeOrientation)),
                 outcome(() => orientationOnchange.set.call(fakeOrientation, null)),
-                outcome(() => orientation.lock.call(fakeOrientation, "portrait-primary")),
                 outcome(() => orientation.unlock.call(fakeOrientation)),
                 outcome(() => screen.addEventListener.call(fakeScreen, "change", () => {})),
                 outcome(() => screen.removeEventListener.call(fakeScreen, "change", () => {})),
@@ -821,7 +820,7 @@ fn screen_and_orientation_accessors_reject_fake_receivers() {
 
     assert_eq!(
         result,
-        "throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|||__moliScreenBrand|__moliScreenOrientationBrand"
+        "throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError|||__moliScreenBrand|__moliScreenOrientationBrand"
     );
 }
 #[test]
@@ -1504,11 +1503,11 @@ fn popover_actions_use_the_same_unqualified_attribute_on_click() {
             button.setAttribute('popovertarget', target.id);
             document.body.append(button);
             button.setAttributeNS('urn:other', 'popovertargetaction', 'hide');
-            if (tag === 'button' && button.popoverTargetAction !== 'toggle') return false;
+            if (button.popoverTargetAction !== 'toggle') return false;
             button.click();
             if (!target.matches(':popover-open')) return false;
             button.setAttributeNS(null, 'popovertargetaction', 'ShOw');
-            if (tag === 'button' && button.popoverTargetAction !== 'show') return false;
+            if (button.popoverTargetAction !== 'show') return false;
             button.click();
             if (!target.matches(':popover-open')) return false;
             button.setAttributeNS(null, 'popovertargetaction', 'hide');

@@ -484,6 +484,16 @@ impl ServiceWorkerRuntimeService {
     }
 
     pub(super) fn run_lifecycle_progress(&self, progress: LifecycleProgress) {
+        #[cfg(test)]
+        if matches!(
+            progress,
+            LifecycleProgress::StartWorker(_) | LifecycleProgress::StartMainScriptUpdateCheck(_)
+        ) && let Some(requests) = self.inner.registration_work_for_test.get()
+        {
+            requests.send(progress).unwrap();
+            return;
+        }
+
         match progress {
             LifecycleProgress::Dispatch((host, event)) => {
                 self.dispatch_lifecycle_event(host, event);

@@ -2,6 +2,19 @@
 use super::*;
 
 #[tokio::test]
+async fn worker_opfs_promise_receivers_reject_before_conversion() {
+    ensure_v8();
+    let script = format!(
+        "({}).then(failures => postMessage(failures), error => postMessage([String(error)])).finally(() => close());",
+        include_str!("../../../../../tests/fixtures/opfs-promise-receivers.js")
+    );
+    let mut handle =
+        spawn_worker_with_test_buckets(script, "https://opfs-receivers.test/worker.js".into());
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    assert_eq!(expect_post_json(message), "[]");
+}
+
+#[tokio::test]
 async fn worker_opfs_root_directory_and_file_handles_are_available() {
     ensure_v8();
     let mut handle = spawn_worker_with_test_buckets(

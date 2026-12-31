@@ -171,14 +171,16 @@ pub(super) struct HtmlButtonElementValuePrototypeDeclaration {
     command_for_element: (),
     #[webapi(
         accessor_property,
-        getter = button_popover_target_element_getter_function,
-        setter = button_popover_target_element_setter_function
+        getter = popover_target_element_getter_function,
+        setter = popover_target_element_setter_function,
+        setter_data = ElementReflectionInterface::HtmlButtonElement
     )]
     popover_target_element: (),
     #[webapi(
         accessor_property,
-        getter = button_popover_target_action_getter_function,
-        setter = button_popover_target_action_setter_function
+        getter = popover_target_action_getter_function,
+        setter = popover_target_action_setter_function,
+        setter_data = ElementReflectionInterface::HtmlButtonElement
     )]
     popover_target_action: (),
     #[webapi(
@@ -246,6 +248,12 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
         setter = input_default_checked_setter_function
     )]
     default_checked: (),
+    #[webapi(
+        accessor_property,
+        getter = input_default_indeterminate_getter,
+        setter = input_default_indeterminate_setter
+    )]
+    default_indeterminate: (),
     #[webapi(
         accessor_property,
         getter = input_default_value_getter_function,
@@ -370,6 +378,20 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
         setter = input_placeholder_setter_function
     )]
     placeholder: (),
+    #[webapi(
+        accessor_property,
+        getter = popover_target_element_getter_function,
+        setter = popover_target_element_setter_function,
+        setter_data = ElementReflectionInterface::HtmlInputElement
+    )]
+    popover_target_element: (),
+    #[webapi(
+        accessor_property,
+        getter = popover_target_action_getter_function,
+        setter = popover_target_action_setter_function,
+        setter_data = ElementReflectionInterface::HtmlInputElement
+    )]
+    popover_target_action: (),
     #[webapi(
         accessor_property,
         getter = input_read_only_getter_function,
@@ -694,4 +716,30 @@ pub(super) struct HtmlOptionElementLabelPrototypeDeclaration {
         setter = option_label_setter_function
     )]
     label: (),
+}
+
+fn input_default_indeterminate_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    boolean_attribute_property_getter_from_object_or_detached(
+        scope,
+        args.this(),
+        "defaultindeterminate",
+        rv,
+    );
+}
+
+fn input_default_indeterminate_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_boolean_attribute_property_on_object_or_detached(
+        scope,
+        args.this(),
+        "defaultindeterminate",
+        args.get(0),
+    );
 }

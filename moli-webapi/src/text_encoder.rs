@@ -11,7 +11,7 @@ struct TextEncoderObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TextEncoder, enumerable)]
+#[webapi(interface = web_api_interfaces::TextEncoder, enumerable, signature)]
 struct TextEncoderPrototypeDeclaration {
     #[webapi(method, length = 0, resolved_callback = text_encoder_encode_callback)]
     encode: (),

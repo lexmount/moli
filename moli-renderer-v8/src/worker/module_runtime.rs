@@ -2299,24 +2299,26 @@ fn worker_synthetic_module_evaluation_steps<'s>(
     module: v8::Local<'s, v8::Module>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
     v8::callback_scope!(unsafe scope, context);
-    let synthetic = context
-        .get_slot::<RefCell<WorkerModuleMap>>()
-        .and_then(|graph| graph.borrow().synthetic_module_record_for(module))?;
-    match synthetic {
-        WorkerSyntheticModuleRecord::Text(source) => {
-            let value = v8_string(scope, &source)?;
-            set_synthetic_default_export(scope, module, value.into())
+    crate::module_runtime::run_synthetic_module_steps(scope, |scope| {
+        let synthetic = context
+            .get_slot::<RefCell<WorkerModuleMap>>()
+            .and_then(|graph| graph.borrow().synthetic_module_record_for(module))?;
+        match synthetic {
+            WorkerSyntheticModuleRecord::Text(source) => {
+                let value = v8_string(scope, &source)?;
+                set_synthetic_default_export(scope, module, value.into())
+            }
+            WorkerSyntheticModuleRecord::Json(value) => {
+                let value = v8::Local::new(scope, value);
+                set_synthetic_default_export(scope, module, value)
+            }
+            WorkerSyntheticModuleRecord::WebAssembly(wasm_record) => {
+                evaluate_wasm_synthetic_module(scope, module, &wasm_record, |scope, import| {
+                    worker_wasm_import_value(scope, module, import)
+                })
+            }
         }
-        WorkerSyntheticModuleRecord::Json(value) => {
-            let value = v8::Local::new(scope, value);
-            set_synthetic_default_export(scope, module, value)
-        }
-        WorkerSyntheticModuleRecord::WebAssembly(wasm_record) => {
-            evaluate_wasm_synthetic_module(scope, module, &wasm_record, |scope, import| {
-                worker_wasm_import_value(scope, module, import)
-            })
-        }
-    }
+    })
 }
 
 fn worker_wasm_import_value<'s>(

@@ -101,7 +101,7 @@ struct NotificationObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Notification)]
+#[webapi(interface = web_api_interfaces::Notification, signature)]
 struct NotificationPrototypeDeclaration {
     #[webapi(method, length = 0, enumerable, resolved_callback = notification_close_callback)]
     close: (),

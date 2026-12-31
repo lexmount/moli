@@ -28,7 +28,7 @@ struct VariableReferenceDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSUnparsedValue, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSUnparsedValue, enumerable, signature)]
 struct UnparsedValuePrototypeDeclaration {
     #[webapi(accessor_property, getter = length_getter)]
     length: (),
@@ -45,7 +45,7 @@ struct UnparsedValuePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSVariableReferenceValue, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSVariableReferenceValue, enumerable, signature)]
 struct VariableReferencePrototypeDeclaration {
     #[webapi(accessor_property, getter = variable_getter, setter = variable_setter)]
     variable: (),

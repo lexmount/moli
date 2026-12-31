@@ -6,6 +6,9 @@ use std::{
 
 use crate::{BindError, StaticInterfaceCatalog, WebApiInterfaceDescriptor, v8};
 
+#[cfg(test)]
+mod signature_tests;
+
 /// The primary Web IDL interface of a native platform object.
 ///
 /// Names come from Rust declarations, never from JavaScript constructors or
@@ -85,6 +88,7 @@ impl<'s> WebApiInstance<'s> {
 
     /// Resolve a member shared by multiple interfaces. Read the native target
     /// and type once, even when only the last interface accepts the receiver.
+    #[inline]
     pub fn resolve_any(
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
@@ -102,6 +106,8 @@ impl<'s> WebApiInstance<'s> {
         object: v8::Local<'s, v8::Object>,
         expected: WebApiInterfaceDescriptor,
     ) -> Option<Self> {
+        #[cfg(test)]
+        signature_tests::RESOLVED.update(|n| n + 1);
         Self::resolve_matching(scope, object, |types, id| {
             types.implements_descriptor(id, expected)
         })
@@ -165,7 +171,126 @@ struct TypeEntry {
 // embedder can store the same number in a field of its own.
 const TYPE_ID: usize = 0;
 
+#[inline]
+fn read_id<'s>(scope: &v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> Option<usize> {
+    // The Data -> Uint32 cast also calls IsNumber. Once we have a Value,
+    // IsUint32 alone checks the exact type without coercing the field.
+    let field = object.get_internal_field(scope, TYPE_ID)?;
+    let value = v8::Local::<v8::Value>::try_from(field).ok()?;
+    Some(v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize)
+}
+
+pub(super) fn signature_owner<'s>(
+    scope: &v8::PinScope<'s, '_, ()>,
+    interface: WebApiInterfaceDescriptor,
+) -> Option<v8::Local<'s, v8::FunctionTemplate>> {
+    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
+    let catalog = registry.signature_catalog()?;
+    let id = interface.index_in(catalog)?;
+    let [registered] = registry.constructors.get(id)?.exact.as_slice() else {
+        return None;
+    };
+    // A dynamic descendant may lack native template inheritance. New
+    // installations use full checks once such a descendant is registered.
+    let end = catalog.entries[id].end;
+    if registry
+        .types
+        .entries
+        .iter()
+        .any(|ty| ty.parent.is_some_and(|p| (id..end).contains(&p)))
+    {
+        return None;
+    }
+    Some(v8::Local::new(scope, registered))
+}
+
+/// Permit audited declarations to use signatures in this isolate. Enable
+/// only after catalog installation, when all realms share templates with
+/// Web IDL inheritance and every valid receiver of a selected member comes
+/// from that hierarchy. Generic shells and native proxies do not qualify.
+pub fn enable_web_api_signatures<C>(scope: &mut v8::PinScope<'_, '_, C>) {
+    if let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() {
+        registry.borrow_mut().signatures = true;
+    }
+}
+
+// Never infer ownership from a JS constructor or an interface name. Private
+// templates can install the same declaration on a different prototype.
+pub fn prototype_signature<'s>(
+    scope: &v8::PinScope<'s, '_, ()>,
+    interface: WebApiInterfaceDescriptor,
+    prototype: v8::Local<'s, v8::ObjectTemplate>,
+) -> Option<v8::Local<'s, v8::Signature>> {
+    let owner = signature_owner(scope, interface)?;
+    (owner.prototype_template(scope) == prototype).then(|| v8::Signature::new(scope, owner))
+}
+
+// Only valid in the paired signed adapter. V8 already checked the template,
+// but the factory may not yet have committed the object's identity.
+// Keep the expected ID constant and let target-only getters drop the metadata.
+#[inline(always)]
+pub fn signed_instance<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    interface: WebApiInterfaceDescriptor,
+) -> Option<WebApiInstance<'s>> {
+    #[cfg(test)]
+    signature_tests::SIGNED.update(|n| n + 1);
+    let (catalog, expected) = interface.static_identity()?;
+    let id = read_id(scope, target)?;
+    let ty = if id == expected {
+        InstanceType::Catalog(catalog)
+    } else if catalog.implements(id, expected) {
+        if !owns_signed_subtype(scope, target, expected, id) {
+            return None;
+        }
+        InstanceType::Catalog(catalog)
+    } else {
+        InstanceType::Dynamic(signed_extension_type(scope, target, id, expected)?)
+    };
+    Some(WebApiInstance { target, ty, id })
+}
+
+// Dynamic descendants may be registered after the signature is installed.
+// V8 checked the base template. Verify the dynamic type's ancestry and
+// ownership of its committed field against the current registry.
+#[cold]
+fn signed_extension_type<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    id: usize,
+    base: usize,
+) -> Option<WebApiType> {
+    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
+    let name = registry.types.entry(id)?.name;
+    (registry.types.implements_index(id, base) && registry.owns_field(scope, target, id))
+        .then_some(WebApiType { name })
+}
+
+// Keep the registry lookup out of exact-type callbacks. V8 already proved
+// ownership by the base template. As in owns_field's base-factory case, the
+// only remaining ambiguity is a different registered descendant. Consult the
+// live index because constructors can be registered after the callback.
+#[inline(never)]
+fn owns_signed_subtype(
+    scope: &v8::PinScope<'_, '_>,
+    target: v8::Local<'_, v8::Object>,
+    base: usize,
+    id: usize,
+) -> bool {
+    let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() else {
+        return false;
+    };
+    let registry = registry.borrow();
+    registry
+        .constructors
+        .get(base)
+        .is_some_and(|set| set.descendants == [id])
+        || registry.owns_field(scope, target, id)
+}
+
 struct TypeRegistry {
+    signatures: bool,
     proxy_key: v8::Global<v8::Private>,
     types: RegisteredTypes,
     families: Vec<(usize, v8::Global<v8::FunctionTemplate>)>,
@@ -249,11 +374,12 @@ impl RegisteredTypes {
             .unwrap_or_else(|| self.intern(descriptor.name()))
     }
 
+    #[inline]
     fn implements_descriptor(&self, id: usize, expected: WebApiInterfaceDescriptor) -> bool {
         if let Some(catalog) = self.catalog
             && let Some(base) = expected.index_in(catalog)
         {
-            return self.implements_index(id, base);
+            return id == base || self.implements_index(id, base);
         }
         self.implements(id, expected.name())
     }
@@ -324,6 +450,7 @@ fn registry(scope: &mut v8::PinScope<'_, '_, ()>) -> Rc<RefCell<TypeRegistry>> {
     }
     let proxy_key = v8::Private::new(scope, None);
     let registry = Rc::new(RefCell::new(TypeRegistry {
+        signatures: false,
         proxy_key: v8::Global::new(scope, proxy_key),
         families: Vec::new(),
         shells: OnceCell::new(),
@@ -465,9 +592,20 @@ pub fn register_web_api_constructor(
     // Multiple realms can install different templates for the same interface.
     // Each base needs the interface in its index only once.
     if exact.len() == 1 {
+        let catalog = registry.types.catalog;
         let mut current = registry.types.entry(id).and_then(|entry| entry.parent);
         while let Some(base) = current {
-            registry.constructors[base].descendants.push(id);
+            let descendants = &mut registry.constructors[base].descendants;
+            if descendants.is_empty()
+                && let Some(entry) = catalog.and_then(|catalog| catalog.entries.get(base))
+            {
+                // The first element can grow the Node and EventTarget lists
+                // past 4 and 8 IDs. Avoid those reallocations, but don't reserve
+                // the entire DOM subtree in isolates that use only a few types.
+                let count = entry.end.saturating_sub(base + 1);
+                descendants.reserve_exact(count.min(16));
+            }
+            descendants.push(id);
             current = registry.types.entry(base).and_then(|entry| entry.parent);
         }
     }
@@ -509,23 +647,115 @@ pub fn web_api_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8:
     let template = if let Some(shell) = context.get_slot::<Shell>() {
         v8::Local::new(scope, &shell.0)
     } else {
-        // Set the hidden constructor's prototype once, before the first
-        // allocation. Keep the realm's intrinsic even if JS replaces Object.
         let constructor = holder_constructor(scope);
-        let template = constructor.instance_template(scope);
-        assert!(template.set_internal_field_count(1));
-        let function = constructor
-            .get_function(scope)
-            .expect("Web API constructor");
-        let prototype = v8::Object::new(scope)
-            .get_prototype(scope)
-            .expect("Object prototype");
-        let key = v8::String::new(scope, "prototype").unwrap();
-        assert_eq!(function.set(scope, key.into(), prototype), Some(true));
+        let template = plain_template(scope, constructor);
         context.set_slot(Rc::new(Shell(v8::Global::new(scope, template))));
         template
     };
     template.new_instance(scope).expect("Web API instance")
+}
+
+fn plain_template<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    constructor: v8::Local<'s, v8::FunctionTemplate>,
+) -> v8::Local<'s, v8::ObjectTemplate> {
+    // Set the hidden constructor's prototype once, before the first
+    // allocation. Keep the realm's intrinsic even if JS replaces Object.
+    let template = constructor.instance_template(scope);
+    assert!(template.set_internal_field_count(1));
+    let function = constructor
+        .get_function(scope)
+        .expect("Web API constructor");
+    let prototype = v8::Object::new(scope)
+        .get_prototype(scope)
+        .expect("Object prototype");
+    let key = v8::String::new(scope, "prototype").unwrap();
+    assert_eq!(function.set(scope, key.into(), prototype), Some(true));
+    template
+}
+
+type PrepareTemplate = fn(&mut v8::PinScope<'_, '_>) -> Result<(), BindError>;
+
+struct PlainReceiver {
+    interface: WebApiInterfaceDescriptor,
+    prepare: Option<PrepareTemplate>,
+    template: OnceCell<v8::Global<v8::ObjectTemplate>>,
+}
+
+#[derive(Default)]
+struct PlainReceivers(RefCell<Vec<PlainReceiver>>);
+
+/// Fallback objects keep Object.prototype and their own fields. Build a
+/// hidden subclass on first use so borrowed base methods accept them without
+/// forcing lazy interfaces during bootstrap. Register bases before subclasses.
+pub fn register_plain_receiver(
+    scope: &mut v8::PinScope<'_, '_>,
+    interface: WebApiInterfaceDescriptor,
+    prepare: Option<PrepareTemplate>,
+) {
+    let context = scope.get_current_context();
+    let receivers = context.get_slot::<PlainReceivers>().unwrap_or_else(|| {
+        let receivers = Rc::new(PlainReceivers::default());
+        context.set_slot(receivers.clone());
+        receivers
+    });
+    receivers.0.borrow_mut().push(PlainReceiver {
+        interface,
+        prepare,
+        template: OnceCell::new(),
+    });
+}
+
+pub fn plain_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    interface: WebApiInterfaceDescriptor,
+) -> Result<v8::Local<'s, v8::Object>, BindError> {
+    let Some(receivers) = scope.get_current_context().get_slot::<PlainReceivers>() else {
+        return Ok(web_api_object(scope));
+    };
+    let registry = registry(scope);
+    let Some(catalog) = registry.borrow().signature_catalog() else {
+        return Ok(web_api_object(scope));
+    };
+    let id = if let Some(id) = interface.index_in(catalog) {
+        id
+    } else {
+        interface.register(scope)?;
+        registry.borrow_mut().types.interface_id(interface)
+    };
+    for receiver in receivers.0.borrow().iter().rev() {
+        let Some(base) = receiver.interface.index_in(catalog) else {
+            continue;
+        };
+        if !registry.borrow().types.implements_index(id, base) {
+            continue;
+        }
+        let template = if let Some(template) = receiver.template.get() {
+            v8::Local::new(scope, template)
+        } else {
+            if let Some(prepare) = receiver.prepare {
+                prepare(scope)?;
+            }
+            let Some(parent) = registry
+                .borrow()
+                .signature_base(base)
+                .map(|owner| v8::Local::new(scope, owner))
+            else {
+                continue;
+            };
+            let constructor = v8::FunctionTemplate::new(scope, crate::illegal_constructor_callback);
+            constructor.inherit(parent);
+            let template = plain_template(scope, constructor);
+            receiver
+                .template
+                .get_or_init(|| v8::Global::new(scope, template));
+            template
+        };
+        return template
+            .new_instance(scope)
+            .ok_or_else(|| BindError::new("failed to allocate Web API instance"));
+    }
+    Ok(web_api_object(scope))
 }
 
 /// Use the caller's prototype directly for private state and custom wrappers.
@@ -539,12 +769,25 @@ pub fn web_api_object_with_prototype<'s>(
 }
 
 impl TypeRegistry {
+    fn signature_catalog(&self) -> Option<&'static StaticInterfaceCatalog> {
+        self.types.catalog.filter(|_| self.signatures)
+    }
+
+    // New descendants or constructors can prevent further signatures, but
+    // already installed callbacks keep their original owner. Only the first
+    // template could have been the unique owner at installation.
+    fn signature_base(&self, id: usize) -> Option<&v8::Global<v8::FunctionTemplate>> {
+        self.constructors.get(id)?.exact.first()
+    }
+
     fn owns_field(
         &self,
         scope: &v8::PinScope<'_, '_>,
         object: v8::Local<'_, v8::Object>,
         id: usize,
     ) -> bool {
+        #[cfg(test)]
+        signature_tests::OWNERSHIP_CHECKS.update(|n| n + 1);
         let matches = |root: &v8::Global<v8::FunctionTemplate>| {
             v8::Local::new(scope, root).has_instance(object.into())
         };
@@ -596,8 +839,7 @@ impl TypeRegistry {
     ) -> Option<usize> {
         // The number alone never confers identity. Verify the native template
         // before using it as a type, even if the JS prototype was replaced.
-        let value = object.get_internal_field(scope, TYPE_ID)?;
-        let id = v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize;
+        let id = read_id(scope, object)?;
         (id < self.types.len() && self.owns_field(scope, object, id)).then_some(id)
     }
 }

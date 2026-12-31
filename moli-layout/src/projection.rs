@@ -191,7 +191,10 @@ where
         );
         tracing::info!(target: "moli_cpu_profile", stage = "layout_viewports",
             scoped = pending.is_some(), projected_boxes = projection.boxes.len(), svg_updates,
-            principal_index_bytes = projection.principal_boxes.allocation_size(),
+            principal_index_bytes = pending.as_ref().map_or_else(
+                || projection.principal_boxes.allocation_size(),
+                |patch| patch.principal_index_bytes,
+            ),
             frame_updates = pending.as_ref().map_or(embedded_viewports.len(), |p| p.geometry.resized_frames.len()));
     }
     let content_size = projection.document_content_size();

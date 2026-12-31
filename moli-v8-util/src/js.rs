@@ -87,6 +87,17 @@ impl JsFailure<Local<'_, Value>> {
             scope.throw_exception(error);
         }
     }
+
+    /// For callbacks where V8 requires a pending exception on an empty return.
+    /// An owner can stop before V8 installs its termination exception. In that
+    /// gap, supply an existing value without entering JS or allocating an error.
+    pub fn propagate_required_exception(self, scope: &mut PinScope<'_, '_>) {
+        if matches!(self, Self::Terminated) && !scope.is_execution_terminating() {
+            scope.throw_exception(v8::undefined(scope).into());
+        } else {
+            self.propagate(scope);
+        }
+    }
 }
 
 type IsolateStopCallback = fn(&PinScope<'_, '_>) -> bool;
@@ -96,6 +107,9 @@ struct ContextTerminationCheck(Box<ContextStopCallback>);
 /// The embedder knows the current owner's state even if a nested handler
 /// cleared V8's exception. Never carry a stop over to another Realm.
 /// Capture the owner weakly so retaining a Context cannot root its host.
+///
+/// The check must be a read-only predicate. Callers may skip it whenever
+/// the answer cannot change the outcome, including on a clean native return.
 pub fn install_termination_check(
     context: Local<'_, Context>,
     check: impl Fn(&PinScope<'_, '_>) -> bool + 'static,
@@ -103,8 +117,8 @@ pub fn install_termination_check(
     install_termination_check_with_context(context, move |scope, _| check(scope));
 }
 
-/// Pass the Context used to find the check. Each invocation looks up the
-/// current Realm afresh, including after a nested native callback.
+/// Like [`install_termination_check`], this requires a read-only predicate.
+/// Each invocation passes the current Context, including after reentry.
 pub fn install_termination_check_with_context(
     context: Local<'_, Context>,
     check: impl Fn(&PinScope<'_, '_>, Local<'_, Context>) -> bool + 'static,
@@ -114,6 +128,7 @@ pub fn install_termination_check_with_context(
 
 /// A task budget belongs to the entered isolate. A nested callback can
 /// switch contexts, including to a context with no renderer binding.
+/// As with [`install_termination_check`], the check must only read state.
 pub fn install_isolate_termination_check(
     isolate: &mut v8::Isolate,
     check: fn(&PinScope<'_, '_>) -> bool,
@@ -128,8 +143,8 @@ pub fn install_isolate_termination_check(
 struct EntryState {
     depth: Cell<usize>,
     interrupted: Cell<bool>,
-    // Keep isolate-wide state in one slot. The check outlives each entry,
-    // and must still run on both sides of every native call.
+    // Keep isolate-wide state in one slot. The stop predicate outlives each
+    // entry. Consult it whenever the result affects a native completion.
     check: Cell<Option<IsolateStopCallback>>,
 }
 
@@ -200,6 +215,14 @@ fn host_stopping(scope: &PinScope<'_, '_>) -> bool {
 pub fn propagate_termination(
     scope: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>,
 ) -> bool {
+    propagate_v8_termination(scope) || host_stopping(scope)
+}
+
+/// Propagate V8 termination even if cleanup cleared the isolate's stop bit.
+#[inline]
+fn propagate_v8_termination(
+    scope: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>,
+) -> bool {
     let terminated = scope.has_terminated();
     if terminated || !scope.can_continue() || scope.is_execution_terminating() {
         // A budget or Page already owns the stop until its own boundary.
@@ -215,8 +238,7 @@ pub fn propagate_termination(
         }
         return true;
     }
-    // The condition above already checked V8. No JS has run since then.
-    host_stopping(scope)
+    false
 }
 
 /// JS -> native -> JS. Hold a handler until native cleanup is complete.
@@ -233,7 +255,12 @@ pub fn invoke_native<'s>(
     let handler = pin!(v8::TryCatch::new(scope));
     let scope = &mut handler.init();
     callback(scope);
-    if !propagate_termination(scope) && scope.has_caught() {
+    // Ordinary members have already written their return value. After V8
+    // termination is handled, the host check can only affect a rethrow.
+    if propagate_v8_termination(scope) {
+        return;
+    }
+    if scope.has_caught() && !host_stopping(scope) {
         let _ = scope.rethrow();
     }
 }
@@ -524,6 +551,60 @@ mod tests {
     }
 
     #[test]
+    fn native_success_defers_a_host_only_stop_until_the_next_entry() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let calls = Rc::new(Cell::new(0));
+        install_termination_check(context, {
+            let calls = calls.clone();
+            move |_| {
+                calls.set(calls.get() + 1);
+                false
+            }
+        });
+        invoke_native(scope, |_| {});
+        assert_eq!(calls.replace(0), 1);
+
+        let _entry = ExecutionScope::enter(scope);
+        invoke_native(scope, |_| {});
+        assert_eq!(calls.get(), 1);
+        invoke_native(scope, |_| install_termination_check(context, |_| true));
+        invoke_native(scope, |_| panic!("the next native entry must see the stop"));
+        install_termination_check(context, |_| false);
+        // Operations that consume a completion must still reject the result.
+        let result = capture(scope, |_| install_termination_check(context, |_| true));
+        assert!(matches!(result, Err(JsFailure::Terminated)));
+    }
+
+    #[test]
+    fn native_exception_uses_the_current_owner_at_exit() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let _entry = ExecutionScope::enter(scope);
+        for stop in [false, true] {
+            install_termination_check(context, |_| false);
+            v8::tc_scope!(let scope, scope);
+            let error = Object::new(scope);
+            invoke_native(scope, |inner| {
+                install_termination_check(context, move |_| stop);
+                inner.throw_exception(error.into());
+            });
+            assert_eq!(scope.has_caught(), !stop);
+            if !stop {
+                assert!(scope.exception().unwrap().strict_equals(error.into()));
+            }
+        }
+    }
+
+    #[test]
     fn getter_termination_unwinds_the_calling_js_frame() {
         fn read<'s>(
             scope: &mut PinScope<'s, '_>,
@@ -563,6 +644,30 @@ mod tests {
         scope.cancel_terminate_execution();
         assert!(eval(scope, "continued").is_false());
         assert!(matches!(result, Err(JsFailure::Terminated)));
+    }
+
+    #[test]
+    fn required_exception_preserves_v8_termination() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let stop = Function::new(scope, stop_owner).unwrap();
+        let caller = Local::<Function>::try_from(eval(
+            scope,
+            "(stop => { stop(); for (let i = 0; i < 100000; i++) {} })",
+        ))
+        .unwrap();
+        let receiver = v8::undefined(scope).into();
+        let handler = pin!(v8::TryCatch::new(scope));
+        let scope = &mut handler.init();
+        let failure = call(scope, caller, receiver, &[stop.into()]).unwrap_err();
+        assert!(matches!(failure, JsFailure::Terminated));
+        failure.propagate_required_exception(scope);
+        assert!(scope.has_terminated());
+        scope.cancel_terminate_execution();
     }
 
     #[test]

@@ -155,7 +155,7 @@ pub fn progress_event_total_function_getter<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ProgressEvent)]
+#[webapi(interface = web_api_interfaces::ProgressEvent, signature)]
 struct ProgressEventPrototypeDeclaration {
     #[webapi(
         accessor_property = "lengthComputable",
@@ -182,6 +182,8 @@ pub fn install_progress_event_template_bindings<'s>(
     }
 }
 
+// This fallback exposes own data properties, including in Service Workers
+// without ProgressEvent. It has no private slots for the prototype getters.
 #[derive(WebApiObject)]
 #[webapi(
     interface = web_api_interfaces::ProgressEvent, prototype = "Object",

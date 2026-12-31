@@ -796,7 +796,7 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
     ),
 ];
 
-pub(crate) fn node_bridge_descriptors() -> &'static [BridgeDescriptor] {
+pub(crate) const fn node_bridge_descriptors() -> &'static [BridgeDescriptor] {
     NODE_BRIDGE_DESCRIPTORS
 }
 

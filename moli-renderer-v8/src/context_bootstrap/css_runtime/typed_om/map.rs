@@ -28,7 +28,7 @@ struct ElementComputedStyleMapPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::StylePropertyMapReadOnly, enumerable)]
+#[webapi(interface = web_api_interfaces::StylePropertyMapReadOnly, enumerable, signature)]
 struct StylePropertyMapReadOnlyPrototypeDeclaration {
     #[webapi(method, resolved_callback = style_property_map_get_callback, length = 1)]
     get: (),

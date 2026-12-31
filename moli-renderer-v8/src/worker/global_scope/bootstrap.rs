@@ -191,7 +191,6 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
         crate::worker::thread::WorkerGlobalKind::Service { .. }
     ) {
         install_service_worker_extendable_event_constructors(scope, global)?;
-        install_service_worker_fetch_event_constructor(scope, global)?;
     }
     crate::context_bootstrap::initialize_worker_performance_realm_state(
         scope,
@@ -483,6 +482,11 @@ pub(in crate::worker) fn prepare_worker_global_scope_templates<'s>(
 
     let worker = worker_global_scope_template(scope, "WorkerGlobalScope");
     worker.inherit(event_target);
+    moli_webapi_declare::register_web_api_constructor(
+        scope,
+        web_api_interfaces::WorkerGlobalScope::DESCRIPTOR,
+        worker,
+    )?;
     font_loading::install_worker_font_source_template(scope, worker);
     let specific_worker = worker_global_scope_template(scope, interface);
     specific_worker.inherit(worker);

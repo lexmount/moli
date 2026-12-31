@@ -71,6 +71,7 @@ struct StorageAccessHandleObjectDeclaration {
 #[webapi(interface = web_api_interfaces::StorageAccessHandle, enumerable)]
 struct StorageAccessHandlePrototypeDeclaration {
     #[webapi(
+        returns_promise,
         method,
         length = 0,
         callback = storage_access_handle_get_directory_callback
@@ -224,10 +225,6 @@ fn storage_access_handle_get_directory_callback<'s>(
         return;
     };
     rv.set(resolver.get_promise(scope).into());
-    if !web_api_interfaces::StorageAccessHandle::is_instance(scope, args.this()) {
-        reject_type_error(scope, resolver, "Illegal invocation");
-        return;
-    }
     if !get_private_value(scope, args.this(), STORAGE_ACCESS_HANDLE_GET_DIRECTORY_SLOT)
         .is_some_and(|value| value.boolean_value(scope))
     {

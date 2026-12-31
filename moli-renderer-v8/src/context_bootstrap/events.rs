@@ -264,7 +264,8 @@ pub(super) fn event_related_target_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = wrappers::event_attribute_in_wrapper(scope, instance.target(), "relatedTarget")
+    let state = moli_webapi::events::state::EventState::new(scope, instance.target());
+    let value = wrappers::event_attribute_in_wrapper(scope, state, "relatedTarget")
         .unwrap_or_else(|| v8::null(scope).into());
     rv.set(value);
 }

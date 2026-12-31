@@ -1390,6 +1390,7 @@ fn screen_orientation_lock_converts_webidl_enum_before_device_rejection() {
                 }
               };
               return Promise.all([
+                outcome(() => orientation.lock.call(Object.create(orientation), validObject)),
                 outcome(() => orientation.lock("invalid-orientation")),
                 outcome(() => orientation.lock(null)),
                 outcome(() => orientation.lock(undefined)),
@@ -1417,7 +1418,7 @@ fn screen_orientation_lock_converts_webidl_enum_before_device_rejection() {
     assert_eq!(result["type"], "string");
     assert_eq!(
         result["value"],
-        r#"{"results":["reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:NotSupportedError","reject:RangeError:sentinel","reject:NotSupportedError"],"conversions":1}"#
+        r#"{"results":["reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:NotSupportedError","reject:RangeError:sentinel","reject:NotSupportedError"],"conversions":1}"#
     );
 }
 #[test]

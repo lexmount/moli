@@ -135,6 +135,24 @@ impl ScriptVm {
             }
             payload => payload,
         };
+        // Start external module graphs at admission so ordered scripts can
+        // fetch in parallel. The dynamic owner still schedules evaluation and
+        // holds the load delay until the script's terminal event.
+        if let crate::host::RuntimeScriptAdmissionPayload::Script(script) = &payload
+            && script.kind == crate::types::ScriptKind::Module
+            && matches!(script.source, crate::planning::ScriptSource::External)
+            && matches!(script.url.scheme(), "http" | "https" | "file" | "blob")
+        {
+            let id = self
+                .document_runtime
+                .runtime_script_work_mut()
+                .dynamic_scripts
+                .reserve_external_module(binding);
+            let actions = self.start_runtime_module_script_graph_for_owner(script, id);
+            self.commit_runtime_module_graph_start_actions(actions);
+            self.handle_runtime_script_work_at_explicit_boundary(true);
+            return;
+        }
         let admission = RuntimeScriptAdmission::from_boxed_payload(Box::new(payload), binding);
         let document_character_set = self.document_runtime.document_character_set().to_owned();
         let document_loader = self

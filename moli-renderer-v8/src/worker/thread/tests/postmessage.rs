@@ -1,6 +1,40 @@
 use super::*;
 
 #[tokio::test]
+async fn worker_stream_and_exception_factories_preserve_native_receivers() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        let controller;
+        new ReadableStream({type: 'bytes', start(c) { controller = c; }});
+        const stream = new TransformStream();
+        const copy = structuredClone(stream, {transfer: [stream]});
+        const error = structuredClone(new DOMException('oops', 'DataError'));
+        postMessage({
+            controller: [controller.desiredSize, controller.byobRequest === null],
+            streams: [stream.readable.locked, copy.readable instanceof ReadableStream,
+                      copy.writable instanceof WritableStream],
+            strategies: [new CountQueuingStrategy({highWaterMark: 2}).highWaterMark,
+                         new ByteLengthQueuingStrategy({highWaterMark: 4}).size({byteLength: 3})],
+            errors: [error.name, error.message, new QuotaExceededError('full').message]
+        });
+        close();
+        "#
+        .into(),
+        "https://stream-receivers.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let observed: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(
+        observed,
+        serde_json::json!({
+            "controller": [0, true], "streams": [true, true, true],
+            "strategies": [2, 3], "errors": ["DataError", "oops", "full"]
+        })
+    );
+}
+
+#[tokio::test]
 async fn worker_compression_streams_roundtrip_all_formats() {
     ensure_v8();
     let mut handle = spawn_worker(
@@ -2471,7 +2505,14 @@ async fn worker_offscreen_canvas_exposes_webgl_identity_consistently() {
         const gl = canvas.getContext("webgl");
         const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
         const twoDimensional = new OffscreenCanvas(1, 1).getContext("2d");
+        const metrics = twoDimensional.measureText("Hello");
+        const width = Object.getOwnPropertyDescriptor(TextMetrics.prototype, "width").get;
+        const rejected = [Object.create(metrics), new Proxy(metrics, {})].every(value => {
+            try { width.call(value); return false; }
+            catch (error) { return error instanceof TypeError; }
+        });
         postMessage({
+            textMetrics: rejected && metrics.width > 0 && width.call(metrics) === metrics.width,
             offscreenCanvas: typeof OffscreenCanvas,
             offscreen2d: typeof OffscreenCanvasRenderingContext2D,
             webgl: typeof WebGLRenderingContext,
@@ -2506,9 +2547,59 @@ async fn worker_offscreen_canvas_exposes_webgl_identity_consistently() {
         serde_json::json!({
             "offscreenCanvas":"function", "offscreen2d":"function", "webgl":"function",
             "webgl2":"function", "extensionGlobal":"undefined", "contextInstance":true,
-            "twoDimensionalInstance":true
+            "twoDimensionalInstance":true, "textMetrics":true
         })
     );
+}
+
+#[tokio::test]
+async fn worker_graphics_methods_accept_native_receivers_after_prototype_changes() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        const context = new OffscreenCanvas(1, 1).getContext("2d");
+        const proto = OffscreenCanvasRenderingContext2D.prototype;
+        const alpha = Object.getOwnPropertyDescriptor(proto, "globalAlpha");
+        const gpu = navigator.gpu;
+        const format = gpu.getPreferredCanvasFormat();
+        const features = gpu.wgslLanguageFeatures;
+        const readFeatures = Object.getOwnPropertyDescriptor(GPU.prototype, "wgslLanguageFeatures").get;
+        const invalid = [
+            () => alpha.get.call(Object.create(proto)),
+            () => proto.beginPath.call(new Proxy(context, {})),
+            () => GPU.prototype.getPreferredCanvasFormat.call(features),
+            () => readFeatures.call(Object.create(GPU.prototype)),
+        ];
+        const rejected = invalid.every(call => {
+            try { call(); return false; } catch (e) { return e instanceof TypeError; }
+        });
+        Object.setPrototypeOf(context, null);
+        Object.setPrototypeOf(gpu, null);
+        alpha.set.call(context, 0.5);
+        proto.beginPath.call(context);
+        postMessage(rejected && Object.getPrototypeOf(proto) === Object.prototype &&
+            alpha.get.call(context) === 0.5 &&
+            GPU.prototype.getPreferredCanvasFormat.call(gpu) === format &&
+            readFeatures.call(gpu) === features);
+        close();
+        "#
+        .into(),
+        "https://worker-graphics.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    assert_eq!(expect_post_json(message), "true");
+}
+
+#[tokio::test]
+async fn worker_webgpu_promise_members_reject_invalid_receivers() {
+    ensure_v8();
+    let script = format!(
+        "({}).then(failures => postMessage(failures), error => postMessage([String(error)])).finally(() => close());",
+        include_str!("../../../../tests/fixtures/webgpu-promise-receivers.js")
+    );
+    let mut handle = spawn_worker(script, "https://worker-graphics.test/worker.js".into());
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    assert_eq!(expect_post_json(message), "[]");
 }
 
 #[tokio::test]

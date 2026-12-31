@@ -49,7 +49,7 @@ use anyhow::Result;
 use moli_fetch::{NetworkFetchResult, Request};
 use moli_storage_key::{MoliStorageKey, StoragePartitionRelation, site_for_url};
 use moli_url::origin_ascii_serialization;
-use moli_webapi::events::fallback::{PlainEventDeclaration, PlainPopStateEventDeclaration};
+use moli_webapi::events::fallback::{PlainPopStateEventDeclaration, new_plain_event};
 use moli_webapi_declare::{ObjectLiteralDeclaration, WebApiObject};
 use std::collections::{HashMap, HashSet};
 use url::Url;
@@ -687,7 +687,7 @@ impl PageScriptHost {
         opener: Option<v8::Local<'s, v8::Object>>,
         opener_child_handle: Option<DomHandle>,
         target_name: &str,
-        href: &str,
+        href: Option<&str>,
         creator_base_url: Url,
         creator_policy_container: DocumentPolicyContainer,
         update_existing_opener: bool,
@@ -705,17 +705,29 @@ impl PageScriptHost {
                     })
         {
             let window = self.lightweight_popup_window(scope, popup_id)?;
-            if update_existing_opener && let Some(opener) = opener {
+            // Empty URL reuse can rebind a live opener. A null opener records
+            // an explicit disowning, which survives reuse without navigation.
+            if update_existing_opener
+                && let Some(opener) = opener
+                && (href.is_some()
+                    || get_private_value(scope, window, LIGHTWEIGHT_POPUP_OPENER_SLOT)
+                        .is_none_or(|current| !current.is_null()))
+            {
                 set_private_value(scope, window, LIGHTWEIGHT_POPUP_OPENER_SLOT, opener.into());
+                let endpoint =
+                    lightweight_popup_initiator_endpoint(scope, Some(opener), opener_child_handle);
+                if let Some(record) = self.lightweight_popup_record_mut(popup_id) {
+                    record.opener = endpoint;
+                }
             }
-            if href.is_empty() {
+            let Some(href) = href else {
                 return Some(OpenedLightweightPopup {
                     window,
                     popup_id,
                     created_new_browsing_context: false,
                     document_response: None,
                 });
-            }
+            };
             let (document_response, receiver) = self.auxiliary_document_response_channel(href);
             if let Some(window) = self.reopen_lightweight_popup_window(
                 scope,
@@ -735,7 +747,7 @@ impl PageScriptHost {
                 });
             }
         }
-        let href = if href.is_empty() { "about:blank" } else { href };
+        let href = href.unwrap_or("about:blank");
         let (document_response, receiver) = self.auxiliary_document_response_channel(href);
         let (window, popup_id) = self.create_lightweight_popup_window(
             scope,
@@ -2533,8 +2545,7 @@ impl PageScriptHost {
                             task_resource_loader.clone(),
                             request
                                 .with_request_origin(request_origin)
-                                .with_request_mode(moli_fetch::RequestMode::Navigate)
-                                .with_top_level_navigation_cookie_context(),
+                                .into_top_level_navigation(),
                         )
                         .fetch_main_resource(&browser_context_runtime)
                         .await?;
@@ -5067,7 +5078,6 @@ fn lightweight_popup_event<'s>(
     _window: v8::Local<'s, v8::Object>,
     event_type: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    PlainEventDeclaration::new(v8_string(scope, event_type)?)
-        .bind(scope)
-        .ok()
+    let event_type = v8_string(scope, event_type)?;
+    new_plain_event(scope, event_type).ok()
 }

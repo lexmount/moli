@@ -69,7 +69,7 @@ macro_rules! color_interfaces {
         class_templates!(CssColorFunction, $($spec: $function, $interface, $prototype, $prototype, 3);+);
         $(
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+            #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
             struct $prototype {
                 #[webapi(accessor_property, resolved_getter = component_getter, resolved_setter = component_setter, data = v8::Integer::new(scope, 0))]
                 $r: (),

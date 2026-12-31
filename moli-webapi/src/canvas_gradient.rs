@@ -2,7 +2,7 @@ use crate::interfaces as web_api_interfaces;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CanvasGradient, enumerable)]
+#[webapi(interface = web_api_interfaces::CanvasGradient, enumerable, signature)]
 struct CanvasGradientTemplateMethodsDeclaration {
     #[webapi(
         method = "addColorStop",

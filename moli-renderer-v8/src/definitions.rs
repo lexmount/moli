@@ -1,10 +1,11 @@
+use crate::util::v8str;
 pub(crate) use crate::util::{
     define_non_enumerable_static_bool_property as define_non_enumerable_bool_property,
     define_non_enumerable_static_property as define_non_enumerable_value_property,
     define_non_enumerable_static_string_property as define_non_enumerable_string_property,
 };
-use crate::util::{v8_string, v8str};
 use anyhow::{Result, anyhow};
+use smallvec::SmallVec;
 
 // These helpers intentionally take `&'static str` for fixed runtime-visible
 // names so we can route through `v8str`, keep keys internalized, and avoid the
@@ -44,6 +45,19 @@ pub(crate) fn define_global_value(
     Ok(())
 }
 
+// Formatting two Rust strings per handler can contend with an exiting
+// Worker's allocator. Keep short names on the stack until V8 copies them.
+fn accessor_name<'s>(
+    scope: &v8::PinScope<'s, '_, ()>,
+    prefix: &str,
+    name: &str,
+) -> Option<v8::Local<'s, v8::String>> {
+    let mut bytes = SmallVec::<[u8; 64]>::new();
+    bytes.extend_from_slice(prefix.as_bytes());
+    bytes.extend_from_slice(name.as_bytes());
+    v8::String::new_from_utf8(scope, &bytes, v8::NewStringType::Normal)
+}
+
 // Event handler templates capture just the property name. V8 supplies each
 // realm's getter and setter functions when they are needed.
 pub(crate) fn set_event_handler_accessor_template<'s>(
@@ -64,10 +78,10 @@ pub(crate) fn set_event_handler_accessor_template<'s>(
         .data(key.into())
         .length(1)
         .build(scope);
-    if let Some(function_name) = v8_string(scope, &format!("get {name}")) {
+    if let Some(function_name) = accessor_name(scope, "get ", name) {
         getter.set_class_name(function_name);
     }
-    if let Some(function_name) = v8_string(scope, &format!("set {name}")) {
+    if let Some(function_name) = accessor_name(scope, "set ", name) {
         setter.set_class_name(function_name);
     }
     template.set_accessor_property(
@@ -94,7 +108,7 @@ pub(crate) fn define_function_accessor_property(
         .data(getter_data.unwrap_or_else(|| v8::undefined(scope).into()))
         .build(scope)
         .ok_or_else(|| anyhow!("failed to build `{name}` getter"))?;
-    let getter_name = v8_string(scope, &format!("get {name}"))
+    let getter_name = accessor_name(scope, "get ", name)
         .ok_or_else(|| anyhow!("failed to allocate getter name for `{name}`"))?;
     getter.set_name(getter_name);
     let setter = v8::Function::builder(setter_callback)
@@ -103,7 +117,7 @@ pub(crate) fn define_function_accessor_property(
         .length(1)
         .build(scope)
         .ok_or_else(|| anyhow!("failed to build `{name}` setter"))?;
-    let setter_name = v8_string(scope, &format!("set {name}"))
+    let setter_name = accessor_name(scope, "set ", name)
         .ok_or_else(|| anyhow!("failed to allocate setter name for `{name}`"))?;
     setter.set_name(setter_name);
     define_get_set_property(

@@ -182,27 +182,7 @@ body.appendChild(document.createElement('iframe')).id = 'receiver-frame';
 #[test]
 fn dom_receiver_templates_allow_registered_native_proxy_event_targets() {
     let mut vm = new_storage_test_vm("https://native-proxy-event-target.test/");
-    vm.eval(
-        r#"
-globalThis.nativeReceiver = document.implementation.createHTMLDocument('').createElement('select');
-"#,
-    )
-    .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
-        let global = scope.get_current_context().global(scope);
-        let key = v8::String::new(scope, "nativeReceiver").unwrap();
-        let value = global.get(scope, key.into()).unwrap();
-        assert!(
-            value.is_proxy(),
-            "fixture must exercise a registered native Proxy"
-        );
-        let object = v8::Local::<v8::Object>::try_from(value).unwrap();
-        assert!(crate::web_api_interfaces::EventTarget::is_instance(
-            scope, object
-        ));
-        Ok(())
-    })
-    .unwrap();
+    install_test_element_proxy(&mut vm, "nativeReceiver");
     let result = vm.eval(r#"
 (() => {
   const receiver = nativeReceiver;

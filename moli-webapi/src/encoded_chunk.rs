@@ -89,7 +89,7 @@ macro_rules! define_chunk {
             }
 
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+            #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
             struct ChunkPrototype {
                 #[webapi(accessor_property = "type", resolved_getter = slot_getter, data = v8str(scope, TYPE_SLOT))]
                 kind: (),

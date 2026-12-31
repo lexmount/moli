@@ -19,7 +19,7 @@ struct ColorObject<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSColor, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSColor, enumerable, signature)]
 struct ColorPrototype {
     #[webapi(name = "colorSpace", accessor_property, resolved_getter = css_value_getter, resolved_setter = space_setter, data = crate::util::v8str(scope, SPACE_SLOT))]
     color_space: (),

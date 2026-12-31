@@ -11,7 +11,7 @@ use super::metadata::STORAGE_INTERFACE_NAMES;
 use super::metadata::{GlobalInstallation, RealmKind, TemplateBuildProfile};
 use super::realm_registry::{IntrinsicInterfaceRegistry, RealmInterfaceEntry};
 use super::template_registry::ExposedInterfaceTemplateRegistry;
-use crate::context_bootstrap::specs::{ConstructorKind, ConstructorSpec};
+use crate::context_bootstrap::specs::{ConstructorKind, constructor_specs};
 use crate::util::{
     constructor_object, constructor_prototype_object, initialize_ecmascript_intrinsic_registry,
     register_ecmascript_intrinsic, registered_ecmascript_constructor,
@@ -86,13 +86,26 @@ pub(in crate::context_bootstrap) fn install_worker_exposed_interfaces<'s>(
     global: v8::Local<'s, v8::Object>,
     realm_kind: RealmKind,
     secure_context: bool,
-    specs: Vec<ConstructorSpec>,
 ) -> Result<()> {
-    let registry = worker_interface_template_registry(scope, realm_kind, specs)?;
+    let registry = worker_interface_template_registry(scope, realm_kind)?;
     IntrinsicInterfaceRegistry::initialize_for_current_context(scope, registry.len(), realm_kind)?;
-    // Worker eager objects must exist before the intrinsic resolver is enabled
-    // by capture_eager_intrinsic_interfaces. Event constructors can run as soon
-    // as they are exposed, including in embedders without that capture step.
+    // Factories can run before eager capture, or without it in an embedder.
+    // Enable signatures only once they allocate from the registered templates.
+    // Window also accepts native proxies and keeps full receiver resolution.
+    install_web_api_intrinsic_resolver(scope, super::materialize::resolve_worker_instance);
+    moli_webapi_declare::enable_web_api_signatures(scope);
+    let event = crate::web_api_interfaces::Event::DESCRIPTOR;
+    if registry.id_by_name(event.name()).is_some() {
+        moli_webapi_declare::register_plain_receiver(
+            scope,
+            event,
+            Some(|scope| {
+                super::materialize::IntrinsicInterface::constructor_template(scope, "Event")
+                    .map(|_| ())
+                    .map_err(|err| moli_webapi_declare::BindError::new(err.to_string()))
+            }),
+        );
+    }
     install_event_runtime(scope);
 
     for metadata in registry.metadata_entries() {
@@ -196,9 +209,11 @@ fn install_webgpu_globals<'s>(
 pub(in crate::context_bootstrap) fn prepare_worker_event_target_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     realm_kind: RealmKind,
-    specs: Vec<ConstructorSpec>,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
-    let registry = worker_interface_template_registry(scope, realm_kind, specs)?;
+    let registry = worker_interface_template_registry(scope, realm_kind)?;
+    // EventTarget and the global templates are installed before the context
+    // exists. The worker's instance resolver is in place before any JS runs.
+    moli_webapi_declare::enable_web_api_signatures(scope);
     let event_target_id = registry
         .id_by_name("EventTarget")
         .ok_or_else(|| anyhow!("worker interface registry is missing EventTarget"))?;
@@ -208,7 +223,6 @@ pub(in crate::context_bootstrap) fn prepare_worker_event_target_template<'s>(
 fn worker_interface_template_registry<C>(
     scope: &mut v8::PinScope<'_, '_, C>,
     realm_kind: RealmKind,
-    specs: Vec<ConstructorSpec>,
 ) -> Result<Rc<ExposedInterfaceTemplateRegistry>> {
     let expected_profile = TemplateBuildProfile::for_realm(realm_kind);
     if let Some(registry) = ExposedInterfaceTemplateRegistry::current(scope) {
@@ -220,7 +234,7 @@ fn worker_interface_template_registry<C>(
         }
         return Ok(registry);
     }
-    ExposedInterfaceTemplateRegistry::install(scope, specs, expected_profile)
+    ExposedInterfaceTemplateRegistry::install(scope, constructor_specs(), expected_profile)
 }
 
 pub(crate) fn filter_window_exposed_interfaces<'s>(

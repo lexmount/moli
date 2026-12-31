@@ -45,44 +45,6 @@ pub(super) fn reset_canvas_context_state<'s>(
     super::state::reset_canvas_state(scope, context);
 }
 
-macro_rules! canvas_rect_declaration {
-    ($name:ident, $interface:path) => {
-        #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = $interface, enumerable)]
-        struct $name {
-            #[webapi(method = "fillRect", length = 4, resolved_callback = canvas_context_fill_rect_callback)]
-            fill_rect: (),
-            #[webapi(method = "clearRect", length = 4, resolved_callback = canvas_context_clear_rect_callback)]
-            clear_rect: (),
-        }
-    };
-}
-
-canvas_rect_declaration!(
-    CanvasRectDeclaration,
-    web_api_interfaces::CanvasRenderingContext2D
-);
-canvas_rect_declaration!(
-    OffscreenCanvasRectDeclaration,
-    web_api_interfaces::OffscreenCanvasRenderingContext2D
-);
-
-pub(crate) fn install_canvas_rect_bindings<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    interface: &str,
-) {
-    match interface {
-        "CanvasRenderingContext2D" => {
-            CanvasRectDeclaration::initialize_prototype_template(scope, prototype);
-        }
-        "OffscreenCanvasRenderingContext2D" => {
-            OffscreenCanvasRectDeclaration::initialize_prototype_template(scope, prototype);
-        }
-        _ => unreachable!("only Canvas 2D contexts have rectangle bindings"),
-    }
-}
-
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasRenderingContext2D.createLinearGradient")]
 struct CanvasContextLinearGradientArgs {
@@ -786,7 +748,7 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
     rasterize_canvas_fragment(scope, canvas, fragment, paint);
 }
 
-fn canvas_context_clear_rect_callback<'s>(
+pub(crate) fn canvas_context_clear_rect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -2285,7 +2247,7 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     let relevant_context = canvas_context_relevant_context(scope, instance.target())
         .unwrap_or_else(|| scope.get_current_context());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
-    let Ok(metrics) = declaration.bind(target_scope) else {
+    let Ok(metrics) = declaration.bind_for_canvas(target_scope) else {
         return;
     };
     rv.set(metrics.into());

@@ -11,17 +11,7 @@ use super::*;
 use crate::native_bridge::throw_dom_exception;
 use crate::util::get_private_value;
 use crate::web_api_interfaces;
-
-// Generated guards validate the interface. Resolve native aliases before XHR
-// slots, owner realms, Blob capture and async jobs use the backing object.
-fn xhr_receiver_target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'_, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    let receiver = v8::Local::new(scope, receiver);
-    moli_webapi_declare::web_api_object_target(scope, receiver)
-        .expect("generated XMLHttpRequest receiver validation")
-}
+use moli_webapi_declare::WebApiInstance;
 
 pub(crate) const XHR_ABORTED_SLOT: &str = "__lmXhrAborted";
 pub(crate) const XHR_ASYNC_SLOT: &str = "__lmXhrAsync";
