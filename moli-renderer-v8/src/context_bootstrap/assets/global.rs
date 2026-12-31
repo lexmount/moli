@@ -212,6 +212,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
         api::AnimationTimeline::NAME
             | api::AudioData::NAME
             | api::AudioWorkletNode::NAME
+            | api::ByteLengthQueuingStrategy::NAME
             | api::CSSColor::NAME
             | api::CSSHSL::NAME
             | api::CSSHWB::NAME
@@ -253,6 +254,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CanvasPattern::NAME
             | api::ChapterInformation::NAME
             | api::CloseWatcher::NAME
+            | api::CompressionStream::NAME
+            | api::CountQueuingStrategy::NAME
             | api::CrashReportContext::NAME
             | api::Crypto::NAME
             | api::CryptoKey::NAME
@@ -266,6 +269,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DOMQuad::NAME
             | api::DOMRect::NAME
             | api::DOMRectReadOnly::NAME
+            | api::DecompressionStream::NAME
             | api::DynamicsCompressorNode::NAME
             | api::ElementInternals::NAME
             | api::EncodedAudioChunk::NAME
@@ -302,6 +306,12 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::PermissionsPolicyViolationReportBody::NAME
             | api::Plugin::NAME
             | api::PluginArray::NAME
+            | api::ReadableByteStreamController::NAME
+            | api::ReadableStream::NAME
+            | api::ReadableStreamBYOBReader::NAME
+            | api::ReadableStreamBYOBRequest::NAME
+            | api::ReadableStreamDefaultController::NAME
+            | api::ReadableStreamDefaultReader::NAME
             | api::SVGAnimatedAngle::NAME
             | api::SVGAnimatedBoolean::NAME
             | api::SVGAnimatedInteger::NAME
@@ -321,6 +331,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::TextDecoderStream::NAME
             | api::TextMetrics::NAME
             | api::TextEncoderStream::NAME
+            | api::TransformStream::NAME
+            | api::TransformStreamDefaultController::NAME
             | api::TrustedTypePolicy::NAME
             | api::VTTRegion::NAME
             | api::Viewport::NAME
@@ -334,6 +346,9 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::WebSocketError::NAME
             | api::WebSocketStream::NAME
             | api::Worker::NAME
+            | api::WritableStream::NAME
+            | api::WritableStreamDefaultController::NAME
+            | api::WritableStreamDefaultWriter::NAME
             | api::XMLSerializer::NAME
             | api::XPathEvaluator::NAME
             | api::XPathExpression::NAME

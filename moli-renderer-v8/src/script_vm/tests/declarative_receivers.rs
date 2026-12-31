@@ -49,6 +49,11 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::DOMRectReadOnly::DESCRIPTOR, true),
             (api::TextMetrics::DESCRIPTOR, true),
             (api::EventCounts::DESCRIPTOR, true),
+            (api::ReadableStream::DESCRIPTOR, true),
+            (api::TransformStream::DESCRIPTOR, true),
+            (api::WritableStream::DESCRIPTOR, true),
+            (api::CompressionStream::DESCRIPTOR, true),
+            (api::ReadableByteStreamController::DESCRIPTOR, true),
             (api::WebGLRenderingContext::DESCRIPTOR, true),
             (api::WEBGLLoseContext::DESCRIPTOR, true),
             (api::WebGL2RenderingContext::DESCRIPTOR, true),
@@ -425,4 +430,56 @@ fn window_node_signatures_accept_detached_controls_and_check_before_conversion()
         )
         .unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn window_streams_use_native_receivers_and_preserve_promise_getters() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        let rc, tc, wc, bytes;
+        const readable = new other.ReadableStream({start(c) { rc = c; }});
+        const writable = new other.WritableStream({start(c) { wc = c; }});
+        const transform = new other.TransformStream({start(c) { tc = c; }});
+        const byob = new other.ReadableStream({type: 'bytes', start(c) { bytes = c; }});
+        const reader = readable.getReader(), writer = writable.getWriter();
+        const byteReader = byob.getReader({mode: 'byob'});
+        const pending = byteReader.read(new other.Uint8Array(4));
+        const request = bytes.byobRequest;
+        const respond = realm.ReadableStreamBYOBRequest.prototype.respond;
+        check(realm, request, respond);
+        check(realm, byteReader, realm.ReadableStreamBYOBReader.prototype.read, true);
+        for (const [name, property, value] of [
+            ['ReadableStream', 'locked', readable],
+            ['WritableStream', 'locked', writable],
+            ['TransformStream', 'readable', transform],
+            ['ReadableStreamDefaultController', 'desiredSize', rc],
+            ['ReadableByteStreamController', 'desiredSize', bytes],
+            ['ReadableStreamBYOBRequest', 'view', request],
+            ['WritableStreamDefaultController', 'signal', wc],
+            ['TransformStreamDefaultController', 'desiredSize', tc],
+            ['ByteLengthQueuingStrategy', 'highWaterMark', new other.ByteLengthQueuingStrategy({highWaterMark: 3})],
+            ['CountQueuingStrategy', 'highWaterMark', new other.CountQueuingStrategy({highWaterMark: 5})],
+            ['CompressionStream', 'writable', new other.CompressionStream('gzip')],
+            ['DecompressionStream', 'readable', new other.DecompressionStream('gzip')],
+            ['ReadableStreamDefaultReader', 'closed', reader],
+            ['ReadableStreamBYOBReader', 'closed', byteReader],
+            ['WritableStreamDefaultWriter', 'closed', writer],
+        ]) {
+          const getter = Object.getOwnPropertyDescriptor(realm[name].prototype, property).get;
+          const expected = value[property];
+          check(realm, value, getter, property === 'closed');
+          Object.setPrototypeOf(value, null);
+          assert(getter.call(value) === expected, name + '.' + property);
+        }
+        respond.call(request, 1);
+        assert(pending instanceof other.Promise, 'BYOB read realm');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
 }

@@ -222,6 +222,10 @@
 
   const svgX = () => document.createElementNS('http://www.w3.org/2000/svg', 'rect').x;
   const cases = {
+    readableLocked: stable(() => new ReadableStream(), v => v.locked),
+    writableLocked: stable(() => new WritableStream(), v => v.locked),
+    transformReadable: stable(() => new TransformStream(), v => v.readable),
+    queueHighWaterMark: stable(() => new CountQueuingStrategy({highWaterMark: 2}), v => v.highWaterMark),
     ...shared,
     rectX: stable(() => new DOMRect(9, 10, 11, 12), v => v.x),
     rectRight: stable(() => new DOMRect(9, 10, 11, 12), v => v.right),
