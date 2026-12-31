@@ -239,6 +239,42 @@ fn text_value_change_invalidates_range_computed_style() {
 }
 
 #[test]
+fn select_base_appearance_round_trips_and_preserves_option_reset() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-appearance.test/",
+        r#"<!doctype html>
+        <style>.custom, .custom::picker(select) { appearance: base-select }</style>
+        <select class="custom"><option>one</option><option>two</option></select>
+        <select><option>one</option><option>two</option></select>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [styled, plain] = document.querySelectorAll('select');
+  const computed = getComputedStyle(plain);
+  if (!CSS.supports('appearance', 'base-select')) return 'supports';
+  if (getComputedStyle(styled).appearance !== 'base-select') return 'stylesheet';
+  if (computed.appearance !== 'auto') return 'default';
+  plain.style.appearance = 'base-select';
+  if (plain.style.appearance !== 'base-select' || computed.appearance !== 'base-select')
+    return 'inline';
+  styled.options[1].selected = true;
+  plain.options[1].setAttribute('selected', '');
+  if (styled.value !== 'two' || plain.value !== 'two') return 'select';
+  styled.options[1].selected = false;
+  plain.options[1].removeAttribute('selected');
+  if (styled.value !== 'one' || plain.value !== 'one') return 'reset';
+  plain.style.removeProperty('appearance');
+  return computed.appearance;
+})()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "auto");
+}
+
+#[test]
 fn computed_style_resolves_pseudo_element_argument() {
     let mut vm = new_storage_test_vm("https://computed-pseudo.test/");
 

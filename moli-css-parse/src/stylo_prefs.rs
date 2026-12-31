@@ -4,6 +4,7 @@ use std::sync::Once;
 pub fn ensure_stylo_browser_compat_prefs() {
     static ENABLE: Once = Once::new();
     ENABLE.call_once(|| {
+        stylo_static_prefs::set_pref!("dom.select.customizable_select.enabled", true);
         stylo_static_prefs::set_pref!("layout.container-queries.enabled", true);
         stylo_static_prefs::set_pref!("layout.columns.enabled", true);
         stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
