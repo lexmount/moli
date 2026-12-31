@@ -194,6 +194,14 @@
     }, unit);
   }
 
+  function repeatedWrite(make, write, read) {
+    return workload(make, value => {
+      for (let i = 0; i < count; ++i) write(value, i);
+      if (read(value) !== count - 1) throw Error('Incorrect final value');
+      return count;
+    }, 'writes');
+  }
+
   function classTokens(doc = document) {
     const el = doc.createElement('div');
     el.className = 'a b c';
@@ -203,6 +211,15 @@
   const svgX = () => document.createElementNS('http://www.w3.org/2000/svg', 'rect').x;
   const cases = {
     ...shared,
+    rectX: stable(() => new DOMRect(9, 10, 11, 12), v => v.x),
+    rectRight: stable(() => new DOMRect(9, 10, 11, 12), v => v.right),
+    rectSet: repeatedWrite(() => new DOMRect(), (v, i) => { v.x = i; }, v => v.x),
+    matrixX: stable(() => new DOMMatrix(), v => v.m11),
+    matrixSet: repeatedWrite(() => new DOMMatrix(), (v, i) => { v.m11 = i; }, v => v.m11),
+    quadP1: stable(() => new DOMQuad(), v => v.p1),
+    keywordValue: stable(() => new CSSKeywordValue('auto'), v => v.value),
+    unitUnit: stable(() => CSS.px(12), v => v.unit),
+    unitSet: repeatedWrite(() => CSS.px(12), (v, i) => { v.value = i; }, v => v.value),
     classListLength: stable(classTokens, v => v.length),
     classListValue: stable(classTokens, v => v.value),
     classListContains: stable(classTokens, v => v.contains('b'), 'calls'),

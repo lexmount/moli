@@ -30,6 +30,17 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::DOMPoint::DESCRIPTOR, true),
             (api::DOMTokenList::DESCRIPTOR, true),
             (api::CSSRGB::DESCRIPTOR, true),
+            (api::CSSColor::DESCRIPTOR, true),
+            (api::CSSKeywordValue::DESCRIPTOR, true),
+            (api::CSSNumericValue::DESCRIPTOR, true),
+            (api::CSSStyleValue::DESCRIPTOR, true),
+            (api::CSSUnitValue::DESCRIPTOR, true),
+            (api::DOMMatrix::DESCRIPTOR, true),
+            (api::DOMMatrixReadOnly::DESCRIPTOR, true),
+            (api::DOMQuad::DESCRIPTOR, true),
+            (api::DOMRect::DESCRIPTOR, true),
+            (api::DOMRectReadOnly::DESCRIPTOR, true),
+            (api::TextMetrics::DESCRIPTOR, true),
             (api::EventCounts::DESCRIPTOR, true),
             (api::WebGLRenderingContext::DESCRIPTOR, true),
             (api::WebGL2RenderingContext::DESCRIPTOR, true),
@@ -42,13 +53,10 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::DOMParser::DESCRIPTOR, true),
             (api::SVGAnimatedLength::DESCRIPTOR, true),
             (api::VTTRegion::DESCRIPTOR, true),
-            (api::CSSUnitValue::DESCRIPTOR, false),
             (api::Navigator::DESCRIPTOR, false),
             (api::IDBOpenDBRequest::DESCRIPTOR, false),
-            (api::CSSNumericValue::DESCRIPTOR, false),
             (api::EventTarget::DESCRIPTOR, false),
             (api::Event::DESCRIPTOR, false),
-            (api::TextMetrics::DESCRIPTOR, false),
             (api::HTMLInputElement::DESCRIPTOR, true),
             (api::HTMLTextAreaElement::DESCRIPTOR, true),
             (api::HTMLAnchorElement::DESCRIPTOR, true),
@@ -333,6 +341,46 @@ fn shared_value_and_event_declarations_keep_native_brands_across_realms() {
         assert(realm.CSSStyleValue.prototype.toString.call(keyword) === 'auto', 'foreign Typed OM value');
       }
     })()"#).unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_geometry_and_text_getters_accept_real_objects_after_prototype_removal() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const canvas = other.document.createElement('canvas');
+        const context = canvas.getContext('2d');
+        for (const [name, property, value] of [
+            ['TextMetrics', 'width', context.measureText('width')],
+            ['CSSUnitValue', 'value', other.CSS.px(4)],
+            ['CSSKeywordValue', 'value', new other.CSSKeywordValue('auto')],
+            ['CSSColor', 'colorSpace', new other.CSSColor('srgb', [1, 0, 0])],
+            ['DOMRect', 'x', new other.DOMRect(4, 3, 2, 1)],
+            ['DOMRectReadOnly', 'right', other.structuredClone(new other.DOMRect(2, 3, 4, 5))],
+            ['DOMQuad', 'p1', new other.DOMQuad()],
+            ['DOMMatrix', 'm11', new other.DOMMatrix()],
+            ['DOMMatrixReadOnly', 'is2D', new other.DOMMatrix()],
+        ]) {
+          const get = Object.getOwnPropertyDescriptor(realm[name].prototype, property).get;
+          const expected = value[property];
+          check(realm, value, get);
+          Object.setPrototypeOf(value, null);
+          assert(get.call(value) === expected, name + '.' + property);
+        }
+        const px = other.CSS.px(12);
+        const equals = realm.CSSNumericValue.prototype.equals;
+        check(realm, px, equals);
+        Object.setPrototypeOf(px, null);
+        assert(equals.call(px, realm.CSS.px(12)), 'foreign numeric value');
+        assert(realm.CSSStyleValue.prototype.toString.call(px) === '12px', 'foreign style value');
+      }
+    })()"#,
+    )
+    .unwrap();
     finish_receiver_checks(&mut vm);
 }
 
