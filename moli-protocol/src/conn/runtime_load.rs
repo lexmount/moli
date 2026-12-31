@@ -21,7 +21,9 @@ use moli_fetch::{
     NetworkFetchFailureContext, NetworkFetchResult, NetworkObservationJournal, RawResponse,
     Request, ResponseHead, StreamingRawResponse, url_pattern_matches,
 };
-use moli_web_mime::{NavigationDisposition, navigation_disposition};
+use moli_web_mime::{
+    NavigationDisposition, continued_navigation_disposition, navigation_disposition,
+};
 use serde_json::Value;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -1652,7 +1654,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     .with_network_metadata(network_metadata.clone())
     .with_network_observation_journal(network_observation_journal.clone());
 
-    match navigation_disposition(response_status, &response_headers) {
+    match continued_navigation_disposition(response_status, &response_headers, &response.headers) {
         NavigationDisposition::Download => {
             let mut head = response.head();
             head.status = response_status;
@@ -2417,6 +2419,7 @@ impl CdpConnection {
                 CapturedBody::from_string(response_body),
             )),
             MainDocumentBodyProgressSource::default(),
+            None,
         ))
     }
 

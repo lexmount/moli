@@ -215,9 +215,7 @@ pub fn is_supported_document_mime_type(input: &str) -> bool {
         return false;
     };
     is_text_mime_essence(&essence)
-        || is_image_mime_essence(&essence)
-        || is_audio_mime_essence(&essence)
-        || is_video_mime_essence(&essence)
+        || is_media_mime_essence(&essence)
         || is_javascript_mime_essence(&essence)
         || is_json_mime_essence(&essence)
         || matches!(
@@ -230,23 +228,38 @@ pub fn is_supported_document_mime_type(input: &str) -> bool {
         || essence.ends_with("+xml")
 }
 
-/// Binary payloads that cannot be parsed as markup. An XML image such as SVG
-/// is a raw image for file extraction but has its own document parser.
+/// SVG is a raw image for file extraction but has its own document parser.
+/// Other binary media do not become documents just by having a +xml suffix.
 pub fn is_binary_navigation_mime_type(input: &str) -> bool {
-    is_binary_document_mime_type(input) && !is_xml_document_mime(input)
+    mime_essence(input).is_some_and(|mime| is_binary_navigation_mime_essence(&mime))
+}
+
+pub(crate) fn is_binary_navigation_mime_essence(mime: &str) -> bool {
+    !is_svg_image_mime_essence(mime) && is_binary_document_mime_essence(mime)
 }
 
 pub fn is_binary_document_mime_type(input: &str) -> bool {
-    let Some(essence) = mime_essence(input) else {
-        return false;
-    };
-    is_audio_mime_essence(&essence)
-        || is_font_mime_essence(&essence)
-        || is_image_mime_essence(&essence)
-        || is_video_mime_essence(&essence)
-        || is_office_document_mime_essence(&essence)
+    mime_essence(input).is_some_and(|mime| is_binary_document_mime_essence(&mime))
+}
+
+fn is_media_mime_essence(mime: &str) -> bool {
+    is_audio_mime_essence(mime) || is_image_mime_essence(mime) || is_video_mime_essence(mime)
+}
+
+/// Browsers can display media and PDF inline. Download-only types still
+/// start a download when a 204 or 205 leaves no bytes to save.
+pub(crate) fn is_download_only_mime_essence(mime: &str) -> bool {
+    is_binary_navigation_mime_essence(mime)
+        && mime != "application/pdf"
+        && (!is_media_mime_essence(mime) || mime.ends_with("+xml"))
+}
+
+fn is_binary_document_mime_essence(mime: &str) -> bool {
+    is_media_mime_essence(mime)
+        || is_font_mime_essence(mime)
+        || is_office_document_mime_essence(mime)
         || matches!(
-            essence.as_str(),
+            mime,
             "application/gzip"
                 | "application/octet-stream"
                 | "application/pdf"

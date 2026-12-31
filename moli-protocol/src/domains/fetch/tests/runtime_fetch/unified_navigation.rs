@@ -102,8 +102,13 @@ async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn fulfilled_empty_attachment_is_a_download() {
-    for status in [204, 205] {
+async fn fulfilled_no_content_download_is_canceled() {
+    for (status, name, value) in [
+        (204, "Content-Disposition", "attachment"),
+        (205, "Content-Disposition", "attachment"),
+        (204, "Content-Type", "application/octet-stream"),
+        (205, "Content-Type", "application/octet-stream"),
+    ] {
         let mut ctx = TestContext::new();
         let paused = pause_main_fetch_navigation(&mut ctx, "http://example.test/file").await;
         let root = ctx.allow_downloads(5).await;
@@ -112,7 +117,7 @@ async fn fulfilled_empty_attachment_is_a_download() {
             "params": {
                 "requestId": paused["params"]["requestId"],
                 "responseCode": status,
-                "responseHeaders": [{"name": "Content-Disposition", "value": "attachment"}],
+                "responseHeaders": [{"name": name, "value": value}],
                 "body": "",
             },
         }))
@@ -127,7 +132,7 @@ async fn fulfilled_empty_attachment_is_a_download() {
 }
 
 #[tokio::test]
-async fn continued_svg_attachment_uses_the_final_status_with_or_without_body_capture() {
+async fn continued_svg_uses_the_final_disposition_with_or_without_body_capture() {
     tokio::task::LocalSet::new()
         .run_until(async {
             for status in [
@@ -136,14 +141,17 @@ async fn continued_svg_attachment_uses_the_final_status_with_or_without_body_cap
                 StatusCode::RESET_CONTENT,
             ] {
                 for capture in [false, true] {
-                    check_continued_svg_attachment(status, capture).await;
+                    check_continued_svg(status, capture, true).await;
+                    if status != StatusCode::OK {
+                        check_continued_svg(status, capture, false).await;
+                    }
                 }
             }
         })
         .await;
 }
 
-async fn check_continued_svg_attachment(status: StatusCode, capture: bool) {
+async fn check_continued_svg(status: StatusCode, capture: bool, attachment: bool) {
     const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg"><title>figure</title></svg>"#;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/figure.svg", listener.local_addr().unwrap());
@@ -163,21 +171,15 @@ async fn check_continued_svg_attachment(status: StatusCode, capture: bool) {
 
     let mut ctx = TestContext::new();
     ctx.enable_background_navigation_scheduler_for_test();
-    ctx.with_fixture(|conn| {
-        conn.install_browser_context_fixture_for_test(attached_browser_context())
-    });
-    let root = ctx.allow_downloads(1).await;
-    ctx.process_async(json!({
-        "id": 2, "method": "Fetch.enable", "sessionId": "SID-1",
-        "params": {"patterns": [{"requestStage": "Response", "resourceType": "Document"}]},
-    }))
+    let pause = pause_main_navigation_with_fetch(
+        &mut ctx,
+        &url,
+        json!({
+            "patterns": [{"requestStage": "Response", "resourceType": "Document"}],
+        }),
+    )
     .await;
-    ctx.expect_result(2, json!({}), Some("SID-1"));
-    ctx.process_async(json!({
-        "id": 3, "method": "Page.navigate", "sessionId": "SID-1", "params": {"url": url},
-    }))
-    .await;
-    let pause = wait_for_request_paused(&mut ctx, &url, "SVG response pause").await;
+    let root = ctx.allow_downloads(6).await;
     assert_eq!(pause["params"]["responseStatusCode"], 200);
     let request = &pause["params"]["requestId"];
     if capture {
@@ -195,32 +197,39 @@ async fn check_continued_svg_attachment(status: StatusCode, capture: bool) {
             assert_eq!(body, SVG);
         }
     }
+    let headers = if attachment {
+        json!([{"name": "Content-Disposition", "value": "attachment; filename=figure.svg"}])
+    } else {
+        json!([{"name": "Content-Type", "value": "application/octet-stream"}])
+    };
     ctx.process_and_wait_for_response_async(json!({
         "id": 5, "method": "Fetch.continueResponse", "sessionId": "SID-1",
         "params": {
             "requestId": request, "responseCode": status.as_u16(),
             "responsePhrase": status.canonical_reason().unwrap(),
-            "responseHeaders": [
-                {"name": "Content-Type", "value": "image/svg+xml"},
-                {"name": "Content-Disposition", "value": "attachment; filename=figure.svg"}
-            ],
+            "responseHeaders": headers,
         }
     }))
     .await;
     ctx.expect_result(5, json!({}), Some("SID-1"));
     wait_until_scheduler_message(&mut ctx, "download result", |message| message["id"] == 3).await;
     let reply = take_response_by_id(&mut ctx, 3);
-    assert_eq!(reply["result"]["isDownload"], true, "{status}: {reply}");
+    assert_eq!(
+        reply["result"]["isDownload"], attachment,
+        "{status}: {reply}"
+    );
     // A streaming transfer must outlive the aborted document navigation.
     if !capture {
         release.send(()).unwrap();
     }
-    ctx.assert_download(
-        &root,
-        "figure.svg",
-        (status == StatusCode::OK).then_some(SVG.as_bytes()),
-    )
-    .await;
+    if attachment {
+        ctx.assert_download(
+            &root,
+            "figure.svg",
+            (status == StatusCode::OK).then_some(SVG.as_bytes()),
+        )
+        .await;
+    }
     server.await.unwrap();
 }
 
@@ -906,15 +915,19 @@ async fn request_stage_no_content_navigation_publishes_network_metadata_once() {
 }
 
 async fn pause_main_fetch_navigation(ctx: &mut TestContext, url: &str) -> Value {
+    pause_main_navigation_with_fetch(ctx, url, json!({})).await
+}
+
+async fn pause_main_navigation_with_fetch(
+    ctx: &mut TestContext,
+    url: &str,
+    params: Value,
+) -> Value {
     ctx.with_fixture(|conn| {
         conn.install_browser_context_fixture_for_test(attached_browser_context());
     });
-    ctx.process_async(json!({"id": 1, "method": "Network.enable", "sessionId": "SID-1"}))
-        .await;
-    ctx.expect_result(1, json!({}), Some("SID-1"));
-    ctx.process_async(json!({"id": 2, "method": "Fetch.enable", "sessionId": "SID-1"}))
-        .await;
-    ctx.expect_result(2, json!({}), Some("SID-1"));
+    command(ctx, 1, "Network.enable", json!({})).await;
+    command(ctx, 2, "Fetch.enable", params).await;
     ctx.process_async(json!({
         "id": 3, "method": "Page.navigate", "sessionId": "SID-1", "params": {"url": url},
     }))

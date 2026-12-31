@@ -6,6 +6,7 @@ use super::*;
 /// this value ends protocol state access; preparation owns all of its waits.
 pub(crate) struct PreparedCapturedNavigationResponse {
     engine: NavigationEngine,
+    disposition: NavigationDisposition,
     page_reservation: Option<RendererDocumentPreparationTarget>,
     load_inputs: TargetNavigationLoadInputs,
     requested_url: Url,
@@ -48,7 +49,7 @@ impl PreparedCapturedNavigationResponse {
             .resource
             .fetch_result
             .into_parts_with_observation_journal();
-        match navigation_disposition(head.status, &head.headers) {
+        match self.disposition {
             NavigationDisposition::Download => {
                 complete_auxiliary_download_response(&self.load_inputs, head.clone());
                 // Fetch.getResponseBody may have captured the original 200
@@ -183,6 +184,12 @@ impl CdpConnection {
             navigation.request_headers.clone(),
             resource,
             body_progress_source,
+            match interception {
+                Some(InterceptedResponseKind::Continue { previous_headers }) => {
+                    Some(previous_headers)
+                }
+                _ => None,
+            },
         ))
     }
 
@@ -244,14 +251,20 @@ impl CdpConnection {
         request_headers: moli_fetch::RequestHeaders,
         resource: NavigationMainResource<(ResponseHead, CapturedBody)>,
         body_progress_source: MainDocumentBodyProgressSource,
+        original_headers: Option<&[(String, Vec<u8>)]>,
     ) -> PreparedCapturedNavigationResponse {
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let (head, _) = resource.fetch_result.response();
-        let page_reservation = (navigation_disposition(head.status, &head.headers)
-            == NavigationDisposition::Document)
+        let disposition = continued_navigation_disposition(
+            head.status,
+            &head.headers,
+            original_headers.unwrap_or(&head.headers),
+        );
+        let page_reservation = (disposition == NavigationDisposition::Document)
             .then(|| self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine));
         PreparedCapturedNavigationResponse {
             engine,
+            disposition,
             page_reservation,
             load_inputs,
             requested_url,

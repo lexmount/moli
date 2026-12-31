@@ -1,4 +1,6 @@
-use crate::classification::{is_binary_document_mime_type, is_binary_navigation_mime_type};
+use crate::classification::{
+    is_binary_document_mime_type, is_binary_navigation_mime_essence, is_download_only_mime_essence,
+};
 use crate::parse::mime_essence;
 
 pub fn response_header_value(headers: &[(String, Vec<u8>)], name: &str) -> Option<String> {
@@ -111,18 +113,42 @@ pub fn is_no_content_status(status: u16) -> bool {
     matches!(status, 204 | 205)
 }
 
+/// Downloads that do not depend on whether a frame can display a binary body.
+pub fn response_headers_require_download(headers: &[(String, Vec<u8>)]) -> bool {
+    response_headers_indicate_attachment_download(headers)
+        || response_mime_requires_download(headers)
+}
+
+fn response_mime_requires_download(headers: &[(String, Vec<u8>)]) -> bool {
+    response_document_content_type(headers)
+        .as_deref()
+        .is_some_and(is_download_only_mime_essence)
+}
+
 pub fn navigation_disposition(status: u16, headers: &[(String, Vec<u8>)]) -> NavigationDisposition {
-    // An attachment starts a download even if the final status precludes
-    // saving a file. MIME alone cannot turn a 204 or 205 into a download.
+    continued_navigation_disposition(status, headers, headers)
+}
+
+/// A continued response keeps its original MIME classification for 204/205.
+/// The final Content-Disposition still controls explicit downloads.
+pub fn continued_navigation_disposition(
+    status: u16,
+    headers: &[(String, Vec<u8>)],
+    original_headers: &[(String, Vec<u8>)],
+) -> NavigationDisposition {
     if response_headers_indicate_attachment_download(headers) {
         return NavigationDisposition::Download;
     }
     if is_no_content_status(status) {
-        return NavigationDisposition::NoContent;
+        return if response_mime_requires_download(original_headers) {
+            NavigationDisposition::Download
+        } else {
+            NavigationDisposition::NoContent
+        };
     }
     if response_document_content_type(headers)
         .as_deref()
-        .is_some_and(is_binary_navigation_mime_type)
+        .is_some_and(is_binary_navigation_mime_essence)
     {
         NavigationDisposition::Download
     } else {

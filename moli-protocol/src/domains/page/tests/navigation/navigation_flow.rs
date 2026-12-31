@@ -8,8 +8,8 @@ async fn no_content_navigation_retains_document_and_reports_abort() {
                 for (status, mime) in [
                     (204, "text/plain"),
                     (205, "text/plain"),
-                    (204, "application/octet-stream"),
-                    (205, "application/octet-stream"),
+                    (204, "application/pdf"),
+                    (205, "image/png"),
                 ] {
                     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let address = listener.local_addr().unwrap();
@@ -476,10 +476,13 @@ async fn download_navigation_keeps_the_current_document() {
             Some(PAYLOAD),
         ),
         ("/pdf", 200, "application/pdf", false, Some(PAYLOAD)),
+        ("/xml-image", 200, "image/other+xml", false, Some(PAYLOAD)),
         ("/svg", 200, "image/svg+xml", true, Some(PAYLOAD)),
         ("/zero", 200, "text/plain", true, Some("")),
         ("/empty", 204, "text/plain", true, None),
         ("/reset", 205, "text/plain", true, None),
+        ("/empty-bin", 204, "application/octet-stream", false, None),
+        ("/reset-bin", 205, "application/octet-stream", false, None),
     ];
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -517,6 +520,10 @@ async fn download_navigation_keeps_the_current_document() {
         .await;
         let reply = take_response_by_id(&mut ctx, id);
         assert_eq!(reply["result"]["isDownload"], true, "{path}: {reply}");
+        assert_eq!(
+            reply["result"]["errorText"], "net::ERR_ABORTED",
+            "{path}: {reply}"
+        );
         ctx.assert_download(&root, &path[1..], expected.map(str::as_bytes))
             .await;
         ctx.with_fixture(|conn| {

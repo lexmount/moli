@@ -625,12 +625,14 @@ async fn ending_fetch_session_resumes_child_navigation_through_remaining_handler
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_frame_document_noncommitting_response_finishes_network_once() {
-    for (status, attachment) in [
-        (204, false),
-        (205, false),
-        (200, true),
-        (204, true),
-        (205, true),
+    for (status, mime, attachment, download) in [
+        (204, "text/html", false, false),
+        (205, "text/html", false, false),
+        (200, "text/html", true, true),
+        (204, "text/html", true, true),
+        (205, "text/html", true, true),
+        (204, "application/octet-stream", false, true),
+        (205, "application/octet-stream", false, true),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -649,7 +651,7 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
                 get(move || async move {
                     let mut response = axum::response::Response::builder()
                         .status(status)
-                        .header(CONTENT_TYPE, "text/html");
+                        .header(CONTENT_TYPE, mime);
                     if attachment {
                         response = response
                             .header("content-disposition", "attachment; filename=test.html");
@@ -686,7 +688,7 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
         )
         .await;
         continue_child_document(&mut ctx, 37_504, &paused).await;
-        let expected_terminal = if attachment {
+        let expected_terminal = if download {
             "Network.loadingFailed"
         } else {
             "Network.loadingFinished"
@@ -701,7 +703,7 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
             },
         )
         .await;
-        if attachment {
+        if download {
             let terminal = terminal_events(&ctx, &network_id)[0].clone();
             assert_eq!(terminal["params"]["errorText"], "net::ERR_ABORTED");
             assert_eq!(terminal["params"]["canceled"], true);
@@ -721,7 +723,8 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
             })
             .await;
             if let Some(root) = root {
-                ctx.assert_download(&root, "test.html", None).await;
+                let name = if attachment { "test.html" } else { "child" };
+                ctx.assert_download(&root, name, None).await;
             }
         } else {
             assert!(
@@ -733,7 +736,7 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
         assert_eq!(
             terminal_events(&ctx, &network_id).len(),
             1,
-            "{status}, attachment={attachment}"
+            "{status} {mime}, attachment={attachment}"
         );
         assert!(ctx.sent.iter().any(|message| {
             message["method"] == "Network.responseReceived"

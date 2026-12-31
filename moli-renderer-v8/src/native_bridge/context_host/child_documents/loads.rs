@@ -28,7 +28,7 @@ use crate::{
         SubresourceResourceType, SubresourceResponseBody,
     },
 };
-use moli_web_mime::{is_no_content_status, response_headers_indicate_attachment_download};
+use moli_web_mime::{is_no_content_status, response_headers_require_download};
 
 pub(crate) struct AppliedChildDocumentLoadCompletion {
     /// Initial parser-classic work produced by the committed child document.
@@ -1242,7 +1242,7 @@ impl ChildDocumentFetch {
                     ));
                 }
                 if !is_no_content_status(head.status)
-                    && response_headers_indicate_attachment_download(&head.headers)
+                    && response_headers_require_download(&head.headers)
                 {
                     body = Some(crate::network::ResourceInterceptionBody::new(
                         response,
@@ -1328,11 +1328,11 @@ impl ChildDocumentFetch {
         mut self,
         response: Result<crate::protocol_types::NavigationResponse, String>,
     ) {
-        // A response-stage override can turn an attachment back into a
+        // A response-stage override can turn a download back into a
         // Document. Only that case needs materialization before committing.
         if response.as_ref().is_ok_and(|response| {
             !is_no_content_status(response.status)
-                && !response_headers_indicate_attachment_download(&response.headers)
+                && !response_headers_require_download(&response.headers)
         }) && let Some(body) = self.response_body.take()
         {
             let loader = self.resource_loader.clone();
@@ -1611,13 +1611,12 @@ fn child_document_load_outcome_from_response(
     };
     let policy_container =
         DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &navigation_url);
-    let attachment = response_headers_indicate_attachment_download(&head.headers);
-    if attachment && download_policy.allows_response(&policy_container) {
+    let download = response_headers_require_download(&head.headers);
+    if download && download_policy.allows_response(&policy_container) {
         let body = download_body
             .map(crate::runtime::RendererDownloadBody::Network)
             .unwrap_or_else(|| bytes.into());
-        // Attachment bodies belong only to the download, not the aborted
-        // Document's Network snapshot (which is never a getResponseBody source).
+        // The aborted Document never exposes the download via getResponseBody.
         return Ok(ChildDocumentLoadOutcome::Download(Box::new(
             ChildDocumentDownload {
                 network,
@@ -1630,7 +1629,7 @@ fn child_document_load_outcome_from_response(
             },
         )));
     }
-    if attachment || no_content {
+    if download || no_content {
         if let Some(body) = download_body {
             body.cancel();
         }
@@ -1641,14 +1640,18 @@ fn child_document_load_outcome_from_response(
     }
     let response_body = SubresourceResponseBody::from_bytes(bytes);
     network.response_body = Some(response_body.clone());
-    if child_document_response_should_ignore_navigation(head.status, &head.headers) {
+    let content_type = child_document_content_type_from_headers(&head.headers);
+    if content_type
+        .as_deref()
+        .is_some_and(|mime| !moli_web_mime::is_supported_document_mime_type(mime))
+    {
         return Ok(ChildDocumentLoadOutcome::IgnoredNavigation {
             network: Box::new(network),
             resource_timing_status: None,
         });
     }
-    let content_type = child_document_content_type_from_headers(&head.headers)
-        .or_else(|| child_document_content_type_for_url(&navigation_url));
+    let content_type =
+        content_type.or_else(|| child_document_content_type_for_url(&navigation_url));
     let fallback = encoding_context.fallback_encoding(
         &navigation_url,
         content_type.as_deref(),
@@ -1682,15 +1685,6 @@ fn child_document_load_outcome_from_response(
 #[cfg(test)]
 fn response_referrer_policy(headers: &[(String, Vec<u8>)]) -> Option<String> {
     response_referrer_policy_from_headers(headers)
-}
-
-fn child_document_response_should_ignore_navigation(
-    status: u16,
-    headers: &[(String, Vec<u8>)],
-) -> bool {
-    is_no_content_status(status)
-        || child_document_content_type_from_headers(headers)
-            .is_some_and(|mime| !moli_web_mime::is_supported_document_mime_type(&mime))
 }
 
 fn child_document_final_url_with_request_fragment(
@@ -1937,8 +1931,51 @@ mod tests {
         );
     }
 
+    const CHILD_URL: &str = "https://example.test/child";
+    const ALLOW_DOWNLOAD: ChildNavigationDownloadPolicy = ChildNavigationDownloadPolicy {
+        source_allows: true,
+        target_allows: true,
+        bypass_response_csp: false,
+    };
+
+    fn child_response(
+        status: u16,
+        headers: Vec<(String, Vec<u8>)>,
+        body: &[u8],
+        policy: ChildNavigationDownloadPolicy,
+    ) -> ChildDocumentLoadOutcome {
+        let url = url::Url::parse(CHILD_URL).unwrap();
+        child_document_load_outcome_from_response(
+            CHILD_URL.to_owned(),
+            "GET".to_owned(),
+            Vec::new(),
+            moli_fetch::ResponseHead {
+                final_url: url.clone(),
+                status,
+                status_text: None,
+                headers,
+                request_cookie_report: None,
+                cookie_set_reports: Vec::new(),
+                redirected: false,
+                redirect_chain: Vec::new(),
+                from_cache: false,
+                cache_state: Default::default(),
+                network_metadata: Default::default(),
+            },
+            moli_fetch::ResponseBody::materialized_bytes(body.to_vec()),
+            url,
+            &super::super::encoding::ChildDocumentEncodingContext::default(),
+            policy,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn child_attachment_requires_source_target_and_response_download_permission() {
+    fn child_download_requires_source_target_and_response_permission() {
         for (source_allows, target_allows, response_sandbox, bypass_response_csp, allowed) in [
             (true, true, "", false, true),
             (false, true, "", false, false),
@@ -1949,104 +1986,51 @@ mod tests {
             (false, true, "sandbox", true, false),
             (true, false, "sandbox", true, false),
         ] {
-            let url = url::Url::parse("https://download.test/attachment").unwrap();
-            let mut headers = vec![("Content-Disposition".into(), b"attachment".to_vec())];
-            if !response_sandbox.is_empty() {
-                headers.push((
-                    "Content-Security-Policy".into(),
-                    response_sandbox.as_bytes().to_vec(),
-                ));
-            }
-            let head = moli_fetch::ResponseHead {
-                final_url: url.clone(),
-                status: 200,
-                status_text: None,
-                headers,
-                request_cookie_report: None,
-                cookie_set_reports: Vec::new(),
-                redirected: false,
-                redirect_chain: Vec::new(),
-                from_cache: false,
-                cache_state: Default::default(),
-                network_metadata: Default::default(),
+            let policy = ChildNavigationDownloadPolicy {
+                source_allows,
+                target_allows,
+                bypass_response_csp,
             };
-            let body = moli_fetch::ResponseBody::materialized_bytes(Vec::new());
-            let outcome = child_document_load_outcome_from_response(
-                url.to_string(),
-                "GET".into(),
-                Vec::new(),
-                head,
-                body,
-                url,
-                &super::super::encoding::ChildDocumentEncodingContext::default(),
-                ChildNavigationDownloadPolicy {
-                    source_allows,
-                    target_allows,
-                    bypass_response_csp,
-                },
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
-            assert_eq!(
-                matches!(outcome, ChildDocumentLoadOutcome::Download(_)),
-                allowed,
-                "source={source_allows} target={target_allows} response={response_sandbox} bypass={bypass_response_csp}"
-            );
+            for (name, value) in [
+                ("Content-Disposition", "attachment"),
+                ("Content-Type", "application/octet-stream"),
+            ] {
+                let mut headers = vec![(name.into(), value.as_bytes().to_vec())];
+                if !response_sandbox.is_empty() {
+                    headers.push((
+                        "Content-Security-Policy".into(),
+                        response_sandbox.as_bytes().to_vec(),
+                    ));
+                }
+                let outcome = child_response(200, headers, &[], policy);
+                assert_eq!(
+                    matches!(outcome, ChildDocumentLoadOutcome::Download(_)),
+                    allowed,
+                    "{value}, {policy:?}, sandbox={response_sandbox}"
+                );
+                assert!(!matches!(outcome, ChildDocumentLoadOutcome::Loaded(_)));
+            }
         }
     }
 
     #[test]
     fn child_document_attachment_preserves_download_bytes_without_committing() {
-        let body = b"attachment\0\xff".to_vec();
+        let body = b"attachment\0\xff";
         for status in [200, 204, 205] {
-            let url = url::Url::parse("https://example.test/download").unwrap();
             let headers = vec![(
                 "Content-Disposition".to_owned(),
                 b"attachment; filename=saved.bin".to_vec(),
             )];
-            let outcome = child_document_load_outcome_from_response(
-                url.as_str().to_owned(),
-                "GET".to_owned(),
-                Vec::new(),
-                moli_fetch::ResponseHead {
-                    status_text: None,
-                    final_url: url.clone(),
-                    status,
-                    headers: headers.clone(),
-                    request_cookie_report: None,
-                    cookie_set_reports: Vec::new(),
-                    redirected: false,
-                    redirect_chain: Vec::new(),
-                    from_cache: false,
-                    cache_state: Default::default(),
-                    network_metadata: Default::default(),
-                },
-                moli_fetch::ResponseBody::materialized_bytes(body.clone()),
-                url.clone(),
-                &super::super::encoding::ChildDocumentEncodingContext::default(),
-                ChildNavigationDownloadPolicy {
-                    source_allows: true,
-                    target_allows: true,
-                    bypass_response_csp: false,
-                },
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
+            let outcome = child_response(status, headers.clone(), body, ALLOW_DOWNLOAD);
             let ChildDocumentLoadOutcome::Download(download) = outcome else {
-                panic!("an attachment must hand off a download instead of a Document");
+                panic!("expected attachment download for HTTP {status}");
             };
             let ChildDocumentDownload { network, response } = *download;
-            assert_eq!(response.final_url, url.as_str());
+            assert_eq!(response.final_url, CHILD_URL);
             assert_eq!(response.status, status);
             assert_eq!(response.headers, headers);
             let expected = if status == 200 {
-                body.clone()
+                body.to_vec()
             } else {
                 Vec::new()
             };
@@ -2076,34 +2060,51 @@ mod tests {
 
     #[test]
     fn child_document_response_disposition_rejects_unhandled_download_mime() {
-        for content_type in [
+        for mime in [
             "application/octet-stream",
-            "application/pdf",
             "application/zip",
             "font/woff2",
+            "image/other+xml",
         ] {
-            assert!(child_document_response_should_ignore_navigation(
-                200,
-                &[("Content-Type".to_owned(), content_type.as_bytes().to_vec())],
-            ));
+            let headers = vec![("Content-Type".into(), mime.as_bytes().to_vec())];
+            assert!(
+                matches!(
+                    child_response(200, headers, &[], ALLOW_DOWNLOAD),
+                    ChildDocumentLoadOutcome::Download(_)
+                ),
+                "{mime}"
+            );
         }
+        let pdf = vec![("Content-Type".into(), b"application/pdf".to_vec())];
+        assert!(matches!(
+            child_response(200, pdf, &[], ALLOW_DOWNLOAD),
+            ChildDocumentLoadOutcome::IgnoredNavigation { .. }
+        ));
     }
 
     #[test]
     fn child_document_response_disposition_keeps_supported_documents() {
-        for content_type in [
+        for mime in [
             "text/html",
             "text/plain",
             "application/xml",
             "application/json",
             "image/png",
+            "image/svg+xml",
             "video/webm",
         ] {
-            assert!(!child_document_response_should_ignore_navigation(
-                200,
-                &[("Content-Type".to_owned(), content_type.as_bytes().to_vec())],
-            ));
+            let headers = vec![("Content-Type".into(), mime.as_bytes().to_vec())];
+            assert!(
+                matches!(
+                    child_response(200, headers, &[], ALLOW_DOWNLOAD),
+                    ChildDocumentLoadOutcome::Loaded(_)
+                ),
+                "{mime}"
+            );
         }
-        assert!(!child_document_response_should_ignore_navigation(200, &[]));
+        assert!(matches!(
+            child_response(200, vec![], &[], ALLOW_DOWNLOAD),
+            ChildDocumentLoadOutcome::Loaded(_)
+        ));
     }
 }

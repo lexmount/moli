@@ -137,22 +137,28 @@ fn document_classification_uses_the_extracted_content_type() {
 }
 
 #[test]
-fn navigation_disposition_prioritizes_attachments_then_no_content_over_mime() {
+fn navigation_disposition_distinguishes_downloads_from_empty_documents() {
     use NavigationDisposition::{Document, Download, NoContent};
 
-    for (mime, expected) in [
-        ("Image/SVG+XML; charset=utf-8", Document),
-        ("text/html", Document),
-        ("application/pdf", Download),
-        ("application/octet-stream", Download),
+    for (mime, expected, empty) in [
+        ("Image/SVG+XML; charset=utf-8", Document, NoContent),
+        ("text/html", Document, NoContent),
+        ("application/xml", Document, NoContent),
+        ("application/xhtml+xml", Document, NoContent),
+        ("application/pdf", Download, NoContent),
+        ("image/png", Download, NoContent),
+        ("video/webm", Download, NoContent),
+        ("application/zip", Download, Download),
+        ("font/woff2", Download, Download),
+        ("Application/Octet-Stream; name=file", Download, Download),
     ] {
         let mut headers = vec![("Content-Type".to_owned(), mime.as_bytes().to_vec())];
         assert_eq!(navigation_disposition(200, &headers), expected, "{mime}");
         for status in [204, 205] {
             assert_eq!(
                 navigation_disposition(status, &headers),
-                NoContent,
-                "{mime}"
+                empty,
+                "{status} {mime}"
             );
         }
         headers.push((
@@ -161,6 +167,52 @@ fn navigation_disposition_prioritizes_attachments_then_no_content_over_mime() {
         ));
         for status in [200, 204, 205] {
             assert_eq!(navigation_disposition(status, &headers), Download, "{mime}");
+        }
+    }
+}
+
+#[test]
+fn continued_empty_response_uses_original_mime_and_final_attachment() {
+    use NavigationDisposition::{Download, NoContent};
+    let text = [("Content-Type".into(), b"text/plain".to_vec())];
+    let binary = [("Content-Type".into(), b"application/octet-stream".to_vec())];
+    let attachment = [("Content-Disposition".into(), b"attachment".to_vec())];
+    for status in [204, 205] {
+        assert_eq!(
+            continued_navigation_disposition(status, &text, &binary),
+            Download
+        );
+        assert_eq!(
+            continued_navigation_disposition(status, &binary, &text),
+            NoContent
+        );
+        assert_eq!(
+            continued_navigation_disposition(status, &attachment, &text),
+            Download
+        );
+        assert_eq!(
+            continued_navigation_disposition(status, &text, &attachment),
+            NoContent
+        );
+    }
+}
+
+#[test]
+fn only_svg_is_a_document_among_binary_xml_types() {
+    for mime in [
+        "image/other+xml",
+        "image/vnd.example+xml",
+        "audio/other+xml",
+        "video/other+xml",
+        "font/other+xml",
+    ] {
+        let headers = [("Content-Type".to_owned(), mime.as_bytes().to_vec())];
+        for status in [200, 204, 205] {
+            assert_eq!(
+                navigation_disposition(status, &headers),
+                NavigationDisposition::Download,
+                "{status} {mime}"
+            );
         }
     }
 }
