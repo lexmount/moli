@@ -13,7 +13,7 @@ use super::{
 use moli_webapi::css_declarations::{
     initialize_lightweight_css_style_declaration, is_lightweight_style_object, set_style_interface,
 };
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInterfaceDescriptor};
 
 use crate::context_bootstrap::css_stylesheet_runtime::{
     remove_rule_style_property, replace_rule_style_css_text, set_rule_style_property,
@@ -250,29 +250,21 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
         }
         "CSSStyleProperties" => {
             CssStylePropertiesPrototypeDeclaration::initialize_prototype_template(scope, prototype);
-            for (name, css) in &*STYLE_ACCESSORS {
-                if name != "cssFloat" {
-                    install_style_property_template_accessor(
-                        scope,
-                        prototype,
-                        name,
-                        css,
-                        css_style_properties_property_getter_callback,
-                        css_style_properties_property_setter_callback,
-                    );
-                }
-            }
+            install_property_accessors::<web_api_interfaces::CSSStyleProperties>(
+                scope,
+                prototype,
+                &[],
+            );
         }
         "CSSFontFaceDescriptors" => {
-            install_lightweight_style_property_template_accessors(scope, prototype);
-            install_descriptor_prototype_template_properties(
+            install_property_accessors::<web_api_interfaces::CSSFontFaceDescriptors>(
                 scope,
                 prototype,
                 moli_css_parse::font_face_descriptor_property_names_with_stylo(),
             );
         }
         "CSSPageDescriptors" => {
-            install_descriptor_prototype_template_properties(
+            install_property_accessors::<web_api_interfaces::CSSPageDescriptors>(
                 scope,
                 prototype,
                 moli_css_parse::page_descriptor_property_names_with_stylo(),
@@ -282,119 +274,67 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
     }
 }
 
-fn install_lightweight_style_template_accessor<'s>(
+// A property name can be present on more than one interface. Its receiver
+// check follows the declaring prototype even when the CSS spelling matches.
+trait PropertyOwner {
+    const INTERFACE: WebApiInterfaceDescriptor;
+}
+
+impl PropertyOwner for web_api_interfaces::CSSStyleProperties {
+    const INTERFACE: WebApiInterfaceDescriptor = Self::DESCRIPTOR;
+}
+
+impl PropertyOwner for web_api_interfaces::CSSFontFaceDescriptors {
+    const INTERFACE: WebApiInterfaceDescriptor = Self::DESCRIPTOR;
+}
+
+impl PropertyOwner for web_api_interfaces::CSSPageDescriptors {
+    const INTERFACE: WebApiInterfaceDescriptor = Self::DESCRIPTOR;
+}
+
+fn install_property_accessors<'s, O: PropertyOwner>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     prototype: v8::Local<'s, v8::ObjectTemplate>,
-    name: &str,
-    data: Option<v8::Local<'s, v8::Value>>,
-    getter: impl v8::MapFnTo<v8::FunctionCallback>,
-    setter: impl v8::MapFnTo<v8::FunctionCallback>,
-) {
-    let getter = build_lightweight_style_accessor_template(scope, getter, data, 0);
-    set_lightweight_style_accessor_template_name(scope, getter, &format!("get {name}"));
-    let setter = build_lightweight_style_accessor_template(scope, setter, data, 1);
-    set_lightweight_style_accessor_template_name(scope, setter, &format!("set {name}"));
-    define_lightweight_style_template_accessor(scope, prototype, name, getter, Some(setter));
-}
-
-fn define_lightweight_style_template_accessor<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    name: &str,
-    getter: v8::Local<'s, v8::FunctionTemplate>,
-    setter: Option<v8::Local<'s, v8::FunctionTemplate>>,
-) {
-    let Some(key) = v8_string(scope, name) else {
-        return;
-    };
-    prototype.set_accessor_property(
-        key.into(),
-        Some(getter),
-        setter,
-        v8::PropertyAttribute::NONE,
-    );
-}
-
-fn build_lightweight_style_accessor_template<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    callback: impl v8::MapFnTo<v8::FunctionCallback>,
-    data: Option<v8::Local<'s, v8::Value>>,
-    length: i32,
-) -> v8::Local<'s, v8::FunctionTemplate> {
-    let builder = v8::FunctionTemplate::builder(callback)
-        .length(length)
-        .constructor_behavior(v8::ConstructorBehavior::Throw);
-    match data {
-        Some(data) => builder.data(data).build(scope),
-        None => builder.build(scope),
-    }
-}
-
-fn set_lightweight_style_accessor_template_name(
-    scope: &mut v8::PinScope<'_, '_, ()>,
-    function: v8::Local<'_, v8::FunctionTemplate>,
-    name: &str,
-) {
-    if let Some(name) = v8_string(scope, name) {
-        function.set_class_name(name);
-    }
-}
-
-fn install_lightweight_style_property_template_accessors<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    target: v8::Local<'s, v8::ObjectTemplate>,
-) {
-    for (name, css) in &*STYLE_ACCESSORS {
-        install_style_property_template_accessor(
-            scope,
-            target,
-            name,
-            css,
-            style_named_property_getter_callback,
-            style_named_property_setter_callback,
-        );
-    }
-}
-
-fn install_style_property_template_accessor<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    target: v8::Local<'s, v8::ObjectTemplate>,
-    name: &str,
-    css: &str,
-    getter: impl v8::MapFnTo<v8::FunctionCallback>,
-    setter: impl v8::MapFnTo<v8::FunctionCallback>,
-) {
-    // Preserve the public accessor spelling and store its CSS name as
-    // callback data. Aliases and camel case are fixed at installation.
-    if let Some(name_value) = v8_string(scope, css) {
-        let data = name_value.into();
-        install_lightweight_style_template_accessor(
-            scope,
-            target,
-            name,
-            Some(data),
-            getter,
-            setter,
-        );
-    }
-}
-
-fn install_descriptor_prototype_template_properties<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    properties: &[&str],
+    descriptors: &[&str],
 ) {
     let mut define = |name: &str, css: &str| {
-        install_style_property_template_accessor(
+        // Preserve the IDL spelling and precompute the CSS alias at installation.
+        let Some(key) = v8_string(scope, name) else {
+            return;
+        };
+        let Some(css) = v8_string(scope, css) else {
+            return;
+        };
+        let getter = property_accessor_template(
             scope,
-            prototype,
             name,
             css,
-            style_named_property_getter_callback,
-            style_named_property_setter_callback,
+            0,
+            v8::FunctionTemplate::builder(property_getter::<O>),
+        );
+        let setter = property_accessor_template(
+            scope,
+            name,
+            css,
+            1,
+            v8::FunctionTemplate::builder(property_setter::<O>),
+        );
+        prototype.set_accessor_property(
+            key.into(),
+            Some(getter),
+            Some(setter),
+            v8::PropertyAttribute::NONE,
         );
     };
-    for name in properties {
+    let interface = O::INTERFACE.name();
+    if interface != web_api_interfaces::CSSPageDescriptors::NAME {
+        for (name, css) in &*STYLE_ACCESSORS {
+            if interface != web_api_interfaces::CSSStyleProperties::NAME || name != "cssFloat" {
+                define(name, css);
+            }
+        }
+    }
+    for name in descriptors {
         define(name, name);
         if let Some(camel_name) = camel_case_style_property_name(name)
             && camel_name != *name
@@ -402,6 +342,25 @@ fn install_descriptor_prototype_template_properties<'s>(
             define(&camel_name, name);
         }
     }
+}
+
+fn property_accessor_template<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    name: &str,
+    css: v8::Local<'s, v8::String>,
+    length: i32,
+    builder: v8::FunctionBuilder<'s, v8::FunctionTemplate>,
+) -> v8::Local<'s, v8::FunctionTemplate> {
+    let function = builder
+        .data(css.into())
+        .length(length)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope);
+    let prefix = if length == 0 { "get" } else { "set" };
+    if let Some(name) = v8_string(scope, &format!("{prefix} {name}")) {
+        function.set_class_name(name);
+    }
+    function
 }
 
 fn lightweight_style_receiver<'s>(
@@ -528,24 +487,24 @@ fn style_css_text_setter_callback<'s>(
     }
 }
 
-fn css_style_properties_property_getter_callback<'s>(
+fn property_getter<'s, O: PropertyOwner>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::CSSStyleProperties::is_instance(scope, args.this()) {
+    if !O::INTERFACE.is_instance(scope, args.this()) {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
     style_named_property_getter_callback(scope, args, rv);
 }
 
-fn css_style_properties_property_setter_callback<'s>(
+fn property_setter<'s, O: PropertyOwner>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::CSSStyleProperties::is_instance(scope, args.this()) {
+    if !O::INTERFACE.is_instance(scope, args.this()) {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
