@@ -13,6 +13,60 @@ pub(super) async fn child_node_world(vm: &mut ScriptVm, name: &str) -> i64 {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn frame_content_document_preserves_world_identity_during_adoption() {
+    let mut vm =
+        super::native_node_event_outcomes::native_outcome_vm(moli_page_types::LayoutPolicy::Mock)
+            .await;
+    vm.eval(
+        r#"
+        frame.contentDocument.note = 'default';
+        globalThis.source = document.body.appendChild(document.createElement('section'));
+        source.innerHTML = '<b>item</b>';
+        'ready'
+        "#,
+    )
+    .unwrap();
+    let world = vm.create_isolated_world("document-view", false).unwrap();
+    let initial = vm
+        .eval_in_isolated_context(
+            world,
+            r#"
+            const child = document.querySelector('iframe');
+            const view = child.contentDocument;
+            const snapshot = document.querySelectorAll('section b');
+            const item = snapshot[0];
+            const fresh = view.note === undefined;
+            view.note = 'isolated';
+            String(fresh && view === child.contentWindow.document)
+            "#,
+        )
+        .unwrap();
+    assert_eq!(initial, "true");
+    assert_eq!(
+        vm.eval(
+            r#"
+            const target = frame.contentDocument;
+            target.body.appendChild(target.adoptNode(source));
+            target.note
+            "#,
+        )
+        .unwrap(),
+        "default"
+    );
+    let moved = vm
+        .eval_in_isolated_context(
+            world,
+            r#"
+            String(view === child.contentDocument && view.note === 'isolated'
+                && item === snapshot.item(0) && item === view.querySelector('b')
+                && item.ownerDocument === view)
+            "#,
+        )
+        .unwrap();
+    assert_eq!(moved, "true");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn isolated_dom_wrappers_preserve_identity_when_adopted_between_windows() {
     for policy in [
         moli_page_types::LayoutPolicy::Mock,
