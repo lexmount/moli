@@ -156,3 +156,24 @@ fn native_node_wrapper_materialization_requires_a_host_for_the_current_context()
     })
     .unwrap();
 }
+
+#[test]
+fn window_registry_borrowing_preserves_constructor_ownership_and_promise_errors() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const registry = other.customElements;
+        const proto = realm.CustomElementRegistry.prototype;
+        check(realm, registry, proto.define);
+        check(realm, registry, proto.get);
+        check(realm, registry, proto.whenDefined, true);
+        const name = 'x-own-registry';
+        class Entry extends other.HTMLElement {}
+        Object.setPrototypeOf(registry, null);
+        proto.define.call(registry, name, Entry);
+        assert(proto.get.call(registry, name) === Entry, 'registry lookup');
+        assert(proto.getName.call(registry, Entry) === name, 'registry name');
+        assert(other.customElements === registry, 'registry identity');
+        assert(other.document.createElement(name) instanceof Entry, 'element upgrade');
+        "#,
+    );
+}

@@ -303,6 +303,7 @@
     pluginItem: stable(() => navigator.plugins, v => v.item(0), 'calls'),
     fileSize: stable(() => new File(['x'], 'file.txt'), v => v.size),
     readerState: stable(() => new FileReader(), v => v.readyState),
+    registryMiss: stable(() => customElements, v => v.get('x-does-not-exist')),
     exceptionName: stable(() => new DOMException('message', 'DataError'), v => v.name),
     requestMethod: stable(() => new Request('https://example.test/'), v => v.method),
     responseStatus: stable(() => new Response(), v => v.status),

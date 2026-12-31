@@ -344,6 +344,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CrashReportContext::NAME
             | api::Crypto::NAME
             | api::CryptoKey::NAME
+            | api::CustomElementRegistry::NAME
             | api::CustomEvent::NAME
             | api::DataTransferItemList::NAME
             | api::DOMException::NAME
