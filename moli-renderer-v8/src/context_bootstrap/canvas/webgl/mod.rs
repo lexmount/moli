@@ -239,6 +239,7 @@ pub(super) fn install_template_bindings<'s>(
     }
     moli_webapi::webgl_values::install_srgb_template_bindings(scope, template, interface);
     match interface {
+        "WEBGL_lose_context" => loss::install(scope, template),
         "WebGLRenderingContext" => {
             install_context::<1>(scope, template, WebGLRenderingContext::DESCRIPTOR)
         }

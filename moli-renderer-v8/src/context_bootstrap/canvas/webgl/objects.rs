@@ -205,20 +205,7 @@ fn extension<'s>(
         "WEBGL_debug_renderer_info" => {
             moli_webapi::webgl::build_webgl_debug_renderer_info_object(scope)?
         }
-        "WEBGL_lose_context" => {
-            // Workers support the extension without exposing its constructor.
-            let ext = moli_webapi::webgl::build_webgl_lose_context_object(scope)
-                .unwrap_or_else(|| v8::Object::new(scope));
-            let lose = v8::Function::builder(loss::lose_context)
-                .data(ctx.into())
-                .build(scope)?;
-            let restore = v8::Function::builder(loss::restore_context)
-                .data(ctx.into())
-                .build(scope)?;
-            ext.create_data_property(scope, v8str(scope, "loseContext").into(), lose.into());
-            ext.create_data_property(scope, v8str(scope, "restoreContext").into(), restore.into());
-            ext
-        }
+        "WEBGL_lose_context" => loss::extension(scope, ctx)?,
         _ => {
             let ext = v8::Object::new(scope);
             let constants: &[(&str, u32)] = match name {
