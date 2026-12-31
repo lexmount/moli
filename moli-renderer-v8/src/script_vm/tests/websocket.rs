@@ -2168,7 +2168,6 @@ fn websocket_stream_backing_slots_ignore_reflection_and_spoofing() {
                 stream.__moliWebSocketStreamOpenedReject = () => {};
                 stream.__moliWebSocketStreamClosedResolve = () => {};
                 stream.__moliWebSocketStreamClosedReject = () => {};
-                const fake = { __moliWebSocketStreamUrl: 'wss://fake.test/' };
                 const descriptorReport = name => {
                     const descriptor = Object.getOwnPropertyDescriptor(WebSocketStream.prototype, name);
                     return [
@@ -2181,9 +2180,6 @@ fn websocket_stream_backing_slots_ignore_reflection_and_spoofing() {
                         descriptor?.configurable
                     ].join(':');
                 };
-                const urlDescriptor = Object.getOwnPropertyDescriptor(WebSocketStream.prototype, 'url');
-                const openedDescriptor = Object.getOwnPropertyDescriptor(WebSocketStream.prototype, 'opened');
-                const closedDescriptor = Object.getOwnPropertyDescriptor(WebSocketStream.prototype, 'closed');
                 return JSON.stringify({
                     internalNamesBefore,
                     descriptors: [
@@ -2193,10 +2189,7 @@ fn websocket_stream_backing_slots_ignore_reflection_and_spoofing() {
                     ],
                     url: stream.url,
                     openedSame: stream.opened === opened,
-                    closedSame: stream.closed === closed,
-                    fakeUrl: urlDescriptor.get.call(fake),
-                    fakeOpened: String(openedDescriptor.get.call(fake)),
-                    fakeClosed: String(closedDescriptor.get.call(fake))
+                    closedSame: stream.closed === closed
                 });
             })()
             "#,
@@ -2205,8 +2198,57 @@ fn websocket_stream_backing_slots_ignore_reflection_and_spoofing() {
 
     assert_eq!(
         result,
-        r#"{"internalNamesBefore":[],"descriptors":["url:function:get url:0:undefined:true:true","opened:function:get opened:0:undefined:true:true","closed:function:get closed:0:undefined:true:true"],"url":"wss://example.test/socket","openedSame":true,"closedSame":true,"fakeUrl":"","fakeOpened":"undefined","fakeClosed":"undefined"}"#
+        r#"{"internalNamesBefore":[],"descriptors":["url:function:get url:0:undefined:true:true","opened:function:get opened:0:undefined:true:true","closed:function:get closed:0:undefined:true:true"],"url":"wss://example.test/socket","openedSame":true,"closedSame":true}"#
     );
+}
+
+#[test]
+fn websocket_stream_getters_check_the_receiver_in_the_getter_realm() {
+    let mut vm = new_storage_html_test_vm("https://websocket-stream-receivers.test/");
+    let result = vm
+        .evaluate_expression_payload_with_await(
+            r#"
+            (async () => {
+                const controller = new AbortController();
+                controller.abort();
+                const stream = new WebSocketStream('wss://127.0.0.1:9/socket', {
+                    signal: controller.signal
+                });
+                const opened = stream.opened;
+                const closed = stream.closed;
+                opened.catch(() => {});
+                closed.catch(() => {});
+                const fake = { __moliWebSocketStreamUrl: 'wss://fake.test/' };
+                const other = document.body.appendChild(document.createElement('iframe')).contentWindow;
+                const revoked = Proxy.revocable(stream, {});
+                revoked.revoke();
+                for (const realm of [window, other]) {
+                    for (const key of ['url', 'opened', 'closed']) {
+                        const {get} = Object.getOwnPropertyDescriptor(realm.WebSocketStream.prototype, key);
+                        if (get.call(stream) !== stream[key]) throw Error(key + ' changed identity');
+                        for (const value of [fake, Object.create(stream), new Proxy(stream, {}), revoked.proxy]) {
+                            if (key === 'url') {
+                                let error;
+                                try { get.call(value); } catch (e) { error = e; }
+                                if (!(error instanceof realm.TypeError)) throw Error('unexpected url receiver');
+                            } else {
+                                const promise = get.call(value);
+                                if (!(promise instanceof realm.Promise) ||
+                                    !await promise.then(() => false, e => e instanceof realm.TypeError)) {
+                                    throw Error(key + ' must reject in the getter realm');
+                                }
+                            }
+                        }
+                    }
+                }
+                return "ok";
+            })()
+            "#,
+            true,
+            false,
+        )
+        .unwrap();
+    assert_eq!(result["value"], "ok");
 }
 
 #[test]

@@ -76,15 +76,24 @@ struct WebSocketPrototypeAccessorsDeclaration {
     binary_type: (),
 }
 
-// The stream getters preserve their empty values when the receiver has no stream.
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebSocketStream, receiver = false)]
+#[webapi(interface = web_api_interfaces::WebSocketStream, signature)]
 struct WebSocketStreamPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, getter = websocket_stream_url_getter_function, enumerable)]
     url: (),
-    #[webapi(accessor_property, getter = websocket_stream_opened_getter_function, enumerable)]
+    #[webapi(
+        returns_promise,
+        accessor_property,
+        getter = websocket_stream_opened_getter_function,
+        enumerable
+    )]
     opened: (),
-    #[webapi(accessor_property, getter = websocket_stream_closed_getter_function, enumerable)]
+    #[webapi(
+        returns_promise,
+        accessor_property,
+        getter = websocket_stream_closed_getter_function,
+        enumerable
+    )]
     closed: (),
 }
 
