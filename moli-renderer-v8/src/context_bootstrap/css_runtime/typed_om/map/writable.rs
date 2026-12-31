@@ -21,7 +21,7 @@ inline_map_binding!(SvgInlineMapDeclaration, SVGElement);
 inline_map_binding!(MathInlineMapDeclaration, MathMLElement);
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSStyleRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSStyleRule, enumerable, signature)]
 struct RuleMapDeclaration {
     #[webapi(accessor_property = "styleMap", getter = map_getter)]
     style_map: (),

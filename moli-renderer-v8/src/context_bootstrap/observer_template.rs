@@ -67,7 +67,7 @@ struct IntersectionObserverTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaQueryList, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaQueryList, enumerable, signature)]
 struct MediaQueryListTemplateMethodsDeclaration {
     #[webapi(method, length = 1, resolved_callback = media_query_list_add_listener_callback)]
     add_listener: (),
