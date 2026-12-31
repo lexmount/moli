@@ -210,6 +210,7 @@ pub fn mouse_event_init_callback<'s>(
     ) {
         return;
     }
+    super::state::EventState::new(scope, event).set_activation_coordinates(scope, false);
     // initMouseEvent supplies an actual client position, including (0, 0).
     super::state::set_event_internal_flag(
         scope,

@@ -23,6 +23,7 @@ use super::{
 use crate::util::v8str;
 use crate::web_api_interfaces;
 use crate::{native_bridge::document, window_host};
+use moli_webapi::events::state::mouse_event_coordinate_getter;
 use moli_webapi::events::subclasses::EventTemplateDeclaration;
 use moli_webapi::events::ui::{composition_event_init_callback, ui_event_init_callback};
 use moli_webapi_declare::WebApiFunctionTemplate;
@@ -308,13 +309,13 @@ struct KeyboardEventTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MouseEvent, enumerable, signature)]
 struct MouseEventTemplateMethodsDeclaration {
-    #[webapi(accessor_property = "screenX", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "screenX"))]
+    #[webapi(accessor_property = "screenX", getter = mouse_event_coordinate_getter, data = crate::util::v8str(scope, "screenX"))]
     screen_x: (),
-    #[webapi(accessor_property = "screenY", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "screenY"))]
+    #[webapi(accessor_property = "screenY", getter = mouse_event_coordinate_getter, data = crate::util::v8str(scope, "screenY"))]
     screen_y: (),
-    #[webapi(accessor_property = "clientX", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "clientX"))]
+    #[webapi(accessor_property = "clientX", getter = mouse_event_coordinate_getter, data = crate::util::v8str(scope, "clientX"))]
     client_x: (),
-    #[webapi(accessor_property = "clientY", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "clientY"))]
+    #[webapi(accessor_property = "clientY", getter = mouse_event_coordinate_getter, data = crate::util::v8str(scope, "clientY"))]
     client_y: (),
     #[webapi(accessor_property = "button", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "button"))]
     button: (),
@@ -332,13 +333,13 @@ struct MouseEventTemplateMethodsDeclaration {
     movement_x: (),
     #[webapi(accessor_property = "movementY", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "movementY"))]
     movement_y: (),
-    #[webapi(accessor_property = "pageX", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pageX"))]
+    #[webapi(accessor_property = "pageX", getter = mouse_event_coordinate_getter, data = crate::util::v8str(scope, "pageX"))]
     page_x: (),
-    #[webapi(accessor_property = "pageY", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pageY"))]
+    #[webapi(accessor_property = "pageY", getter = mouse_event_coordinate_getter, data = crate::util::v8str(scope, "pageY"))]
     page_y: (),
-    #[webapi(accessor_property = "x", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "x"))]
+    #[webapi(accessor_property = "x", getter = mouse_event_coordinate_getter, data = crate::util::v8str(scope, "x"))]
     x: (),
-    #[webapi(accessor_property = "y", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "y"))]
+    #[webapi(accessor_property = "y", getter = mouse_event_coordinate_getter, data = crate::util::v8str(scope, "y"))]
     y: (),
 
     #[webapi(method = "getModifierState", length = 1, callback = event_get_modifier_state_callback)]

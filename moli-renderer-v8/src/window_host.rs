@@ -1502,8 +1502,12 @@ fn mouse_event_relative_coordinates<'s>(
             f64::from(position.layer.y),
         ]
     } else {
-        // Without a layout target, offsetX/Y return the original page coordinates.
-        [page_x, page_y, page_x, page_y]
+        // With no layout target, offsets follow the exposed page coordinates.
+        if EventState::new(scope, event).has_activation_coordinates(scope) {
+            [page_x.floor(), page_y.floor(), page_x, page_y]
+        } else {
+            [page_x, page_y, page_x, page_y]
+        }
     };
     let values = coordinates.map(|coordinate| v8::Number::new(scope, coordinate).into());
     let cached = v8::Array::new_with_elements(scope, &values);

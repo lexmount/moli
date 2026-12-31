@@ -166,6 +166,56 @@ fn mouse_clicks_and_contextmenu_use_pointer_event_defaults() {
 }
 
 #[test]
+fn activation_coordinates_floor_without_moving_the_pointer_or_its_relative_offset() {
+    let mut vm = click_test_vm();
+    vm.eval(
+        r#"
+        document.getElementById("button").style.border = "none";
+        const point = e => [e.screenX, e.screenY, e.clientX, e.clientY, e.x, e.y,
+                            e.pageX, e.pageY, e.offsetX, e.offsetY];
+        const positions = [];
+        for (const type of ['pointerup', 'click', 'auxclick', 'contextmenu']) {
+            document.addEventListener(type, e => positions.push([type, ...point(e)]));
+        }
+        'ready'
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    for (button, pressed) in [(0, 1), (1, 4), (2, 2)] {
+        for (kind, buttons) in [("mousedown", pressed), ("mouseup", 0)] {
+            vm.dispatch_mouse_event_at_point(20.75, 10.25, kind, button, Some(buttons), 0.0, 0.0)
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        vm.eval(
+            r#"
+        const up = [20.75,10.25,20.75,10.25,20.75,10.25,20.75,10.25,20.75,10.25];
+        const activation = [20,10,20,10,20,10,20,10,21,10];
+        positions.length === 7 && positions.every(([type, ...actual]) =>
+            JSON.stringify(actual) === JSON.stringify(type === 'pointerup' ? up : activation))
+        "#
+        )
+        .unwrap(),
+        "true"
+    );
+    // Redispatch clears isTrusted, but must not change the original point.
+    assert_eq!(
+        vm.eval(
+            r#"
+        const again = clicks[0];
+        new EventTarget().dispatchEvent(again);
+        const synthetic = new PointerEvent('click', {clientX:20.75,clientY:10.25});
+        JSON.stringify([again.isTrusted,again.clientX,again.offsetX,synthetic.x,synthetic.pageY])
+        "#
+        )
+        .unwrap(),
+        "[false,20,20,20.75,10.25]"
+    );
+}
+
+#[test]
 fn pen_clicks_keep_pointer_identity_but_reset_device_properties() {
     let mut vm = click_test_vm();
     for (button, pressed, pointer_id) in [(0, 1, 17), (1, 4, 23), (2, 2, 31)] {
