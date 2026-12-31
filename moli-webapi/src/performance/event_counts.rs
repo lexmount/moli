@@ -4,7 +4,7 @@ use crate::webidl_iterator::{
     SnapshotWebIdlIteratorKind, invoke_webidl_collection_for_each_callback,
     new_snapshot_webidl_iterator, prepare_webidl_collection_for_each_callback,
 };
-use moli_v8_util::{get_private_value, v8str};
+use moli_v8_util::{get_private_value, throw_type_error, v8str};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, serialize_v8_array};
 const PERFORMANCE_EVENT_COUNTS_VALUES_SLOT: &str = "__moliPerformanceEventCountsValues";
 pub const EVENT_COUNTS_TRACKED_TYPES: &[&str] = &[
@@ -94,8 +94,8 @@ fn event_counts_get_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(index) = event_counts_arg_tracked_index(scope, args.get(0)) else {
-        rv.set(v8::Integer::new(scope, 0).into());
+    let Some(index) = event_counts_arg_tracked_index(scope, &args, "get") else {
+        rv.set_undefined();
         return;
     };
     rv.set(event_counts_value_at(scope, args.this(), index));
@@ -106,7 +106,7 @@ fn event_counts_has_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let tracked = event_counts_arg_is_tracked(scope, args.get(0));
+    let tracked = event_counts_arg_tracked_index(scope, &args, "has").is_some();
     rv.set(v8::Boolean::new(scope, tracked).into());
 }
 
@@ -176,20 +176,23 @@ fn event_counts_for_each_callback<'s>(
     rv.set_undefined();
 }
 
-fn event_counts_arg_is_tracked(
-    scope: &mut v8::PinScope<'_, '_>,
-    value: v8::Local<'_, v8::Value>,
-) -> bool {
-    event_counts_arg_tracked_index(scope, value).is_some()
-}
-
 fn event_counts_arg_tracked_index(
     scope: &mut v8::PinScope<'_, '_>,
-    value: v8::Local<'_, v8::Value>,
+    args: &v8::FunctionCallbackArguments<'_>,
+    operation: &str,
 ) -> Option<usize> {
-    let value = value.to_string(scope)?;
-    let value = value.to_rust_string_lossy(scope);
-    event_counts_tracked_index(&value)
+    if args.length() == 0 {
+        throw_type_error(
+            scope,
+            &format!(
+                "Failed to execute '{operation}' on 'EventCounts': 1 argument required, but only 0 present."
+            ),
+        );
+        return None;
+    }
+    let value = args.get(0).to_string(scope)?;
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 32];
+    event_counts_tracked_index(&value.to_rust_cow_lossy(scope, &mut buffer))
 }
 
 pub fn event_counts_tracked_index(event_type: &str) -> Option<usize> {
