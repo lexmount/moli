@@ -762,3 +762,80 @@ fn event_counts_for_each_agrees_with_entries_and_stops_at_the_throwing_key() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn window_collection_iterators_accept_borrowed_next_only_for_their_own_interface() {
+    use moli_webapi::webidl_iterator::{
+        SetlikeWebIdlIteratorKind, SetlikeWebIdlIteratorMethod, new_setlike_webidl_iterator,
+    };
+    let mut vm = new_storage_html_test_vm("https://iterator-signatures.test/");
+    // No GPU adapter is needed to exercise the two native feature-set iterators.
+    vm.with_default_context_scope(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        for (key, kind) in [
+            (
+                "wgslIterator",
+                SetlikeWebIdlIteratorKind::WgslLanguageFeatures,
+            ),
+            (
+                "gpuIterator",
+                SetlikeWebIdlIteratorKind::GpuSupportedFeatures,
+            ),
+        ] {
+            let set = v8::Set::new(scope);
+            let iterator =
+                new_setlike_webidl_iterator(scope, set, kind, SetlikeWebIdlIteratorMethod::Values)
+                    .expect("feature-set iterator");
+            let key = v8::String::new(scope, key).unwrap();
+            assert_eq!(global.set(scope, key.into(), iterator.into()), Some(true));
+        }
+        Ok(())
+    })
+    .unwrap();
+    let result = vm
+        .eval(
+            r#"(() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        function iterators(w) {
+            const sheet = new w.CSSStyleSheet();
+            sheet.replaceSync('@font-feature-values Test { @styleset { alt: 1; } }');
+            class StateHost extends w.HTMLElement {
+                constructor() {
+                    super();
+                    this.states = this.attachInternals().states;
+                }
+            }
+            w.customElements.define('x-window-state-host', StateHost);
+            return [
+                new StateHost().states.values(),
+                w.document.fonts.values(),
+                new w.FormData().entries(),
+                new w.Headers().keys(),
+                new w.URLSearchParams('x=1').values(),
+                w.performance.eventCounts.entries(),
+                w.document.body.attributeStyleMap.keys(),
+                sheet.cssRules[0].styleset.entries(),
+                w.document.startViewTransition({types:['first']}).types.values()
+            ];
+        }
+        const own = [...iterators(window), wgslIterator, gpuIterator];
+        const other = [...iterators(child), wgslIterator, gpuIterator];
+        let traps = 0;
+        for (const [i, it] of own.entries()) {
+            const proto = Object.getPrototypeOf(it);
+            const next = proto.next;
+            const proxy = new Proxy(it, {get() { traps++; }, getPrototypeOf() { traps++; }});
+            for (const wrong of [proto, Object.create(it), proxy, own[(i + 1) % own.length]]) {
+                try { next.call(wrong); return 'accepted ' + i; }
+                catch (e) { if (!(e instanceof TypeError)) throw e; }
+            }
+            if (typeof next.call(other[i]).done !== 'boolean') return 'borrow ' + i;
+            Object.setPrototypeOf(it, null);
+            if (typeof next.call(it).done !== 'boolean') return 'prototype ' + i;
+        }
+        return traps === 0 ? 'ok' : 'proxy trap';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
