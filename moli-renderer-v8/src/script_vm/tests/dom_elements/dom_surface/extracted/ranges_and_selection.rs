@@ -809,6 +809,49 @@ fn selection_contains_node_tracks_slot_assignment_without_changing_dom_ranges() 
 }
 
 #[test]
+fn selection_inside_a_design_mode_body_focuses_the_document_editor() {
+    let mut vm = new_parsed_test_vm(
+        "https://design-mode-selection-focus.test/",
+        "<!doctype html><body><p>abc</p></body>",
+    );
+    let result = vm.eval(r#"
+(() => {
+    const root = document.documentElement;
+    const body = document.body;
+    const sel = getSelection();
+    const text = body.firstChild.firstChild;
+    const outside = root.appendChild(document.createElement("div"));
+    outside.textContent = "def";
+    document.designMode = "on";
+    sel.collapse(text, 1);
+    if (document.activeElement !== root || sel.anchorNode !== text || sel.anchorOffset !== 1)
+        return "body caret";
+    const focus = [];
+    document.addEventListener("focus", e => focus.push(e.target), true);
+    sel.collapse(outside.firstChild, 2);
+    sel.setBaseAndExtent(text, 2, text, 1);
+    if (focus.length || document.activeElement !== root || sel.toString() !== "b" || sel.anchorOffset !== 2)
+        return "moving across the body";
+    body.focus();
+    focus.length = 0;
+    sel.collapse(text, 1);
+    sel.setBaseAndExtent(text, 0, text, 2);
+    if (focus.length || document.activeElement !== body || sel.toString() !== "ab")
+        return "explicitly focused body";
+    sel.collapse(outside.firstChild, 0);
+    if (document.activeElement !== root)
+        return "outside the focused body";
+    body.contentEditable = "true";
+    sel.collapse(text, 1);
+    if (document.activeElement !== body || sel.anchorNode !== text || sel.anchorOffset !== 1)
+        return "explicit body editor";
+    return "ok";
+})()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_methods_validate_node_arguments_before_inspecting_ranges() {
     let mut vm = new_storage_html_test_vm("https://selection-boundary-nodes.test/");
     let result = vm.eval(r##"
