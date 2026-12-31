@@ -40,10 +40,3 @@ pub fn style_rule_owner<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     v8::Local::<v8::Object>::try_from(style.get_internal_field(scope, OWNER_FIELD)?).ok()
 }
-
-pub fn is_lightweight_style_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> bool {
-    style_rule_owner(scope, style).is_some()
-}

@@ -10,7 +10,7 @@ use super::{
     util::{throw_type_error, v8_string},
     webidl,
 };
-use moli_webapi::css_declarations::{is_lightweight_style_object, style_rule_owner};
+use moli_webapi::css_declarations::style_rule_owner;
 use moli_webapi_declare::{
     __private::{prototype_signature, signed_instance},
     WebApiFunctionTemplate, WebApiInterfaceDescriptor,
@@ -329,51 +329,28 @@ fn property_accessor_template<'s>(
     function
 }
 
-fn lightweight_style_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if is_lightweight_style_object(scope, style) {
-        Some(style)
-    } else {
-        throw_type_error(scope, "Illegal invocation");
-        None
-    }
-}
-
-fn is_css_style_declaration_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> bool {
-    is_lightweight_style_object(scope, style)
-        || crate::native_bridge::element::is_live_style_declaration_object(scope, style)
-}
-
 fn style_property_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
+    rule: v8::Local<'s, v8::Object>,
     name: &str,
 ) -> String {
-    style_rule_owner(scope, style)
-        .and_then(|rule| with_cssom_declarations(scope, rule, |block| block.property_value(name)))
+    with_cssom_declarations(scope, rule, |block| block.property_value(name))
         .flatten()
         .unwrap_or_default()
 }
 
 fn set_style_entry<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
+    rule: v8::Local<'s, v8::Object>,
     name: &str,
     value: &str,
     priority: bool,
 ) {
-    if let Some(rule) = style_rule_owner(scope, style) {
-        set_rule_style_property(
-            scope,
-            rule,
-            crate::css_style::CssPropertyInput::cssom(name, value, priority),
-        );
-    }
+    set_rule_style_property(
+        scope,
+        rule,
+        crate::css_style::CssPropertyInput::cssom(name, value, priority),
+    );
 }
 
 fn style_length_getter_callback<'s>(
@@ -381,16 +358,11 @@ fn style_length_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !is_lightweight_style_object(scope, args.this()) {
+    let Some(rule) = style_rule_owner(scope, args.this()) else {
         crate::native_bridge::element::style_length_getter_callback(scope, args, rv);
         return;
-    }
-    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
-        return;
     };
-    let length = style_rule_owner(scope, style)
-        .and_then(|rule| with_cssom_declarations(scope, rule, |block| block.len()))
-        .unwrap_or_default();
+    let length = with_cssom_declarations(scope, rule, |block| block.len()).unwrap_or_default();
     rv.set(v8::Integer::new(scope, length as i32).into());
 }
 
@@ -414,16 +386,12 @@ fn style_css_text_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !is_lightweight_style_object(scope, args.this()) {
+    let Some(rule) = style_rule_owner(scope, args.this()) else {
         crate::native_bridge::element::style_css_text_getter_callback(scope, args, rv);
         return;
-    }
-    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
-        return;
     };
-    let css_text = style_rule_owner(scope, style)
-        .and_then(|rule| with_cssom_declarations(scope, rule, |block| block.css_text()))
-        .unwrap_or_default();
+    let css_text =
+        with_cssom_declarations(scope, rule, |block| block.css_text()).unwrap_or_default();
     if let Some(value) = v8_string(scope, &css_text) {
         rv.set(value.into());
     } else {
@@ -436,11 +404,8 @@ fn style_css_text_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !is_lightweight_style_object(scope, args.this()) {
+    let Some(rule) = style_rule_owner(scope, args.this()) else {
         crate::native_bridge::element::style_css_text_setter_callback(scope, args, _rv);
-        return;
-    }
-    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
     let Some(parsed) =
@@ -448,9 +413,7 @@ fn style_css_text_setter_callback<'s>(
     else {
         return;
     };
-    if let Some(rule) = style_rule_owner(scope, style) {
-        replace_rule_style_css_text(scope, rule, &parsed.value);
-    }
+    replace_rule_style_css_text(scope, rule, &parsed.value);
 }
 
 #[inline]
@@ -499,8 +462,8 @@ fn style_named_property_getter_callback<'s>(
         return;
     };
     let name = name.to_rust_string_lossy(scope);
-    let value = if is_lightweight_style_object(scope, args.this()) {
-        Some(style_property_value(scope, args.this(), &name))
+    let value = if let Some(rule) = style_rule_owner(scope, args.this()) {
+        Some(style_property_value(scope, rule, &name))
     } else {
         crate::native_bridge::element::live_style_named_property_value(scope, args.this(), &name)
     };
@@ -524,7 +487,7 @@ fn style_named_property_setter_callback<'s>(
     };
     let value = args.get(0);
     let name = name.to_rust_string_lossy(scope);
-    if !is_lightweight_style_object(scope, args.this()) {
+    let Some(rule) = style_rule_owner(scope, args.this()) else {
         crate::native_bridge::element::set_live_style_named_property_value(
             scope,
             args.this(),
@@ -532,9 +495,9 @@ fn style_named_property_setter_callback<'s>(
             value,
         );
         return;
-    }
+    };
     if let Some(value) = crate::css_style::css_style_declaration_property_value(scope, value) {
-        set_style_entry(scope, args.this(), &name, &value, false);
+        set_style_entry(scope, rule, &name, &value, false);
     }
 }
 
@@ -543,14 +506,10 @@ fn style_set_property_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !is_css_style_declaration_receiver(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    if crate::native_bridge::element::is_live_style_declaration_object(scope, args.this()) {
+    let Some(rule) = style_rule_owner(scope, args.this()) else {
         crate::native_bridge::element::style_set_property_callback(scope, args, _rv);
         return;
-    }
+    };
     let Some(parsed) = webidl::parse_args::<CssStyleDeclarationSetPropertyArgs>(scope, &args)
     else {
         return;
@@ -558,12 +517,9 @@ fn style_set_property_callback<'s>(
     if !parsed.priority.is_empty() && !parsed.priority.eq_ignore_ascii_case("important") {
         return;
     }
-    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
-        return;
-    };
     set_style_entry(
         scope,
-        style,
+        rule,
         &parsed.property,
         &parsed.value,
         parsed.priority.eq_ignore_ascii_case("important"),
@@ -575,18 +531,15 @@ fn style_get_property_value_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if crate::native_bridge::element::is_live_style_declaration_object(scope, args.this()) {
+    let Some(rule) = style_rule_owner(scope, args.this()) else {
         crate::native_bridge::element::style_get_property_value_callback(scope, args, rv);
-        return;
-    }
-    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<CssStyleDeclarationPropertyArgs>(scope, &args) else {
         rv.set_empty_string();
         return;
     };
-    let value = style_property_value(scope, style, &parsed.property);
+    let value = style_property_value(scope, rule, &parsed.property);
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
@@ -599,24 +552,15 @@ fn style_remove_property_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !is_css_style_declaration_receiver(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    if crate::native_bridge::element::is_live_style_declaration_object(scope, args.this()) {
+    let Some(rule) = style_rule_owner(scope, args.this()) else {
         crate::native_bridge::element::style_remove_property_callback(scope, args, rv);
         return;
-    }
+    };
     let Some(parsed) = webidl::parse_args::<CssStyleDeclarationPropertyArgs>(scope, &args) else {
         rv.set_empty_string();
         return;
     };
-    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
-        return;
-    };
-    let previous = style_rule_owner(scope, style)
-        .map(|rule| remove_rule_style_property(scope, rule, &parsed.property))
-        .unwrap_or_default();
+    let previous = remove_rule_style_property(scope, rule, &parsed.property);
     if let Some(previous) = v8_string(scope, &previous) {
         rv.set(previous.into());
     } else {
@@ -629,22 +573,19 @@ fn style_get_property_priority_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !is_css_style_declaration_receiver(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    if crate::native_bridge::element::is_live_style_declaration_object(scope, args.this()) {
+    let Some(rule) = style_rule_owner(scope, args.this()) else {
         crate::native_bridge::element::style_get_property_priority_callback(scope, args, rv);
         return;
-    }
+    };
     let Some(parsed) = webidl::parse_args::<CssStyleDeclarationPropertyArgs>(scope, &args) else {
         rv.set(v8::String::empty(scope).into());
         return;
     };
-    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
-        return;
-    };
-    let priority = if style_property_priority_for_query(scope, style, &parsed.property) {
+    let priority = if with_cssom_declarations(scope, rule, |block| {
+        block.property_priority(&parsed.property)
+    })
+    .unwrap_or_default()
+    {
         "important"
     } else {
         ""
@@ -656,48 +597,25 @@ fn style_get_property_priority_callback<'s>(
     }
 }
 
-fn style_property_priority_for_query<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> bool {
-    if let Some(rule) = style_rule_owner(scope, style) {
-        return with_cssom_declarations(scope, rule, |block| block.property_priority(name))
-            .unwrap_or_default();
-    }
-    false
-}
-
 fn style_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !is_css_style_declaration_receiver(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    if crate::native_bridge::element::is_live_style_declaration_object(scope, args.this()) {
+    let Some(rule) = style_rule_owner(scope, args.this()) else {
         crate::native_bridge::element::style_item_callback(scope, args, rv);
         return;
-    }
+    };
     let Some(parsed) = webidl::parse_args::<CssStyleDeclarationItemArgs>(scope, &args) else {
         return;
     };
-    let Some(style) = lightweight_style_receiver(scope, args.this()) else {
-        return;
-    };
-    if let Some(rule) = style_rule_owner(scope, style) {
-        let name = with_cssom_declarations(scope, rule, |block| block.item(parsed.index as usize))
-            .flatten();
-        let value = name
-            .as_deref()
-            .and_then(|name| v8_string(scope, name))
-            .unwrap_or_else(|| v8::String::empty(scope));
-        rv.set(value.into());
-        return;
-    }
-    rv.set_empty_string();
+    let name =
+        with_cssom_declarations(scope, rule, |block| block.item(parsed.index as usize)).flatten();
+    let value = name
+        .as_deref()
+        .and_then(|name| v8_string(scope, name))
+        .unwrap_or_else(|| v8::String::empty(scope));
+    rv.set(value.into());
 }
 
 #[cfg(test)]

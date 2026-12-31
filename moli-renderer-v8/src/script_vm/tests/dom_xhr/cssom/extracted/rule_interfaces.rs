@@ -777,3 +777,33 @@ fn rule_styles_share_indexed_templates_and_inherit_their_realm_brand() {
 "#).expect("the native declaration template should preserve indexed CSSOM behavior");
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn css_declaration_calls_read_current_properties_after_argument_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-declaration-owner.test/",
+        "<!doctype html><body><div></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('div { color:red }');
+    const rule = sheet.cssRules[0];
+    const element = document.querySelector('div');
+    const base = CSSStyleDeclaration.prototype;
+    const parent = Object.getOwnPropertyDescriptor(base, 'parentRule').get;
+    for (const [style, owner] of [[element.style, null], [rule.style, rule]]) {
+        if (parent.call(style) !== owner) return 'parent';
+        const key = { toString() { style.cssText = 'color:blue!important'; return 'color'; } };
+        if (base.getPropertyValue.call(style, key) !== 'blue') return 'value';
+        if (base.getPropertyPriority.call(style, 'color') !== 'important') return 'priority';
+        if (style[0] !== 'color' || base.item.call(style, 0) !== 'color') return 'index';
+        if (base.removeProperty.call(style, 'color') !== 'blue' || style.length !== 0) return 'remove';
+        base.setProperty.call(style, 'color', 'red');
+        if (style.color !== 'red' || parent.call(style) !== owner) return 'set';
+    }
+    return 'ok';
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
