@@ -107,9 +107,13 @@ impl CommonRuntimeBinding {
         lifecycle: &Rc<Cell<ContextHostLifecycle>>,
     ) {
         if let Some(existing) = Self::installed(context) {
+            let same_window = matches!(
+                &existing.owner,
+                RuntimeOwner::Window { host_ptr: ptr, lifecycle: current }
+                    if *ptr == host_ptr && Weak::ptr_eq(current, &Rc::downgrade(lifecycle))
+            );
             assert!(
-                Weak::ptr_eq(&existing.common, &Rc::downgrade(common))
-                    && matches!(existing.owner, RuntimeOwner::Window { host_ptr: installed, .. } if installed == host_ptr),
+                same_window && Weak::ptr_eq(&existing.common, &Rc::downgrade(common)),
                 "a Context's common runtime owner must not be rebound"
             );
             return;
@@ -181,10 +185,15 @@ impl CommonRuntimeBinding {
                 host_ptr,
                 lifecycle,
             } => {
-                if page_context_is_disconnected(context)
-                    || lifecycle.upgrade()?.get() == ContextHostLifecycle::Destroyed
-                {
-                    return None;
+                // The binding and pointer slot share the same live lifecycle.
+                // Only detached hosts need the per-Context distinction between
+                // a retained Document realm and a non-owning facade.
+                match lifecycle.upgrade()?.get() {
+                    ContextHostLifecycle::Active => {}
+                    ContextHostLifecycle::Detached if !page_context_is_disconnected(context) => {}
+                    ContextHostLifecycle::Detached | ContextHostLifecycle::Destroyed => {
+                        return None;
+                    }
                 }
                 Some(RuntimeExecutionContext::Window(*host_ptr))
             }
@@ -243,8 +252,8 @@ impl CommonRuntimeBinding {
 
     fn install(self, context: v8::Local<'_, v8::Context>) -> Option<Rc<InstalledBinding>> {
         let registration = Rc::new(InstalledBinding(Rc::new(self)));
-        // A Context is bound once. The check runs on entry and exit of every
-        // native call. Reuse the binding without caching permission to execute.
+        // A Context is bound once. Reuse its registration but always
+        // read the current stop state and owner lifetime.
         let owner = Rc::downgrade(&registration);
         moli_v8_util::js::install_termination_check_with_context(context, move |_, context| {
             owner.upgrade().is_none_or(|installed| {
@@ -363,6 +372,22 @@ mod tests {
         assert!(first_binding.runtime().is_none());
         assert!(first_binding.callback_execution_context(scope).is_none());
         assert!(moli_v8_util::js::is_stopping(scope));
+    }
+
+    #[test]
+    #[should_panic(expected = "a Context's common runtime owner must not be rebound")]
+    fn window_binding_rejects_a_different_lifecycle_for_the_same_host() {
+        crate::ensure_v8_for_test();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let common = Rc::new(CommonRuntimeState::default());
+        let host = std::ptr::NonNull::<PageScriptHost>::dangling().as_ptr();
+        let lifecycle = Rc::new(Cell::new(ContextHostLifecycle::Active));
+        CommonRuntimeBinding::install_window(context, &common, host, &lifecycle);
+        let replacement = Rc::new(Cell::new(ContextHostLifecycle::Active));
+        CommonRuntimeBinding::install_window(context, &common, host, &replacement);
     }
 
     #[test]
