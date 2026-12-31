@@ -8,6 +8,8 @@ pub(super) struct PointerState {
     #[cfg(feature = "devtools")]
     active: Option<PointerCaptureTarget>,
     #[cfg(feature = "devtools")]
+    last_screen_position: Option<(f64, f64)>,
+    #[cfg(feature = "devtools")]
     pub(super) origin: BoundaryOrigin,
     #[cfg(feature = "devtools")]
     pub(super) popover_press: Option<super::input_boundary::PopoverPress>,
@@ -115,8 +117,22 @@ impl PageScriptHost {
 
 #[cfg(feature = "devtools")]
 impl PageScriptHost {
-    pub(crate) fn update_pointer_input(&mut self, pointer_id: i32, buttons: i32) {
-        self.pointers.entry(pointer_id).or_default().buttons_active = buttons != 0;
+    pub(crate) fn release_pointer_buttons(&mut self, pointer_id: i32) {
+        if let Some(state) = self.pointers.get_mut(&pointer_id) {
+            state.buttons_active = false;
+        }
+    }
+
+    pub(crate) fn update_pointer_input(
+        &mut self,
+        pointer_id: i32,
+        buttons: i32,
+        screen: (f64, f64),
+    ) -> (f64, f64) {
+        let state = self.pointers.entry(pointer_id).or_default();
+        state.buttons_active = buttons != 0;
+        let previous = state.last_screen_position.replace(screen).unwrap_or(screen);
+        (screen.0 - previous.0, screen.1 - previous.1)
     }
 
     pub(crate) fn record_pointer_input_target(&mut self, pointer_id: i32, target: DomHandle) {

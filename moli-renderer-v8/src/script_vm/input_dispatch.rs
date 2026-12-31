@@ -1152,9 +1152,9 @@ impl MousePointerInput {
         })
     }
 
-    fn movement(&self) -> (f64, f64) {
+    fn movement(&self, screen_delta: (f64, f64)) -> (f64, f64) {
         let Some(last) = self.samples.last() else {
-            return (0., 0.);
+            return screen_delta;
         };
         let start = self.previous_position.unwrap_or(self.samples[0].position);
         (last.position.0 - start.0, last.position.1 - start.1)
@@ -1864,9 +1864,7 @@ impl ScriptVm {
         let idle_move = event_name == "mousemove" && prepared.buttons == 0;
         if released_all || idle_move {
             let mut host = self._context_host.borrow_mut();
-            if host.pointer_is_known(pointer.properties.pointer_id) {
-                host.update_pointer_input(pointer.properties.pointer_id, 0);
-            }
+            host.release_pointer_buttons(pointer.properties.pointer_id);
             #[cfg(feature = "molio")]
             let _ = host.take_compat_mouse_press_owners();
         }
@@ -2007,7 +2005,7 @@ impl ScriptVm {
                 });
                 let events = {
                     let runtime = unsafe { &mut *runtime_ptr };
-                    runtime.update_pointer_input(pointer_id, 0);
+                    runtime.release_pointer_buttons(pointer_id);
                     runtime.process_pending_pointer_capture(pointer_id)
                 };
                 let mut trigger = None;
@@ -2451,13 +2449,18 @@ impl ScriptVm {
         let hit_handle = hit.map(|hit| hit.handle);
         let pointer = &input.properties;
         let pointer_id = pointer.pointer_id;
+        let mut movement = (0., 0.);
         let mut pending_pointer_capture_events = Vec::new();
         if pointer_event_name.is_some() {
             let mut context_host = self._context_host.borrow_mut();
             if event_name == "mousemove" && buttons == 0 {
                 context_host.release_pending_pointer_capture_target(pointer_id);
             }
-            context_host.update_pointer_input(pointer_id, buttons);
+            let screen_delta = context_host.update_pointer_input(pointer_id, buttons, (x, y));
+            if event_name == "mousemove" {
+                // Raw, pointer and compatibility events share a single input sample.
+                movement = input.movement(screen_delta);
+            }
             pending_pointer_capture_events =
                 context_host.process_pending_pointer_capture(pointer_id);
         }
@@ -2599,7 +2602,7 @@ impl ScriptVm {
                     "pointerrawupdate",
                     InputEventCoordinates::from_root(x, y)
                         .with_client(f64::from(raw_point.x), f64::from(raw_point.y))
-                        .with_movement(input.movement()),
+                        .with_movement(movement),
                     button,
                     buttons,
                     pointer,
@@ -2692,7 +2695,7 @@ impl ScriptVm {
                     runtime_ptr,
                     pointer_dispatch_handle,
                     pointer_event_name,
-                    coordinates.with_movement(input.movement()),
+                    coordinates.with_movement(movement),
                     button,
                     buttons,
                     pointer,
@@ -2773,7 +2776,7 @@ impl ScriptVm {
                         runtime_ptr,
                         target,
                         event_name,
-                        mouse_coordinates.with_movement(input.movement()),
+                        mouse_coordinates.with_movement(movement),
                         if matches!(event_name, "mousedown" | "mouseup") {
                             click_count.max(0)
                         } else {
@@ -3800,9 +3803,14 @@ impl ScriptVm {
                     runtime().ensure_observable_layout()?;
                 }
                 let mut pointer_trigger = None;
+                let mut movement = (0., 0.);
                 let pending_capture_events = {
                     let runtime = unsafe { &mut *runtime_ptr };
-                    runtime.update_pointer_input(pointer_id, buttons);
+                    let screen_delta =
+                        runtime.update_pointer_input(pointer_id, buttons, (point.x, point.y));
+                    if event_name == "touchmove" {
+                        movement = screen_delta;
+                    }
                     if event_name == "touchstart" {
                         // Implicit touch capture is installed before pointerdown.
                         runtime.record_pointer_input_target(pointer_id, target);
@@ -3866,11 +3874,13 @@ impl ScriptVm {
                         runtime_ptr,
                         pointer_handle,
                         pointer_event_name,
-                        InputPosition::headless(point.x, point.y).for_target(
-                            unsafe { &*runtime_ptr },
-                            pointer_handle,
-                            sampled.as_deref(),
-                        ),
+                        InputPosition::headless(point.x, point.y)
+                            .for_target(
+                                unsafe { &*runtime_ptr },
+                                pointer_handle,
+                                sampled.as_deref(),
+                            )
+                            .with_movement(movement),
                         button,
                         buttons,
                         &pointer,
