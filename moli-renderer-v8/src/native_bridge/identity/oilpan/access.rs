@@ -4,7 +4,7 @@ use super::*;
 use moli_dom::native::oilpan::{
     AppendCheck, FragmentBuild, FragmentCursor, Splice, SpliceChanges, TracedNode, TreeWriter,
 };
-use moli_dom::native::{NodeData, NodeFlags};
+use moli_dom::native::{Element, NodeData, NodeFlags};
 
 type Handle = UnsafePtr<HeapNode>;
 
@@ -38,11 +38,36 @@ impl TracedNode for HeapNode {
     }
 
     fn follow(&self, link: Link) -> Option<&dyn TracedNode> {
+        Some(self.borrowed_link(link)?)
+    }
+
+    fn find_next_element(
+        &self,
+        root: &dyn TracedNode,
+        matches: &mut dyn FnMut(&Element) -> bool,
+    ) -> Option<&dyn TracedNode> {
+        let mut cursor = self;
+        loop {
+            cursor = moli_dom::native::oilpan::next_in_subtree(
+                cursor,
+                |node| std::ptr::addr_eq(node, root),
+                Self::borrowed_link,
+            )?;
+            if cursor.data().as_element().is_some_and(&mut *matches) {
+                return Some(cursor);
+            }
+        }
+    }
+}
+
+impl HeapNode {
+    #[inline]
+    fn borrowed_link(&self, link: Link) -> Option<&Self> {
         count_access!(follow);
         // SAFETY: The owner DOM borrow protects the root and forbids
         // writes along this path. The returned reference points into the
         // non-moving target, not into the array of strong slots.
-        Some(unsafe { self.edge(link).get()? })
+        unsafe { self.edge(link).get() }
     }
 }
 

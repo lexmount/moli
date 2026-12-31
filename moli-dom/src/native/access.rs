@@ -1,6 +1,6 @@
 //! Native traversal borrows the tree. Only IDs may survive a mutation.
 use super::oilpan::Link;
-use super::{NativeDom, NativeNodeId as Id, Node, NodeData, NodeFlags};
+use super::{Element, NativeDom, NativeNodeId as Id, Node, NodeData, NodeFlags};
 
 /// Internal implementation of a borrowed reference on the renderer heap.
 /// The owner guarantees a stable graph for the duration of the DOM borrow.
@@ -12,6 +12,12 @@ pub trait TracedNode: std::any::Any {
     fn flags(&self) -> &NodeFlags;
     fn value(&self) -> &Node;
     fn follow(&self, link: Link) -> Option<&dyn TracedNode>;
+    /// Seek a matching element in preorder within the borrowed light tree.
+    fn find_next_element(
+        &self,
+        root: &dyn TracedNode,
+        matches: &mut dyn FnMut(&Element) -> bool,
+    ) -> Option<&dyn TracedNode>;
 }
 
 #[derive(Clone, Copy)]
@@ -226,6 +232,26 @@ impl<'dom> NodeRef<'dom> {
         Self::find_element(self.previous_sibling(), Link::Previous)
     }
 
+    /// Match descendant elements in preorder. On the renderer heap, stay in
+    /// the backend between matches so skipping a node needs no erased
+    /// cursor or virtual call for each edge. Stop as soon as requested.
+    pub fn matching_elements(
+        self,
+        mut matches: impl FnMut(&Element) -> bool + 'dom,
+    ) -> impl Iterator<Item = Self> + 'dom {
+        if let Location::Heap(root) = self.0 {
+            let mut cursor = Some(root);
+            return Walk::Heap(std::iter::from_fn(move || {
+                cursor = cursor?.find_next_element(root, &mut matches);
+                cursor.map(Self::from_traced)
+            }));
+        }
+        Walk::Local(
+            self.descendants()
+                .filter(move |node| node.data().as_element().is_some_and(&mut matches)),
+        )
+    }
+
     /// Preorder traversal bounded by this node's light tree. The cursor
     /// keeps the actual node across steps, including on the way back up.
     pub fn descendants(self) -> impl Iterator<Item = Self> {
@@ -254,8 +280,10 @@ impl<T, L: Iterator<Item = T>, H: Iterator<Item = T>> Iterator for Walk<L, H> {
     }
 }
 
+/// Advance along light-tree edges, never following the root's sibling.
+#[doc(hidden)]
 #[inline]
-fn next_in_subtree<T: Copy>(
+pub fn next_in_subtree<T: Copy>(
     mut current: T,
     at_root: impl Fn(T) -> bool,
     follow: impl Fn(T, Link) -> Option<T>,

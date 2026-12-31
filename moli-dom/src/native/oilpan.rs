@@ -1,7 +1,7 @@
 //! The live owner can replace value storage with a traced heap. No pointer to
 //! that heap is carried into a cloned DOM or an individual cloned node.
 use super::Element;
-pub use super::access::{Splice, SpliceChanges, TracedNode, TreeWriter};
+pub use super::access::{Splice, SpliceChanges, TracedNode, TreeWriter, next_in_subtree};
 use super::{NATIVE_DOM_NODE_CHUNK_CAPACITY as PAGE, NativeNodeId as Id, Node, NodeRef};
 use std::sync::Arc;
 

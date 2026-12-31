@@ -141,12 +141,10 @@ impl<'a> DomQuery<'a> {
             return None;
         }
         let root = self.host.dom().node_ref(root)?;
-        Some(root.descendants().filter(move |node| {
+        Some(root.matching_elements(move |element| {
             #[cfg(test)]
             self.type_candidates.set(self.type_candidates.get() + 1);
-            node.data()
-                .as_element()
-                .is_some_and(|element| any || element.local_name() == selector)
+            any || element.local_name() == selector
         }))
     }
 

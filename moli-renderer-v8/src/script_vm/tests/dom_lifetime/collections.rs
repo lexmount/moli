@@ -469,6 +469,37 @@ fn oilpan_child_lists_follow_the_owner_without_global_descriptor_slots() {
 }
 
 #[test]
+fn oilpan_type_queries_follow_the_light_tree_in_preorder_and_stop_at_the_root() {
+    let mut vm = detached_vm();
+    let result = vm
+        .eval(
+            r#"(() => {
+                const box = document.createElement('div');
+                box.innerHTML = '<section>text<!-- skip --><div><a><b></b></a></div><a></a></section><section><a></a></section>';
+                const root = box.firstElementChild;
+                const first = root.firstElementChild.firstElementChild;
+                const last = root.lastElementChild;
+                const other = document.createElementNS('http://www.w3.org/2000/svg', 'a');
+                root.insertBefore(other, last);
+                root.attachShadow({mode: 'open'}).innerHTML = '<a></a>';
+                if (root.querySelector('section') !== null || root.querySelectorAll('section').length)
+                    return 'root or sibling';
+                const names = Array.from(root.querySelectorAll('*'), n => n.localName);
+                if (names.join() !== 'div,a,b,a,a') return 'preorder ' + names;
+                const hits = root.querySelectorAll('a');
+                if (root.querySelector('a') !== first || hits.length !== 3) return 'first';
+                box.appendChild(root.firstElementChild);
+                if (root.querySelector('a') !== other || root.querySelectorAll('a').length !== 2)
+                    return 'moved subtree';
+                if (hits[0] !== first || hits[1] !== other || hits[2] !== last) return 'snapshot';
+                return 'ok';
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn oilpan_selector_snapshot_defers_wrappers_and_owns_no_registered_slice() {
     let mut vm = detached_vm();
     vm.eval(
