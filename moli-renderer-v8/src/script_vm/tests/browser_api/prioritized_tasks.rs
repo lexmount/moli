@@ -141,63 +141,42 @@ async fn scheduler_facade_runs_tasks_in_queue_order_and_yields_in_window_and_wor
 }
 
 #[test]
-fn registered_task_wrappers_share_priority_and_abort_state_without_invoking_traps() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://task-signal-wrappers.test/");
-    vm.eval(
-        r#"
-        globalThis.controller = new TaskController({priority: "background"});
-        globalThis.signal = controller.signal;
-        globalThis.traps = 0;
-        const wrap = target => new Proxy(target, {
-            get() { ++traps; throw Error("unexpected property access"); },
-            getPrototypeOf() { ++traps; throw Error("unexpected prototype access"); }
-        });
-        globalThis.wrappedController = wrap(controller);
-        globalThis.wrappedSignal = wrap(signal);
-        globalThis.wrappedScheduler = wrap(scheduler);
-        void 0;
-    "#,
-    )
-    .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for name in ["wrappedController", "wrappedSignal", "wrappedScheduler"] {
-            let key = crate::util::v8str(scope, name);
-            let value = global.get(scope, key.into()).unwrap();
-            let proxy = v8::Local::<v8::Proxy>::try_from(value).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        }
-        Ok(())
-    })
-    .unwrap();
+fn borrowed_task_methods_share_priority_and_abort_state_and_reject_proxies() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://task-signal-borrowed.test/");
     vm.eval(
         r#"(() => {
+        const controller = new TaskController({priority: "background"});
+        const signal = controller.signal;
+        Object.setPrototypeOf(controller, null);
+        let traps = 0;
+        const trap = () => { ++traps; throw Error("unexpected property access"); };
+        const invalid = new Proxy(scheduler, {get: trap, getPrototypeOf: trap});
         const attr = (type, key) => Object.getOwnPropertyDescriptor(type.prototype, key);
-        const read = (type, key) => attr(type, key).get.call(wrappedSignal);
+        const read = (type, key) => attr(type, key).get.call(signal);
         const changes = [];
         const onPriority = () => changes.push(signal.priority);
         const onAbort = () => changes.push("aborted");
-        attr(TaskSignal, "onprioritychange").set.call(wrappedSignal, onPriority);
-        attr(AbortSignal, "onabort").set.call(wrappedSignal, onAbort);
+        attr(TaskSignal, "onprioritychange").set.call(signal, onPriority);
+        attr(AbortSignal, "onabort").set.call(signal, onAbort);
         if (read(TaskSignal, "onprioritychange") !== onPriority ||
             read(AbortSignal, "onabort") !== onAbort) throw Error("handler identity");
-        const dependent = TaskSignal.any([], {priority: wrappedSignal});
-        TaskController.prototype.setPriority.call(wrappedController, "user-blocking");
+        const dependent = TaskSignal.any([], {priority: signal});
+        TaskController.prototype.setPriority.call(controller, "user-blocking");
         if (read(TaskSignal, "priority") !== "user-blocking" ||
             dependent.priority !== signal.priority) throw Error("priority propagation");
         const reason = {};
-        AbortController.prototype.abort.call(wrappedController, reason);
+        AbortController.prototype.abort.call(controller, reason);
         if (!read(AbortSignal, "aborted") || read(AbortSignal, "reason") !== reason ||
             changes.join() !== "user-blocking,aborted") throw Error("abort state");
         try {
-            AbortSignal.prototype.throwIfAborted.call(wrappedSignal);
+            AbortSignal.prototype.throwIfAborted.call(signal);
             throw Error("missing abort");
         } catch (error) {
             if (error !== reason) throw error;
         }
-        const task = Scheduler.prototype.postTask.call(wrappedScheduler,
+        const task = Scheduler.prototype.postTask.call(scheduler,
             () => { throw Error("aborted task ran"); }, {signal});
-        const forged = Scheduler.prototype.yield.call(new Proxy(scheduler, {}));
+        const forged = Scheduler.prototype.yield.call(invalid);
         Promise.all([task.catch(error => error === reason),
                      forged.catch(error => error instanceof TypeError)]).then(
             results => globalThis.tasksChecked = results.every(Boolean) && traps === 0);

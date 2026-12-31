@@ -121,33 +121,19 @@ fn reporting_observer_filters_copy_reports_and_follow_registration_order() {
 }
 
 #[test]
-fn reporting_observer_registered_native_proxy_shares_state() {
+fn borrowed_reporting_observer_methods_use_the_original_queue() {
     let mut vm = new_storage_page_task_executor_test_vm("https://reporting.test/");
     vm.eval("globalThis.calls=0;globalThis.observer=new ReportingObserver(()=>calls++)")
         .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "observer");
-        let observer =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, observer, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "nativeProxy");
-        global.create_data_property(scope, key.into(), proxy.into());
-        Ok(())
-    })
-    .unwrap();
-    vm.eval("ReportingObserver.prototype.observe.call(nativeProxy)")
+    vm.eval("ReportingObserver.prototype.observe.call(observer)")
         .unwrap();
     report(&mut vm, "test", 7);
     assert_eq!(
-        vm.eval("ReportingObserver.prototype.takeRecords.call(nativeProxy)[0].body.value")
+        vm.eval("ReportingObserver.prototype.takeRecords.call(observer)[0].body.value")
             .unwrap(),
         "7"
     );
-    vm.eval("ReportingObserver.prototype.disconnect.call(nativeProxy)")
+    vm.eval("ReportingObserver.prototype.disconnect.call(observer)")
         .unwrap();
     drain_reporting_tasks(&mut vm);
     assert_eq!(vm.eval("calls").unwrap(), "0");

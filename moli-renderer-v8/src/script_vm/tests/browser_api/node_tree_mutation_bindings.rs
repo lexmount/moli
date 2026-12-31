@@ -260,9 +260,9 @@ fn node_tree_mutations_preserve_author_properties_and_deep_native_identity() {
 }
 
 #[test]
-fn node_tree_mutations_preserve_registered_native_proxy_arguments_and_receiver_owners() {
+fn borrowed_node_mutations_preserve_owner_and_reject_proxy_arguments() {
     let mut vm = new_parsed_test_vm(
-        "https://node-tree-native-proxies.test/",
+        "https://node-tree-borrowed.test/",
         "<!doctype html><iframe id=child></iframe>",
     );
     vm.eval(r#"
@@ -282,14 +282,7 @@ fn node_tree_mutations_preserve_registered_native_proxy_arguments_and_receiver_o
               doc.createElementNS('http://www.w3.org/1999/xhtml', 'div').attachShadow({mode: 'open'}) :
               kind === 'Attr' ? doc.createAttribute('attr') : doc.createTextNode('parent');
             const a = doc.createComment('a'), b = doc.createTextNode('\ud800b\udfff'), c = doc.createComment('c');
-            const aliases = [parent, a, b, c].map(target => {
-              const handler = Object.create(null);
-              handler.get = () => {nodeTreeProxyTraps++; throw Error('native get');};
-              handler.getPrototypeOf = () => {nodeTreeProxyTraps++; throw Error('native prototype');};
-              return {target, handler};
-            });
-            nodeTreeProxyRecords.push({kind, doc, parent, a, b, c, aliases, callee, expectedData: b.data,
-              calleePrototype: callee.Object.prototype});
+            nodeTreeProxyRecords.push({kind, doc, parent, a, b, c, callee, expectedData: b.data});
           }
         }
       }
@@ -304,38 +297,11 @@ fn node_tree_mutations_preserve_registered_native_proxy_arguments_and_receiver_o
         for index in 0..records.length() {
             let value = records.get_index(scope, index).unwrap();
             let record = v8::Local::<v8::Object>::try_from(value).unwrap();
-            let key = v8::String::new(scope, "calleePrototype").unwrap();
-            let value = record.get(scope, key.into()).unwrap();
-            let prototype = v8::Local::<v8::Object>::try_from(value).unwrap();
-            let context = prototype.get_creation_context(scope).unwrap();
-            let key = v8::String::new(scope, "aliases").unwrap();
-            let value = record.get(scope, key.into()).unwrap();
-            let aliases = v8::Local::<v8::Array>::try_from(value).unwrap();
-            assert_eq!(aliases.length(), 4);
-            for index in 0..aliases.length() {
-                let value = aliases.get_index(scope, index).unwrap();
-                let alias = v8::Local::<v8::Object>::try_from(value).unwrap();
-                let key = v8::String::new(scope, "target").unwrap();
-                let value = alias.get(scope, key.into()).unwrap();
+            for name in ["parent", "a", "b", "c"] {
+                let key = v8::String::new(scope, name).unwrap();
+                let value = record.get(scope, key.into()).unwrap();
                 let target = v8::Local::<v8::Object>::try_from(value).unwrap();
-                let target = moli_webapi_declare::web_api_object_target(scope, target).unwrap();
-                let key = v8::String::new(scope, "handler").unwrap();
-                let value = alias.get(scope, key.into()).unwrap();
-                let handler = v8::Local::<v8::Object>::try_from(value).unwrap();
-                let proxy = {
-                    // The alias realm intentionally differs from its native
-                    // target's owner. Receiver data must come from the target.
-                    let scope = &mut v8::ContextScope::new(scope, context);
-                    let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-                    moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-                    proxy
-                };
-                assert!(crate::web_api_interfaces::Node::is_instance(
-                    scope,
-                    proxy.into()
-                ));
-                let key = v8::String::new(scope, "proxy").unwrap();
-                assert!(alias.set(scope, key.into(), proxy.into()).unwrap());
+                assert!(crate::web_api_interfaces::Node::is_instance(scope, target));
             }
         }
         Ok(())
@@ -343,8 +309,9 @@ fn node_tree_mutations_preserve_registered_native_proxy_arguments_and_receiver_o
     .unwrap();
     assert_eq!(vm.eval(r#"(() => {
       for (const [index, record] of nodeTreeProxyRecords.entries()) {
-        const {kind, doc, parent, a, b, c, aliases, callee, expectedData} = record;
-        const [receiver, aa, bb, cc] = aliases.map(alias => alias.proxy);
+        const {kind, doc, parent, a, b, c, callee, expectedData} = record;
+        const trap = () => {nodeTreeProxyTraps++; throw Error('unexpected trap');};
+        const handler = {get: trap, getPrototypeOf: trap};
         const methods = callee.Node.prototype;
         const check = (passed, name) => {if (!passed) throw Error(`${index}/${kind}: ${name}`);};
         const typeError = body => {
@@ -356,25 +323,25 @@ fn node_tree_mutations_preserve_registered_native_proxy_arguments_and_receiver_o
           catch (error) {return error.name === name && Object.getPrototypeOf(error) === callee.DOMException.prototype;}
         };
         for (const method of ['appendChild', 'insertBefore', 'replaceChild', 'removeChild']) {
-          const args = ['insertBefore', 'replaceChild'].includes(method) ? [aa, bb] : [aa];
-          check(typeError(() => methods[method].apply(new Proxy(receiver, {}), args)), `author receiver ${method}`);
-          args[0] = new Proxy(aa, {});
-          check(typeError(() => methods[method].apply(receiver, args)), `author argument ${method}`);
+          const args = ['insertBefore', 'replaceChild'].includes(method) ? [a, b] : [a];
+          check(typeError(() => methods[method].apply(new callee.Proxy(parent, handler), args)), `author receiver ${method}`);
+          args[0] = new callee.Proxy(a, handler);
+          check(typeError(() => methods[method].apply(parent, args)), `author argument ${method}`);
         }
         for (const method of ['insertBefore', 'replaceChild']) {
-          check(typeError(() => methods[method].call(receiver, aa, {})), `second argument ${method}`);
+          check(typeError(() => methods[method].call(parent, a, new callee.Proxy(b, handler))), `second argument ${method}`);
         }
         check(a.parentNode === null && b.parentNode === null && c.parentNode === null, 'invalid arguments are atomic');
         if (kind === 'Attr' || kind === 'Text') {
-          check(domError('HierarchyRequestError', () => methods.appendChild.call(receiver, aa)), 'append hierarchy');
-          check(domError('HierarchyRequestError', () => methods.insertBefore.call(receiver, aa, null)), 'insert hierarchy');
-          check(domError('HierarchyRequestError', () => methods.replaceChild.call(receiver, aa, bb)), 'replace hierarchy');
-          check(domError('NotFoundError', () => methods.removeChild.call(receiver, aa)), 'remove membership');
+          check(domError('HierarchyRequestError', () => methods.appendChild.call(parent, a)), 'append hierarchy');
+          check(domError('HierarchyRequestError', () => methods.insertBefore.call(parent, a, null)), 'insert hierarchy');
+          check(domError('HierarchyRequestError', () => methods.replaceChild.call(parent, a, b)), 'replace hierarchy');
+          check(domError('NotFoundError', () => methods.removeChild.call(parent, a)), 'remove membership');
         } else {
-          check(methods.appendChild.call(receiver, aa) === aa && parent.firstChild === a, 'append alias identity');
-          check(methods.insertBefore.call(receiver, bb, aa) === bb && parent.firstChild === b, 'insert alias identity');
-          check(methods.replaceChild.call(receiver, cc, aa) === aa && parent.lastChild === c, 'replace alias identity');
-          check(methods.removeChild.call(receiver, bb) === bb && parent.firstChild === c, 'remove alias identity');
+          check(methods.appendChild.call(parent, a) === a && parent.firstChild === a, 'append identity');
+          check(methods.insertBefore.call(parent, b, a) === b && parent.firstChild === b, 'insert identity');
+          check(methods.replaceChild.call(parent, c, a) === a && parent.lastChild === c, 'replace identity');
+          check(methods.removeChild.call(parent, b) === b && parent.firstChild === c, 'remove identity');
           check(a.parentNode === null && b.parentNode === null && c.parentNode === parent, 'native parent links');
           check([a, b, c].every(node => node.ownerDocument === doc) && b.data === expectedData, 'native owner and character data');
         }

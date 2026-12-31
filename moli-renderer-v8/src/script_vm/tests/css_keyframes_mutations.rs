@@ -14,7 +14,7 @@ fn css_keyframes_mutations_use_cssom_error_semantics_across_realms_and_rule_life
 }
 
 #[test]
-fn css_keyframes_mutations_accept_native_proxies_and_preserve_intrinsic_exception_realms() {
+fn css_keyframes_mutations_preserve_intrinsic_exception_realms() {
     let mut vm = new_storage_page_task_executor_test_vm("https://css-keyframes.test/");
     vm.eval(r#"
       document.body.innerHTML='<iframe id=child></iframe>';
@@ -22,22 +22,6 @@ fn css_keyframes_mutations_accept_native_proxies_and_preserve_intrinsic_exceptio
       const sheet=new other.CSSStyleSheet();sheet.replaceSync('@keyframes native {from {left:0px}}');
       globalThis.keyframes=sheet.cssRules[0];globalThis.frame=keyframes[0];
     "#).unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for (name, proxy_name) in [("keyframes", "keyframesProxy"), ("frame", "frameProxy")] {
-            let key = crate::util::v8str(scope, name);
-            let target =
-                v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            let key = crate::util::v8str(scope, proxy_name);
-            global.create_data_property(scope, key.into(), proxy.into());
-        }
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(vm.eval(r#"
 (() => {
   const assert=(value,message)=>{if(!value)throw Error(message);};
@@ -49,15 +33,15 @@ fn css_keyframes_mutations_accept_native_proxies_and_preserve_intrinsic_exceptio
     for(let index=0;index<realms.length;index++) {
       const realm=realms[index],setter=Object.getOwnPropertyDescriptor(realm.CSSKeyframeRule.prototype,'keyText').set;
       for(const supplied of [true,false]) {
-        let error;try{if(supplied)setter.call(frameProxy,'body');else setter.call(frameProxy);}catch(caught){error=caught;}
+        let error;try{if(supplied)setter.call(frame,'body');else setter.call(frame);}catch(caught){error=caught;}
         assert(error instanceof exceptions[index] && !(error instanceof exceptions[1-index]) && error.name==='SyntaxError' && error.code===12,'native SyntaxError uses callee intrinsic');
       }
       assert(frame.keyText==='0%' && keyframes[0]===frame,'invalid setter preserves backing rule');
-      assert(realm.CSSKeyframesRule.prototype.appendRule.call(keyframesProxy,'body {}')===undefined && keyframes.length===1,'invalid native append ignored');
-      setter.call(frameProxy,'50%');assert(frame.keyText==='50%','valid native selector update');
-      realm.CSSKeyframesRule.prototype.appendRule.call(keyframesProxy,'to {left:100px}');
+      assert(realm.CSSKeyframesRule.prototype.appendRule.call(keyframes,'body {}')===undefined && keyframes.length===1,'invalid native append ignored');
+      setter.call(frame,'50%');assert(frame.keyText==='50%','valid native selector update');
+      realm.CSSKeyframesRule.prototype.appendRule.call(keyframes,'to {left:100px}');
       assert(keyframes.length===2 && keyframes[1].keyText==='100%','valid native append');
-      realm.CSSKeyframesRule.prototype.deleteRule.call(keyframesProxy,'to');setter.call(frameProxy,'from');
+      realm.CSSKeyframesRule.prototype.deleteRule.call(keyframes,'to');setter.call(frame,'from');
     }
     return constructorReads===0;
   } finally {for(let index=0;index<realms.length;index++)Object.defineProperty(realms[index],'DOMException',descriptors[index]);}

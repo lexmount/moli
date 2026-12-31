@@ -304,7 +304,7 @@ fn dom_matrix_exposes_webkit_css_matrix_alias() {
 }
 
 #[test]
-fn dom_quad_generated_receivers_keep_registered_proxy_identity_and_error_realms() {
+fn dom_quad_members_keep_point_identity_and_error_realms() {
     let mut vm = new_storage_test_vm("https://domquad-native-receivers.test/");
     vm.eval(
         r#"
@@ -320,52 +320,37 @@ fn dom_quad_generated_receivers_keep_registered_proxy_identity_and_error_realms(
     materialize_single_child_default_realm_for_test(&mut vm, "native Quad child Realm");
     vm.eval("globalThis.quadRealm = document.getElementById('native-quad-frame').contentWindow;")
         .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "quadTarget");
-        let target =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "nativeQuad");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"
       (() => {
+        const points = [quadTarget.p1, quadTarget.p2, quadTarget.p3, quadTarget.p4];
+        Object.setPrototypeOf(quadTarget, null);
         let checks = 0;
         for (const realm of [window, quadRealm]) {
           const prototype = realm.DOMQuad.prototype;
           const getters = ['p1','p2','p3','p4'].map(name =>
             Object.getOwnPropertyDescriptor(prototype,name).get);
-          for (const getter of getters) {
-            if (getter.call(nativeQuad) !== getter.call(quadTarget)) throw Error('point identity');
+          for (const [i, getter] of getters.entries()) {
+            if (getter.call(quadTarget) !== points[i]) throw Error('point identity');
             checks++;
           }
-          const bounds = prototype.getBounds.call(nativeQuad);
+          const bounds = prototype.getBounds.call(quadTarget);
           if (Object.getPrototypeOf(bounds) !== realm.DOMRect.prototype ||
               bounds.x !== 1 || bounds.y !== 2 || bounds.width !== 3 || bounds.height !== 4) {
             throw Error('bounds or realm');
           }
           checks++;
-          const json = prototype.toJSON.call(nativeQuad);
+          const json = prototype.toJSON.call(quadTarget);
           if (Object.getPrototypeOf(json) !== realm.Object.prototype ||
-              json.p1 !== quadTarget.p1 || json.p4 !== quadTarget.p4) throw Error('JSON identity');
+              json.p1 !== points[0] || json.p4 !== points[3]) throw Error('JSON identity');
           checks++;
           let traps = 0;
-          const author = new Proxy(nativeQuad, {
+          const author = new Proxy(quadTarget, {
             get() {traps++; throw 42;},
             getPrototypeOf() {traps++; throw 43;}
           });
-          const revoked = Proxy.revocable(nativeQuad,{});
+          const revoked = Proxy.revocable(quadTarget,{});
           revoked.revoke();
           const operations = [...getters, prototype.getBounds, prototype.toJSON];
           for (const receiver of [author, revoked.proxy, Object.create(quadTarget)]) {

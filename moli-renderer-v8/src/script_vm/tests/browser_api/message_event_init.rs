@@ -156,44 +156,25 @@ Object.defineProperty(Array.prototype,Symbol.iterator,{{configurable:true,get(){
 }
 
 #[test]
-fn message_event_sources_preserve_registered_native_proxy_identity() {
+fn message_event_sources_preserve_cross_realm_port_identity() {
     let mut vm = new_storage_html_test_vm("https://message-event-native-source.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'; globalThis.sourcePort = new MessageChannel().port1;")
         .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "sourcePort");
-        let port =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        assert!(crate::web_api_interfaces::MessagePort::is_instance(
-            scope, port
-        ));
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, port, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "nativeSourceProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(vm.eval(r#"(() => {
+      Object.setPrototypeOf(sourcePort, null);
       let traps = 0;
       const handler = {
         get() { traps++; throw Error('get trap'); },
         getPrototypeOf() { traps++; throw Error('prototype trap'); }
       };
-      const revoked = Proxy.revocable(nativeSourceProxy, {}); revoked.revoke();
-      const invalid = [new Proxy(nativeSourceProxy, handler), revoked.proxy, Object.create(nativeSourceProxy)];
+      const revoked = Proxy.revocable(sourcePort, {}); revoked.revoke();
+      const invalid = [new Proxy(sourcePort, handler), revoked.proxy, Object.create(sourcePort)];
       const realms = [globalThis, document.getElementById('child').contentWindow];
       for (const realm of realms) {
-        const event = new realm.MessageEvent('x', {source: nativeSourceProxy, ports: [nativeSourceProxy]});
-        if (event.source !== nativeSourceProxy || event.ports[0] !== nativeSourceProxy) throw Error('constructor identity');
-        realm.MessageEvent.prototype.initMessageEvent.call(event, 'x', false, false, null, '', '', nativeSourceProxy, [nativeSourceProxy]);
-        if (event.source !== nativeSourceProxy || event.ports[0] !== nativeSourceProxy) throw Error('legacy identity');
+        const event = new realm.MessageEvent('x', {source: sourcePort, ports: [sourcePort]});
+        if (event.source !== sourcePort || event.ports[0] !== sourcePort) throw Error('constructor identity');
+        realm.MessageEvent.prototype.initMessageEvent.call(event, 'x', false, false, null, '', '', sourcePort, [sourcePort]);
+        if (event.source !== sourcePort || event.ports[0] !== sourcePort) throw Error('legacy identity');
         for (const source of invalid) {
           for (const run of [
             () => new realm.MessageEvent('x', {source}),
@@ -201,11 +182,11 @@ fn message_event_sources_preserve_registered_native_proxy_identity() {
           ]) {
             let caught; try { run(); } catch (error) { caught = error; }
             if (!(caught instanceof realm.TypeError) || traps !== 0) throw Error('invalid source');
-            if (event.source !== nativeSourceProxy || event.ports[0] !== nativeSourceProxy) throw Error('failed conversion mutated event');
+            if (event.source !== sourcePort || event.ports[0] !== sourcePort) throw Error('failed conversion mutated event');
           }
         }
       }
-      sourcePort.close();
+      MessagePort.prototype.close.call(sourcePort);
       return true;
     })()"#).unwrap(), "true");
 }

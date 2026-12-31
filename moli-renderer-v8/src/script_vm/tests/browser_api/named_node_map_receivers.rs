@@ -22,9 +22,9 @@ fn named_node_map_receivers_validate_native_identity_before_attr_conversion() {
 }
 
 #[test]
-fn named_node_map_receivers_and_attr_arguments_accept_registered_native_proxies() {
+fn borrowed_named_node_map_members_preserve_attribute_identity_and_reject_proxies() {
     let mut vm = new_parsed_test_vm(
-        "https://named-node-map-native-proxies.test/",
+        "https://named-node-map-borrowed.test/",
         "<!doctype html><iframe id=child></iframe>",
     );
     vm.eval(
@@ -68,17 +68,16 @@ fn named_node_map_receivers_and_attr_arguments_accept_registered_native_proxies(
         for index in 0..records.length() {
             let value = records.get_index(scope, index).unwrap();
             let record = v8::Local::<v8::Object>::try_from(value).unwrap();
-            for (name, is_map) in [("mapProxy", true), ("attrProxy", false)] {
+            for (name, is_map) in [("map", true), ("attr", false)] {
                 let key = v8::String::new(scope, name).unwrap();
                 let value = record.get(scope, key.into()).unwrap();
-                let proxy = v8::Local::<v8::Proxy>::try_from(value).unwrap();
-                moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+                let target = v8::Local::<v8::Object>::try_from(value).unwrap();
                 assert_eq!(
-                    crate::web_api_interfaces::NamedNodeMap::is_instance(scope, proxy.into()),
+                    crate::web_api_interfaces::NamedNodeMap::is_instance(scope, target),
                     is_map,
                 );
                 assert_eq!(
-                    crate::web_api_interfaces::Attr::is_instance(scope, proxy.into()),
+                    crate::web_api_interfaces::Attr::is_instance(scope, target),
                     !is_map,
                 );
             }
@@ -97,23 +96,24 @@ fn named_node_map_receivers_and_attr_arguments_accept_registered_native_proxies(
                   try { body(); return false; }
                   catch (error) { return Object.getPrototypeOf(error) === callee.TypeError.prototype; }
                 };
-                if (length.call(mapProxy) !== 1 || prototype.item.call(mapProxy, 0) !== root.getAttributeNode('data-x')) return false;
-                if (prototype.setNamedItem.call(mapProxy, attrProxy) !== null || attr.ownerElement !== root) return false;
-                if (prototype.getNamedItem.call(mapProxy, 'n:data-native') !== attr) return false;
-                if (prototype.removeNamedItem.call(mapProxy, 'n:data-native') !== attr || attr.ownerElement !== null) return false;
-                if (prototype.setNamedItemNS.call(mapProxy, attrProxy) !== null || attr.ownerElement !== root) return false;
-                if (prototype.getNamedItemNS.call(mapProxy, 'urn:native', 'data-native') !== attr) return false;
-                if (prototype.removeNamedItemNS.call(mapProxy, 'urn:native', 'data-native') !== attr || attr.ownerElement !== null) return false;
-                if (length.call(mapProxy) !== 1 || root.attributes !== map) return false;
+                Object.setPrototypeOf(map, null);
+                if (length.call(map) !== 1 || prototype.item.call(map, 0) !== root.getAttributeNode('data-x')) return false;
+                if (prototype.setNamedItem.call(map, attr) !== null || attr.ownerElement !== root) return false;
+                if (prototype.getNamedItem.call(map, 'n:data-native') !== attr) return false;
+                if (prototype.removeNamedItem.call(map, 'n:data-native') !== attr || attr.ownerElement !== null) return false;
+                if (prototype.setNamedItemNS.call(map, attr) !== null || attr.ownerElement !== root) return false;
+                if (prototype.getNamedItemNS.call(map, 'urn:native', 'data-native') !== attr) return false;
+                if (prototype.removeNamedItemNS.call(map, 'urn:native', 'data-native') !== attr || attr.ownerElement !== null) return false;
+                if (length.call(map) !== 1 || root.attributes !== map) return false;
                 let conversions = 0;
                 const name = {toString() {conversions++; throw 1;}};
-                if (!fails(() => length.call(new Proxy(mapProxy, {})))) return false;
-                if (!fails(() => prototype.getNamedItem.call(new Proxy(mapProxy, {}), name))) return false;
-                if (!fails(() => prototype.setNamedItem.call(mapProxy, new Proxy(attrProxy, {})))) return false;
-                if (!fails(() => prototype.setNamedItemNS.call(mapProxy, root))) return false;
+                if (!fails(() => length.call(mapProxy))) return false;
+                if (!fails(() => prototype.getNamedItem.call(mapProxy, name))) return false;
+                if (!fails(() => prototype.setNamedItem.call(map, attrProxy))) return false;
+                if (!fails(() => prototype.setNamedItemNS.call(map, root))) return false;
                 if (conversions !== 0 || nativeMapTraps !== 0) return false;
                 attrRevoke();
-                if (!fails(() => prototype.setNamedItem.call(mapProxy, attrProxy))) return false;
+                if (!fails(() => prototype.setNamedItem.call(map, attrProxy))) return false;
                 mapRevoke();
                 if (!fails(() => length.call(mapProxy))) return false;
               }

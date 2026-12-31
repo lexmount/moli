@@ -110,7 +110,7 @@ fn table_legacy_string_reflections_observe_attribute_changes_and_null() {
 }
 
 #[test]
-fn node_and_svg_list_methods_use_the_registered_target() {
+fn borrowed_node_and_svg_members_validate_before_conversion() {
     let mut vm = new_storage_page_task_executor_test_vm("https://node-svg-receivers.test/");
     vm.eval(
         r#"
@@ -123,43 +123,24 @@ fn node_and_svg_list_methods_use_the_registered_target() {
     "#,
     )
     .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for (original, wrapped) in [
-            ("owner", "nodeProxy"),
-            ("lengths", "listProxy"),
-            ("transform", "transformProxy"),
-        ] {
-            let key = crate::util::v8str(scope, original);
-            let value = global.get(scope, key.into()).unwrap();
-            let target = v8::Local::<v8::Object>::try_from(value).unwrap();
-            let handler = v8::Object::new(scope);
-            let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            let key = crate::util::v8str(scope, wrapped);
-            assert_eq!(
-                global.create_data_property(scope, key.into(), proxy.into()),
-                Some(true)
-            );
-        }
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
+                const ownerProto = Object.getPrototypeOf(owner);
+                const lengthsProto = Object.getPrototypeOf(lengths);
+                const transformProto = Object.getPrototypeOf(transform);
                 const child = document.createTextNode('value');
-                if (nodeProxy.appendChild(child) !== child || child.parentNode !== owner ||
-                    !nodeProxy.hasChildNodes() || nodeProxy.textContent !== 'value') return false;
-                if (nodeProxy.removeChild(child) !== child || owner.hasChildNodes()) return false;
-                transformProxy.setTranslate(12, 34);
+                if (ownerProto.appendChild.call(owner, child) !== child || child.parentNode !== owner ||
+                    !ownerProto.hasChildNodes.call(owner) || Reflect.get(ownerProto, 'textContent', owner) !== 'value') return false;
+                if (ownerProto.removeChild.call(owner, child) !== child || owner.hasChildNodes()) return false;
+                transformProto.setTranslate.call(transform, 12, 34);
                 if (transform.matrix.e !== 12 || transform.matrix.f !== 34 ||
                     !text.getAttribute('transform').includes('12')) return false;
-                transformProxy.matrix.e = 56;
+                Reflect.get(transformProto, 'matrix', transform).e = 56;
                 if (transform.matrix.e !== 56 || !text.getAttribute('transform').includes('56')) return false;
-                if (listProxy.length !== 2 || listProxy.getItem(1) !== lengths.getItem(1)) return false;
+                if (Reflect.get(lengthsProto, 'length', lengths) !== 2 || lengthsProto.getItem.call(lengths, 1) !== lengths.getItem(1)) return false;
                 text.setAttribute('x', '7 8 9');
-                if (listProxy.removeItem(1).value !== 8 || lengths.length !== 2 ||
+                if (lengthsProto.removeItem.call(lengths, 1).value !== 8 || lengths.length !== 2 ||
                     lengths.getItem(1).value !== 9) return false;
                 let converted = false;
                 try {

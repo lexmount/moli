@@ -16,7 +16,7 @@ fn svg_redraw_methods_convert_arguments_without_changing_dom_state() {
 }
 
 #[test]
-fn svg_redraw_methods_accept_registered_proxies_and_reject_author_wrappers() {
+fn svg_redraw_methods_validate_before_argument_conversion() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-redraw-proxies.test/");
     vm.eval(
         r#"
@@ -27,38 +27,22 @@ fn svg_redraw_methods_accept_registered_proxies_and_reject_author_wrappers() {
         "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "svgRoot");
-        let root = global.get(scope, key.into()).unwrap();
-        let root = v8::Local::<v8::Object>::try_from(root).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, root, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "nativeProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
+            Object.setPrototypeOf(svgRoot, null);
             for (const realm of [window, childWindow]) {
                 for (const [name, expected] of [['suspendRedraw', 1],
                         ['unsuspendRedraw', undefined], ['unsuspendRedrawAll', undefined],
                         ['forceRedraw', undefined]]) {
                     const fn = realm.SVGSVGElement.prototype[name];
-                    if (fn.call(nativeProxy, 1) !== expected) throw Error(name + ' native proxy');
+                    if (fn.call(svgRoot, 1) !== expected) throw Error(name + ' bare receiver');
                     let traps = 0, conversions = 0;
-                    const author = new Proxy(nativeProxy, {
+                    const author = new Proxy(svgRoot, {
                         get() {traps++; throw 1;}, getPrototypeOf() {traps++; throw 2;}
                     });
-                    const revoked = Proxy.revocable(nativeProxy, {}); revoked.revoke();
-                    for (const receiver of [author, revoked.proxy, Object.create(nativeProxy)]) {
+                    const revoked = Proxy.revocable(svgRoot, {}); revoked.revoke();
+                    for (const receiver of [author, revoked.proxy, Object.create(svgRoot)]) {
                         let error;
                         try {fn.call(receiver, {valueOf() {conversions++; return 0;}});}
                         catch (caught) {error = caught;}

@@ -16,52 +16,25 @@ fn media_and_transport_errors_preserve_native_values_and_conversion_order() {
 }
 
 #[test]
-fn media_and_transport_error_getters_accept_native_proxies_and_reject_author_wrappers() {
+fn media_and_transport_error_getters_preserve_foreign_values_and_reject_proxy_receivers() {
     let mut vm = new_storage_page_task_executor_test_vm("https://value-error-proxies.test/");
     vm.eval(r#"document.body.innerHTML='<iframe></iframe>';
       globalThis.childWindow=document.querySelector('iframe').contentWindow;
       globalThis.errors=[new childWindow.OverconstrainedError('w\ud800','m\udfff'),
         new childWindow.WebTransportError('m\udfff',{source:'session',streamErrorCode:4294967295})];"#).unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "errors");
-        let errors =
-            v8::Local::<v8::Array>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let proxies = v8::Array::new(scope, 2);
-        for index in 0..2 {
-            let object =
-                v8::Local::<v8::Object>::try_from(errors.get_index(scope, index).unwrap()).unwrap();
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, object, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            assert!(crate::web_api_interfaces::DOMException::is_instance(
-                scope,
-                proxy.into()
-            ));
-            assert_eq!(proxies.set_index(scope, index, proxy.into()), Some(true));
-        }
-        let key = crate::util::v8str(scope, "nativeProxies");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxies.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(vm.eval(r#"(() => {
       for(const realm of [window,childWindow]) {
         for(let index=0;index<errors.length;index++) {
-          const original=errors[index],proxy=nativeProxies[index];
+          const original = errors[index];
           const members=index===0?['constraint']:['source','streamErrorCode'];
           const interfaceName=index===0?'OverconstrainedError':'WebTransportError';
           for(const name of [...members,'message','name','code']) {
             const prototype=members.includes(name)?realm[interfaceName].prototype:realm.DOMException.prototype;
             const getter=Object.getOwnPropertyDescriptor(prototype,name).get;
-            if(getter.call(proxy)!==getter.call(original))throw Error('native value identity');
+            if(getter.call(original) !== original[name])throw Error('native value identity');
             let traps=0;
-            const author=new Proxy(proxy,{get(){traps++;throw 42;},getPrototypeOf(){traps++;throw 43;}});
-            const revoked=Proxy.revocable(proxy,{});revoked.revoke();
+            const author=new Proxy(original,{get(){traps++;throw 42;},getPrototypeOf(){traps++;throw 43;}});
+            const revoked=Proxy.revocable(original,{});revoked.revoke();
             for(const receiver of [author,revoked.proxy,Object.create(original)]) {
               let error;try{getter.call(receiver);}catch(caught){error=caught;}
               if(Object.getPrototypeOf(error)!==realm.TypeError.prototype||traps)throw Error('author wrapper and callee realm');

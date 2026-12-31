@@ -75,34 +75,8 @@ async fn mutation_record_delivery_uses_callback_realm_and_retains_snapshot_value
 }
 
 #[test]
-fn mutation_record_getters_read_registered_native_proxy_payloads() {
-    fn register_proxy<'s>(
-        scope: &mut v8::PinScope<'s, '_>,
-        args: v8::FunctionCallbackArguments<'s>,
-        mut rv: v8::ReturnValue<'s>,
-    ) {
-        let target = v8::Local::<v8::Object>::try_from(args.get(0)).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert!(crate::web_api_interfaces::MutationRecord::is_instance(
-            scope,
-            proxy.into()
-        ));
-        rv.set(proxy.into());
-    }
-    let mut vm = new_storage_html_test_vm("https://mutation-record-native-proxy.test/");
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let function = v8::Function::new(scope, register_proxy).unwrap();
-        let key = crate::util::v8str(scope, "registerNativeRecordProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), function.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
+fn mutation_record_getters_read_payloads_without_a_prototype() {
+    let mut vm = new_storage_html_test_vm("https://mutation-record-borrowed.test/");
     assert_eq!(vm.eval(r#"(() => {
         document.body.innerHTML='<iframe id=child></iframe>';
         const child=document.getElementById('child').contentWindow;
@@ -112,16 +86,18 @@ fn mutation_record_getters_read_registered_native_proxy_payloads() {
         observer.observe(target,{attributeOldValue:true});
         target.setAttribute('keep','after');
         const record=observer.takeRecords()[0]; observer.disconnect();
-        const proxy=registerNativeRecordProxy(record);
-        const revoked=Proxy.revocable(proxy,{}); revoked.revoke();
+        const keys = ['type','target','addedNodes','removedNodes','previousSibling',
+            'nextSibling','attributeName','attributeNamespace','oldValue'];
+        const expected = new Map(keys.map(key => [key, record[key]]));
+        Object.setPrototypeOf(record, null);
+        const revoked=Proxy.revocable(record,{}); revoked.revoke();
         let traps=0;
-        const author=new Proxy(proxy,{get(){traps++;throw 42;},getPrototypeOf(){traps++;throw 43;}});
+        const author=new Proxy(record,{get(){traps++;throw 42;},getPrototypeOf(){traps++;throw 43;}});
         for(const callee of [globalThis,child]) {
-            for(const key of ['type','target','addedNodes','removedNodes','previousSibling',
-                'nextSibling','attributeName','attributeNamespace','oldValue']) {
+            for(const key of keys) {
                 const get=Object.getOwnPropertyDescriptor(callee.MutationRecord.prototype,key).get;
-                if(get.call(proxy)!==record[key])throw Error('native payload '+key);
-                for(const invalid of [author,revoked.proxy,Object.create(proxy)]) {
+                if(get.call(record)!==expected.get(key))throw Error('native payload '+key);
+                for(const invalid of [author,revoked.proxy,Object.create(record)]) {
                     let error;try{get.call(invalid);}catch(caught){error=caught;}
                     if(!(error instanceof callee.TypeError))throw Error('author receiver '+key);
                 }
@@ -324,47 +300,25 @@ fn same_value_namespace_and_dataset_sets_deliver_one_attribute_record() {
 }
 
 #[test]
-fn mutation_observer_observe_accepts_registered_native_proxy_targets_and_receivers() {
-    fn register_proxy<'s>(
-        scope: &mut v8::PinScope<'s, '_>,
-        args: v8::FunctionCallbackArguments<'s>,
-        mut rv: v8::ReturnValue<'s>,
-    ) {
-        let target = v8::Local::<v8::Object>::try_from(args.get(0)).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        rv.set(proxy.into());
-    }
-    let mut vm = new_storage_html_test_vm("https://mutation-observer-native-proxy.test/");
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let function = v8::Function::new(scope, register_proxy).unwrap();
-        let key = crate::util::v8str(scope, "registerNativeProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), function.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
+fn mutation_observer_observe_validates_targets_and_receivers_without_prototypes() {
+    let mut vm = new_storage_html_test_vm("https://mutation-observer-borrowed.test/");
     assert_eq!(vm.eval(r#"(() => {
         const observer = new MutationObserver(() => {});
         const target = document.createElement('div');
-        const observerProxy = registerNativeProxy(observer);
-        const targetProxy = registerNativeProxy(target);
-        MutationObserver.prototype.observe.call(observerProxy, targetProxy, {
+        Object.setPrototypeOf(observer, null);
+        Object.setPrototypeOf(target, null);
+        MutationObserver.prototype.observe.call(observer, target, {
             attributeFilter: new Set(['keep'])
         });
-        target.setAttribute('drop', 'x'); target.setAttribute('keep', 'y');
-        const records = MutationObserver.prototype.takeRecords.call(observerProxy);
+        Element.prototype.setAttribute.call(target, 'drop', 'x');
+        Element.prototype.setAttribute.call(target, 'keep', 'y');
+        const records = MutationObserver.prototype.takeRecords.call(observer);
         if (records.length !== 1 || records[0].target !== target || records[0].attributeName !== 'keep')
-            throw Error('registered native identity');
+            throw Error('observed target identity');
         let gets = 0, traps = 0;
         for (const [receiver, node] of [
-            [new Proxy(observerProxy, {get(){traps++;}}), targetProxy],
-            [observerProxy, new Proxy(targetProxy, {get(){traps++;}})]
+            [new Proxy(observer, {get(){traps++;}}), target],
+            [observer, new Proxy(target, {get(){traps++;}})]
         ]) {
             let error;
             try {MutationObserver.prototype.observe.call(receiver, node, {
@@ -372,7 +326,7 @@ fn mutation_observer_observe_accepts_registered_native_proxy_targets_and_receive
             });} catch(caught) {error = caught;}
             if (!(error instanceof TypeError)) throw Error('author Proxy was accepted');
         }
-        MutationObserver.prototype.disconnect.call(observerProxy);
+        MutationObserver.prototype.disconnect.call(observer);
         return gets === 0 && traps === 0;
     })()"#).unwrap(), "true");
 }
