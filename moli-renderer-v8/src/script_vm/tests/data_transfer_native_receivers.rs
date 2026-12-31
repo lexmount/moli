@@ -114,3 +114,22 @@ fn borrowed_data_transfer_shares_effects_and_string_data() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn window_transfer_item_lists_keep_their_store_and_live_indices() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const transfer = new other.DataTransfer();
+        const list = transfer.items;
+        const proto = realm.DataTransferItemList.prototype;
+        const length = Object.getOwnPropertyDescriptor(proto, 'length').get;
+        for (const member of [length, proto.add, proto.remove, proto.clear]) check(realm, list, member);
+        Object.setPrototypeOf(list, null);
+        const item = proto.add.call(list, 'data', 'text/plain');
+        assert(length.call(list) === 1 && list[0].kind === 'string' && item.type === 'text/plain', 'stored string');
+        assert(Object.hasOwn(list, '0') && !Reflect.deleteProperty(list, '0'), 'indexed item');
+        proto.remove.call(list, 0);
+        assert(length.call(list) === 0 && !Object.hasOwn(list, '0'), 'live removal');
+        "#,
+    );
+}

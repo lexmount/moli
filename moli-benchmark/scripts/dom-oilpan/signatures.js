@@ -274,6 +274,7 @@
     listenerPosition: stable(() => new OfflineAudioContext(1, 128, 48000).listener, v => v.positionX),
     oscillatorEnded: stable(() => new OfflineAudioContext(1, 128, 48000).createOscillator(), v => v.onended),
     classListIndex: stable(classTokens, v => v[1]),
+    transferLength: stable(() => new DataTransfer().items, v => v.length),
     detachedClassListLength: stable(
       () => classTokens(document.implementation.createHTMLDocument('')), v => v.length),
     navigatorLanguage: stable(() => navigator, v => v.language),
