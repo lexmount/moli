@@ -475,12 +475,12 @@ struct DomMatrixPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(name = "DOMMatrix", enumerable)]
+#[webapi(interface = web_api_interfaces::DOMMatrix, enumerable, signature)]
 struct DomMatrixWindowPrototypeMethodsDeclaration {
     #[webapi(
         method = "setMatrixValue",
         length = 1,
-        callback = dom_matrix_set_matrix_value_callback
+        resolved_callback = dom_matrix_set_matrix_value_callback
     )]
     set_matrix_value: (),
 }
@@ -1892,6 +1892,7 @@ fn dom_matrix_invert_self_callback<'s>(
 
 fn dom_matrix_set_matrix_value_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1905,7 +1906,7 @@ fn dom_matrix_set_matrix_value_callback<'s>(
         return;
     };
     let text = String::from(text);
-    if !apply_dom_matrix_transform_list_string(scope, args.this(), &text) {
+    if !apply_dom_matrix_transform_list_string(scope, instance.target(), &text) {
         return;
     }
     rv.set(args.this().into());
