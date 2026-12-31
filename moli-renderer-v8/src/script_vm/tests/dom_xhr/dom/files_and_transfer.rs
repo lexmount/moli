@@ -43,6 +43,37 @@ fn finish_transfer_view_for_test(vm: &mut StandaloneScriptVmHarness, name: &str)
 
 #[cfg(feature = "devtools")]
 #[test]
+fn data_transfer_items_use_the_owner_realm_after_borrowed_mutations() {
+    let mut vm = new_storage_html_test_vm("https://transfer-item-realm.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+            for (const realm of [window, child]) {
+                const other = realm === window ? child : window;
+                const store = new other.DataTransfer();
+                const list = store.items;
+                const add = realm.DataTransferItemList.prototype.add;
+                const rightRealm = item => Object.getPrototypeOf(item) === other.DataTransferItem.prototype;
+                const string = add.call(list, 'hello', 'text/plain');
+                if (!rightRealm(string) || !rightRealm(list[0])) return 'string realm';
+                const file = new other.File(['1'], 'a');
+                const added = add.call(list, file);
+                if (!rightRealm(added) || !rightRealm(list[1])) return 'file realm';
+                realm.DataTransfer.prototype.setData.call(store, 'text/html', '<p>ok</p>');
+                if (!rightRealm(list[2])) return 'setData realm';
+                let error;
+                try { add.call(list, 'other', 'text/plain'); } catch (e) { error = e; }
+                if (!(error instanceof realm.DOMException) || error.name !== 'NotSupportedError') {
+                    return 'exception realm';
+                }
+            }
+            return 'ok';
+        })()
+        "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn native_drag_store_initialization_is_distinct_from_external_all_mask() {
     use crate::context_bootstrap::DragDataStoreMode;
     let mut vm = new_storage_test_vm("https://native-drag-store-initialization.test/");

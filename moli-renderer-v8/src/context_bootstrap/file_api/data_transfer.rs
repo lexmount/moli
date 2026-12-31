@@ -877,6 +877,10 @@ fn refresh_data_transfer_item_views<'s>(
                 continue;
             };
             let view = find_item_view(scope, previous_views, record).or_else(|| {
+                // A borrowed add() or setData() can be running in a different
+                // realm. Only the new item belongs to the store's realm.
+                let context = owner.get_creation_context(scope)?;
+                let scope = &mut v8::ContextScope::new(scope, context);
                 DataTransferItemViewDeclaration::new(owner, record)
                     .bind(scope)
                     .ok()
