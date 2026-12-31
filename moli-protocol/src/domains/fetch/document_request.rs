@@ -17,7 +17,7 @@ use moli_fetch::{
     InterceptedResponseKind, NetworkFetchResult, NetworkObservationJournal, RedirectSource,
     ResponseHead,
 };
-use moli_web_mime::{NavigationDisposition, navigation_disposition};
+use moli_page_types::navigation::{NavigationDecision, NavigationResponseHead, NavigationTarget};
 
 use super::{
     helpers::{extract_auth_challenge, populate_auth_challenge_origin},
@@ -223,11 +223,13 @@ impl PreparedInterceptedNavigationRequest {
         resource: NavigationMainResource,
     ) -> Result<NavigationHopResponse> {
         let response = resource.fetch_result.response();
-        let capture = navigation_disposition(response.status, &response.headers)
-            == NavigationDisposition::Download
-            || (self.handle_auth
-                && matches!(response.status, 401 | 407)
-                && extract_auth_challenge(&response.headers).is_some());
+        let capture = matches!(
+            NavigationResponseHead::new(response.status, &response.headers)
+                .decide(NavigationTarget::MainFrame),
+            NavigationDecision::Download(_)
+        ) || (self.handle_auth
+            && matches!(response.status, 401 | 407)
+            && extract_auth_challenge(&response.headers).is_some());
         if !capture {
             return Ok(NavigationHopResponse::Streaming(resource));
         }

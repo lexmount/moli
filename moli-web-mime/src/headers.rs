@@ -1,6 +1,4 @@
-use crate::classification::{
-    is_binary_document_mime_type, is_binary_navigation_mime_essence, is_inline_media_mime_essence,
-};
+use crate::classification::is_binary_document_mime_type;
 use crate::parse::mime_essence;
 
 pub fn response_header_value(headers: &[(String, Vec<u8>)], name: &str) -> Option<String> {
@@ -100,57 +98,6 @@ pub fn response_headers_indicate_binary_document(headers: &[(String, Vec<u8>)]) 
 pub fn response_headers_indicate_raw_document(headers: &[(String, Vec<u8>)]) -> bool {
     response_headers_indicate_attachment_download(headers)
         || response_headers_indicate_binary_document(headers)
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum NavigationDisposition {
-    #[default]
-    Document,
-    NoContent,
-    Download,
-    /// An HTTP error cannot be saved as a navigation download.
-    InvalidResponse,
-}
-
-pub fn is_no_content_status(status: u16) -> bool {
-    matches!(status, 204 | 205)
-}
-
-pub fn is_http_error_status(status: u16) -> bool {
-    (400..600).contains(&status)
-}
-
-pub fn navigation_disposition(status: u16, headers: &[(String, Vec<u8>)]) -> NavigationDisposition {
-    classify_navigation(status, headers, false)
-}
-
-pub fn child_navigation_disposition(
-    status: u16,
-    headers: &[(String, Vec<u8>)],
-) -> NavigationDisposition {
-    classify_navigation(status, headers, true)
-}
-
-fn classify_navigation(
-    status: u16,
-    headers: &[(String, Vec<u8>)],
-    child: bool,
-) -> NavigationDisposition {
-    // A child can retain inline media. At the top level Moli hands
-    // the bytes to the download owner only if there can be a body.
-    let empty = is_no_content_status(status);
-    let download = response_headers_indicate_attachment_download(headers)
-        || response_document_content_type(headers).is_some_and(|mime| {
-            let inline = (child || empty)
-                && (mime == "application/pdf" || is_inline_media_mime_essence(&mime));
-            !inline && is_binary_navigation_mime_essence(&mime)
-        });
-    match (download, empty) {
-        (true, _) if is_http_error_status(status) => NavigationDisposition::InvalidResponse,
-        (true, _) => NavigationDisposition::Download,
-        (false, true) => NavigationDisposition::NoContent,
-        (false, false) => NavigationDisposition::Document,
-    }
 }
 
 pub fn response_document_content_type(headers: &[(String, Vec<u8>)]) -> Option<String> {

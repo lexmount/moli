@@ -272,9 +272,6 @@ fn followed_navigation_returns_at_document_commit_before_parsing_buffered_body()
             )
             .await
             .expect("followed navigation should prepare its committed Document");
-            let StreamingNavigationPageCreationResult::Html(creation) = creation else {
-                panic!("HTML response should not become a download");
-            };
             let ParseTimePageVmCreationOutcome::PendingPhaseOne(residence) = creation.outcome else {
                 panic!("Document commit must return a parkable phase-one continuation");
             };
@@ -409,9 +406,6 @@ fn open_streaming_residence_waits_for_link_event_before_parser_continuation() {
                 )
                 .await
                 .expect("open streaming Page should bootstrap");
-                let StreamingNavigationPageCreationResult::Html(creation) = creation else {
-                    panic!("HTML body should not become a download");
-                };
                 let ParseTimePageVmCreationOutcome::PendingPhaseOne(mut residence) =
                     creation.outcome
                 else {
@@ -604,9 +598,6 @@ fn streaming_stylesheet_and_json_ld_reach_tail_and_post_parse_boundary() {
                 )
                 .await
                 .expect("streaming Page should bootstrap");
-                let StreamingNavigationPageCreationResult::Html(creation) = creation else {
-                    panic!("HTML body should not become a download");
-                };
                 let ParseTimePageVmCreationOutcome::PendingPhaseOne(residence) = creation.outcome
                 else {
                     panic!("open body should retain a phase-one residence");

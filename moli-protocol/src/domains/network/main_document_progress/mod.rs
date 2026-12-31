@@ -247,7 +247,7 @@ impl CompletedDownloadProgressTransfer {
 
 impl CompletedDownloadBodyArtifact {
     fn encoded_data_length(&self) -> usize {
-        if moli_web_mime::is_no_content_status(self.status) {
+        if !moli_page_types::navigation::download_body_allowed(self.status) {
             return 0;
         }
         self.body
@@ -1522,20 +1522,10 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
         has_extra_info,
         has_extra_info,
     ));
-    use moli_web_mime::NavigationDisposition;
-    let failure = match network.disposition {
-        NavigationDisposition::Document => None,
-        NavigationDisposition::Download | NavigationDisposition::NoContent => {
-            Some(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT)
-        }
-        NavigationDisposition::InvalidResponse => {
-            Some(moli_fetch::NET_ERR_INVALID_RESPONSE_ERROR_TEXT)
-        }
-    };
-    if let Some(error_text) = failure {
+    if let Some(failure) = &network.loading_failure {
         output.emit_event(MainDocumentNavigationProgressEvent::LoadingFailed {
             target,
-            error_text: error_text.to_owned(),
+            error_text: failure.error_text().to_owned(),
         });
         return;
     }

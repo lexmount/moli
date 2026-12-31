@@ -6,7 +6,7 @@ use super::*;
 /// this value ends protocol state access; preparation owns all of its waits.
 pub(crate) struct PreparedCapturedNavigationResponse {
     engine: NavigationEngine,
-    disposition: NavigationDisposition,
+    decision: NavigationDecision,
     page_reservation: Option<RendererDocumentPreparationTarget>,
     load_inputs: TargetNavigationLoadInputs,
     requested_url: Url,
@@ -49,12 +49,12 @@ impl PreparedCapturedNavigationResponse {
             .resource
             .fetch_result
             .into_parts_with_observation_journal();
-        match self.disposition {
-            NavigationDisposition::Download => {
+        match self.decision {
+            NavigationDecision::Download(action) => {
                 complete_auxiliary_download_response(&self.load_inputs, head.clone());
                 // Fetch.getResponseBody may have captured the original 200
                 // before continueResponse replaced it with a 204 or 205.
-                let body = if moli_web_mime::is_no_content_status(head.status) {
+                let body = if action == DownloadAction::Cancel {
                     Vec::new()
                 } else {
                     body.process_in_worker(|body| body.materialize_bytes())
@@ -69,14 +69,14 @@ impl PreparedCapturedNavigationResponse {
                     ),
                 ));
             }
-            NavigationDisposition::NoContent => {
+            NavigationDecision::NoContent => {
                 return Ok(no_content_navigation_from_response(
                     head,
                     network_observation_journal,
                     &self.body_progress_source,
                 ));
             }
-            NavigationDisposition::Document | NavigationDisposition::InvalidResponse => {}
+            NavigationDecision::Document(_) | NavigationDecision::InvalidDownload => {}
         }
         prepare_navigation_from_captured_raw_response_with_engine_async(
             &mut self.engine,
@@ -91,7 +91,7 @@ impl PreparedCapturedNavigationResponse {
             body,
             self.body_progress_source,
             network_observation_journal,
-            self.disposition,
+            self.decision,
             false,
             RendererReplyBoundary::Stage,
         )
@@ -252,18 +252,18 @@ impl CdpConnection {
     ) -> PreparedCapturedNavigationResponse {
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let (head, _) = resource.fetch_result.response();
-        let disposition = navigation_disposition(
+        let decision = NavigationResponseHead::from_network(
             head.status,
-            &head.network_metadata.document_headers(&head.headers),
-        );
-        let page_reservation = matches!(
-            disposition,
-            NavigationDisposition::Document | NavigationDisposition::InvalidResponse
+            &head.headers,
+            &head.network_metadata,
         )
-        .then(|| self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine));
+        .decide(NavigationTarget::MainFrame);
+        let page_reservation = decision
+            .needs_renderer()
+            .then(|| self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine));
         PreparedCapturedNavigationResponse {
             engine,
-            disposition,
+            decision,
             page_reservation,
             load_inputs,
             requested_url,

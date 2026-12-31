@@ -5070,8 +5070,13 @@ fn popup_document_response_should_ignore_navigation(
     status: u16,
     headers: &[(String, Vec<u8>)],
 ) -> bool {
-    moli_web_mime::navigation_disposition(status, headers)
-        != moli_web_mime::NavigationDisposition::Document
+    use moli_page_types::navigation::{
+        NavigationDecision, NavigationResponseHead, NavigationTarget,
+    };
+    !matches!(
+        NavigationResponseHead::new(status, headers).decide(NavigationTarget::MainFrame),
+        NavigationDecision::Document(_)
+    )
 }
 
 fn lightweight_popup_event<'s>(

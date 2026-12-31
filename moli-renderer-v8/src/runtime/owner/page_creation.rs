@@ -872,15 +872,12 @@ impl RendererOwnerHandle {
             network_offline,
             &blocked_url_patterns,
         );
-        if matches!(
-            moli_web_mime::navigation_disposition(response_status, &response_headers),
-            moli_web_mime::NavigationDisposition::Download
-                | moli_web_mime::NavigationDisposition::InvalidResponse
-        ) {
-            return Err(anyhow!(
-                "external raw streaming page request received download headers; CDP navigation must branch downloads before renderer page creation"
-            ))
-            .into();
+        // Explicit HTML creation has no download owner. Enforce the same
+        // source guard as streaming creation before entering the parser.
+        if let Err(error) =
+            crate::runtime::phase_one::document_parser_content_type(&response_headers)
+        {
+            return Err(error).into();
         }
         let document_policy_container = DocumentPolicyContainer::from_navigation_response_headers(
             &response_headers,
@@ -1207,117 +1204,107 @@ impl RendererOwnerHandle {
             })
             .await;
         match phase_one_result {
-            Ok(StreamingNavigationPageCreationResult::Download(_)) => Err(anyhow!(
-                "external raw streaming page request produced a download; CDP navigation must branch downloads before renderer page creation"
-            ))
-            .into(),
-            Ok(StreamingNavigationPageCreationResult::Html(result)) => {
-                let StreamingHtmlPageCreationResult {
-                    response_status,
-                    response_headers,
-                    outcome,
-                } = *result;
-                match outcome {
-                    ParseTimePageVmCreationOutcome::PendingPhaseOne(residence) => {
-                        let committed_navigation_response = Some(PageVmNavigationResponse {
+            Ok(StreamingNavigationPageCreationResult {
+                response_status,
+                response_headers,
+                outcome,
+            }) => match outcome {
+                ParseTimePageVmCreationOutcome::PendingPhaseOne(residence) => {
+                    let committed_navigation_response = Some(PageVmNavigationResponse {
+                        requested_url: requested_url.clone(),
+                        redirected: navigation_redirected,
+                        redirect_count: navigation_redirect_count,
+                        redirect_chain: navigation_redirect_chain.clone(),
+                        status: response_status,
+                        headers: response_headers.clone(),
+                    });
+                    self.continue_pending_phase_one_page_creation(
+                        requested_url,
+                        navigation_initiator_url,
+                        navigation_redirected,
+                        navigation_redirect_count,
+                        response_status,
+                        response_headers,
+                        PageVmPendingPhaseOneNavigation::new(
+                            residence,
+                            PageVmFollowedNavigationMetadata {
+                                committed_navigation_response,
+                                ..Default::default()
+                            },
+                        ),
+                        stage,
+                        reply_boundary,
+                        lifecycle_decider,
+                        top_level_navigation_dispatch,
+                        navigation_reply_policy,
+                    )
+                    .await
+                }
+                ParseTimePageVmCreationOutcome::TriggeredNavigation { mut page_vm, stage } => {
+                    page_vm::attach_navigation_response_to_page_vm(
+                        &mut page_vm,
+                        PageVmNavigationResponse {
                             requested_url: requested_url.clone(),
                             redirected: navigation_redirected,
                             redirect_count: navigation_redirect_count,
                             redirect_chain: navigation_redirect_chain.clone(),
                             status: response_status,
                             headers: response_headers.clone(),
-                        });
-                        self.continue_pending_phase_one_page_creation(
-                            requested_url,
-                            navigation_initiator_url,
-                            navigation_redirected,
-                            navigation_redirect_count,
-                            response_status,
-                            response_headers,
-                            PageVmPendingPhaseOneNavigation::new(
-                                residence,
-                                PageVmFollowedNavigationMetadata {
-                                    committed_navigation_response,
-                                    ..Default::default()
-                                },
-                            ),
-                            stage,
-                            reply_boundary,
-                            lifecycle_decider,
-                            top_level_navigation_dispatch,
-                            navigation_reply_policy,
-                        )
-                        .await
-                    }
-                    ParseTimePageVmCreationOutcome::TriggeredNavigation {
-                        mut page_vm,
+                        },
+                    );
+                    self.continue_page_creation_with_pending_navigation(
+                        requested_url,
+                        navigation_initiator_url,
+                        navigation_redirected,
+                        navigation_redirect_count,
+                        response_status,
+                        response_headers,
+                        page_vm,
                         stage,
-                    } => {
-                        page_vm::attach_navigation_response_to_page_vm(
-                            &mut page_vm,
-                            PageVmNavigationResponse {
-                                requested_url: requested_url.clone(),
-                                redirected: navigation_redirected,
-                                redirect_count: navigation_redirect_count,
-                                redirect_chain: navigation_redirect_chain.clone(),
-                                status: response_status,
-                                headers: response_headers.clone(),
-                            },
-                        );
-                        self.continue_page_creation_with_pending_navigation(
-                            requested_url,
-                            navigation_initiator_url,
-                            navigation_redirected,
-                            navigation_redirect_count,
-                            response_status,
-                            response_headers,
-                            page_vm,
-                            stage,
-                            reply_boundary,
-                            lifecycle_decider,
-                            top_level_navigation_dispatch,
-                            navigation_reply_policy,
-                        )
-                        .await
-                    }
-                    ParseTimePageVmCreationOutcome::ContinuePhaseTwo {
-                        mut page_vm,
-                        page_tasks,
-                        stage,
-                        started,
-                    } => {
-                        page_vm::attach_navigation_response_to_page_vm(
-                            &mut page_vm,
-                            PageVmNavigationResponse {
-                                requested_url: requested_url.clone(),
-                                redirected: navigation_redirected,
-                                redirect_count: navigation_redirect_count,
-                                redirect_chain: navigation_redirect_chain,
-                                status: response_status,
-                                headers: response_headers.clone(),
-                            },
-                        );
-                        RenderRuntimeDispatchOutcome::ContinueNextTurn(Box::new(
-                            RenderRuntimeTurn::FinishHtmlCreatePage {
-                                requested_url,
-                                navigation_initiator_url,
-                                navigation_redirected,
-                                navigation_redirect_count,
-                                response_status,
-                                response_headers,
-                                page_vm: Box::new(page_vm),
-                                page_tasks,
-                                stage,
-                                started,
-                                reply_boundary,
-                                lifecycle_decider,
-                                top_level_navigation_dispatch,
-                                navigation_reply_policy,
-                            },
-                        ))
-                    }
+                        reply_boundary,
+                        lifecycle_decider,
+                        top_level_navigation_dispatch,
+                        navigation_reply_policy,
+                    )
+                    .await
                 }
-            }
+                ParseTimePageVmCreationOutcome::ContinuePhaseTwo {
+                    mut page_vm,
+                    page_tasks,
+                    stage,
+                    started,
+                } => {
+                    page_vm::attach_navigation_response_to_page_vm(
+                        &mut page_vm,
+                        PageVmNavigationResponse {
+                            requested_url: requested_url.clone(),
+                            redirected: navigation_redirected,
+                            redirect_count: navigation_redirect_count,
+                            redirect_chain: navigation_redirect_chain,
+                            status: response_status,
+                            headers: response_headers.clone(),
+                        },
+                    );
+                    RenderRuntimeDispatchOutcome::ContinueNextTurn(Box::new(
+                        RenderRuntimeTurn::FinishHtmlCreatePage {
+                            requested_url,
+                            navigation_initiator_url,
+                            navigation_redirected,
+                            navigation_redirect_count,
+                            response_status,
+                            response_headers,
+                            page_vm: Box::new(page_vm),
+                            page_tasks,
+                            stage,
+                            started,
+                            reply_boundary,
+                            lifecycle_decider,
+                            top_level_navigation_dispatch,
+                            navigation_reply_policy,
+                        },
+                    ))
+                }
+            },
             Err(error) => Err(error).into(),
         }
     }

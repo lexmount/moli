@@ -12,15 +12,16 @@ mod sniffing;
 mod video_codec;
 
 pub use classification::{
-    is_audio_mime, is_audio_mime_essence, is_binary_document_mime_type,
-    is_binary_navigation_mime_type, is_css_mime, is_css_style_element_type_attribute,
-    is_css_stylesheet_type_hint, is_dom_parser_xml_mime, is_font_mime, is_font_mime_essence,
-    is_form_urlencoded_mime, is_html_document_mime, is_image_mime, is_image_mime_essence,
-    is_javascript_mime, is_javascript_mime_essence, is_json_mime, is_json_mime_essence,
-    is_multipart_form_data_mime, is_png_image_mime, is_png_image_mime_essence,
-    is_supported_document_mime_type, is_svg_image_mime, is_svg_image_mime_essence,
-    is_text_document_mime, is_text_mime, is_text_mime_essence, is_video_mime,
-    is_video_mime_essence, is_webassembly_mime, is_xml_document_mime, multipart_form_data_boundary,
+    DocumentMime, document_mime, is_audio_mime, is_audio_mime_essence,
+    is_binary_document_mime_type, is_binary_navigation_mime_type, is_css_mime,
+    is_css_style_element_type_attribute, is_css_stylesheet_type_hint, is_dom_parser_xml_mime,
+    is_font_mime, is_font_mime_essence, is_form_urlencoded_mime, is_html_document_mime,
+    is_image_mime, is_image_mime_essence, is_javascript_mime, is_javascript_mime_essence,
+    is_json_mime, is_json_mime_essence, is_multipart_form_data_mime, is_png_image_mime,
+    is_png_image_mime_essence, is_supported_document_mime_type, is_svg_image_mime,
+    is_svg_image_mime_essence, is_text_document_mime, is_text_mime, is_text_mime_essence,
+    is_video_mime, is_video_mime_essence, is_webassembly_mime, is_xml_document_mime,
+    multipart_form_data_boundary,
 };
 pub use data_url::{
     data_url_body_and_computed_mime_type, data_url_body_and_mime_type, data_url_mime_type,
@@ -28,12 +29,10 @@ pub use data_url::{
 pub use destination::FetchDestination;
 pub use file::selected_file_mime_type;
 pub use headers::{
-    NavigationDisposition, child_navigation_disposition, effective_response_mime_essence,
-    effective_response_mime_type, extract_response_mime_essence, extract_response_mime_type,
-    is_http_error_status, is_no_content_status, navigation_disposition, response_content_type,
-    response_document_content_type, response_header_value, response_header_values,
-    response_headers_indicate_attachment_download, response_headers_indicate_binary_document,
-    response_headers_indicate_raw_document,
+    effective_response_mime_essence, effective_response_mime_type, extract_response_mime_essence,
+    extract_response_mime_type, response_content_type, response_document_content_type,
+    response_header_value, response_header_values, response_headers_indicate_attachment_download,
+    response_headers_indicate_binary_document, response_headers_indicate_raw_document,
 };
 pub use media::{
     MediaMimeSupport, MediaSourceTracks, is_media_source_type_supported, media_mime_support,

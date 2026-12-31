@@ -73,7 +73,16 @@ impl NetworkResponseMetadata {
         );
     }
 
-    pub fn document_headers<'a>(
+    pub fn document_mime(&self, headers: &[(String, Vec<u8>)]) -> Option<String> {
+        match self.original_document_content_type.as_deref() {
+            Some(original) => moli_web_mime::mime_essence(original),
+            None => moli_web_mime::response_document_content_type(headers),
+        }
+    }
+
+    /// Keep the exposed headers untouched. Only source decoding needs the
+    /// original Content-Type parameters, including the response charset.
+    pub fn parser_headers<'a>(
         &self,
         headers: &'a [(String, Vec<u8>)],
     ) -> std::borrow::Cow<'a, [(String, Vec<u8>)]> {

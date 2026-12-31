@@ -85,7 +85,7 @@ pub(super) use self::state::ConcurrentParseTimeRuntime;
 use self::state::{ParseTimeDriverState, ParseTimeOwner, PendingParsingBlockingWait};
 pub use self::streaming::ExternalRawDocumentBodyStream;
 pub(super) use self::streaming::{
-    StreamingHtmlPageCreationResult, StreamingNavigationPageCreationResult,
+    StreamingNavigationPageCreationResult, document_parser_content_type,
 };
 pub(super) use self::streaming_residence::PendingStreamingPhaseOneContinuation;
 pub(super) use self::wait::{PhaseOneResidenceAdmission, PhaseOneRestoreRequirement};

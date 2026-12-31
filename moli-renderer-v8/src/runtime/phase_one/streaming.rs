@@ -7,18 +7,12 @@ use crate::document_response_decoder::{decode_document_response, new_document_re
 #[cfg(test)]
 use crate::types::SubresourceInterceptionClasses;
 use moli_encoding::DocumentStreamingDecoder;
-use moli_web_mime::{NavigationDisposition, navigation_disposition};
 use tokio::sync::{mpsc, oneshot};
 
-pub(in crate::runtime) struct StreamingHtmlPageCreationResult {
+pub(in crate::runtime) struct StreamingNavigationPageCreationResult {
     pub(in crate::runtime) response_status: u16,
     pub(in crate::runtime) response_headers: Vec<(String, Vec<u8>)>,
     pub(in crate::runtime) outcome: ParseTimePageVmCreationOutcome,
-}
-
-pub(in crate::runtime) enum StreamingNavigationPageCreationResult {
-    Html(Box<StreamingHtmlPageCreationResult>),
-    Download(RendererPendingDownloadActivation),
 }
 
 #[derive(Clone, Copy)]
@@ -121,28 +115,6 @@ impl ConcurrentParseTimeRuntime {
         raw_body: ExternalRawDocumentBodyStream,
         reply_boundary: crate::RendererReplyBoundary,
     ) -> Result<StreamingNavigationPageCreationResult> {
-        let disposition = navigation_disposition(response_status, &response_headers);
-        if disposition == NavigationDisposition::InvalidResponse {
-            anyhow::bail!(moli_fetch::NET_ERR_INVALID_RESPONSE_ERROR_TEXT);
-        }
-        if disposition == NavigationDisposition::Download {
-            let mut body_source = RawDocumentBodySource::External(raw_body);
-            let response_body = collect_streaming_raw_body(&mut body_source).await?;
-            return Ok(StreamingNavigationPageCreationResult::Download(
-                RendererPendingDownloadActivation::new(
-                    final_url.as_str().to_owned(),
-                    None,
-                    None,
-                    Some(RendererPendingDownloadResponse {
-                        final_url: final_url.as_str().to_owned(),
-                        status: response_status,
-                        headers: response_headers,
-                        body: response_body.into(),
-                    }),
-                ),
-            ));
-        }
-
         let bootstrap_boundary = if reply_boundary.waits_for_stage() {
             CommittedNavigationBootstrapBoundary::ContinuePhaseOne
         } else {
@@ -274,13 +246,11 @@ impl ConcurrentParseTimeRuntime {
                 started,
             )
             .await?;
-            return Ok(StreamingNavigationPageCreationResult::Html(Box::new(
-                StreamingHtmlPageCreationResult {
-                    response_status,
-                    response_headers,
-                    outcome,
-                },
-            )));
+            return Ok(StreamingNavigationPageCreationResult {
+                response_status,
+                response_headers,
+                outcome,
+            });
         }
         let (mut state, mut decoder) =
             response_document_parser(final_url, &response_headers, content_type.as_deref(), &env);
@@ -317,13 +287,11 @@ impl ConcurrentParseTimeRuntime {
             boundary,
         )
         .await?;
-        Ok(StreamingNavigationPageCreationResult::Html(Box::new(
-            StreamingHtmlPageCreationResult {
-                response_status,
-                response_headers,
-                outcome,
-            },
-        )))
+        Ok(StreamingNavigationPageCreationResult {
+            response_status,
+            response_headers,
+            outcome,
+        })
     }
 
     async fn start_creation_from_streaming_html_bootstrap_with_state(
@@ -463,7 +431,9 @@ impl ConcurrentParseTimeRuntime {
 
 // The standalone fetch API can also supply an empty response here. The parser
 // only checks that the bytes are safe to interpret as document source.
-fn document_parser_content_type(headers: &[(String, Vec<u8>)]) -> Result<Option<String>> {
+pub(in crate::runtime) fn document_parser_content_type(
+    headers: &[(String, Vec<u8>)],
+) -> Result<Option<String>> {
     let mime = moli_web_mime::response_document_content_type(headers);
     anyhow::ensure!(
         !moli_web_mime::response_headers_indicate_attachment_download(headers)

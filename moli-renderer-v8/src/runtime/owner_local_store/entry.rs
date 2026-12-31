@@ -216,9 +216,6 @@ impl CommittedNavigationEntry {
                 self.entry.install_resumed_phase_one_page_vm(page_vm);
                 CommittedNavigationBootstrapCompletion::TriggeredNavigation { stage }
             }
-            PageVmFollowedNavigationBuildOutcome::Download(_) => unreachable!(
-                "committed bootstrap finalization must reject outcomes without a replacement PageVm"
-            ),
         };
         if self.viewport_frames.is_subscribed() {
             std::mem::take(&mut self.viewport_frames).attach(self.entry.page_vm_mut());

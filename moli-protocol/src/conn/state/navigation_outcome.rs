@@ -20,20 +20,23 @@ pub(crate) const NETWORK_ERROR_PAGE_URL: &str = "chrome-error://chromewebdata/";
 
 #[derive(Clone, Debug)]
 pub(crate) struct NetworkErrorPageNavigation {
-    error_text: String,
+    pub(crate) error: moli_page_types::navigation::NavigationError,
     unreachable_url: Url,
 }
 
 impl NetworkErrorPageNavigation {
-    pub(crate) fn new(error_text: String, unreachable_url: Url) -> Self {
+    pub(crate) fn new(
+        error: moli_page_types::navigation::NavigationError,
+        unreachable_url: Url,
+    ) -> Self {
         Self {
-            error_text,
+            error,
             unreachable_url,
         }
     }
 
     pub(crate) fn error_text(&self) -> &str {
-        &self.error_text
+        self.error.error_text()
     }
 
     pub(crate) fn unreachable_url(&self) -> &Url {

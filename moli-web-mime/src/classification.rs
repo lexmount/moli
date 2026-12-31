@@ -206,38 +206,70 @@ pub(crate) fn is_office_document_mime_essence(input: &str) -> bool {
     )
 }
 
-/// Returns whether a navigation response can be represented by Moli's
-/// lightweight Document surface. Raw main-resource handling is deliberately
-/// broader: binary responses can be returned to a caller without becoming a
-/// Document, while a child navigation has no such raw-content owner.
-pub fn is_supported_document_mime_type(input: &str) -> bool {
-    let Some(essence) = mime_essence(input) else {
-        return false;
-    };
-    if is_binary_document_mime_essence(&essence) {
-        return is_inline_media_mime_essence(&essence);
+/// A format capability, independent of the frame, status and disposition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DocumentMime {
+    Source,
+    Image,
+    UnsupportedImage,
+    Media,
+    Pdf,
+    Binary,
+    Other,
+}
+
+impl DocumentMime {
+    pub fn is_binary_image(self) -> bool {
+        matches!(self, Self::Image | Self::UnsupportedImage)
     }
-    is_text_mime_essence(&essence)
-        || is_javascript_mime_essence(&essence)
-        || is_json_mime_essence(&essence)
-        || matches!(
-            essence.as_str(),
-            "application/xml"
-                | "application/xhtml+xml"
-                | "application/atom+xml"
-                | "application/rss+xml"
-        )
+
+    pub fn supports_inline_document(self) -> bool {
+        matches!(self, Self::Source | Self::Image | Self::Media)
+    }
+}
+
+/// Classify a normalized MIME essence. Only SVG has a document parser among
+/// image formats, even if another binary type has an XML suffix.
+pub fn document_mime(essence: &str) -> DocumentMime {
+    if is_svg_image_mime_essence(essence) {
+        DocumentMime::Source
+    } else if is_image_mime_essence(essence) {
+        if is_inline_media_mime_essence(essence) {
+            DocumentMime::Image
+        } else {
+            DocumentMime::UnsupportedImage
+        }
+    } else if essence == "application/pdf" {
+        DocumentMime::Pdf
+    } else if is_inline_media_mime_essence(essence) {
+        DocumentMime::Media
+    } else if is_binary_document_mime_essence(essence) {
+        DocumentMime::Binary
+    } else if is_text_mime_essence(essence)
+        || is_javascript_mime_essence(essence)
+        || is_json_mime_essence(essence)
+        || essence == "application/xml"
         || essence.ends_with("+xml")
+    {
+        DocumentMime::Source
+    } else {
+        DocumentMime::Other
+    }
+}
+
+pub fn is_supported_document_mime_type(input: &str) -> bool {
+    mime_essence(input).is_some_and(|mime| document_mime(&mime).supports_inline_document())
 }
 
 /// SVG is a raw image for file extraction but has its own document parser.
 /// Other binary media do not become documents just by having a +xml suffix.
 pub fn is_binary_navigation_mime_type(input: &str) -> bool {
-    mime_essence(input).is_some_and(|mime| is_binary_navigation_mime_essence(&mime))
-}
-
-pub(crate) fn is_binary_navigation_mime_essence(mime: &str) -> bool {
-    !is_svg_image_mime_essence(mime) && is_binary_document_mime_essence(mime)
+    mime_essence(input).is_some_and(|mime| {
+        !matches!(
+            document_mime(&mime),
+            DocumentMime::Source | DocumentMime::Other
+        )
+    })
 }
 
 pub fn is_binary_document_mime_type(input: &str) -> bool {
@@ -250,14 +282,13 @@ fn is_media_mime_essence(mime: &str) -> bool {
 
 /// Navigation recognizes a finite set of inline formats. A media prefix or
 /// an XML suffix alone does not imply that a browser has a viewer.
-pub(crate) fn is_inline_media_mime_essence(mime: &str) -> bool {
+fn is_inline_media_mime_essence(mime: &str) -> bool {
     use crate::media::{MediaMimeSupport, media_mime_support_essence};
 
     media_mime_support_essence(mime) != MediaMimeSupport::Unsupported
         || matches!(
             mime,
-            "image/svg+xml"
-                | "image/apng"
+            "image/apng"
                 | "image/avif"
                 | "image/bmp"
                 | "image/gif"

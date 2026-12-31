@@ -67,7 +67,7 @@ use super::page_vm::{
 };
 use super::phase_one::{
     ConcurrentParseTimeRuntime, ExternalRawDocumentBodyStream, ParseTimePageVmCreationOutcome,
-    StreamingHtmlPageCreationResult, StreamingNavigationPageCreationResult,
+    StreamingNavigationPageCreationResult,
 };
 use super::*;
 use crate::RendererTopLevelNavigationDispatch;

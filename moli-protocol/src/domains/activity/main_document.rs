@@ -21,6 +21,8 @@ use moli_core::page::{
     RendererDocumentLifecycleMilestone, RendererPendingDownloadActivation,
 };
 
+use moli_page_types::navigation::NavigationError;
+
 pub(crate) struct MainDocumentNavigationActivity {
     state: NavigationDispatchState,
     final_url: Url,
@@ -32,7 +34,7 @@ pub(crate) struct MainDocumentNavigationActivity {
 enum LoadedNavigationResultMode {
     Success,
     NetworkErrorPage {
-        error_text: String,
+        error: NavigationError,
         commit: std::sync::Arc<moli_core::page::RendererMainDocumentCommit>,
     },
 }
@@ -79,10 +81,10 @@ impl MainDocumentNavigationActivity {
 
     pub(crate) fn with_network_error_page_result(
         mut self,
-        error_text: String,
+        error: NavigationError,
         commit: std::sync::Arc<moli_core::page::RendererMainDocumentCommit>,
     ) -> Self {
-        self.result_mode = LoadedNavigationResultMode::NetworkErrorPage { error_text, commit };
+        self.result_mode = LoadedNavigationResultMode::NetworkErrorPage { error, commit };
         self
     }
 
@@ -116,17 +118,15 @@ impl MainDocumentNavigationActivity {
                 elapsed_ms = timing_started.elapsed().as_millis(),
             );
         }
-        let network_error_text = match &self.result_mode {
+        let navigation_error = match &self.result_mode {
             LoadedNavigationResultMode::Success => None,
-            LoadedNavigationResultMode::NetworkErrorPage { error_text, .. } => {
-                Some(error_text.clone())
-            }
+            LoadedNavigationResultMode::NetworkErrorPage { error, .. } => Some(error.clone()),
         };
-        if let Some(error_text) = network_error_text.as_deref() {
+        if let Some(error) = &navigation_error {
             let mut failure_events = Vec::new();
             self.expose_loaded_response_metadata(&mut failure_events);
             out.extend_background_events_after_messages(failure_events);
-            self.emit_network_error_page_navigation_result_into_buffer(out, error_text);
+            self.emit_network_error_page_navigation_result_into_buffer(out, error);
         } else {
             self.emit_navigation_result_from_state_into_buffer(out);
         }
@@ -147,7 +147,7 @@ impl MainDocumentNavigationActivity {
             );
         }
 
-        if network_error_text.is_none() {
+        if navigation_error.is_none() {
             let mut response_metadata_events = Vec::new();
             self.expose_loaded_response_metadata(&mut response_metadata_events);
             out.extend_background_events_after_messages(response_metadata_events);
@@ -167,7 +167,7 @@ impl MainDocumentNavigationActivity {
             // side of the same concrete commit.
             out.insert_renderer_output_boundary_after_messages(renderer_output_boundary);
         }
-        if network_error_text.is_some() {
+        if navigation_error.is_some() {
             let mut body_complete_events = Vec::new();
             self.flush_body_complete_activity_background_events(&mut body_complete_events);
             out.extend_background_events_after_messages(body_complete_events);
@@ -337,8 +337,9 @@ impl MainDocumentNavigationActivity {
     fn emit_network_error_page_navigation_result_into_buffer(
         &mut self,
         out: &mut CommandOutputBuffer,
-        error_text: &str,
+        error: &NavigationError,
     ) {
+        let error_text = error.error_text();
         if self.state.reply_command_id().is_none() {
             return;
         }
@@ -349,7 +350,7 @@ impl MainDocumentNavigationActivity {
                     payload.insert("errorText".to_owned(), json!(error_text));
                     payload.insert(
                         "isDownload".to_owned(),
-                        json!(error_text == moli_fetch::NET_ERR_INVALID_RESPONSE_ERROR_TEXT),
+                        json!(matches!(error, NavigationError::InvalidDownload)),
                     );
                 }
                 out.push_result_after_messages(result_payload);
@@ -1037,31 +1038,42 @@ mod tests {
 
     #[test]
     fn loaded_network_error_page_cdp_navigation_returns_error_text_result() {
-        let mut activity = MainDocumentNavigationActivity::new(
-            navigation_state(),
-            Url::parse("chrome-error://chromewebdata/").unwrap(),
-            empty_main_document_progress_gate_for_test(),
-            None,
-        );
-        let mut output = CommandOutputBuffer::default();
-        activity.emit_network_error_page_navigation_result_into_buffer(
-            &mut output,
-            "net::ERR_NAME_NOT_RESOLVED",
-        );
-        let mut messages = Vec::new();
-        output
-            .into_plan()
-            .emit_into(&mut messages, Some(77), Some("SID-nav"));
+        for (error, is_download) in [
+            (
+                NavigationError::Network("net::ERR_NAME_NOT_RESOLVED".to_owned()),
+                false,
+            ),
+            (
+                NavigationError::Network(
+                    moli_fetch::NET_ERR_INVALID_RESPONSE_ERROR_TEXT.to_owned(),
+                ),
+                false,
+            ),
+            (NavigationError::InvalidDownload, true),
+        ] {
+            let mut activity = MainDocumentNavigationActivity::new(
+                navigation_state(),
+                Url::parse("chrome-error://chromewebdata/").unwrap(),
+                empty_main_document_progress_gate_for_test(),
+                None,
+            );
+            let mut output = CommandOutputBuffer::default();
+            activity.emit_network_error_page_navigation_result_into_buffer(&mut output, &error);
+            let mut messages = Vec::new();
+            output
+                .into_plan()
+                .emit_into(&mut messages, Some(77), Some("SID-nav"));
 
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0]["result"]["frameId"], json!("FRAME-1"));
-        assert_eq!(messages[0]["result"]["loaderId"], json!("LID-1"));
-        assert_eq!(
-            messages[0]["result"]["errorText"],
-            json!("net::ERR_NAME_NOT_RESOLVED")
-        );
-        assert_eq!(messages[0]["result"]["isDownload"], json!(false));
-        assert!(messages[0].get("error").is_none());
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0]["result"]["frameId"], json!("FRAME-1"));
+            assert_eq!(messages[0]["result"]["loaderId"], json!("LID-1"));
+            assert_eq!(
+                messages[0]["result"]["errorText"],
+                json!(error.error_text())
+            );
+            assert_eq!(messages[0]["result"]["isDownload"], json!(is_download));
+            assert!(messages[0].get("error").is_none());
+        }
     }
 
     #[test]
@@ -1081,7 +1093,7 @@ mod tests {
         let mut output = CommandOutputBuffer::default();
         activity.emit_network_error_page_navigation_result_into_buffer(
             &mut output,
-            "net::ERR_NAME_NOT_RESOLVED",
+            &NavigationError::Network("net::ERR_NAME_NOT_RESOLVED".to_owned()),
         );
         let mut messages = Vec::new();
         output
@@ -1113,7 +1125,7 @@ mod tests {
         let mut output = CommandOutputBuffer::default();
         activity.emit_network_error_page_navigation_result_into_buffer(
             &mut output,
-            "net::ERR_NAME_NOT_RESOLVED",
+            &NavigationError::Network("net::ERR_NAME_NOT_RESOLVED".to_owned()),
         );
         let mut messages = Vec::new();
         output

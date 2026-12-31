@@ -725,7 +725,6 @@ pub(in crate::runtime) enum PageVmFollowedNavigationBuildOutcome {
         stage: PageVmInitStage,
         started: Instant,
     },
-    Download(RendererPendingDownloadActivation),
     PendingPhaseOne(PageVmPendingPhaseOneNavigation),
     TriggeredNavigation {
         page_vm: PageVm,

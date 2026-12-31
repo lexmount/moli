@@ -139,10 +139,8 @@ impl LoadedNavigationPublication {
             token.clone(),
         );
         if let Some(error) = network_error_page {
-            navigation_activity = navigation_activity.with_network_error_page_result(
-                error.error_text().to_owned(),
-                main_document_commit,
-            );
+            navigation_activity = navigation_activity
+                .with_network_error_page_result(error.error, main_document_commit);
         }
         if !is_network_error_page {
             let _ = conn.commit_main_document_resource_for_owner(
