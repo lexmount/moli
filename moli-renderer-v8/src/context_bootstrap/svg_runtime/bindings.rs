@@ -1208,7 +1208,7 @@ define_svg_animated_number_accessors!(
 );
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGElement, enumerable, signature)]
 struct SvgElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "ownerSVGElement",

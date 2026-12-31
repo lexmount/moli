@@ -117,13 +117,26 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::ErrorEvent::DESCRIPTOR, true),
             (api::MessageEvent::DESCRIPTOR, true),
             (api::ProgressEvent::DESCRIPTOR, true),
+            (api::HTMLBodyElement::DESCRIPTOR, true),
+            (api::HTMLCanvasElement::DESCRIPTOR, true),
+            (api::HTMLMediaElement::DESCRIPTOR, true),
+            (api::HTMLVideoElement::DESCRIPTOR, true),
+            (api::HTMLDListElement::DESCRIPTOR, true),
+            (api::HTMLDirectoryElement::DESCRIPTOR, true),
+            (api::HTMLDivElement::DESCRIPTOR, true),
+            (api::HTMLHeadingElement::DESCRIPTOR, true),
+            (api::HTMLImageElement::DESCRIPTOR, true),
+            (api::HTMLMenuElement::DESCRIPTOR, true),
+            (api::HTMLParagraphElement::DESCRIPTOR, true),
+            (api::HTMLTableCaptionElement::DESCRIPTOR, true),
+            (api::SVGElement::DESCRIPTOR, true),
             (api::HTMLInputElement::DESCRIPTOR, true),
             (api::HTMLTextAreaElement::DESCRIPTOR, true),
             (api::HTMLAnchorElement::DESCRIPTOR, true),
-            (api::HTMLElement::DESCRIPTOR, false),
-            (api::HTMLButtonElement::DESCRIPTOR, false),
-            (api::HTMLFormElement::DESCRIPTOR, false),
-            (api::HTMLSelectElement::DESCRIPTOR, false),
+            (api::HTMLElement::DESCRIPTOR, true),
+            (api::HTMLButtonElement::DESCRIPTOR, true),
+            (api::HTMLFormElement::DESCRIPTOR, true),
+            (api::HTMLSelectElement::DESCRIPTOR, true),
         ] {
             let (template, _) = IntrinsicInterface::constructor_template(scope, owner.name())?;
             let prototype = template.prototype_template(scope);
@@ -672,6 +685,87 @@ fn window_geometry_and_text_getters_accept_real_objects_after_prototype_removal(
         Object.setPrototypeOf(px, null);
         assert(equals.call(px, realm.CSS.px(12)), 'foreign numeric value');
         assert(realm.CSSStyleValue.prototype.toString.call(px) === '12px', 'foreign style value');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_media_and_canvas_members_check_the_concrete_receiver() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        for (const doc of [other.document, other.document.implementation.createHTMLDocument('')]) {
+          const audio = doc.createElement('audio');
+          const video = doc.createElement('video');
+          const canvas = doc.createElement('canvas');
+          for (const el of [audio, video]) {
+            getters(realm, 'HTMLMediaElement', el, ['paused', 'volume']);
+            check(realm, el, realm.HTMLMediaElement.prototype.play, true);
+          }
+          getters(realm, 'HTMLVideoElement', video, ['width', 'videoWidth']);
+          getters(realm, 'HTMLCanvasElement', canvas, ['width', 'height']);
+          getters(realm, 'HTMLBodyElement', doc.body, ['bgColor']);
+          const read = Object.getOwnPropertyDescriptor(realm.HTMLVideoElement.prototype, 'width').get;
+          const paused = Object.getOwnPropertyDescriptor(realm.HTMLMediaElement.prototype, 'paused').get;
+          Object.setPrototypeOf(video, null);
+          assert(read.call(video) === 0 && paused.call(video), 'bare video');
+          let error;
+          try { read.call(audio); } catch (e) { error = e; }
+          assert(error instanceof realm.TypeError, 'video member accepted audio');
+          const getContext = realm.HTMLCanvasElement.prototype.getContext;
+          check(realm, canvas, getContext);
+          Object.setPrototypeOf(canvas, null);
+          assert(getContext.call(canvas, 'unknown') === null, 'bare canvas');
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_html_and_svg_base_members_accept_all_document_factories() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const inert = other.document.implementation.createHTMLDocument('');
+        const parsed = new other.DOMParser().parseFromString(
+            '<form><select name="field"><option>one</option></select></form>', 'text/html');
+        const title = Object.getOwnPropertyDescriptor(realm.HTMLElement.prototype, 'title');
+        const form = parsed.querySelector('form');
+        const select = form.field;
+        const shape = inert.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        for (const [name, key, node] of [
+            ['HTMLFormElement', 'length', form],
+            ['HTMLSelectElement', 'length', select],
+            ['HTMLButtonElement', 'type', other.document.createElement('button')],
+            ['HTMLImageElement', 'alt', inert.createElement('img')],
+            ['HTMLDivElement', 'align', inert.createElement('div').cloneNode()],
+            ['SVGElement', 'className', shape],
+        ]) {
+          const read = Object.getOwnPropertyDescriptor(realm[name].prototype, key).get;
+          check(realm, node, read);
+          const expected = node[key];
+          if (node !== shape) {
+            check(realm, node, title.set);
+            title.set.call(node, 'foreign');
+            assert(title.get.call(node) === 'foreign', name + ' inherited title');
+          }
+          realm.document.adoptNode(node);
+          Object.setPrototypeOf(node, null);
+          assert(read.call(node) === expected, name + ' after adoption');
+        }
       }
     })()"#,
     )
