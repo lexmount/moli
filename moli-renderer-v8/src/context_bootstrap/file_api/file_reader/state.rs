@@ -138,8 +138,7 @@ fn file_reader_result_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let result = instance.target();
-    let result = file_reader_slot_value(scope, result, FILE_READER_RESULT_SLOT)
+    let result = get_private_value(scope, instance.target(), FILE_READER_RESULT_SLOT)
         .unwrap_or_else(|| v8::null(scope).into());
     rv.set(result);
 }
@@ -150,8 +149,7 @@ fn file_reader_error_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let error = instance.target();
-    let error = file_reader_slot_value(scope, error, FILE_READER_ERROR_SLOT)
+    let error = get_private_value(scope, instance.target(), FILE_READER_ERROR_SLOT)
         .unwrap_or_else(|| v8::null(scope).into());
     rv.set(error);
 }
@@ -186,7 +184,7 @@ pub(in crate::context_bootstrap::file_api::file_reader) fn set_file_reader_resul
     reader: v8::Local<'s, v8::Object>,
     result: v8::Local<'s, v8::Value>,
 ) {
-    set_file_reader_slot_value(scope, reader, FILE_READER_RESULT_SLOT, result);
+    set_private_value(scope, reader, FILE_READER_RESULT_SLOT, result);
 }
 
 pub(in crate::context_bootstrap::file_api::file_reader) fn set_file_reader_error<'s>(
@@ -194,7 +192,7 @@ pub(in crate::context_bootstrap::file_api::file_reader) fn set_file_reader_error
     reader: v8::Local<'s, v8::Object>,
     error: v8::Local<'s, v8::Value>,
 ) {
-    set_file_reader_slot_value(scope, reader, FILE_READER_ERROR_SLOT, error);
+    set_private_value(scope, reader, FILE_READER_ERROR_SLOT, error);
 }
 
 pub(in crate::context_bootstrap::file_api::file_reader) fn file_reader_read_id<'s>(
@@ -216,7 +214,7 @@ pub(in crate::context_bootstrap::file_api::file_reader) fn file_reader_pending_r
     scope: &mut v8::PinScope<'s, '_>,
     reader: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    file_reader_slot_value(scope, reader, FILE_READER_PENDING_RESULT_SLOT)
+    get_private_value(scope, reader, FILE_READER_PENDING_RESULT_SLOT)
 }
 
 pub(in crate::context_bootstrap::file_api::file_reader) fn set_file_reader_pending_result<'s>(
@@ -224,7 +222,7 @@ pub(in crate::context_bootstrap::file_api::file_reader) fn set_file_reader_pendi
     reader: v8::Local<'s, v8::Object>,
     result: v8::Local<'s, v8::Value>,
 ) {
-    set_file_reader_slot_value(scope, reader, FILE_READER_PENDING_RESULT_SLOT, result);
+    set_private_value(scope, reader, FILE_READER_PENDING_RESULT_SLOT, result);
 }
 
 pub(in crate::context_bootstrap::file_api::file_reader) fn file_reader_pending_total<'s>(
@@ -242,32 +240,12 @@ pub(in crate::context_bootstrap::file_api::file_reader) fn set_file_reader_pendi
     set_file_reader_number_slot(scope, reader, FILE_READER_PENDING_TOTAL_SLOT, total);
 }
 
-fn file_reader_slot_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    reader: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let reader = moli_webapi_declare::web_api_object_target(scope, reader)?;
-    get_private_value(scope, reader, slot)
-}
-
 fn file_reader_slot_number<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     reader: v8::Local<'s, v8::Object>,
     slot: &'static str,
 ) -> Option<f64> {
-    file_reader_slot_value(scope, reader, slot).and_then(|value| value.number_value(scope))
-}
-
-fn set_file_reader_slot_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    reader: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-    value: v8::Local<'s, v8::Value>,
-) {
-    let reader = moli_webapi_declare::web_api_object_target(scope, reader)
-        .expect("FileReader state has a native receiver");
-    set_private_value(scope, reader, slot, value);
+    get_private_value(scope, reader, slot).and_then(|value| value.number_value(scope))
 }
 
 fn set_file_reader_number_slot<'s>(
@@ -277,14 +255,14 @@ fn set_file_reader_number_slot<'s>(
     value: f64,
 ) {
     let value = v8::Number::new(scope, value);
-    set_file_reader_slot_value(scope, reader, slot, value.into());
+    set_private_value(scope, reader, slot, value.into());
 }
 
 pub(in crate::context_bootstrap::file_api::file_reader) fn file_reader_progress_waiting<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     reader: v8::Local<'s, v8::Object>,
 ) -> bool {
-    file_reader_slot_value(scope, reader, FILE_READER_PROGRESS_WAITING_SLOT)
+    get_private_value(scope, reader, FILE_READER_PROGRESS_WAITING_SLOT)
         .is_some_and(|value| value.is_true())
 }
 
@@ -293,7 +271,7 @@ pub(in crate::context_bootstrap::file_api::file_reader) fn set_file_reader_progr
     reader: v8::Local<'s, v8::Object>,
     waiting: bool,
 ) {
-    set_file_reader_slot_value(
+    set_private_value(
         scope,
         reader,
         FILE_READER_PROGRESS_WAITING_SLOT,

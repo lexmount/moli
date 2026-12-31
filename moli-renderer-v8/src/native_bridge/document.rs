@@ -1100,8 +1100,7 @@ fn document_root_element_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated receiver check validates native Document identity");
+    let receiver = args.this();
     let Some((runtime_ptr, handle)) = document_receiver_runtime_and_handle(scope, receiver) else {
         rv.set_null();
         return;

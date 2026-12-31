@@ -181,14 +181,6 @@ pub(super) fn constructor_configuration<'s>(
     Some((snapshot, property(scope, record, "peerIdentity")))
 }
 
-fn target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    moli_webapi_declare::web_api_object_target(scope, receiver)
-        .expect("validated RTCPeerConnection")
-}
-
 fn configuration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
@@ -202,7 +194,7 @@ pub(super) fn get_configuration<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let target = target(scope, args.this());
+    let target = args.this();
     let stored = configuration(scope, target);
     let snapshot = stored
         .to_js_snapshot(scope, SnapshotPrototype::Ordinary)
@@ -218,7 +210,7 @@ pub(super) fn set_configuration<'s>(
     let Some(parsed) = webidl::parse_args::<ConfigurationArgs>(scope, &args) else {
         return;
     };
-    let target = target(scope, args.this());
+    let target = args.this();
     let state = get_private_value(scope, target, RTC_PEER_CONNECTION_SIGNALING_STATE_SLOT)
         .expect("native signaling state");
     if state.strict_equals(v8str(scope, "closed").into()) {
