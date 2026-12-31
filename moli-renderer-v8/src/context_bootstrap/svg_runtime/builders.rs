@@ -883,11 +883,17 @@ pub(super) fn svg_geometry_stroke_contains<'s>(
         return false;
     };
     let runtime = unsafe { &*runtime_ptr };
+    if !runtime.dom_host().is_connected(handle) {
+        return false;
+    }
     let reads = RefCell::new(StyleObservation::new(runtime));
     let source = PageSvgLayoutSource::new(runtime, &reads);
     let Some(computed) = source.svg_computed_values(handle) else {
         return false;
     };
+    if computed.clone_display().is_none() {
+        return false;
+    }
     let viewport = svg_geometry_viewport(runtime, &source, handle);
     let Some(geometry) = svg_geometry_for_viewport(&source, handle, Some(&computed), viewport)
     else {

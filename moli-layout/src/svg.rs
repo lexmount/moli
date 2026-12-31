@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock};
 mod filter;
 mod hit;
 pub mod solver;
+mod stroke;
 mod text;
 pub use filter::{
     SvgFilterColorTransform, SvgFilterComposite, SvgFilterGraph, SvgFilterInput, SvgFilterNode,
@@ -15,8 +16,8 @@ pub use text::{
 
 use moli_css_parse::CssNumericContext;
 use moli_svg::{
-    SvgAlign, SvgAspectRatio, SvgFillRule, SvgGeometryElement, SvgGeometryPoint, SvgLengthUnit,
-    SvgPropertyId, SvgViewBox,
+    SvgAlign, SvgAspectRatio, SvgGeometryElement, SvgGeometryPoint, SvgLengthUnit, SvgPropertyId,
+    SvgViewBox,
 };
 use style::{
     properties::ComputedValues,
@@ -2298,8 +2299,7 @@ pub fn svg_stroke_contains(
         // A small dash interval on a long path can expand to millions of outlines.
         return false;
     }
-    let outline = svg_stroke_outline(path, style);
-    moli_svg::path_contains(&outline, point, SvgFillRule::NonZero)
+    stroke::is_point_in_stroke_path(path, point, style).unwrap_or(false)
 }
 
 fn layout_rect(bounds: moli_svg::SvgGeometryBox) -> LayoutRect {
