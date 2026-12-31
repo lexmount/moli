@@ -142,7 +142,15 @@ async fn worker_file_and_filereader_surface_reads_file_asynchronously() {
             const reader = new FileReader();
             const events = [];
             reader.onloadstart = () => events.push("loadstart");
-            reader.addEventListener("progress", () => events.push("progress"));
+            reader.addEventListener("progress", event => {
+                const loaded = Object.getOwnPropertyDescriptor(ProgressEvent.prototype, "loaded").get;
+                if (!(event instanceof ProgressEvent) || event.target !== reader ||
+                    loaded.call(event) !== file.size || event.total !== file.size ||
+                    !event.lengthComputable || !event.isTrusted) events.push("wrong progress event");
+                Event.prototype.stopImmediatePropagation.call(event);
+                events.push("progress");
+            });
+            reader.addEventListener("progress", () => events.push("unexpected"));
             reader.onload = () => {
                 events.push(`load:${reader.result}`);
             };

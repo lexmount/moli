@@ -201,13 +201,13 @@ struct FileReaderEventFallbackDeclaration<'scope, 'event> {
     length_computable: bool,
 }
 
-pub fn new_file_reader_progress_event<'s>(
+pub fn file_reader_event_fallback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     reader: v8::Local<'s, v8::Object>,
     event_type: &str,
     loaded: f64,
     total: f64,
-) -> v8::Local<'s, v8::Object> {
+) -> Option<v8::Local<'s, v8::Object>> {
     FileReaderEventFallbackDeclaration {
         r#type: event_type,
         target: reader,
@@ -218,5 +218,5 @@ pub fn new_file_reader_progress_event<'s>(
         length_computable: true,
     }
     .bind(scope)
-    .expect("FileReader event fallback declaration should bind")
+    .ok()
 }

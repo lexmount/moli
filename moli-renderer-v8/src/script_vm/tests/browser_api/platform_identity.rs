@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn file_reader_fallback_inherits_event_without_a_public_progress_event_constructor() {
+fn file_reader_uses_intrinsic_progress_events_after_global_replacement() {
     let mut vm = new_storage_page_task_executor_test_vm("https://fallback-event-parent.test/");
     vm.eval(
         r#"
@@ -11,17 +11,26 @@ fn file_reader_fallback_inherits_event_without_a_public_progress_event_construct
           get() { throw new Error('the public constructor must not be consulted'); }
         });
         const reader = new FileReader();
-        reader.onload = event => {
+        reader.addEventListener('load', event => {
+          Event.prototype.stopImmediatePropagation.call(event);
+          const proto = Object.getPrototypeOf(event);
+          const loaded = Object.getOwnPropertyDescriptor(proto, 'loaded').get;
+          const type = Object.getOwnPropertyDescriptor(Event.prototype, 'type').get;
+          if (event.target !== reader || event.currentTarget !== reader ||
+              !event.isTrusted || !event.lengthComputable || event.total !== 8 ||
+              event.bubbles || event.cancelable || Object.hasOwn(event, 'loaded')) return;
           Object.setPrototypeOf(event, null);
           globalThis.readEvent = event;
-        };
+          globalThis.readResult = type.call(event) + '/' + loaded.call(event);
+        });
+        reader.addEventListener('load', () => { globalThis.readResult = 'unexpected'; });
         reader.readAsText(new Blob(['identity']));
         "#,
     )
-    .expect("start a FileReader read without materializing ProgressEvent");
+    .expect("start a FileReader read with a poisoned global");
     assert_eq!(
-        vm.eval_after_selected_page_tasks("readEvent.type").unwrap(),
-        "load"
+        vm.eval_after_selected_page_tasks("readResult").unwrap(),
+        "load/8"
     );
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
         let global = scope.get_current_context().global(scope);
@@ -47,11 +56,11 @@ fn file_reader_fallback_inherits_event_without_a_public_progress_event_construct
                 scope,
                 "ProgressEvent"
             ),
-            0
+            1
         );
         Ok(())
     })
-    .expect("the fallback factory should inherit the shared registry's parent metadata");
+    .expect("the wrapper should retain its native ProgressEvent identity");
 }
 
 #[test]
