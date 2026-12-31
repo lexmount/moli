@@ -237,6 +237,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CSSPageDescriptors::NAME
             | api::CSSStyleDeclaration::NAME
             | api::CSSStyleProperties::NAME
+            | api::StylePropertyMapReadOnly::NAME
             | api::CSSPerspective::NAME
             | api::CSSRGB::NAME
             | api::CSSRotate::NAME
@@ -275,6 +276,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DynamicsCompressorNode::NAME
             | api::ElementInternals::NAME
             | api::EncodedAudioChunk::NAME
+            | api::EncodedVideoChunk::NAME
             | api::Event::NAME
             | api::CloseEvent::NAME
             | api::ErrorEvent::NAME
@@ -294,6 +296,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::FileSystemFileEntry::NAME
             | api::FileSystemHandle::NAME
             | api::FileSystemWritableFileStream::NAME
+            | api::FontFace::NAME
+            | api::FontFaceSet::NAME
             | api::FontFaceSetLoadEvent::NAME
             | api::FormData::NAME
             | api::Headers::NAME
@@ -307,6 +311,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::IDBVersionChangeEvent::NAME
             | api::IdleDetector::NAME
             | api::ImageCapture::NAME
+            | api::ImageBitmap::NAME
+            | api::ImageData::NAME
             | api::MediaMetadata::NAME
             | api::MediaSource::NAME
             | api::MessageChannel::NAME
@@ -314,6 +320,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::NavigationDestination::NAME
             | api::NavigatorUAData::NAME
             | api::OffscreenCanvas::NAME
+            | api::OffscreenCanvasRenderingContext2D::NAME
             | api::OpaqueRange::NAME
             | api::Path2D::NAME
             | api::PaymentRequest::NAME
@@ -350,6 +357,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::ReadableStreamBYOBRequest::NAME
             | api::ReadableStreamDefaultController::NAME
             | api::ReadableStreamDefaultReader::NAME
+            | api::RTCEncodedAudioFrame::NAME
+            | api::RTCEncodedVideoFrame::NAME
             | api::SVGAnimatedAngle::NAME
             | api::SVGAnimatedBoolean::NAME
             | api::SVGAnimatedInteger::NAME
@@ -378,6 +387,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::URLPattern::NAME
             | api::URLSearchParams::NAME
             | api::VTTRegion::NAME
+            | api::VideoColorSpace::NAME
+            | api::VideoFrame::NAME
             | api::Viewport::NAME
             | api::VisualViewport::NAME
             | api::WebGL2RenderingContext::NAME

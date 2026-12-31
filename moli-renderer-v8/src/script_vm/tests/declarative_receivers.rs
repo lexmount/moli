@@ -77,6 +77,17 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::WritableStream::DESCRIPTOR, true),
             (api::CompressionStream::DESCRIPTOR, true),
             (api::ReadableByteStreamController::DESCRIPTOR, true),
+            (api::EncodedVideoChunk::DESCRIPTOR, true),
+            (api::FontFace::DESCRIPTOR, true),
+            (api::FontFaceSet::DESCRIPTOR, true),
+            (api::ImageBitmap::DESCRIPTOR, true),
+            (api::ImageData::DESCRIPTOR, true),
+            (api::OffscreenCanvasRenderingContext2D::DESCRIPTOR, true),
+            (api::RTCEncodedAudioFrame::DESCRIPTOR, true),
+            (api::RTCEncodedVideoFrame::DESCRIPTOR, true),
+            (api::StylePropertyMapReadOnly::DESCRIPTOR, true),
+            (api::VideoColorSpace::DESCRIPTOR, true),
+            (api::VideoFrame::DESCRIPTOR, true),
             (api::WebGLRenderingContext::DESCRIPTOR, true),
             (api::WEBGLLoseContext::DESCRIPTOR, true),
             (api::WebGL2RenderingContext::DESCRIPTOR, true),
@@ -381,6 +392,47 @@ async fn navigator_declarations_preserve_receiver_checks_and_promise_identity_ac
     )
     .await;
     assert_eq!(vm.eval("receiverSetup").unwrap(), "ok");
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_drawing_and_media_objects_keep_identity_outside_their_creation_realm() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const canvas = new other.OffscreenCanvas(4, 4);
+        const context = canvas.getContext('2d');
+        const bitmap = canvas.transferToImageBitmap();
+        const frame = new other.VideoFrame(other.document.createElement('canvas'), {timestamp: 0});
+        const chunk = new other.EncodedVideoChunk({type: 'key', data: new Uint8Array([1]), timestamp: 0});
+        const styleMap = other.document.createElement('div').attributeStyleMap;
+        for (const [name, property, value] of [
+            ['ImageData', 'data', context.createImageData(2, 2)],
+            ['ImageBitmap', 'width', bitmap],
+            ['OffscreenCanvasRenderingContext2D', 'canvas', context],
+            ['EncodedVideoChunk', 'byteLength', chunk],
+            ['VideoColorSpace', 'primaries', new other.VideoColorSpace({primaries: 'bt709'})],
+            ['VideoFrame', 'codedWidth', frame],
+            ['FontFace', 'family', new other.FontFace('Example', 'local(Example)')],
+            ['StylePropertyMapReadOnly', 'size', styleMap],
+            ['StylePropertyMapReadOnly', 'size', other.document.body.computedStyleMap()],
+        ]) {
+          const read = Object.getOwnPropertyDescriptor(realm[name].prototype, property).get;
+          const expected = value[property];
+          check(realm, value, read);
+          Object.setPrototypeOf(value, null);
+          assert(read.call(value) === expected, name + '.' + property);
+        }
+        realm.ImageBitmap.prototype.close.call(bitmap);
+        realm.VideoFrame.prototype.close.call(frame);
+        receiverChecks.getters(realm, 'FontFaceSet', other.document.fonts, ['status']);
+      }
+    })()"#,
+    )
+    .unwrap();
     finish_receiver_checks(&mut vm);
 }
 
