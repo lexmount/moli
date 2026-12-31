@@ -33,6 +33,8 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::WebGL2RenderingContext::DESCRIPTOR, true),
             (api::GPUDevice::DESCRIPTOR, true),
             (api::History::DESCRIPTOR, true),
+            (api::FileSystemDirectoryEntry::DESCRIPTOR, true),
+            (api::FileSystemDirectoryReader::DESCRIPTOR, true),
             (api::PluginArray::DESCRIPTOR, true),
             (api::DOMParser::DESCRIPTOR, true),
             (api::SVGAnimatedLength::DESCRIPTOR, true),

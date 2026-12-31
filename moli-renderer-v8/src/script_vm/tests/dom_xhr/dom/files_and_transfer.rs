@@ -1171,7 +1171,21 @@ fn data_transfer_directory_entries_use_private_slots_for_reflection_and_spoofing
     reader.__lmFileSystemDirectoryReaderEntries = [];
     reader.__lmFileSystemDirectoryReaderOffset = 0;
 
-    const reader2 = entry.createReader();
+    const create = FileSystemDirectoryEntry.prototype.createReader;
+    const read = FileSystemDirectoryReader.prototype.readEntries;
+    for (const [method, target] of [[create, entry], [read, reader]]) {
+      for (const invalid of [Object.create(target), new Proxy(target, {})]) {
+        try { method.call(invalid, () => {}); }
+        catch (error) { if (error instanceof TypeError) continue; throw error; }
+        throw new Error('accepted invalid ' + method.name + ' receiver');
+      }
+    }
+    const original = Object.getPrototypeOf(entry);
+    Object.setPrototypeOf(entry, null);
+    const reader2 = create.call(entry);
+    Object.setPrototypeOf(entry, original);
+    Object.setPrototypeOf(reader2, null);
+    read.call(reader2, () => {});
 
     window.__directoryDropReport = JSON.stringify({
       ownNamesBefore,
