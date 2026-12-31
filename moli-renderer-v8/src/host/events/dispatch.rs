@@ -403,7 +403,7 @@ impl<'s> Propagation<'_, 's> {
             );
         }
         if self.event_type == "keydown"
-            && self.state.boolean(scope, "isTrusted")
+            && self.state.trusted(scope)
             && !self.state.boolean(scope, "defaultPrevented")
         {
             element::perform_tab_focus_default_action_for_dispatched_event(scope, host, event);

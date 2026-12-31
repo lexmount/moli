@@ -262,17 +262,12 @@ struct InitializedEventHeaderDeclaration<'scope> {
     current_target: (),
     #[webapi(init = false)]
     default_prevented: (),
-}
-
-#[derive(WebApiObject)]
-#[webapi(prototype = "Object", interface = web_api_interfaces::Event, data_properties, enumerable)]
-struct InitializedEventStateDeclaration {
     bubbles: bool,
     cancelable: bool,
     #[webapi(slot = EVENT_FLAGS_SLOT, init = 0)]
     flags: (),
-    #[webapi(slot = EVENT_TRUSTED_PRIVATE_SLOT, init = false)]
-    trusted_slot: (),
+    #[webapi(slot = EVENT_TRUSTED_PRIVATE_SLOT)]
+    trusted_slot: bool,
     #[webapi(slot = EVENT_INITIALIZED_SLOT, init = true)]
     initialized: (),
 }
@@ -292,8 +287,7 @@ struct InitializedEventIsTrustedAccessorDeclaration {
 #[derive(WebApiObject)]
 #[webapi(plain, data_properties, enumerable)]
 struct InitializedEventTailDeclaration {
-    #[webapi(init = false)]
-    composed: (),
+    composed: bool,
     #[webapi(init = 0)]
     event_phase: (),
     #[webapi(slot = EVENT_TIMESTAMP_PRIVATE_SLOT)]
@@ -523,7 +517,7 @@ pub fn initialize_event_object_with_type<'s>(
     if !event_has_own_property(scope, event, "isTrusted") {
         define_event_is_trusted_accessor(scope, event);
     }
-    InitializedEventTailDeclaration::new(timestamp)
+    InitializedEventTailDeclaration::new(false, timestamp)
         .initialize(scope, event)
         .expect("initialized event tail declaration should initialize");
 }
@@ -558,12 +552,31 @@ fn initialize_event_attributes<'s>(
     bubbles: bool,
     cancelable: bool,
 ) {
-    InitializedEventHeaderDeclaration::new(event_type)
+    InitializedEventHeaderDeclaration::new(event_type, bubbles, cancelable, false)
         .initialize(scope, event)
         .expect("initialized event header declaration should initialize");
-    InitializedEventStateDeclaration::new(bubbles, cancelable)
+    web_api_interfaces::Event::DESCRIPTOR
         .initialize(scope, event)
-        .expect("initialized event state declaration should initialize");
+        .expect("initialized event brand");
+}
+
+/// Private state for events whose wrapper installs its own isTrusted getter.
+/// Fill in the final values once. The payload factory supplies the concrete brand.
+pub(super) fn new_wrapped_event_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event_type: v8::Local<'s, v8::String>,
+    init: &super::EventInit,
+    trusted: bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let state = new_event_state(scope);
+    let timestamp = (super::runtime(scope).timestamp)(scope);
+    InitializedEventHeaderDeclaration::new(event_type, init.bubbles, init.cancelable, trusted)
+        .initialize(scope, state)
+        .ok()?;
+    InitializedEventTailDeclaration::new(init.composed, timestamp)
+        .initialize(scope, state)
+        .ok()?;
+    Some(state)
 }
 
 pub fn define_event_is_trusted_accessor<'s>(
