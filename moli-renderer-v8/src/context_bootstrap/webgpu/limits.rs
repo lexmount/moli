@@ -7,7 +7,9 @@ use moli_webgpu::types as t;
 
 macro_rules! web_limits {
     ($($(#[$attr:meta])* $name:literal => $field:ident),* $(,)?) => {
-        pub(super) const LIMIT_NAMES: &[&str] = &[$($(#[$attr])* $name),*];
+        pub(super) const PROPERTIES: &[super::bindings::Member] = &[
+            $($(#[$attr])* super::bindings::Member::new($name, 0)),*
+        ];
 
         #[cfg(feature = "webgpu")]
         pub(super) fn limits_object<'s>(scope: &mut Scope<'s, '_>, limits: &t::Limits) -> Option<Obj<'s>> {
