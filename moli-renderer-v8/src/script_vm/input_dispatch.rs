@@ -3819,6 +3819,7 @@ impl ScriptVm {
                 ),
                 id: point.id,
                 target: *target,
+                removed_from: None,
                 document,
                 modal_dialog: self
                     ._context_host
@@ -4092,12 +4093,18 @@ impl ScriptVm {
             }
         }
         let mut host = self._context_host.borrow_mut();
-        if let Some(candidate) = tap.filter(|candidate| {
-            // A removed pointerdown target can still yield a mouse release
-            // on a surviving element in the same document.
+        if let Some(mut candidate) = tap.filter(|candidate| {
             self.active_touch_points.contains_key(&candidate.id)
                 && touch_tap_document_is_live(&host, *candidate)
         }) {
+            // Save the removal before a move updates the pointer boundary.
+            // Touch.target itself stays on the original contact throughout.
+            if event_name == "touchstart"
+                && let BoundaryOrigin::RemovedChildOf(parent) =
+                    host.pointer_origin(touch_pointer_id(candidate.id))
+            {
+                candidate.removed_from = Some(parent.handle);
+            }
             host.touch_tap = Some(TouchTapState::Pending(candidate));
         } else {
             host.clear_touch_tap();

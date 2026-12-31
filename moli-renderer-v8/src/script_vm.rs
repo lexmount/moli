@@ -1125,6 +1125,8 @@ pub(super) struct PendingTouchTap {
     pub click_count: i32,
     pub id: i32,
     pub target: DomHandle,
+    /// Surviving parent if a pointerdown or touchstart listener removed the contact target.
+    pub removed_from: Option<DomHandle>,
     pub document: DomHandle,
     pub modal_dialog: Option<DomHandle>,
     pub start_x: f64,

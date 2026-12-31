@@ -1434,12 +1434,59 @@ fn touch_compat_release_survives_removal_during_pointerdown() {
             )
             .unwrap(),
             if canceled {
-                "pointerup@right"
+                "pointerup@right click@right"
             } else {
-                "pointerup@right mousedown@right mouseup@right"
+                "pointerup@right mousedown@right mouseup@right click@right"
             }
         );
-        assert!(vm._context_host.borrow().touch_tap.is_none());
+        assert!(matches!(
+            vm._context_host.borrow().touch_tap,
+            Some(crate::script_vm::TouchTapState::Clicked { count: 1, .. })
+        ));
+    }
+}
+
+#[test]
+fn touch_click_tracks_the_surviving_press_parent_across_a_move() {
+    for (after_removal, expected) in [
+        ("", "pointerup@right touchend@tap click@right"),
+        (
+            "document.body.append(contact)",
+            "pointerup@right touchend@tap click@right",
+        ),
+        (
+            "document.getElementById('right').append(contact)",
+            "pointerup@tap touchend@tap click@tap",
+        ),
+        ("e.preventDefault()", "pointerup@right touchend@tap"),
+    ] {
+        let mut vm = hover_removal_vm();
+        vm.eval(&format!(
+            r#"
+            const contact = document.getElementById('tap');
+            contact.addEventListener('touchstart', e => {{
+                contact.remove();
+                {after_removal};
+            }}, {{ passive: false }});
+            contact.addEventListener('touchend', e => events.push('touchend@' + e.changedTouches[0].target.id));
+            document.onclick = e => events.push('click@' + e.target.id);
+            "#
+        ))
+        .unwrap();
+        for (event, x) in [
+            ("touchstart", 120.0),
+            ("touchmove", 122.0),
+            ("touchend", 122.0),
+        ] {
+            vm.dispatch_touch_event_at_point(x, 20.0, event, false)
+                .unwrap();
+        }
+        assert_eq!(
+            vm.eval("events.filter(e => /^(pointerup|touchend|click)@/.test(e)).join(' ')")
+                .unwrap(),
+            expected,
+            "{after_removal}"
+        );
     }
 }
 
