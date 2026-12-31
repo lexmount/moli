@@ -49,6 +49,10 @@ fn standalone_webgl_state_uses_supplied_dimensions_and_protected_native_factorie
         const nativeExtension=WEBGL_debug_renderer_info;
         globalThis.WEBGL_debug_renderer_info=function(){throw 'author extension'};
         const extension=gl.getExtension('WEBGL_debug_renderer_info');
+        for (const key of ['UNMASKED_VENDOR_WEBGL','UNMASKED_RENDERER_WEBGL']) {
+            const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(extension), key);
+            if (Object.hasOwn(extension,key) || !d.enumerable || d.writable || d.configurable) throw key;
+        }
         if(!(extension instanceof nativeExtension) || extension.UNMASKED_VENDOR_WEBGL!==0x9245) throw 'extension';
         const precision=gl.getShaderPrecisionFormat(0,0);if(precision.precision!==23 || precision.rangeMin!==127) throw 'precision';
         const buffer=gl.createBuffer();if(Object.prototype.toString.call(buffer)!=='[object WebGLBuffer]') throw 'resource brand';
