@@ -1,5 +1,5 @@
-use super::state::{event_private_value, new_wrapped_event_state};
-use super::{initialize_event_wrapper, new_event_wrapper};
+use super::bind_event_for_interface;
+use super::state::{event_private_value, new_progress_event_state};
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::throw_type_error;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -53,23 +53,27 @@ pub fn construct_native_progress_event<'s>(
         total,
         ..Default::default()
     };
-    let state = init.new_state(scope, event_type, true)?;
-    new_event_wrapper(scope, state)
+    init.bind(scope, event_type, None)
 }
 
 impl ProgressEventInitArgs {
-    fn new_state<'s>(
+    fn bind<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         event_type: v8::Local<'s, v8::String>,
-        trusted: bool,
+        receiver: Option<v8::Local<'s, v8::Object>>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let state = new_wrapped_event_state(scope, event_type, &self.base, trusted)?;
+        // Only the native factory allocates a new wrapper. A JS constructor
+        // supplies its untrusted receiver, preserving any subclass prototype.
+        let trusted = receiver.is_none();
+        let state = new_progress_event_state(scope, event_type, &self.base, trusted)?;
         self.initialize_own_snapshot(scope, state)?;
-        web_api_interfaces::ProgressEvent::DESCRIPTOR
-            .initialize(scope, state)
-            .ok()?;
-        Some(state)
+        bind_event_for_interface(
+            scope,
+            receiver,
+            state,
+            web_api_interfaces::ProgressEvent::DESCRIPTOR,
+        )
     }
 }
 
@@ -93,10 +97,7 @@ pub fn progress_event_constructor_callback<'s>(
     else {
         return;
     };
-    let Some(obj) = parsed.init.new_state(scope, event_type, false) else {
-        return;
-    };
-    if initialize_event_wrapper(scope, wrapper, obj).is_some() {
+    if let Some(wrapper) = parsed.init.bind(scope, event_type, Some(wrapper)) {
         rv.set(wrapper.into());
     }
 }

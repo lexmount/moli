@@ -278,3 +278,38 @@ fn progress_event_initializes_inherited_fields_and_preserves_its_payload_on_rein
     "#).expect("reinitialize a ProgressEvent");
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn progress_event_state_is_fresh_during_another_dispatch() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const target = new EventTarget();
+            const first = new ProgressEvent("progress", {
+                lengthComputable: true, loaded: 5, total: 9,
+                bubbles: true, composed: true, cancelable: true
+            });
+            let second;
+            let count = 0;
+            target.addEventListener("progress", event => {
+                if (event === first) {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    second = new ProgressEvent("progress");
+                } else if (event === second) {
+                    ++count;
+                }
+            });
+            if (target.dispatchEvent(first) || !first.defaultPrevented || !second) return "first";
+            if (second.target !== null || second.srcElement !== null || second.currentTarget !== null ||
+                second.eventPhase !== 0 || second.composedPath().length) return "path";
+            if (second.bubbles || second.composed || second.cancelable || second.defaultPrevented ||
+                second.isTrusted || second.lengthComputable || second.loaded || second.total) return "defaults";
+            if (!target.dispatchEvent(second) || count !== 1) return "propagation";
+            if (!first.bubbles || !first.composed || !first.cancelable || first.target !== target ||
+                first.loaded !== 5 || first.total !== 9) return "overwritten";
+            return "ok";
+        })()
+    "#).expect("allocate a ProgressEvent during dispatch");
+    assert_eq!(result, "ok");
+}

@@ -92,8 +92,7 @@ pub fn new_event_wrapper<'s>(
     bind_event_wrapper(scope, None, state)
 }
 
-// Both paths take the interface from the completed backing. A JavaScript
-// constructor keeps its original receiver, including a subclass prototype.
+// Generic event factories look up the interface on the completed backing.
 fn bind_event_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: Option<v8::Local<'s, v8::Object>>,
@@ -101,6 +100,16 @@ fn bind_event_wrapper<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let name = moli_webapi_declare::web_api_object_type(scope, state)?.name();
     let interface = crate::interfaces::descriptor(name)?;
+    bind_event_for_interface(scope, receiver, state, interface)
+}
+
+// A factory that just initialized the backing knows its concrete interface.
+fn bind_event_for_interface<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
+    state: v8::Local<'s, v8::Object>,
+    interface: moli_webapi_declare::WebApiInterfaceDescriptor,
+) -> Option<v8::Local<'s, v8::Object>> {
     let wrapper = match receiver {
         Some(wrapper) => {
             interface.initialize(scope, wrapper).ok()?;
@@ -108,7 +117,7 @@ fn bind_event_wrapper<'s>(
         }
         None => interface.new_instance(scope).ok()?,
     };
-    (runtime(scope).initialize_wrapper)(scope, wrapper, state, name)?;
+    (runtime(scope).initialize_wrapper)(scope, wrapper, state, interface.name())?;
     Some(wrapper)
 }
 

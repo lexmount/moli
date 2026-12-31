@@ -2,11 +2,13 @@
 //! Only fixed private symbols are retained on the isolate. Event values
 //! and their wrappers stay on the JavaScript heap.
 
+use std::rc::Rc;
+
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{
     CachedPrivateSlot, get_private_value, set_private_value, throw_type_error, v8_string, v8str,
 };
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiObject, WebApiObjectTemplate, web_api_object_template};
 
 const EVENT_FLAGS_SLOT: &str = "__moliEventFlags";
 pub const EVENT_COMPOSED_PATH_SLOT: &str = "__lmCp";
@@ -560,22 +562,79 @@ fn initialize_event_attributes<'s>(
         .expect("initialized event brand");
 }
 
-/// Private state for events whose wrapper installs its own isTrusted getter.
-/// Fill in the final values once. The payload factory supplies the concrete brand.
-pub(super) fn new_wrapped_event_state<'s>(
+struct ProgressState(WebApiObjectTemplate);
+
+// Both native and constructed ProgressEvents use a private backing object.
+// Cache the scalar defaults on its template. Each dispatch has its own state.
+fn progress_state_template(scope: &mut v8::PinScope<'_, '_>) -> Rc<ProgressState> {
+    let context = scope.get_current_context();
+    context.get_slot::<ProgressState>().unwrap_or_else(|| {
+        let template = web_api_object_template(scope, 1);
+        for key in ["type", "target", "srcElement", "currentTarget"] {
+            template.set(v8str(scope, key).into(), v8::null(scope).into());
+        }
+        for key in ["defaultPrevented", "bubbles", "cancelable", "composed"] {
+            template.set(
+                v8str(scope, key).into(),
+                v8::Boolean::new(scope, false).into(),
+            );
+        }
+        template.set(
+            v8str(scope, "eventPhase").into(),
+            v8::Integer::new(scope, 0).into(),
+        );
+        let cached = Rc::new(ProgressState(WebApiObjectTemplate::new(
+            v8::Global::new(scope, template),
+            web_api_interfaces::ProgressEvent::DESCRIPTOR,
+        )));
+        context.set_slot(cached.clone());
+        cached
+    })
+}
+
+/// Internal state only. The public wrapper still comes from the intrinsic
+/// ProgressEvent constructor. Keep the backing object free of user prototypes.
+pub(super) fn new_progress_event_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event_type: v8::Local<'s, v8::String>,
     init: &super::EventInit,
     trusted: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let state = new_event_state(scope);
+    let cached = progress_state_template(scope);
+    let state = cached.0.new_instance(scope).ok()?;
+    state
+        .set_prototype(scope, v8::null(scope).into())
+        .filter(|ok| *ok)?;
     let timestamp = (super::runtime(scope).timestamp)(scope);
-    InitializedEventHeaderDeclaration::new(event_type, init.bubbles, init.cancelable, trusted)
-        .initialize(scope, state)
-        .ok()?;
-    InitializedEventTailDeclaration::new(init.composed, timestamp)
-        .initialize(scope, state)
-        .ok()?;
+    state
+        .set(scope, v8str(scope, "type").into(), event_type.into())
+        .filter(|ok| *ok)?;
+    for (key, value) in [
+        ("bubbles", init.bubbles),
+        ("cancelable", init.cancelable),
+        ("composed", init.composed),
+    ] {
+        if value {
+            state
+                .set(
+                    scope,
+                    v8str(scope, key).into(),
+                    v8::Boolean::new(scope, true).into(),
+                )
+                .filter(|ok| *ok)?;
+        }
+    }
+    // Missing flags and composed path mean zero and empty on a fresh state.
+    Initialized::set(scope, state, v8::Boolean::new(scope, true).into());
+    if trusted {
+        Trusted::set(scope, state, v8::Boolean::new(scope, true).into());
+    }
+    set_private_value(
+        scope,
+        state,
+        EVENT_TIMESTAMP_PRIVATE_SLOT,
+        v8::Number::new(scope, timestamp).into(),
+    );
     Some(state)
 }
 
