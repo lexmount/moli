@@ -237,6 +237,8 @@
     unitUnit: stable(() => CSS.px(12), v => v.unit),
     unitSet: repeatedWrite(() => CSS.px(12), (v, i) => { v.value = i; }, v => v.value),
     videoWidth: stable(() => document.createElement('video'), v => v.videoWidth),
+    inlineStyleMap: stable(() => document.createElement('div'), v => v.attributeStyleMap),
+    linkSheet: stable(() => document.createElement('link'), v => v.sheet),
     canvasWidth: stable(() => document.createElement('canvas'), v => v.width),
     formLength: stable(() => document.createElement('form'), v => v.length),
     selectLength: stable(() => document.createElement('select'), v => v.length),

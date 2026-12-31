@@ -201,7 +201,7 @@ macro_rules! declare_link_style {
     ($($declaration:ident => $owner:ident),+ $(,)?) => {
         $(
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
             pub struct $declaration {
                 #[webapi(accessor_property, getter = crate::native_bridge::element::style_sheet_getter_function)]
                 pub sheet: (),
