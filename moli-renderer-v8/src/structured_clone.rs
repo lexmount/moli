@@ -5,6 +5,7 @@ use crate::context_bootstrap::{
 use moli_v8_util::js::{self, JsFailure, PendingResult};
 use moli_webapi::audio_data::{self, AudioDataClonePayload, AudioDataInfo, AudioSampleFormat};
 use moli_webapi::encoded_chunk::{self, ChunkClonePayload, ChunkType};
+use moli_webapi::image_bitmap;
 use moli_webapi::video_frame::{self, VideoFrameClonePayload};
 use std::{
     cell::RefCell,
@@ -46,6 +47,7 @@ use v8::{ValueDeserializerHelper, ValueSerializerHelper};
 
 const HOST_OBJECT_TAG_MESSAGE_PORT: u32 = 1;
 pub(crate) const HOST_OBJECT_TAG_IMAGE_DATA: u32 = 2;
+const HOST_OBJECT_TAG_IMAGE_BITMAP: u32 = 27;
 pub(crate) const HOST_OBJECT_TAG_CRYPTO_KEY: u32 = 3;
 const HOST_OBJECT_TAG_READABLE_STREAM: u32 = 4;
 pub(crate) const HOST_OBJECT_TAG_BLOB: u32 = 5;
@@ -582,6 +584,13 @@ impl v8::ValueSerializerImpl for WireSerializer {
                     return Some(true);
                 }
             }
+            Some("ImageBitmap") => {
+                let (width, height, rgba) = image_bitmap_payload(scope, object)?;
+                serializer.write_uint32(HOST_OBJECT_TAG_IMAGE_BITMAP);
+                serializer.write_uint32(width);
+                serializer.write_uint32(height);
+                return serializer.write_value(scope.get_current_context(), rgba.into());
+            }
             Some("VideoFrame") => {
                 if self.policy == StructuredClonePolicy::Storage {
                     throw_data_clone_exception(scope, "VideoFrame cannot be stored.");
@@ -927,6 +936,10 @@ impl v8::ValueDeserializerImpl for WireDeserializer {
                 ensure_message_port_wrapper_for_id(scope, port_id)
             }
             HOST_OBJECT_TAG_IMAGE_DATA => read_image_data_payload(scope, deserializer),
+            HOST_OBJECT_TAG_IMAGE_BITMAP => read_image_bitmap(scope, deserializer).or_else(|| {
+                throw_data_clone_exception(scope, "Failed to deserialize ImageBitmap.");
+                None
+            }),
             HOST_OBJECT_TAG_VIDEO_FRAME => {
                 let object =
                     if crate::context_bootstrap::exposed_interfaces::is_realm_interface_exposed(
@@ -1228,6 +1241,38 @@ pub(crate) fn build_blob_object_from_clone_payload<'s>(
             Some(object)
         }
     }
+}
+
+fn image_bitmap_payload<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bitmap: v8::Local<'s, v8::Object>,
+) -> Option<(u32, u32, v8::Local<'s, v8::ArrayBuffer>)> {
+    image_bitmap::clone_payload_from_object(scope, bitmap).or_else(|| {
+        throw_data_clone_exception(scope, "A closed or tainted ImageBitmap cannot be cloned.");
+        None
+    })
+}
+
+fn read_image_bitmap<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    deserializer: &dyn v8::ValueDeserializerHelper,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if !crate::context_bootstrap::exposed_interfaces::is_realm_interface_exposed(
+        scope,
+        "ImageBitmap",
+    ) {
+        return None;
+    }
+    let width = read_u32(deserializer)?;
+    let height = read_u32(deserializer)?;
+    let rgba = deserializer
+        .read_value(scope.get_current_context())?
+        .try_cast::<v8::ArrayBuffer>()
+        .ok()?;
+    if rgba.byte_length() != moli_canvas::byte_len(width, height)? {
+        return None;
+    }
+    image_bitmap::build_image_bitmap_from_rgba(scope, width, height, rgba, true)
 }
 
 pub(crate) fn write_image_data_payload(
@@ -1720,6 +1765,7 @@ fn copy_array_buffer_bytes(buffer: v8::Local<'_, v8::ArrayBuffer>) -> Vec<u8> {
 #[derive(Clone, Copy)]
 pub(crate) enum WireTransfer<'s> {
     ArrayBuffer(v8::Local<'s, v8::ArrayBuffer>),
+    ImageBitmap(v8::Local<'s, v8::Object>),
     MessagePort(v8::Local<'s, v8::Object>),
     #[cfg(feature = "webgpu")]
     OffscreenCanvas(v8::Local<'s, v8::Object>),
@@ -1813,6 +1859,7 @@ impl<'s> PreparedStructuredClone<'s> {
                     }
                 }
                 WireTransfer::MessagePort(_)
+                | WireTransfer::ImageBitmap(_)
                 | WireTransfer::VideoFrame(_)
                 | WireTransfer::AudioData(_) => {}
                 #[cfg(feature = "webgpu")]
@@ -1933,6 +1980,7 @@ fn prepare_for_wire_with_policy<'s>(
     shared_memory_source: SharedMemorySource,
 ) -> Option<PreparedStructuredClone<'s>> {
     let mut array_buffer_transfers = Vec::new();
+    let mut image_bitmap_transfers = Vec::new();
     let mut message_port_transfers = Vec::new();
     #[cfg(feature = "webgpu")]
     let mut canvas_transfers = Vec::new();
@@ -1944,6 +1992,7 @@ fn prepare_for_wire_with_policy<'s>(
     for transfer in transfers.entries {
         match *transfer {
             WireTransfer::ArrayBuffer(buffer) => array_buffer_transfers.push(buffer),
+            WireTransfer::ImageBitmap(bitmap) => image_bitmap_transfers.push(bitmap),
             WireTransfer::MessagePort(port) => message_port_transfers.push(port),
             #[cfg(feature = "webgpu")]
             WireTransfer::OffscreenCanvas(canvas) => canvas_transfers.push(canvas),
@@ -2019,6 +2068,9 @@ fn prepare_for_wire_with_policy<'s>(
     };
     // Serialization may run getters that close even an unreferenced transfer.
     // Validate every media frame before detaching ArrayBuffers or other senders.
+    for &bitmap in &image_bitmap_transfers {
+        image_bitmap_payload(scope, bitmap)?;
+    }
     for frame in &video_frame_transfers {
         if video_frame::is_closed(scope, *frame) {
             throw_data_clone_exception(
@@ -2066,6 +2118,9 @@ fn prepare_for_wire_with_policy<'s>(
         return None;
     }
     // Finalize media-frame senders after the fallible buffer and stream steps.
+    for bitmap in image_bitmap_transfers {
+        image_bitmap::close_object(scope, bitmap);
+    }
     for frame in video_frame_transfers {
         video_frame::close_object(scope, frame);
     }
