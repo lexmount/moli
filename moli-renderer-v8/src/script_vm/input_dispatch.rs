@@ -1278,11 +1278,18 @@ fn dispatch_native_pointer_event<'s>(
     target: DomHandle,
     event_name: &str,
     event: v8::Local<'s, v8::Object>,
-    pointer_id: i32,
+    pointer: &RendererPointerEventProperties,
 ) -> NodePublicEventDispatchOutcome {
     // The native event recipient determines the pointer's active document. Authored
     // dispatchEvent() and compatibility mouse events must not change this identity.
-    unsafe { &mut *runtime_ptr }.record_pointer_input_target(pointer_id, target);
+    let pointer_id = pointer.pointer_id;
+    let runtime = unsafe { &mut *runtime_ptr };
+    runtime.record_pointer_input_target(pointer_id, target);
+    // Initial pointerover/enter precede implicit capture. A pointerdown listener
+    // can inspect, release or transfer the pending capture immediately.
+    if event_name == "pointerdown" && pointer.pointer_type == "touch" {
+        runtime.set_pending_pointer_capture_target(pointer_id, target);
+    }
     light_dismiss_popovers_for_pointer_event(scope, runtime_ptr, event_name, target, pointer_id);
     light_dismiss_dialogs_for_pointer_event(scope, runtime_ptr, event_name, target, event);
     dispatch_public_event(scope, runtime_ptr, target, event)
@@ -1337,7 +1344,7 @@ fn dispatch_pointer_capture_events<'s>(
                 capture_event.target,
                 capture_event.event_name,
                 event,
-                pointer_id,
+                pointer,
             );
         }
         if let Some(capture) = capture_event.pending {
@@ -1364,7 +1371,7 @@ fn dispatch_pointer_capture_events<'s>(
                     lost_target,
                     "lostpointercapture",
                     event,
-                    pointer_id,
+                    pointer,
                 );
             }
         }
@@ -1411,10 +1418,10 @@ impl HoveringPointerInput<'_> {
         scope: &mut v8::PinScope<'s, '_>,
         runtime_ptr: *mut crate::native_bridge::PageScriptHost,
         events: &[PointerCaptureDispatchEvent],
-        surface_hit: InputSurfaceHit,
+        hover_surface: Option<InputSurfaceHit>,
         trigger: &mut Option<v8::Local<'s, v8::Object>>,
     ) {
-        let hit = surface_hit.input;
+        let hit = hover_surface.and_then(|surface| surface.input);
         for event in events {
             let target = pointer_hit(
                 unsafe { &*runtime_ptr },
@@ -1425,7 +1432,9 @@ impl HoveringPointerInput<'_> {
             if event.pending.is_some_and(|capture| {
                 unsafe { &*runtime_ptr }.pointer_capture_target_is_current(capture)
             }) {
-                unsafe { &mut *runtime_ptr }.set_hovered_element_for_input(Some(event.target));
+                if hover_surface.is_some() {
+                    unsafe { &mut *runtime_ptr }.set_hovered_element_for_input(Some(event.target));
+                }
                 self.update_boundary(scope, runtime_ptr, Some(target));
             }
             dispatch_pointer_capture_events(
@@ -1441,6 +1450,11 @@ impl HoveringPointerInput<'_> {
                 trigger,
             );
         }
+        // Touch resolves its destination after capture listeners run, without
+        // changing the hover state of the mouse.
+        let Some(surface_hit) = hover_surface else {
+            return;
+        };
         let capture =
             unsafe { &*runtime_ptr }.active_pointer_capture_target(self.pointer.pointer_id);
         let runtime = unsafe { &*runtime_ptr };
@@ -2013,7 +2027,7 @@ impl ScriptVm {
                     scope,
                     runtime_ptr,
                     &events,
-                    surface,
+                    Some(surface),
                     &mut trigger,
                 );
                 let target = runtime()
@@ -2579,7 +2593,7 @@ impl ScriptVm {
                     scope,
                     runtime_ptr,
                     &pending_pointer_capture_events,
-                    surface_hit,
+                    Some(surface_hit),
                     &mut pointer_trigger,
                 );
             }
@@ -2620,7 +2634,7 @@ impl ScriptVm {
                     pointer_dispatch_target.handle,
                     "pointerrawupdate",
                     event,
-                    pointer_id,
+                    pointer,
                 );
                 let events =
                     unsafe { &mut *runtime_ptr }.process_pending_pointer_capture(pointer_id);
@@ -2652,7 +2666,7 @@ impl ScriptVm {
                         scope,
                         runtime_ptr,
                         &events,
-                        move_hit,
+                        Some(move_hit),
                         &mut pointer_trigger,
                     );
                     let Some(target) = unsafe { &*runtime_ptr }.pointer_origin(pointer_id).hit()
@@ -2725,7 +2739,7 @@ impl ScriptVm {
                     pointer_dispatch_handle,
                     pointer_event_name,
                     event,
-                    pointer_id,
+                    pointer,
                 );
                 if pointer_event_name == "pointerdown" && !dispatched.allows_default() {
                     suppress_compat_mouse_events = true;
@@ -3046,7 +3060,7 @@ impl ScriptVm {
                         scope,
                         runtime_ptr,
                         &[],
-                        released_hit,
+                        Some(released_hit),
                         &mut pointer_trigger,
                     );
                     release_mouse = true;
@@ -3811,25 +3825,20 @@ impl ScriptVm {
                     if event_name == "touchmove" {
                         movement = screen_delta;
                     }
-                    if event_name == "touchstart" {
-                        // Implicit touch capture is installed before pointerdown.
-                        runtime.record_pointer_input_target(pointer_id, target);
-                        runtime.set_pending_pointer_capture_target(pointer_id, target);
-                        Vec::new()
-                    } else {
-                        runtime.process_pending_pointer_capture(pointer_id)
-                    }
+                    runtime.process_pending_pointer_capture(pointer_id)
                 };
-                dispatch_pointer_capture_events(
-                    scope,
-                    runtime_ptr,
-                    pointer_id,
-                    &pending_capture_events,
-                    InputEventCoordinates::from_root(point.x, point.y),
+                let touch = HoveringPointerInput {
+                    position: InputPosition::headless(point.x, point.y),
                     button,
                     buttons,
-                    &pointer,
-                    0,
+                    pointer: &pointer,
+                    modifiers: 0,
+                };
+                touch.dispatch_capture_events(
+                    scope,
+                    runtime_ptr,
+                    &pending_capture_events,
+                    None,
                     &mut pointer_trigger,
                 );
                 // Capture callbacks can disconnect the target or release capture.
@@ -3848,13 +3857,6 @@ impl ScriptVm {
                         )?
                         .map_or(target, |hit| hit.handle)
                     };
-                let touch = HoveringPointerInput {
-                    position: InputPosition::headless(point.x, point.y),
-                    button,
-                    buttons,
-                    pointer: &pointer,
-                    modifiers: 0,
-                };
                 let root_to_frame = runtime
                     .dom_host()
                     .owner_document_handle(pointer_handle)
@@ -3898,7 +3900,7 @@ impl ScriptVm {
                         pointer_handle,
                         pointer_event_name,
                         event,
-                        pointer_id,
+                        &pointer,
                     );
                     if event_name == "touchstart"
                         && !dispatched.allows_default()

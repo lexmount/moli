@@ -96,7 +96,7 @@ impl HoveringPointerInput<'_> {
                         target,
                         name,
                         event,
-                        self.pointer.pointer_id,
+                        self.pointer,
                     );
                 }
             },
