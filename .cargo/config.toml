@@ -18,7 +18,7 @@ rustflags = ["-Clink-arg=-Wl,--thinlto-cache-dir=target/thinlto-cache"]
 # Bound ThinLTO imports while keeping small V8 callbacks inlineable.
 # Recheck the threshold when upgrading V8 or LLVM.
 [target.'cfg(any(all(target_os = "linux", any(target_env = "gnu", target_env = "ohos")), target_os = "macos", target_os = "android"))']
-rustflags = ["-Clink-arg=-Wl,-mllvm,-import-instr-limit=28"]
+rustflags = ["-Clink-arg=-Wl,-mllvm,-import-instr-limit=20"]
 
 [target.'cfg(target_env = "msvc")']
 linker = "rust-lld"
@@ -27,7 +27,7 @@ linker = "rust-lld"
 # Chromium's UCRT shim and the bundled C++ runtime use the static release CRT.
 rustflags = [
     "-Cprefer-dynamic=no", "-Ctarget-feature=+crt-static",
-    "-Clink-arg=/mllvm:-import-instr-limit=28",
+    "-Clink-arg=/mllvm:-import-instr-limit=20",
 ]
 
 [target.'cfg(target_os = "macos")']
