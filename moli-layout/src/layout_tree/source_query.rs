@@ -583,7 +583,7 @@ where
 
     pub fn box_model_for_source(&self, source: N) -> Option<LayoutBoxModel> {
         let view = self.source_view(source);
-        let output = view.tree.css_output(source)?;
+        let output = view.tree.geometry_output(source)?;
         let mut model = view.tree.box_model_for_output(&output)?;
         if !view.embeddings.is_empty() {
             let transform = view.viewport_space()?.local_to_viewport;
@@ -1516,11 +1516,13 @@ mod tests {
         OBJECT_VISITS.set(0);
         assert_eq!(tree.client_rects_for_source(1), css_rects);
         assert!(tree.client_rects_for_source(3).is_empty());
-        assert!(tree.box_model_for_source(11).is_none());
+        assert!(tree.box_model_for_source(1).is_some());
         assert!(tree.text_range_rects(11, 0..1).is_empty());
         assert_eq!(OBJECT_VISITS.get(), 0);
         assert_eq!(tree.client_rects_for_source(11), [first, second]);
         assert_eq!(OBJECT_VISITS.get(), 2);
+        assert_eq!(tree.box_model_for_source(11).unwrap().border, first);
+        assert_eq!(OBJECT_VISITS.get(), 4);
         assert_eq!(PROXY_VISITS.get(), 0);
 
         assert_eq!(tree.source_output(3).unwrap().scroll_proxy_boxes, [owner]);
