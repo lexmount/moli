@@ -1108,7 +1108,7 @@ fn detached_resource_template_accessors_use_owner_prototypes() {
     iframe.sandbox = "allow-scripts";
     iframe.allowFullscreen = true;
     assert(iframe.csp === "123456" && iframe.getAttribute("csp") === "123456", "iframe csp");
-    assert(iframe.sandbox === "allow-scripts" && iframe.getAttribute("sandbox") === "allow-scripts", "iframe sandbox");
+    assert(iframe.sandbox.value === "allow-scripts" && iframe.getAttribute("sandbox") === "allow-scripts", "iframe sandbox");
     assert(iframe.allowFullscreen === true && iframe.getAttribute("allowfullscreen") === "", "iframe allowFullscreen");
     for (const name of ["csp", "sandbox", "allowFullscreen"]) {
       assert(!own(iframe, name), `iframe.${name} should stay inherited after set`);
@@ -1117,7 +1117,7 @@ fn detached_resource_template_accessors_use_owner_prototypes() {
     }
     iframe.setAttribute("csp", "default-src 'self'");
     assert(iframe.csp === "default-src 'self'", "iframe csp after delete");
-    assert(iframe.sandbox === "allow-scripts", "iframe sandbox after delete");
+    assert(iframe.sandbox.value === "allow-scripts", "iframe sandbox after delete");
     assert(iframe.allowFullscreen === true, "iframe allowFullscreen after delete");
   }
 
