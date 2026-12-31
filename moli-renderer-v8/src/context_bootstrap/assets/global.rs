@@ -306,6 +306,23 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CSSNumericArray::NAME
             | api::CSSOKLCH::NAME
             | api::CSSOKLab::NAME
+            | api::CSSConditionRule::NAME
+            | api::CSSContainerRule::NAME
+            | api::CSSCounterStyleRule::NAME
+            | api::CSSCustomMediaRule::NAME
+            | api::CSSFontFaceRule::NAME
+            | api::CSSFontPaletteValuesRule::NAME
+            | api::CSSGroupingRule::NAME
+            | api::CSSImportRule::NAME
+            | api::CSSKeyframesRule::NAME
+            | api::CSSLayerBlockRule::NAME
+            | api::CSSLayerStatementRule::NAME
+            | api::CSSMediaRule::NAME
+            | api::CSSNamespaceRule::NAME
+            | api::CSSPageRule::NAME
+            | api::CSSRule::NAME
+            | api::CSSScopeRule::NAME
+            | api::CSSSupportsRule::NAME
             | api::CSSFontFaceDescriptors::NAME
             | api::CSSPageDescriptors::NAME
             | api::CSSFontFeatureValuesRule::NAME

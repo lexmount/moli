@@ -7,7 +7,7 @@ use moli_css_parse::CssCounterStyleProperty::{self, Descriptor, Name};
 use style::counter_style::DescriptorId;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSCounterStyleRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSCounterStyleRule, enumerable, signature)]
 pub(crate) struct CssCounterStyleRulePrototypeDeclaration {
     #[webapi(accessor_property, getter = get_property, setter = set_property, data = callback_data_index_value(scope, 0))]
     name: (),

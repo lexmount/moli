@@ -48,8 +48,8 @@ use crate::{
     document_runtime::DomHandle,
     dom::native::Node,
     util::{
-        call_object_method, get_private_object, get_private_value, global_constructor_prototype,
-        serialize_v8_array, set_private_value,
+        call_object_method, get_private_object, get_private_value, serialize_v8_array,
+        set_private_value,
     },
 };
 use moli_css_parse::CssRuleInsertError;

@@ -48,23 +48,18 @@ pub(crate) fn build_css_generic_at_rule_object_from_stylo_rule_type<'s>(
     parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
     parent_rule: Option<v8::Local<'s, v8::Object>>,
 ) -> v8::Local<'s, v8::Object> {
-    let prototype_name = css_at_rule_prototype_name_for_stylo_rule_type(stylo_rule_type);
+    let object = css_at_rule_interface(stylo_rule_type)
+        .new_instance(scope)
+        .expect("CSS at-rule instance should bind");
     let rule_type = css_rule_type_from_stylo_rule_type(stylo_rule_type);
     let declaration = CssAtRuleDeclaration {
         rule_type,
         parent_rule,
         parent_style_sheet,
     };
-    let object = bind_css_at_rule_declaration(
-        scope,
-        declaration,
-        stylo_rule_type == CssRuleType::Keyframes,
-    );
-    web_api_interfaces::initialize(scope, object, prototype_name)
-        .expect("CSS rule interface identity should initialize");
-    if let Some(prototype) = global_constructor_prototype(scope, prototype_name) {
-        let _ = object.set_prototype(scope, prototype.into());
-    }
+    declaration
+        .initialize(scope, object)
+        .expect("CSS at-rule slots should initialize");
     object
 }
 
@@ -183,44 +178,25 @@ pub(crate) fn retire_css_rule_list_for_stylesheet_replacement<'s>(
     reset_css_rule_list_materialized_items(scope, rules);
 }
 
-fn bind_css_at_rule_declaration<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    declaration: CssAtRuleDeclaration<'s>,
-    indexed_keyframes: bool,
-) -> v8::Local<'s, v8::Object> {
-    if !indexed_keyframes {
-        return declaration
-            .bind(scope)
-            .expect("CSS at-rule declaration should bind");
-    }
-    let object = new_css_keyframes_rule_object(scope);
-    declaration
-        .bind_into(scope, object)
-        .expect("CSSKeyframesRule declaration should bind into indexed wrapper");
-    object
-}
-
-pub(crate) fn css_at_rule_prototype_name_for_stylo_rule_type(
-    rule_type: CssRuleType,
-) -> &'static str {
+fn css_at_rule_interface(rule_type: CssRuleType) -> moli_webapi_declare::WebApiInterfaceDescriptor {
     match rule_type {
-        CssRuleType::Import => "CSSImportRule",
-        CssRuleType::Media => "CSSMediaRule",
-        CssRuleType::CustomMedia => "CSSCustomMediaRule",
-        CssRuleType::FontFace => "CSSFontFaceRule",
-        CssRuleType::FontFeatureValues => "CSSFontFeatureValuesRule",
-        CssRuleType::FontPaletteValues => "CSSFontPaletteValuesRule",
-        CssRuleType::Keyframes => "CSSKeyframesRule",
-        CssRuleType::Page => "CSSPageRule",
-        CssRuleType::Namespace => "CSSNamespaceRule",
-        CssRuleType::CounterStyle => "CSSCounterStyleRule",
-        CssRuleType::Supports => "CSSSupportsRule",
-        CssRuleType::LayerBlock => "CSSLayerBlockRule",
-        CssRuleType::LayerStatement => "CSSLayerStatementRule",
-        CssRuleType::Container => "CSSContainerRule",
-        CssRuleType::Scope => "CSSScopeRule",
-        CssRuleType::StartingStyle => "CSSStartingStyleRule",
-        _ => "CSSRule",
+        CssRuleType::Import => web_api_interfaces::CSSImportRule::DESCRIPTOR,
+        CssRuleType::Media => web_api_interfaces::CSSMediaRule::DESCRIPTOR,
+        CssRuleType::CustomMedia => web_api_interfaces::CSSCustomMediaRule::DESCRIPTOR,
+        CssRuleType::FontFace => web_api_interfaces::CSSFontFaceRule::DESCRIPTOR,
+        CssRuleType::FontFeatureValues => web_api_interfaces::CSSFontFeatureValuesRule::DESCRIPTOR,
+        CssRuleType::FontPaletteValues => web_api_interfaces::CSSFontPaletteValuesRule::DESCRIPTOR,
+        CssRuleType::Keyframes => web_api_interfaces::CSSKeyframesRule::DESCRIPTOR,
+        CssRuleType::Page => web_api_interfaces::CSSPageRule::DESCRIPTOR,
+        CssRuleType::Namespace => web_api_interfaces::CSSNamespaceRule::DESCRIPTOR,
+        CssRuleType::CounterStyle => web_api_interfaces::CSSCounterStyleRule::DESCRIPTOR,
+        CssRuleType::Supports => web_api_interfaces::CSSSupportsRule::DESCRIPTOR,
+        CssRuleType::LayerBlock => web_api_interfaces::CSSLayerBlockRule::DESCRIPTOR,
+        CssRuleType::LayerStatement => web_api_interfaces::CSSLayerStatementRule::DESCRIPTOR,
+        CssRuleType::Container => web_api_interfaces::CSSContainerRule::DESCRIPTOR,
+        CssRuleType::Scope => web_api_interfaces::CSSScopeRule::DESCRIPTOR,
+        CssRuleType::StartingStyle => web_api_interfaces::CSSStartingStyleRule::DESCRIPTOR,
+        _ => web_api_interfaces::CSSRule::DESCRIPTOR,
     }
 }
 

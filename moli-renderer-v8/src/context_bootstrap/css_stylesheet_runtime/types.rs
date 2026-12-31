@@ -218,7 +218,7 @@ declare_link_style! {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSRule, enumerable, signature)]
 pub struct CssRulePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_rule_type_getter_callback)]
     r#type: (),
@@ -235,7 +235,7 @@ pub struct CssRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSGroupingRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSGroupingRule, enumerable, signature)]
 pub struct CssGroupingRulePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_grouping_rule_css_rules_getter_callback)]
     pub css_rules: (),
@@ -246,14 +246,14 @@ pub struct CssGroupingRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSConditionRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSConditionRule, enumerable, signature)]
 pub struct CssConditionRulePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_condition_rule_condition_text_getter_callback)]
     pub condition_text: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSMediaRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSMediaRule, enumerable, signature)]
 pub struct CssMediaRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -266,14 +266,14 @@ pub struct CssMediaRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSSupportsRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSSupportsRule, enumerable, signature)]
 pub struct CssSupportsRulePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_supports_rule_matches_getter_callback)]
     pub matches: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSContainerRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSContainerRule, enumerable, signature)]
 pub struct CssContainerRulePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_container_rule_conditions_getter_callback)]
     pub conditions: (),
@@ -284,21 +284,21 @@ pub struct CssContainerRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSLayerBlockRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSLayerBlockRule, enumerable, signature)]
 pub struct CssLayerBlockRulePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_layer_block_rule_name_getter_callback)]
     pub name: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSLayerStatementRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSLayerStatementRule, enumerable, signature)]
 pub struct CssLayerStatementRulePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_layer_statement_rule_name_list_getter_callback)]
     pub name_list: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSScopeRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSScopeRule, enumerable, signature)]
 pub struct CssScopeRulePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_scope_rule_start_getter_callback)]
     pub start: (),
@@ -307,7 +307,7 @@ pub struct CssScopeRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSImportRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSImportRule, enumerable, signature)]
 pub struct CssImportRulePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_import_rule_href_getter_callback)]
     pub href: (),
@@ -326,7 +326,7 @@ pub struct CssImportRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSFontFaceRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSFontFaceRule, enumerable, signature)]
 pub struct CssFontFaceRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -392,7 +392,7 @@ pub struct CssPropertyRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSPageRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSPageRule, enumerable, signature)]
 pub struct CssPageRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -409,7 +409,7 @@ pub struct CssPageRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSKeyframesRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSKeyframesRule, enumerable, signature)]
 pub struct CssKeyframesRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -452,7 +452,7 @@ pub struct CssKeyframeRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSNamespaceRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSNamespaceRule, enumerable, signature)]
 pub struct CssNamespaceRulePrototypeDeclaration {
     #[webapi(
         accessor_property = "namespaceURI",

@@ -4,7 +4,7 @@ use super::*;
 use crate::web_api_interfaces;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSCustomMediaRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSCustomMediaRule, enumerable, signature)]
 pub(super) struct CssCustomMediaRulePrototypeDeclaration {
     #[webapi(accessor_property, getter = name_getter)]
     name: (),

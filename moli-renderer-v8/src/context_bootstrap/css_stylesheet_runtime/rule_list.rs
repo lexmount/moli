@@ -70,12 +70,6 @@ impl indexed::IndexedList for KeyframesList {
     }
 }
 
-pub(crate) fn new_css_keyframes_rule_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
-    indexed::new_object::<KeyframesList>(scope)
-}
-
 pub(crate) fn new_css_rule_list_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
