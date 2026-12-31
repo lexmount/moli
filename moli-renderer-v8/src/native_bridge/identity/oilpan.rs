@@ -54,14 +54,19 @@ struct HeapNode {
     // Closed, unnumbered branch size including this node. Only read by
     // the mutator, in the existing padding before the first traced field.
     pending_size: std::cell::Cell<u16>,
-    edges: Mutex<NodeEdges>,
+    edges: NodeEdgeLock,
     // Only the owning live store can borrow the payload. GC traces the
     // links separately, never reading the Rust data during an edit.
     payload: UnsafeCell<Node>,
 }
 
-// Tracing can run off the isolate thread. Share a single lock for the
-// barriered updates and the marker. Never hold it across a GC allocation.
+// Only the DOM mutator and concurrent marker touch these fixed-size
+// slots. No GC allocation or JS entry while holding this lock. Yield on
+// contention and release with a single store on the ordinary path.
+// Keep the raw lock separate from the slots. A tracing guard must only
+// borrow them immutably, alongside strong-edge reads in HeapNode::edge.
+type NodeEdgeLock = lock_api::Mutex<spin::mutex::SpinMutex<(), spin::Yield>, NodeEdges>;
+
 #[repr(C)]
 struct NodeEdges {
     tree: [Member<HeapNode>; LINKS.len()],
@@ -247,7 +252,7 @@ impl HeapNode {
             pending_wrapper: std::cell::Cell::new(false),
             pending_size: std::cell::Cell::new(1),
             payload: UnsafeCell::new(node),
-            edges: Mutex::new(NodeEdges {
+            edges: NodeEdgeLock::new(NodeEdges {
                 // The parser owns a rooted path to all initial targets.
                 // Construct the edges once, before publishing this object.
                 tree: LINKS.map(|link| match (fragment, link) {

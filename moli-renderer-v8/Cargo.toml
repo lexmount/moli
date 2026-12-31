@@ -132,7 +132,9 @@ httpdate = "1.0.3"
 html5ever = "0.40"
 hashlink = "0.12.2"
 indexmap = "2.14.2"
+lock_api = "0.4.14"
 parking_lot = "0.13.0"
+spin = { version = "0.10.1", default-features = false, features = ["lock_api", "spin_mutex", "std"] }
 fastrand = "2.3.0"
 markup5ever = "0.40"
 serde = { version = "1.0.228", features = ["derive"] }
