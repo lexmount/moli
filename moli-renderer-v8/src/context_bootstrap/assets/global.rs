@@ -334,6 +334,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DOMQuad::NAME
             | api::DOMRect::NAME
             | api::DOMRectReadOnly::NAME
+            | api::Document::NAME
+            | api::ShadowRoot::NAME
             | api::DecompressionStream::NAME
             | api::DeviceMotionEventAcceleration::NAME
             | api::DeviceMotionEventRotationRate::NAME

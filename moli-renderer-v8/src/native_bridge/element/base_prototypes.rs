@@ -813,7 +813,7 @@ pub(super) struct ElementAriaElementReflectionDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document)]
+#[webapi(interface = web_api_interfaces::Document, signature)]
 pub(super) struct DocumentCustomElementRegistryPrototypeDeclaration {
     #[webapi(
         accessor_property = "customElementRegistry",

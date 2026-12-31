@@ -142,7 +142,7 @@ struct CssTransitionAccessors {
     transition_property: (),
 }
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentAnimationAccessors {
     #[webapi(method, length = 0, callback = root_get_animations_callback)]
     get_animations: (),
@@ -150,7 +150,7 @@ struct DocumentAnimationAccessors {
     timeline: (),
 }
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ShadowRoot, enumerable)]
+#[webapi(interface = web_api_interfaces::ShadowRoot, enumerable, signature)]
 struct ShadowRootAnimationMethods {
     #[webapi(method, length = 0, callback = root_get_animations_callback)]
     get_animations: (),
