@@ -125,7 +125,7 @@ struct NavigatorObjectDeclaration<'scope> {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Navigator, enumerable)]
+#[webapi(interface = web_api_interfaces::Navigator, enumerable, signature)]
 struct NavigatorRuntimeDataPrototypeDeclaration {
     #[webapi(accessor_property, getter = navigator_runtime_data_getter_callback, data = callback_data_index_value(scope, 7))]
     vendor_sub: (),
@@ -207,7 +207,7 @@ struct NavigatorCredentialsPrototypeDeclaration {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Navigator)]
+#[webapi(interface = web_api_interfaces::Navigator, signature)]
 struct NavigatorPrototypeMethodsDeclaration {
     #[webapi(method, enumerable, length = 0, callback = navigator_get_gamepads_callback)]
     get_gamepads: (),

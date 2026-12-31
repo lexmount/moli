@@ -88,7 +88,21 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::DOMParser::DESCRIPTOR, true),
             (api::SVGAnimatedLength::DESCRIPTOR, true),
             (api::VTTRegion::DESCRIPTOR, true),
-            (api::Navigator::DESCRIPTOR, false),
+            (api::AbortController::DESCRIPTOR, true),
+            (api::AbortSignal::DESCRIPTOR, true),
+            (api::DeviceMotionEventAcceleration::DESCRIPTOR, true),
+            (api::DeviceMotionEventRotationRate::DESCRIPTOR, true),
+            (api::GeolocationCoordinates::DESCRIPTOR, true),
+            (api::GeolocationPosition::DESCRIPTOR, true),
+            (api::GeolocationPositionError::DESCRIPTOR, true),
+            (api::Screen::DESCRIPTOR, true),
+            (api::ScreenOrientation::DESCRIPTOR, true),
+            (api::BroadcastChannel::DESCRIPTOR, true),
+            (api::MessagePort::DESCRIPTOR, true),
+            (api::Notification::DESCRIPTOR, true),
+            (api::TaskController::DESCRIPTOR, true),
+            (api::TaskSignal::DESCRIPTOR, true),
+            (api::Navigator::DESCRIPTOR, true),
             (api::IDBOpenDBRequest::DESCRIPTOR, true),
             (api::EventTarget::DESCRIPTOR, false),
             (api::Event::DESCRIPTOR, true),
@@ -219,6 +233,106 @@ fn window_fetch_and_url_members_accept_only_their_native_receiver() {
           assert(type.prototype.get.call(instance, 'x') === expected, type.name);
         }
         check(realm, response, realm.Response.prototype.text, true);
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_abort_members_keep_the_controller_signal_after_prototype_removal() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const controller = new other.AbortController();
+        const signal = controller.signal;
+        const get = (C, key) => Object.getOwnPropertyDescriptor(C.prototype, key).get;
+        const read = get(realm.AbortController, 'signal');
+        const abort = realm.AbortController.prototype.abort;
+        const status = get(realm.AbortSignal, 'aborted');
+        const reason = get(realm.AbortSignal, 'reason');
+        for (const fn of [read, abort]) check(realm, controller, fn);
+        for (const fn of [reason, status, realm.AbortSignal.prototype.throwIfAborted]) check(realm, signal, fn);
+        Object.setPrototypeOf(controller, null);
+        Object.setPrototypeOf(signal, null);
+        assert(read.call(controller) === signal && !status.call(signal), 'signal identity');
+        const token = {};
+        abort.call(controller, token);
+        assert(status.call(signal) && reason.call(signal) === token, 'native abort state');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_screen_and_device_motion_components_accept_foreign_receivers() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        getters(realm, 'Screen', other.screen, ['width', 'height', 'orientation']);
+        getters(realm, 'ScreenOrientation', other.screen.orientation, ['type', 'angle']);
+        const motion = new other.DeviceMotionEvent('devicemotion', {
+          acceleration: {x: 1, y: 2, z: 3}, rotationRate: {alpha: 4, beta: 5, gamma: 6},
+        });
+        getters(realm, 'DeviceMotionEventAcceleration', motion.acceleration, ['x', 'y']);
+        getters(realm, 'DeviceMotionEventRotationRate', motion.rotationRate, ['alpha', 'beta']);
+        const read = Object.getOwnPropertyDescriptor(realm.DeviceMotionEventAcceleration.prototype, 'z').get;
+        const vector = motion.acceleration;
+        Object.setPrototypeOf(vector, null);
+        assert(read.call(vector) === 3, 'acceleration');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_task_and_messaging_objects_accept_foreign_native_receivers() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const channel = new other.MessageChannel();
+        const broadcast = new other.BroadcastChannel('window-signature');
+        const controller = new other.TaskController();
+        const signal = controller.signal;
+        const notification = new other.Notification('test');
+        for (const [name, property, value] of [
+            ['BroadcastChannel', 'name', broadcast],
+            ['MessagePort', 'onmessage', channel.port1],
+            ['TaskSignal', 'priority', signal],
+            ['Notification', 'title', notification],
+        ]) {
+          const get = Object.getOwnPropertyDescriptor(realm[name].prototype, property).get;
+          const expected = value[property];
+          check(realm, value, get);
+          Object.setPrototypeOf(value, null);
+          assert(get.call(value) === expected, name + '.' + property);
+        }
+        const change = realm.TaskController.prototype.setPriority;
+        check(realm, controller, change);
+        Object.setPrototypeOf(controller, null);
+        change.call(controller, 'background');
+        const priority = Object.getOwnPropertyDescriptor(realm.TaskSignal.prototype, 'priority').get;
+        assert(priority.call(signal) === 'background', 'changed priority');
+        realm.MessagePort.prototype.close.call(channel.port1);
+        channel.port2.close();
+        realm.BroadcastChannel.prototype.close.call(broadcast);
+        realm.Notification.prototype.close.call(notification);
+        receiverChecks.getters(realm, 'Navigator', other.navigator, ['language', 'vendor', 'maxTouchPoints']);
       }
     })()"#,
     )
