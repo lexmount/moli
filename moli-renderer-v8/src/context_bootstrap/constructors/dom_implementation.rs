@@ -1,19 +1,19 @@
 use super::*;
 use crate::native_bridge::throw_dom_exception;
-use crate::util::{get_private_object, get_private_value, set_private_value};
+use crate::util::get_private_object;
 use crate::web_api_interfaces;
 use crate::webidl;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::DOMImplementation)]
-struct DomImplementationSingletonDeclaration<'scope> {
+struct DomImplementationObjectDeclaration<'scope> {
     #[webapi(slot = DOM_IMPLEMENTATION_OWNER_DOCUMENT_SLOT)]
-    owner_document: Option<v8::Local<'scope, v8::Object>>,
+    owner_document: v8::Local<'scope, v8::Object>,
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMImplementation)]
+#[webapi(interface = web_api_interfaces::DOMImplementation, signature)]
 struct DomImplementationPrototypeMethodsDeclaration {
     #[webapi(method, enumerable, length = 0, callback = dom_implementation_has_feature_callback)]
     has_feature: (),
@@ -286,28 +286,13 @@ fn dom_implementation_create_document_callback<'s>(
     }
 }
 
-pub(crate) fn ensure_dom_implementation_singleton<'s>(
+pub(crate) fn new_dom_implementation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
+    owner_document: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(singleton) = get_private_value(scope, global, DOM_IMPLEMENTATION_SINGLETON_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        return Some(singleton);
-    }
-    let owner_document = global
-        .get(scope, v8str(scope, "document").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    let singleton = DomImplementationSingletonDeclaration { owner_document }
+    DomImplementationObjectDeclaration { owner_document }
         .bind(scope)
-        .ok()?;
-    set_private_value(
-        scope,
-        global,
-        DOM_IMPLEMENTATION_SINGLETON_SLOT,
-        singleton.into(),
-    );
-    Some(singleton)
+        .ok()
 }
 
 pub(in crate::context_bootstrap) fn install_dom_implementation_template_bindings<'s>(

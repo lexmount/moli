@@ -88,3 +88,29 @@ fn create_html_document_preserves_title_argument_and_omission() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn window_dom_implementation_is_bound_to_the_document_and_its_realm() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const proto = realm.DOMImplementation.prototype;
+        const read = Object.getOwnPropertyDescriptor(realm.Document.prototype, "implementation").get;
+        const first = other.document.implementation;
+        const html = first.createHTMLDocument("detached");
+        const xml = new other.DOMParser().parseFromString("<r/>", "application/xml");
+        const seen = new Set();
+        for (const doc of [other.document, html, xml]) {
+            const binding = read.call(doc);
+            assert(!seen.has(binding), "per-document identity");
+            seen.add(binding);
+            assert(Object.getPrototypeOf(binding) === other.DOMImplementation.prototype, "prototype");
+            check(realm, binding, proto.hasFeature);
+            check(realm, binding, proto.createDocumentType);
+            Object.setPrototypeOf(binding, null);
+            const type = proto.createDocumentType.call(binding, "root", "", "");
+            assert(type.ownerDocument === doc, "owner");
+            assert(read.call(doc) === binding && proto.hasFeature.call(binding), "cache");
+        }
+        "#,
+    );
+}
