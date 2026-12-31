@@ -1,13 +1,43 @@
-use std::collections::HashMap;
+use std::borrow::Cow;
 
 use xmlparser::XmlCharExt;
 
-use super::EntityResolver;
+use super::{EntityResolver, attributes::AttributeLists};
+
+/// Expand entities before applying declarations, so that markup supplied
+/// by an entity gets the same defaults as literal start tags.
+pub(super) struct XmlBody {
+    entities: EntityStream,
+    attributes: AttributeLists,
+}
+
+impl XmlBody {
+    pub(super) fn new(resolver: EntityResolver, attributes: AttributeLists) -> Self {
+        Self {
+            entities: EntityStream::new(resolver),
+            attributes,
+        }
+    }
+
+    pub(super) fn feed(&mut self, input: &str, mut emit: impl FnMut(&str)) {
+        let expanded = self.entities.expand(input);
+        if self.attributes.is_empty() {
+            emit(&expanded);
+        } else {
+            self.attributes
+                .feed(&expanded, &mut self.entities.resolver, emit);
+        }
+    }
+
+    pub(super) fn error(&self) -> Option<&'static str> {
+        self.entities.error().or_else(|| self.attributes.error())
+    }
+}
 
 /// Track where references are permitted without retaining entire tags, text
 /// nodes or CDATA sections. xml5ever still parses the expanded input, including
 /// any markup in an entity's replacement text.
-pub(super) struct EntityStream {
+struct EntityStream {
     resolver: EntityResolver,
     context: Context,
     depth: usize,
@@ -15,8 +45,9 @@ pub(super) struct EntityStream {
     longest_name: usize,
 }
 
-#[derive(Clone, Copy)]
-enum Context {
+#[derive(Clone, Copy, Default)]
+pub(super) enum Context {
+    #[default]
     Text,
     Open,
     StartTag,
@@ -31,14 +62,15 @@ enum Context {
 }
 
 impl EntityStream {
-    pub(super) fn new(declarations: HashMap<String, String>) -> Self {
-        let longest_name = declarations
+    fn new(resolver: EntityResolver) -> Self {
+        let longest_name = resolver
+            .declarations
             .keys()
             .map(String::len)
             .max()
             .unwrap_or_default();
         Self {
-            resolver: EntityResolver::new(declarations),
+            resolver,
             context: Context::Text,
             depth: 0,
             reference: String::new(),
@@ -46,11 +78,14 @@ impl EntityStream {
         }
     }
 
-    pub(super) fn feed(&mut self, input: &str, mut emit: impl FnMut(&str)) {
+    fn expand<'a>(&mut self, input: &'a str) -> Cow<'a, str> {
         use Context::*;
 
+        if self.longest_name == 0 {
+            return Cow::Borrowed(input);
+        }
         if matches!(self.context, Failed) {
-            return;
+            return Cow::Borrowed("");
         }
         let mut output = String::new();
         let mut start = 0;
@@ -59,8 +94,7 @@ impl EntityStream {
                 if ch == ';' {
                     if self.complete_reference(&mut output).is_none() {
                         self.context = Failed;
-                        emit(&output);
-                        return;
+                        return Cow::Owned(output);
                     }
                     self.reference.clear();
                     start = index + 1;
@@ -83,17 +117,21 @@ impl EntityStream {
                 output.push_str(&input[start..index]);
                 self.reference.push('&');
             } else {
-                self.advance(ch);
+                match (self.context, ch) {
+                    (StartTag, '>') => self.depth += 1,
+                    (EndTag, '>') => self.depth = self.depth.saturating_sub(1),
+                    _ => {}
+                }
+                self.context = self.context.advance(ch);
             }
         }
         if self.reference.is_empty() {
             if output.is_empty() {
-                emit(&input[start..]);
-                return;
+                return Cow::Borrowed(&input[start..]);
             }
             output.push_str(&input[start..]);
         }
-        emit(&output);
+        Cow::Owned(output)
     }
 
     fn complete_reference(&mut self, output: &mut String) -> Option<()> {
@@ -110,9 +148,21 @@ impl EntityStream {
         self.resolver.append_replacement(name, quote, output)
     }
 
-    fn advance(&mut self, ch: char) {
+    pub(super) fn error(&self) -> Option<&'static str> {
+        if matches!(self.context, Context::Failed) {
+            Some("Could not expand XML entity")
+        } else if !self.reference.is_empty() {
+            Some("Unterminated XML entity reference")
+        } else {
+            None
+        }
+    }
+}
+
+impl Context {
+    pub(super) fn advance(self, ch: char) -> Self {
         use Context::*;
-        self.context = match (self.context, ch) {
+        match (self, ch) {
             (Text, '<') => Open,
             (Open, '?') => Instruction(false),
             (Open, '!') => Bang,
@@ -129,44 +179,43 @@ impl EntityStream {
             (StartTag, '\'' | '"') => Attribute(ch),
             (Attribute(quote), ch) if ch == quote => StartTag,
             (StartTag, '/') => EmptyTag,
-            (EmptyTag, '>') => Text,
-            (StartTag, '>') => {
-                self.depth += 1;
-                Text
-            }
-            (EndTag, '>') => {
-                self.depth = self.depth.saturating_sub(1);
-                Text
-            }
+            (EmptyTag | StartTag | EndTag, '>') => Text,
             (context, _) => context,
-        };
-    }
-
-    pub(super) fn error(&self) -> Option<&'static str> {
-        if matches!(self.context, Context::Failed) {
-            Some("Could not expand XML entity")
-        } else if !self.reference.is_empty() {
-            Some("Unterminated XML entity reference")
-        } else {
-            None
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EntityStream, HashMap};
+    use super::{EntityResolver, EntityStream};
     use crate::xml_preprocess::MAX_ENTITY_EXPANSION_BYTES;
 
     #[test]
     fn xml_expansion_budget_is_shared_across_feeds_and_attributes() {
-        let mut stream = EntityStream::new(HashMap::from([("word".into(), "value".into())]));
+        let mut stream = EntityStream::new(EntityResolver {
+            declarations: [("word".into(), "value".into())].into(),
+            ..EntityResolver::default()
+        });
         stream.resolver.inserted_expansion_bytes = MAX_ENTITY_EXPANSION_BYTES - 10;
         let mut output = String::new();
         for input in ["<root key='&wo", "rd;'>", "&word;", "&word;", "</root>"] {
-            stream.feed(input, |part| output.push_str(part));
+            output.push_str(&stream.expand(input));
         }
         assert_eq!(output, "<root key='value'>value");
         assert!(stream.error().is_some());
+    }
+
+    #[test]
+    fn xml_attribute_defaults_share_the_entity_expansion_budget() {
+        let source = "<!DOCTYPE r [<!ENTITY word 'ok'><!ATTLIST v a CDATA 'x'>]><r/>";
+        let (_, body) = crate::xml_preprocess::read_subset(source, "<!DOCTYPE r [".len()).unwrap();
+        let mut body = body.unwrap();
+        body.entities.resolver.inserted_expansion_bytes = MAX_ENTITY_EXPANSION_BYTES - 8;
+        let mut output = String::new();
+        body.feed("<r>&word;<v/>", |part| output.push_str(part));
+        assert_eq!(output, "<r>ok<v a=\"x\"/>");
+        assert!(body.error().is_none());
+        body.feed("<v/></r>", |_| {});
+        assert!(body.error().is_some());
     }
 }

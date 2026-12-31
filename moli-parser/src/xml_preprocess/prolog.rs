@@ -1,16 +1,14 @@
-use std::collections::HashMap;
-
-use super::{XmlTokenizer, XmlTokenizerToken, is_xml_space, read_subset, stream::EntityStream};
+use super::{XmlTokenizer, XmlTokenizerToken, is_xml_space, read_subset, stream::XmlBody};
 
 const DECLARATION_OPEN: &str = "<!";
 
 /// Retain the doctype across feeds and only scan the document body when
-/// the internal subset actually declared entities.
+/// the internal subset declares entities or attribute lists.
 #[derive(Default)]
 pub(crate) struct XmlProlog {
     state: State,
     pending: String,
-    entities: Option<Box<EntityStream>>,
+    body: Option<Box<XmlBody>>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -61,7 +59,7 @@ impl XmlProlog {
                 (Quoted(q), _) => Quoted(q),
                 (Doctype, b'[') => Between,
                 (Between, b']') if !self.pending.is_empty() => AfterSubset,
-                (Bang, b'E') if !self.pending.is_empty() => Declaration,
+                (Bang, b'E' | b'A' | b'N') if !self.pending.is_empty() => Declaration,
                 (Declaration, b'\'' | b'"') => DeclarationQuoted(byte),
                 (DeclarationQuoted(q), b) if b == q => Declaration,
                 (DeclarationQuoted(q), _) => DeclarationQuoted(q),
@@ -96,27 +94,23 @@ impl XmlProlog {
 
     fn process_subset(&mut self) {
         let mut tokens = XmlTokenizer::from(self.pending.as_str());
-        let mut declarations = HashMap::new();
         if let Some(Ok(XmlTokenizerToken::DtdStart { span, .. })) = tokens.next()
-            && let Some(range) =
-                read_subset(&self.pending, span.end(), &mut tokens, &mut declarations)
+            && let Some((range, body)) = read_subset(&self.pending, span.end())
         {
             self.pending.replace_range(range, "");
-            if !declarations.is_empty() {
-                self.entities = Some(Box::new(EntityStream::new(declarations)));
-            }
+            self.body = body;
         }
     }
 
     fn feed_body(&mut self, input: &str, mut emit: impl FnMut(&str)) {
-        if let Some(entities) = &mut self.entities {
-            entities.feed(input, emit);
+        if let Some(body) = &mut self.body {
+            body.feed(input, emit);
         } else {
             emit(input);
         }
     }
 
     pub(crate) fn entity_error(&self) -> Option<&'static str> {
-        self.entities.as_deref().and_then(EntityStream::error)
+        self.body.as_deref().and_then(XmlBody::error)
     }
 }

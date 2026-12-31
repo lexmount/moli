@@ -1110,6 +1110,50 @@ mod tests {
     }
 
     #[test]
+    fn xml_attribute_defaults_survive_every_input_split() {
+        let source = concat!(
+            "<!DOCTYPE root [<!ATTLIST root id ID #IMPLIED>",
+            "<!NOTATION txt SYSTEM 'text/plain'><!ENTITY item '<v/>'>",
+            "<!ATTLIST v id CDATA 'default' format NOTATION (txt) 'txt' words NMTOKENS ' a  b '>",
+            "]><root><!-- <v/> --><?pi <v/>?><![CDATA[<v/>]]>&item;",
+            "<v id='explicit' words='  c \t d  '>é</v></root>",
+        );
+        for (split, _) in source.char_indices() {
+            let mut stream = XmlDocumentStream::new(test_url());
+            stream.append_to_end(source[..split].to_owned());
+            while stream.has_pending_input() {
+                let _ = stream.pump_next_parser_step(0);
+            }
+            stream.append_to_end(source[split..].to_owned());
+            let doc = stream.finish();
+            assert!(
+                doc.parse_errors().is_empty(),
+                "split {split}: {:?}",
+                doc.parse_errors()
+            );
+            let root = doc.document_element_node_id().unwrap();
+            assert_eq!(
+                doc.node(root)
+                    .unwrap()
+                    .as_element()
+                    .unwrap()
+                    .attribute("id"),
+                None
+            );
+            for (id, words) in [("default", "a b"), ("explicit", "c d")] {
+                let item = doc
+                    .node(element_by_id(&doc, id).unwrap())
+                    .unwrap()
+                    .as_element()
+                    .unwrap();
+                assert_eq!(item.attribute("format"), Some("txt"), "split {split}");
+                assert_eq!(item.attribute("words"), Some(words), "split {split}");
+            }
+            assert_eq!(doc.text_content(root).as_deref(), Some("<v/>é"));
+        }
+    }
+
+    #[test]
     fn xml_stream_rejects_truncated_or_unsupported_subsets() {
         for source in [
             "<!DOCTYPE root [",
@@ -1117,7 +1161,8 @@ mod tests {
             "<!DOCTYPE root [<?unfinished ]><root/>",
             "<!DOCTYPE root [<!ELEMENT root EMPTY>]",
             "<!DOCTYPE root [<!ELEMENT root BAD>]><root/>",
-            "<!DOCTYPE root [<!ATTLIST root id ID #IMPLIED>]><root/>",
+            "<!DOCTYPE root [<!ATTLIST root id ID>]><root/>",
+            "<!DOCTYPE root [<!ATTLIST root a CDATA #FIXED>]><root/>",
             "<!DOCTYPE root [<!ENTITY name SYSTEM 'example.xml'>]><root>&name;</root>",
             "<!DOCTYPE root [<!ENTITY % name 'text'>]><root/>",
             "<!DOCTYPE root [<!ENTITY name 'text'>]><root>&name",

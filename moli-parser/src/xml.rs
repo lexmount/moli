@@ -1367,6 +1367,34 @@ mod tests {
     }
 
     #[test]
+    fn xml_attribute_defaults_participate_in_namespace_resolution() {
+        let dom = XmlParser.parse(
+            Url::parse("https://example.test/attrs.xml").unwrap(),
+            concat!(
+                "<!DOCTYPE r [<!ATTLIST r xmlns CDATA 'urn:default' xmlns:p CDATA 'urn:declared' ",
+                "p:value CDATA 'default' value CDATA 'plain'>]>",
+                "<r xmlns:p='urn:explicit' value='given'/>",
+            )
+            .to_owned(),
+        );
+        assert!(dom.parse_errors().is_empty(), "{:?}", dom.parse_errors());
+        let root = dom
+            .node(document_element(&dom))
+            .unwrap()
+            .as_element()
+            .unwrap();
+        assert_eq!(root.namespace(), "urn:default");
+        assert_eq!(root.attribute("value"), Some("given"));
+        let value = root
+            .attributes()
+            .iter()
+            .find(|attr| attr.name() == "p:value")
+            .unwrap();
+        assert_eq!(value.namespace(), "urn:explicit");
+        assert_eq!(value.value(), "default");
+    }
+
+    #[test]
     fn xml_parser_preserves_namespace_declarations_as_dom_attributes() {
         let dom = XmlParser.parse(
             Url::parse("https://example.test/catalog.xml").unwrap(),
