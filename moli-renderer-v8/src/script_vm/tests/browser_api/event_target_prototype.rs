@@ -364,6 +364,59 @@ fn borrowed_event_target_methods_preserve_shared_world_targets_and_handler_state
 }
 
 #[test]
+fn borrowed_event_methods_use_the_brand_of_the_listener_owner() {
+    let mut vm = new_parsed_test_vm(
+        "https://event-target-owner.test/",
+        "<!doctype html><iframe></iframe>",
+    );
+    vm.eval(
+        r#"
+        globalThis.child = document.querySelector('iframe').contentWindow;
+        globalThis.wrapper = new EventTarget();
+        "#,
+    )
+    .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let object = |name| {
+            let value = global
+                .get(scope, crate::util::v8str(scope, name).into())
+                .unwrap();
+            v8::Local::<v8::Object>::try_from(value).unwrap()
+        };
+        let wrapper = object("wrapper");
+        let child = object("child");
+        crate::context_bootstrap::bind_shared_target(scope, wrapper, child);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} =
+                    EventTarget.prototype;
+                const node = Object.setPrototypeOf(child.document.createElement('div'), null);
+                const calls = [];
+                for (const [receiver, owner] of [[node, node], [wrapper, child]]) {
+                    function listener(event) {
+                        calls.push(this === owner && event.currentTarget === owner);
+                    }
+                    add.call(receiver, 'probe', listener);
+                    dispatch.call(window, new Event('probe'));
+                    dispatch.call(owner, new Event('probe'));
+                    dispatch.call(receiver, new Event('probe'));
+                    remove.call(receiver, 'probe', listener);
+                    dispatch.call(owner, new Event('probe'));
+                }
+                return JSON.stringify(calls);
+            })()"#,
+        )
+        .unwrap(),
+        "[true,true,true,true]"
+    );
+}
+
+#[test]
 fn fixed_event_dispatch_targets_are_receiver_local_with_shared_listeners() {
     for fixed_first in [false, true] {
         let mut vm = new_storage_html_test_vm("https://shared-dispatch-policy.test/");
