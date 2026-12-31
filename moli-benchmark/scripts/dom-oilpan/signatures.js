@@ -272,6 +272,7 @@
     urlPort: stable(() => new URL('https://example.test:8080/'), v => v.port),
     xhrState: stable(() => new XMLHttpRequest(), v => v.readyState),
     svgBaseVal: stable(svgX, v => v.baseVal),
+    selectionRangeCount: stable(() => getSelection(), v => v.rangeCount),
     svgNumberValue: stable(
       () => document.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGNumber(),
       v => v.value),

@@ -32,7 +32,7 @@ pub(crate) fn bind_isolated_window_selection_owner<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Selection, enumerable)]
+#[webapi(interface = web_api_interfaces::Selection, enumerable, signature)]
 struct SelectionPrototypeDeclaration {
     #[webapi(method, length = 1, resolved_callback = selection_get_range_at_callback)]
     get_range_at: (),
@@ -127,6 +127,10 @@ pub(super) fn install_selection_template_bindings<'s>(
     if interface_name != "Selection" {
         return;
     }
+    let instance = template.instance_template(scope);
+    assert!(
+        instance.set_internal_field_count(super::selection::SELECTION_WRAPPER_INTERNAL_FIELD_COUNT)
+    );
     let prototype = template.prototype_template(scope);
     SelectionPrototypeDeclaration::initialize_prototype_template(scope, prototype);
 }

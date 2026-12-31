@@ -310,3 +310,24 @@ async fn selectionchange_follows_native_document_listeners_across_worlds() {
         );
     }
 }
+
+#[test]
+fn window_selection_members_keep_the_selected_range_in_its_own_window() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const text = other.document.body.appendChild(other.document.createTextNode('test'));
+        const selection = other.getSelection();
+        const proto = realm.Selection.prototype;
+        const anchor = Object.getOwnPropertyDescriptor(proto, 'anchorNode').get;
+        proto.collapse.call(selection, text, 1);
+        receiverChecks.getters(realm, 'Selection', selection, ['rangeCount', 'anchorNode', 'anchorOffset', 'isCollapsed']);
+        for (const fn of [proto.collapse, proto.getRangeAt, proto.removeAllRanges]) check(realm, selection, fn);
+        const range = proto.getRangeAt.call(selection, 0);
+        Object.setPrototypeOf(selection, null);
+        assert(anchor.call(selection) === text && proto.getRangeAt.call(selection, 0) === range, 'selection state');
+        assert(other.document.getSelection() === selection, 'shared selection wrapper');
+        proto.removeAllRanges.call(selection);
+        assert(anchor.call(selection) === null, 'clear selection');
+        "#,
+    );
+}
