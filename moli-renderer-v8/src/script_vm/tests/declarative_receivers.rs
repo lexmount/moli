@@ -2300,13 +2300,14 @@ fn processing_instruction_constructor_uses_the_callee_document_and_native_node()
     }
     class Derived extends PI {}
     const doc = win.document;
+    if (new PI('x', '\ud800').data !== '\ud800') return 'unpaired surrogate in data';
     const data = 'a="x&amp;y"';
     const expected = doc.createProcessingInstruction('p:q', data);
     doc.createProcessingInstruction = () => { throw sentinel; };
     const node = new Derived('p:q', data);
     if (!(node instanceof Derived) || !(node instanceof win.CharacterData) ||
         node.ownerDocument !== doc || node.nodeType !== 7 || node.target !== 'p:q' ||
-        node.data !== data || !node.isEqualNode(expected))
+        node.data !== data || node.getAttribute('a') !== 'x&y' || !node.isEqualNode(expected))
       return 'native processing instruction';
     const fragment = doc.createDocumentFragment();
     fragment.append(node);

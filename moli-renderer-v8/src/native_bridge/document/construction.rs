@@ -21,6 +21,7 @@ use super::{
     detached_create_text_node_method_callback, detached_create_xml_element_method_callback,
     detached_create_xml_element_ns_method_callback, detached_import_node_method_callback,
 };
+use crate::document_runtime::DomHandle;
 use crate::webidl;
 
 #[derive(webidl::WebIdlArgs)]
@@ -46,7 +47,7 @@ struct DocumentCreateProcessingInstructionArgs {
     data: webidl::DomString16,
 }
 
-pub(crate) fn validate_processing_instruction(
+pub(super) fn validate_processing_instruction(
     scope: &mut v8::PinScope<'_, '_>,
     target: &[u16],
     data: &[u16],
@@ -65,6 +66,23 @@ pub(crate) fn validate_processing_instruction(
         return None;
     }
     target
+}
+
+pub(crate) fn create_processing_instruction(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &mut PageScriptHost,
+    document: DomHandle,
+    target: &[u16],
+    data: &[u16],
+) -> Option<DomHandle> {
+    let target = validate_processing_instruction(scope, target, data)?;
+    let handle = runtime.create_processing_instruction_for_document(
+        document,
+        &target,
+        moli_dom::native::DomStringValue::from_utf16(data),
+    );
+    runtime.capture_node_creation_stack_trace(scope, handle);
+    Some(handle)
 }
 
 #[derive(webidl::WebIdlArgs)]

@@ -174,7 +174,7 @@ use attributes::{
     live_attr_cache_object, namespace_attr_cache_key, new_document_attr_object,
     set_attr_cache_entry,
 };
-pub(crate) use construction::validate_processing_instruction;
+pub(crate) use construction::create_processing_instruction;
 pub(super) use construction::{
     bridge_create_comment_callback, bridge_create_element_callback,
     bridge_create_element_ns_callback, bridge_create_processing_instruction_callback,

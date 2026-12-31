@@ -23,8 +23,8 @@ struct CommentConstructorArgs {
 struct ProcessingInstructionConstructorArgs {
     #[webidl(required, converter = "raw")]
     target: webidl::DomString16,
-    #[webidl(default = "")]
-    data: String,
+    #[webidl(default = webidl::DomString16(Vec::new()), converter = "raw")]
+    data: webidl::DomString16,
 }
 
 // V8 returns the provisional receiver when a constructor returns a primitive.
@@ -80,10 +80,9 @@ fn current_document_object<'s>(
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
-fn create_node<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    create: impl FnOnce(&mut PageScriptHost, DomHandle) -> DomHandle,
-) -> Option<v8::Local<'s, v8::Object>> {
+fn constructor_document(
+    scope: &mut v8::PinScope<'_, '_>,
+) -> Option<(*mut PageScriptHost, DomHandle)> {
     // Use the constructor realm's associated document even if new.target
     // belongs to another realm or argument conversion has navigated the frame.
     let (host, document) =
@@ -96,6 +95,14 @@ fn create_node<'s>(
             let window = scope.get_current_context().global(scope);
             window_current_document(scope, window)?
         };
+    Some((host, document))
+}
+
+fn create_node<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    create: impl FnOnce(&mut PageScriptHost, DomHandle) -> DomHandle,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let (host, document) = constructor_document(scope)?;
     let handle = create(unsafe { &mut *host }, document);
     unsafe { &mut *host }.capture_node_creation_stack_trace(scope, handle);
     unsafe { &mut *host }
@@ -169,17 +176,20 @@ pub(in crate::context_bootstrap) fn comment_constructor_callback<'s>(
 pub(in crate::context_bootstrap) fn processing_instruction_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     construct_node(scope, args, rv, "ProcessingInstruction", |scope, args| {
         let parsed = webidl::parse_args::<ProcessingInstructionConstructorArgs>(scope, args)?;
-        let target = crate::native_bridge::document::validate_processing_instruction(
+        let (host, document) = constructor_document(scope)?;
+        let handle = crate::native_bridge::document::create_processing_instruction(
             scope,
+            unsafe { &mut *host },
+            document,
             &parsed.target.0,
-            &parsed.data,
+            &parsed.data.0,
         )?;
-        create_node(scope, |host, document| {
-            host.create_processing_instruction_for_document(document, &target, &parsed.data)
-        })
+        unsafe { &mut *host }
+            .native_bridge_mut()
+            .wrap_handle(scope, host, handle)
     });
 }

@@ -214,10 +214,6 @@ pub(in crate::native_bridge) fn bridge_create_processing_instruction_callback<'s
     else {
         return;
     };
-    let Some(target) = validate_processing_instruction(scope, &parsed.target.0, &parsed.data.0)
-    else {
-        return;
-    };
     let bridge = args.this();
     let Ok((runtime_ptr, document_handle)) = node_runtime_and_handle_from_object(scope, bridge)
     else {
@@ -225,12 +221,15 @@ pub(in crate::native_bridge) fn bridge_create_processing_instruction_callback<'s
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
-    let handle = runtime.create_processing_instruction_for_document(
+    let Some(handle) = create_processing_instruction(
+        scope,
+        runtime,
         document_handle,
-        &target,
-        moli_dom::native::DomStringValue::from_utf16(parsed.data.0.as_slice()),
-    );
-    runtime.capture_node_creation_stack_trace(scope, handle);
+        &parsed.target.0,
+        &parsed.data.0,
+    ) else {
+        return;
+    };
     match runtime.native_bridge_mut().wrap_handle_for_receiver(
         scope,
         runtime_ptr,
