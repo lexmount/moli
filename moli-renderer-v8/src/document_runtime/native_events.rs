@@ -60,16 +60,27 @@ impl DocumentRuntime {
     }
 
     pub(crate) fn native_event_has_observers(&self, event: &NativeEventDispatch) -> bool {
-        event.path.iter().enumerate().any(|(index, target)| {
-            self.events.has_listener_in_dispatch_path(
-                *target,
-                &event.event_type,
-                index == 0 || event.bubbles,
-            ) || (index == 0 || event.bubbles)
-                && !self.events.contains_target(*target)
-                && self
-                    .event_handler_content_attribute_node(*target, &event.event_type)
-                    .is_some()
+        self.event_path_has_observers(&event.path, &event.event_type, event.bubbles)
+    }
+
+    pub(super) fn event_path_has_observers(
+        &self,
+        path: &[EventTargetHandle],
+        event_type: &(impl EventTypeKey + ?Sized),
+        bubbles: bool,
+    ) -> bool {
+        path.iter().enumerate().any(|(index, &target)| {
+            let include_bubbling = index == 0 || bubbles;
+            // Popup Window listeners live outside the host registry.
+            matches!(target, EventTargetHandle::PopupWindow(_))
+                || self
+                    .events
+                    .has_listener_in_dispatch_path(target, event_type, include_bubbling)
+                || (include_bubbling
+                    && !self.events.contains_target(target)
+                    && self
+                        .event_handler_content_attribute_node(target, event_type)
+                        .is_some())
         })
     }
 

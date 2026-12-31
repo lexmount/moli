@@ -2613,8 +2613,16 @@ impl ScriptVm {
             let mut pointer_dispatch_target =
                 pointer_hit(unsafe { &*runtime_ptr }, pointer_id, handle, hit);
             let raw_point = pointer_dispatch_target.root_to_frame.map_point(root_point);
+            // Without a raw update, this move must not process capture twice.
+            // A release requested by gotpointercapture waits for the next event.
             if event_name == "mousemove"
                 && unsafe { &*runtime_ptr }.dom_host().is_connected(handle)
+                && unsafe { &*runtime_ptr }.has_listener_on_event_path(
+                    runtime_ptr,
+                    pointer_dispatch_target.handle,
+                    "pointerrawupdate",
+                    true,
+                )
                 && let Some(event) = construct_sampled_pointer_event_for_target(
                     scope,
                     runtime_ptr,

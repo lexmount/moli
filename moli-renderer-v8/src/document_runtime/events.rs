@@ -401,7 +401,7 @@ impl DocumentRuntime {
         self.events.has_listener(target, event_type)
     }
 
-    /// Check registered listeners for a bubbling event without an on* handler.
+    /// Check for listeners and inline handlers on a bubbling event's current path.
     pub(crate) fn has_listener_on_event_path(
         &self,
         host_ptr: *mut PageScriptHost,
@@ -413,8 +413,7 @@ impl DocumentRuntime {
             self.build_propagation_path(EventTargetHandle::Node(target), composed),
         );
         self.resolve_document_window_on_path(host_ptr, &mut path);
-        path.into_iter()
-            .any(|node| self.has_event_listener(node, event_type))
+        self.event_path_has_observers(&path, event_type, true)
     }
 
     pub(crate) fn replace_svg_eventbase_listeners(
