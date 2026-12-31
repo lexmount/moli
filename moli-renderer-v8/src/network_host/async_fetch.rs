@@ -488,8 +488,14 @@ async fn fetch_browser_subresource_raw_stream_with_preflight_headers_and_observe
         .fetch_resource_with_network_metadata(request, cancel_handle.child_for_subrequest())
         .await
         .map_err(format_network_error)?;
-    validate_redirect_mode_response_head(&result.response().payload.head(), redirect_mode)?;
-    cancel_handle.adopt_response_progress(&result.response().payload.cancellation_handle());
+    let response = &result.response().payload;
+    validate_redirect_mode_parts(
+        &response.final_url,
+        response.status,
+        &response.headers,
+        redirect_mode,
+    )?;
+    cancel_handle.adopt_response_progress(&response.cancellation_handle());
     Ok(result)
 }
 
@@ -900,17 +906,22 @@ pub(crate) async fn deliver_document_body(
     request_cancel: Option<&FetchCancelHandle>,
 ) -> Result<(), String> {
     let body_cancel = body.cancellation_handle();
-    let request_cancel = request_cancel.unwrap_or(&body_cancel);
+    // Keep each waiter registered while reading successive chunks. If the
+    // body owns cancellation, the first branch already watches that token.
+    let watch_body = request_cancel.is_some();
+    let cancelled = request_cancel.unwrap_or(&body_cancel).cancelled();
+    let body_cancelled = body_cancel.cancelled();
+    tokio::pin!(cancelled, body_cancelled);
     let capacity = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let mut delivered = 0;
     loop {
         let (permit, bytes, eof) = tokio::select! {
             biased;
-            () = request_cancel.cancelled() => {
+            () = &mut cancelled => {
                 body.cancel();
                 return Err(ABORTED_ERROR_TEXT.to_owned());
             }
-            () = body_cancel.cancelled() => return Err(ABORTED_ERROR_TEXT.to_owned()),
+            () = &mut body_cancelled, if watch_body => return Err(ABORTED_ERROR_TEXT.to_owned()),
             chunk = async {
                 let permit = capacity
                     .clone()
@@ -1022,13 +1033,6 @@ fn validate_redirect_mode_response(
         redirect_mode,
     )?;
     Ok(response)
-}
-
-fn validate_redirect_mode_response_head(
-    head: &ResponseHead,
-    redirect_mode: RequestRedirectMode,
-) -> Result<(), String> {
-    validate_redirect_mode_parts(&head.final_url, head.status, &head.headers, redirect_mode)
 }
 
 fn validate_redirect_mode_parts(
@@ -2212,6 +2216,61 @@ mod tests {
         }
 
         server.await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn streaming_cancellation_wakes_delivery_at_the_page_capacity_limit() -> Result<()> {
+        // Direct loads only have a body token. Intercepted loads can also
+        // be aborted by the request owner independently of the transport.
+        for (separate_request, cancel_request) in [(false, false), (true, false), (true, true)] {
+            let mut queue = RendererResourceCompletionTestHarness::new();
+            let sender = queue.sender();
+            let source = new_network_body_source_id();
+            let (tx, rx) = tokio::sync::mpsc::channel(9);
+            let (_done, completion) = tokio::sync::oneshot::channel();
+            let request = separate_request.then(FetchCancelHandle::new);
+            let transport = FetchCancelHandle::new();
+            let body = crate::network::ResourceInterceptionBody::from_pipe(
+                rx,
+                completion,
+                transport.clone(),
+                None,
+            );
+            for byte in 0..9 {
+                tx.try_send(vec![byte])?;
+            }
+            let delivery = deliver_document_body(&sender, source, &body, request.as_ref());
+            tokio::pin!(delivery);
+            tokio::task::yield_now().await;
+            assert!(futures_util::poll!(&mut delivery).is_pending());
+
+            // Keep the first eight permits alive, so delivery blocks before
+            // the ninth read. Cancellation must interrupt that wait.
+            let mut held = Vec::new();
+            for byte in 0..8 {
+                let Some(AsyncSubresourceFetchEvent::StreamingChunk(chunk)) =
+                    queue.pop_next_async_subresource_event()
+                else {
+                    anyhow::bail!("expected a queued streaming chunk");
+                };
+                assert_eq!(chunk.body_source_id, source);
+                assert_eq!(chunk.bytes, [byte]);
+                held.push(chunk);
+            }
+            assert_eq!(tx.capacity(), 8);
+            if cancel_request {
+                request.as_ref().unwrap().cancel();
+            } else {
+                transport.cancel();
+            }
+            let result = tokio::time::timeout(Duration::from_secs(2), &mut delivery).await?;
+            assert_eq!(result.unwrap_err(), ABORTED_ERROR_TEXT);
+            assert!(transport.is_cancelled());
+            assert_eq!(body.captured_len(), 8);
+            assert!(queue.pop_next_async_subresource_event().is_none());
+            drop(held);
+        }
         Ok(())
     }
 
