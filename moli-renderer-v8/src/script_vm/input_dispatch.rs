@@ -1255,8 +1255,11 @@ fn buttons_for_touch_pointer_event(event_name: &str) -> i32 {
 }
 
 fn touch_tap_is_live(runtime: &crate::native_bridge::PageScriptHost, tap: PendingTouchTap) -> bool {
-    runtime.dom_host().is_connected(tap.target)
-        && runtime.dom_host().owner_document_handle(tap.target) == Some(tap.document)
+    runtime.dom_host().is_connected(tap.target) && touch_tap_document_is_live(runtime, tap)
+}
+
+fn touch_tap_document_is_live(runtime: &PageScriptHost, tap: PendingTouchTap) -> bool {
+    runtime.dom_host().owner_document_handle(tap.target) == Some(tap.document)
         // Compatibility mouse events hit-test again after pointerup. A tap
         // that dismissed a modal must not activate the page it uncovered.
         && runtime.dom_host().active_modal_dialog_for_document(tap.document) == tap.modal_dialog
@@ -4090,8 +4093,10 @@ impl ScriptVm {
         }
         let mut host = self._context_host.borrow_mut();
         if let Some(candidate) = tap.filter(|candidate| {
+            // A removed pointerdown target can still yield a mouse release
+            // on a surviving element in the same document.
             self.active_touch_points.contains_key(&candidate.id)
-                && touch_tap_is_live(&host, *candidate)
+                && touch_tap_document_is_live(&host, *candidate)
         }) {
             host.touch_tap = Some(TouchTapState::Pending(candidate));
         } else {

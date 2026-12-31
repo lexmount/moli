@@ -174,7 +174,16 @@ pub(super) fn dispatch_touch_tap_activation(
         let _ = unsafe { &mut *runtime_ptr }.move_mouse_boundary(None);
         Ok((input_dispatch_outcome(true), None))
     };
-    if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
+    // The original touch target is required for activation. For compatibility
+    // mouse events, pointerup may have reached a live target after removal.
+    let can_send_mouse = |host: &PageScriptHost| {
+        let dom = host.dom_host();
+        touch_tap_document_is_live(host, tap)
+            && (dom.is_connected(tap.target)
+                || (dom.is_connected(release.target)
+                    && dom.owner_document_handle(release.target) == Some(tap.document)))
+    };
+    if !can_send_mouse(unsafe { &*runtime_ptr }) {
         return Ok((input_dispatch_outcome(true), None));
     }
     let initial = hit_after_callbacks(unsafe { &*runtime_ptr }, x, y)?;
@@ -187,7 +196,7 @@ pub(super) fn dispatch_touch_tap_activation(
     }
     let pressed;
     if !tap.suppress_mouse {
-        if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
+        if !can_send_mouse(unsafe { &*runtime_ptr }) {
             return Ok((input_dispatch_outcome(true), None));
         }
         let Some(event_coordinates) = coordinates(hit)? else {
@@ -206,7 +215,7 @@ pub(super) fn dispatch_touch_tap_activation(
         ) {
             let _ = dispatch_public_event(scope, runtime_ptr, hit.handle, event);
         }
-        if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
+        if !can_send_mouse(unsafe { &*runtime_ptr }) {
             return Ok((input_dispatch_outcome(true), None));
         }
         let next = hit_after_callbacks(unsafe { &*runtime_ptr }, x, y)?;
@@ -215,7 +224,7 @@ pub(super) fn dispatch_touch_tap_activation(
             return Ok((input_dispatch_outcome(true), None));
         };
         hit = next;
-        if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap)
+        if !can_send_mouse(unsafe { &*runtime_ptr })
             || is_disabled_form_control(unsafe { &*runtime_ptr }, hit.handle)
         {
             return Ok((input_dispatch_outcome(true), None));
