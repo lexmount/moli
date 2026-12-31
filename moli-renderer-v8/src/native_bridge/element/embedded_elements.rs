@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTrackElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTrackElement, enumerable, signature)]
 pub(super) struct HtmlTrackElementPrototypeDeclaration {
     #[webapi(
         accessor_property = "default",
@@ -41,7 +41,7 @@ pub(super) struct HtmlTrackElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLDataElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLDataElement, enumerable, signature)]
 pub(super) struct HtmlDataElementValuePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -53,7 +53,7 @@ pub(super) struct HtmlDataElementValuePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLParamElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLParamElement, enumerable, signature)]
 pub(super) struct HtmlParamElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -79,7 +79,7 @@ pub(super) struct HtmlParamElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLObjectElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLObjectElement, enumerable, signature)]
 pub(super) struct HtmlObjectElementPrototypeDeclaration {
     #[webapi(
         accessor_property,

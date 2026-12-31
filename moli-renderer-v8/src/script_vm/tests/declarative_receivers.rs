@@ -39,6 +39,13 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::EventTarget::DESCRIPTOR, false),
             (api::Event::DESCRIPTOR, false),
             (api::TextMetrics::DESCRIPTOR, false),
+            (api::HTMLInputElement::DESCRIPTOR, true),
+            (api::HTMLTextAreaElement::DESCRIPTOR, true),
+            (api::HTMLAnchorElement::DESCRIPTOR, true),
+            (api::HTMLElement::DESCRIPTOR, false),
+            (api::HTMLButtonElement::DESCRIPTOR, false),
+            (api::HTMLFormElement::DESCRIPTOR, false),
+            (api::HTMLSelectElement::DESCRIPTOR, false),
         ] {
             let (template, _) = IntrinsicInterface::constructor_template(scope, owner.name())?;
             let prototype = template.prototype_template(scope);
@@ -256,4 +263,38 @@ fn shared_value_and_event_declarations_keep_native_brands_across_realms() {
       }
     })()"#).unwrap();
     finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_node_signatures_accept_detached_controls_and_check_before_conversion() {
+    let mut vm = new_storage_html_test_vm("https://node-signature.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const other = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const parsed = new other.DOMParser().parseFromString('<body><input>', 'text/html');
+        const inert = other.document.implementation.createHTMLDocument('');
+        const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        const control = parsed.querySelector('input');
+        for (const input of [control, inert.createElement('input'), inert.importNode(control),
+                            control.cloneNode(), document.createElement('input')]) {
+            value.set.call(input, 'ok');
+            if (value.get.call(input) !== 'ok') return 'read';
+            document.adoptNode(input);
+            Object.setPrototypeOf(input, null);
+            if (value.get.call(input) !== 'ok') return 'adopted';
+        }
+        let effects = 0;
+        const proxy = new Proxy(control, {get(){ effects++; }});
+        for (const target of [proxy, Object.create(control), inert.createElement('textarea')]) {
+            let error;
+            try { value.set.call(target, {toString(){ effects++; return 'changed'; }}); }
+            catch (e) { error = e; }
+            if (!(error instanceof TypeError) || effects) return 'receiver';
+        }
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }

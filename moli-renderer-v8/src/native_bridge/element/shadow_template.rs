@@ -102,7 +102,7 @@ pub(super) struct TextPrototypeReflectionDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLSlotElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLSlotElement, enumerable, signature)]
 pub(super) struct HtmlSlotElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -120,7 +120,7 @@ pub(super) struct HtmlSlotElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTemplateElement)]
+#[webapi(interface = web_api_interfaces::HTMLTemplateElement, signature)]
 pub(super) struct HtmlTemplateElementPrototypeDeclaration {
     #[webapi(accessor_property, enumerable, getter = template_content_getter_function)]
     content: (),

@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLQuoteElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLQuoteElement, enumerable, signature)]
 pub(super) struct HtmlQuoteElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -13,7 +13,7 @@ pub(super) struct HtmlQuoteElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLModElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLModElement, enumerable, signature)]
 pub(super) struct HtmlModElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -32,7 +32,7 @@ pub(super) struct HtmlModElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTimeElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTimeElement, enumerable, signature)]
 pub(super) struct HtmlTimeElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -44,7 +44,7 @@ pub(super) struct HtmlTimeElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLPreElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLPreElement, enumerable, signature)]
 pub(super) struct HtmlPreElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -55,7 +55,7 @@ pub(super) struct HtmlPreElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLBRElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLBRElement, enumerable, signature)]
 pub(super) struct HtmlBrElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -67,7 +67,7 @@ pub(super) struct HtmlBrElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAnchorElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLAnchorElement, enumerable, signature)]
 pub(super) struct HtmlAnchorElementPrototypeDeclaration {
     #[webapi(
         accessor_property = "windowFeatures",
@@ -156,7 +156,7 @@ pub(super) struct HtmlAnchorElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTitleElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTitleElement, enumerable, signature)]
 pub(super) struct HtmlTitleElementTextPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -167,7 +167,7 @@ pub(super) struct HtmlTitleElementTextPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLOptionElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLOptionElement, enumerable, signature)]
 pub(super) struct HtmlOptionElementTextPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -178,7 +178,7 @@ pub(super) struct HtmlOptionElementTextPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLLabelElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLLabelElement, enumerable, signature)]
 pub(super) struct HtmlLabelElementPrototypeDeclaration {
     #[webapi(
         accessor_property = "htmlFor",

@@ -1028,7 +1028,7 @@ pub(super) struct SvgElementFocusPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MathMLElement)]
+#[webapi(interface = web_api_interfaces::MathMLElement, signature)]
 pub(super) struct MathMlElementFocusPrototypeDeclaration {
     #[webapi(method, length = 0, enumerable, callback = node_focus_callback)]
     focus: (),
@@ -1040,7 +1040,7 @@ macro_rules! declare_foreign_attributes {
     ($($declaration:ident => $owner:ident),+ $(,)?) => {
         $(
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$owner)]
+            #[webapi(interface = web_api_interfaces::$owner, signature)]
             pub(super) struct $declaration {
                 #[webapi(
                     accessor_property,
@@ -1119,7 +1119,7 @@ pub(super) fn install_shared_html_attributes<'s>(
             match interface {
                 $(stringify!($owner) => {
                     #[derive(WebApiFunctionTemplate)]
-                    #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+                    #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
                     struct Reflection {
                         #[webapi(
                             accessor_property,
@@ -1182,7 +1182,7 @@ pub(super) fn install_shared_html_attributes<'s>(
             match interface {
                 $(stringify!($owner) => {
                     #[derive(WebApiFunctionTemplate)]
-                    #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+                    #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
                     struct Compact {
                         #[webapi(accessor_property, getter = html_compact_getter_function, setter = html_compact_setter_function)]
                         compact: (),
@@ -1203,7 +1203,7 @@ pub(super) fn install_shared_html_attributes<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLLIElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLLIElement, enumerable, signature)]
 pub(super) struct HtmlLiElementValuePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1221,7 +1221,7 @@ pub(super) struct HtmlLiElementValuePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLOListElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLOListElement, enumerable, signature)]
 pub(super) struct HtmlOListElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1245,7 +1245,7 @@ pub(super) struct HtmlOListElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLUListElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLUListElement, enumerable, signature)]
 pub(super) struct HtmlUListElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1303,7 +1303,7 @@ pub(super) struct HtmlBodyElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLFrameSetElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLFrameSetElement, enumerable, signature)]
 pub(super) struct HtmlFrameSetElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1322,7 +1322,7 @@ pub(super) struct HtmlFrameSetElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLHRElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLHRElement, enumerable, signature)]
 pub(super) struct HtmlHrElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1354,7 +1354,7 @@ pub(super) struct HtmlHrElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLFontElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLFontElement, enumerable, signature)]
 pub(super) struct HtmlFontElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1380,14 +1380,14 @@ pub(super) struct HtmlFontElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLMapElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLMapElement, enumerable, signature)]
 pub(super) struct HtmlMapElementPrototypeDeclaration {
     #[webapi(accessor_property, getter = super::query::map_areas_getter_function)]
     areas: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLMarqueeElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLMarqueeElement, enumerable, signature)]
 pub(super) struct HtmlMarqueeElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property = "direction",
@@ -1465,7 +1465,7 @@ pub(super) struct HtmlMarqueeElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTableElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTableElement, enumerable, signature)]
 pub(super) struct HtmlTableElementPrototypeDeclaration {
     #[webapi(
         accessor_property,

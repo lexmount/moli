@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLHtmlElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLHtmlElement, enumerable, signature)]
 pub(super) struct HtmlHtmlElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
