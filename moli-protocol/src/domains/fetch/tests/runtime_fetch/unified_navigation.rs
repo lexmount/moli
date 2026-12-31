@@ -132,7 +132,7 @@ async fn fulfilled_no_content_download_is_canceled() {
 }
 
 #[tokio::test]
-async fn continued_svg_uses_the_final_disposition_with_or_without_body_capture() {
+async fn continued_navigation_uses_original_mime_and_final_disposition_with_or_without_capture() {
     tokio::task::LocalSet::new()
         .run_until(async {
             for status in [
@@ -141,17 +141,27 @@ async fn continued_svg_uses_the_final_disposition_with_or_without_body_capture()
                 StatusCode::RESET_CONTENT,
             ] {
                 for capture in [false, true] {
-                    check_continued_svg(status, capture, true).await;
-                    if status != StatusCode::OK {
-                        check_continued_svg(status, capture, false).await;
-                    }
+                    check_continued_navigation(status, capture, "image/svg+xml", true).await;
+                    check_continued_navigation(status, capture, "image/svg+xml", false).await;
+                    check_continued_navigation(status, capture, "application/octet-stream", false)
+                        .await;
                 }
             }
         })
         .await;
 }
 
-async fn check_continued_svg(status: StatusCode, capture: bool, attachment: bool) {
+async fn check_continued_navigation(
+    status: StatusCode,
+    capture: bool,
+    mime: &'static str,
+    attachment: bool,
+) {
+    let binary = mime == "application/octet-stream";
+    let download = binary || attachment;
+    let document = !download && status == StatusCode::OK;
+    // Initially downloadable responses may be buffered before the pause.
+    let gate_body = !binary && !capture && !document;
     const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg"><title>figure</title></svg>"#;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/figure.svg", listener.local_addr().unwrap());
@@ -160,11 +170,11 @@ async fn check_continued_svg(status: StatusCode, capture: bool, attachment: bool
         let (mut stream, _) = listener.accept().await.unwrap();
         let _ = stream.read(&mut [0; 2048]).await.unwrap();
         let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             SVG.len()
         );
         stream.write_all(head.as_bytes()).await.unwrap();
-        if capture || body.await.is_ok() {
+        if !gate_body || body.await.is_ok() {
             let _ = stream.write_all(SVG.as_bytes()).await;
         }
     });
@@ -200,7 +210,12 @@ async fn check_continued_svg(status: StatusCode, capture: bool, attachment: bool
     let headers = if attachment {
         json!([{"name": "Content-Disposition", "value": "attachment; filename=figure.svg"}])
     } else {
-        json!([{"name": "Content-Type", "value": "application/octet-stream"}])
+        let replacement = if binary {
+            "image/svg+xml"
+        } else {
+            "application/octet-stream"
+        };
+        json!([{"name": "Content-Type", "value": replacement}])
     };
     ctx.process_and_wait_for_response_async(json!({
         "id": 5, "method": "Fetch.continueResponse", "sessionId": "SID-1",
@@ -214,15 +229,33 @@ async fn check_continued_svg(status: StatusCode, capture: bool, attachment: bool
     ctx.expect_result(5, json!({}), Some("SID-1"));
     wait_until_scheduler_message(&mut ctx, "download result", |message| message["id"] == 3).await;
     let reply = take_response_by_id(&mut ctx, 3);
-    assert_eq!(
-        reply["result"]["isDownload"], attachment,
-        "{status}: {reply}"
-    );
+    assert!(reply["error"].is_null(), "{reply}");
+    if document {
+        assert_ne!(reply["result"]["isDownload"], true);
+        assert!(reply["result"]["errorText"].is_null(), "{reply}");
+    } else {
+        assert_eq!(
+            reply["result"]["isDownload"], download,
+            "{status} {mime}: {reply}"
+        );
+        assert_eq!(reply["result"]["errorText"], "net::ERR_ABORTED");
+    }
     // A streaming transfer must outlive the aborted document navigation.
-    if !capture {
+    if gate_body {
         release.send(()).unwrap();
     }
-    if attachment {
+    if document {
+        wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+        ctx.process_async(json!({
+            "id": 7, "method": "Runtime.evaluate", "sessionId": "SID-1",
+            "params": {"expression": "[document.contentType, document.documentElement.namespaceURI]", "returnByValue": true}
+        })).await;
+        assert_eq!(
+            take_response_by_id(&mut ctx, 7)["result"]["result"]["value"],
+            json!(["image/svg+xml", "http://www.w3.org/2000/svg"])
+        );
+    }
+    if download {
         ctx.assert_download(
             &root,
             "figure.svg",

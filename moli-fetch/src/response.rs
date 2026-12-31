@@ -56,15 +56,51 @@ impl NegotiatedHttpVersion {
 pub struct NetworkResponseMetadata {
     pub negotiated_http_version: Option<NegotiatedHttpVersion>,
     pub connection: Option<Arc<NetworkConnectionInfo>>,
+    /// The MIME record selected before a document response was continued.
+    /// An empty record indicates that the original headers had no valid type.
+    pub original_document_content_type: Option<Arc<str>>,
 }
 
 impl NetworkResponseMetadata {
+    /// Header edits change the exposed response, but the loader has already
+    /// selected the document MIME. A fulfilled response starts a new record.
+    pub fn preserve_document_mime(&mut self, original: &[(String, Vec<u8>)]) {
+        self.original_document_content_type = Some(
+            moli_web_mime::extract_response_mime_type(original)
+                .map(|mime| mime.to_string())
+                .unwrap_or_default()
+                .into(),
+        );
+    }
+
+    pub fn document_headers<'a>(
+        &self,
+        headers: &'a [(String, Vec<u8>)],
+    ) -> std::borrow::Cow<'a, [(String, Vec<u8>)]> {
+        let Some(original) = &self.original_document_content_type else {
+            return std::borrow::Cow::Borrowed(headers);
+        };
+        let mut effective: Vec<_> = headers
+            .iter()
+            .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
+            .cloned()
+            .collect();
+        if !original.is_empty() {
+            effective.push(("Content-Type".to_owned(), original.as_bytes().to_vec()));
+        }
+        std::borrow::Cow::Owned(effective)
+    }
+
     /// Charge each queued response for the shared connection it keeps alive.
     pub fn retained_bytes(&self) -> usize {
+        let mime_bytes = self
+            .original_document_content_type
+            .as_deref()
+            .map_or(0, str::len);
         let Some(connection) = self.connection.as_deref() else {
-            return 0;
+            return mime_bytes;
         };
-        let bytes = std::mem::size_of_val(connection);
+        let bytes = std::mem::size_of_val(connection) + mime_bytes;
         #[cfg(feature = "tls-observation")]
         if let Some(tls) = connection.tls.as_deref() {
             return bytes + tls.retained_bytes();
@@ -77,7 +113,7 @@ impl From<NegotiatedHttpVersion> for NetworkResponseMetadata {
     fn from(version: NegotiatedHttpVersion) -> Self {
         Self {
             negotiated_http_version: Some(version),
-            connection: None,
+            ..Default::default()
         }
     }
 }

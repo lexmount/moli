@@ -633,6 +633,10 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
         (205, "text/html", true, true),
         (204, "application/octet-stream", false, true),
         (205, "application/octet-stream", false, true),
+        (204, "image/vnd.acme", false, true),
+        (205, "audio/vnd.acme", false, true),
+        (404, "application/octet-stream", false, false),
+        (500, "text/plain", true, false),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -656,7 +660,8 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
                         response = response
                             .header("content-disposition", "attachment; filename=test.html");
                     }
-                    response.body(axum::body::Body::empty()).unwrap()
+                    let body = if status >= 400 { "error body" } else { "" };
+                    response.body(axum::body::Body::from(body)).unwrap()
                 }),
             );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -688,25 +693,32 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
         )
         .await;
         continue_child_document(&mut ctx, 37_504, &paused).await;
-        let expected_terminal = if download {
-            "Network.loadingFailed"
-        } else {
-            "Network.loadingFinished"
-        };
         wait_until_message(
             &mut ctx,
             "SID-1",
             "non-committing response terminal",
             |message| {
-                message["method"] == expected_terminal
+                message["method"] == "Network.loadingFailed"
                     && message["params"]["requestId"] == network_id
             },
         )
         .await;
+        let terminal = terminal_events(&ctx, &network_id)[0];
+        if status >= 400 {
+            assert_eq!(terminal["params"]["errorText"], "net::ERR_INVALID_RESPONSE");
+            assert_eq!(terminal_events(&ctx, &network_id).len(), 1);
+            assert!(
+                !ctx.sent
+                    .iter()
+                    .any(|m| m["method"] == "Browser.downloadWillBegin")
+            );
+            assert!(root.unwrap().path().read_dir().unwrap().next().is_none());
+            server.abort();
+            continue;
+        }
+        assert_eq!(terminal["params"]["errorText"], "net::ERR_ABORTED");
+        assert_eq!(terminal["params"]["canceled"], true);
         if download {
-            let terminal = terminal_events(&ctx, &network_id)[0].clone();
-            assert_eq!(terminal["params"]["errorText"], "net::ERR_ABORTED");
-            assert_eq!(terminal["params"]["canceled"], true);
             wait_until_messages(&mut ctx, "SID-1", "canceled child download", |messages| {
                 let Some(begin) = messages.iter().find(|message| {
                     message["method"] == "Page.downloadWillBegin"

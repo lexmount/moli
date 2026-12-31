@@ -465,6 +465,74 @@ async fn svg_navigation_commits_an_xml_document() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn http_error_downloads_fail_without_saving_the_error_body() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let app = axum::Router::new()
+            .route(
+                "/missing",
+                axum::routing::get(|| async {
+                    (
+                        axum::http::StatusCode::NOT_FOUND,
+                        [("content-type", "application/octet-stream")],
+                        "missing",
+                    )
+                }),
+            )
+            .route(
+                "/failed",
+                axum::routing::get(|| async {
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        [("content-disposition", "attachment")],
+                        "failed",
+                    )
+                }),
+            )
+            .route(
+                "/page",
+                axum::routing::get(|| async {
+                    (
+                        axum::http::StatusCode::NOT_FOUND,
+                        axum::response::Html("<title>still a document</title>"),
+                    )
+                }),
+            );
+        axum::serve(listener, app).await.unwrap();
+    });
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
+    ensure_initial_document_for_session(&mut ctx, Some("SID-1")).await;
+    let root = ctx.allow_downloads(1).await;
+    for (id, path) in [(2, "missing"), (3, "failed"), (4, "page")] {
+        ctx.process_and_wait_for_response_async(json!({
+            "id":id, "method":"Page.navigate", "sessionId":"SID-1",
+            "params":{"url":format!("http://{addr}/{path}")}
+        }))
+        .await;
+        let reply = take_response_by_id(&mut ctx, id);
+        assert!(reply["error"].is_null(), "{reply}");
+        if path == "page" {
+            assert!(reply["result"]["errorText"].is_null(), "{reply}");
+        } else {
+            assert_eq!(
+                reply["result"]["errorText"], "net::ERR_INVALID_RESPONSE",
+                "{reply}"
+            );
+            assert_eq!(reply["result"]["isDownload"], true);
+        }
+    }
+    assert!(
+        !ctx.sent
+            .iter()
+            .any(|m| m["method"] == "Browser.downloadWillBegin")
+    );
+    assert!(root.path().read_dir().unwrap().next().is_none());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn download_navigation_keeps_the_current_document() {
     const PAYLOAD: &str = "<title>binary payload</title>";
     let downloads = [

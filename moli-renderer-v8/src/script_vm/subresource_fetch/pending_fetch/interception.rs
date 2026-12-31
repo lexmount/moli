@@ -755,6 +755,14 @@ impl ScriptVm {
                         status,
                         headers,
                     );
+                if matches!(
+                    &pending.pending.continuation,
+                    PendingSubresourceContinuation::ChildDocument(_)
+                ) {
+                    response
+                        .network_metadata
+                        .preserve_document_mime(&pending.response.headers);
+                }
                 response.cookie_set_reports.extend(cookie_set_reports);
                 response
             }),

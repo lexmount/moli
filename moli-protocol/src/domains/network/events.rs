@@ -676,7 +676,10 @@ pub(super) fn emit_response_started(
             status: Some(status),
             status_text: status_text.map(str::to_owned),
             response_headers: response_headers.to_vec(),
-            response_mime_type: None,
+            response_mime_type: network_metadata
+                .original_document_content_type
+                .as_deref()
+                .map(|mime| moli_web_mime::mime_essence(mime).unwrap_or_default()),
             response_connection: network_metadata.connection.clone(),
             response_protocol: network_metadata
                 .negotiated_http_version

@@ -347,7 +347,10 @@ impl MainDocumentNavigationActivity {
                 let mut result_payload = self.state.result_projection.payload().clone();
                 if let Some(payload) = result_payload.as_object_mut() {
                     payload.insert("errorText".to_owned(), json!(error_text));
-                    payload.insert("isDownload".to_owned(), json!(false));
+                    payload.insert(
+                        "isDownload".to_owned(),
+                        json!(error_text == moli_fetch::NET_ERR_INVALID_RESPONSE_ERROR_TEXT),
+                    );
                 }
                 out.push_result_after_messages(result_payload);
             }

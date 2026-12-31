@@ -121,9 +121,11 @@ impl ConcurrentParseTimeRuntime {
         raw_body: ExternalRawDocumentBodyStream,
         reply_boundary: crate::RendererReplyBoundary,
     ) -> Result<StreamingNavigationPageCreationResult> {
-        if navigation_disposition(response_status, &response_headers)
-            == NavigationDisposition::Download
-        {
+        let disposition = navigation_disposition(response_status, &response_headers);
+        if disposition == NavigationDisposition::InvalidResponse {
+            anyhow::bail!(moli_fetch::NET_ERR_INVALID_RESPONSE_ERROR_TEXT);
+        }
+        if disposition == NavigationDisposition::Download {
             let mut body_source = RawDocumentBodySource::External(raw_body);
             let response_body = collect_streaming_raw_body(&mut body_source).await?;
             return Ok(StreamingNavigationPageCreationResult::Download(

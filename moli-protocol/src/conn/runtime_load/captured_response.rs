@@ -76,7 +76,7 @@ impl PreparedCapturedNavigationResponse {
                     &self.body_progress_source,
                 ));
             }
-            NavigationDisposition::Document => {}
+            NavigationDisposition::Document | NavigationDisposition::InvalidResponse => {}
         }
         prepare_navigation_from_captured_raw_response_with_engine_async(
             &mut self.engine,
@@ -91,7 +91,7 @@ impl PreparedCapturedNavigationResponse {
             body,
             self.body_progress_source,
             network_observation_journal,
-            None,
+            self.disposition,
             false,
             RendererReplyBoundary::Stage,
         )
@@ -184,12 +184,6 @@ impl CdpConnection {
             navigation.request_headers.clone(),
             resource,
             body_progress_source,
-            match interception {
-                Some(InterceptedResponseKind::Continue { previous_headers }) => {
-                    Some(previous_headers)
-                }
-                _ => None,
-            },
         ))
     }
 
@@ -223,6 +217,10 @@ impl CdpConnection {
     ) -> Result<TargetNavigationLoadInputs> {
         let load_inputs = self.navigation_load_inputs_for_navigation(token, navigation)?;
         if let Some(kind) = interception {
+            if let InterceptedResponseKind::Continue { previous_headers } = kind {
+                head.network_metadata
+                    .preserve_document_mime(previous_headers);
+            }
             let client =
                 self.ensure_resource_request_client_for_navigation_load_inputs(&load_inputs)?;
             let reports = apply_intercepted_navigation_response_effects(
@@ -251,17 +249,18 @@ impl CdpConnection {
         request_headers: moli_fetch::RequestHeaders,
         resource: NavigationMainResource<(ResponseHead, CapturedBody)>,
         body_progress_source: MainDocumentBodyProgressSource,
-        original_headers: Option<&[(String, Vec<u8>)]>,
     ) -> PreparedCapturedNavigationResponse {
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let (head, _) = resource.fetch_result.response();
-        let disposition = continued_navigation_disposition(
+        let disposition = navigation_disposition(
             head.status,
-            &head.headers,
-            original_headers.unwrap_or(&head.headers),
+            &head.network_metadata.document_headers(&head.headers),
         );
-        let page_reservation = (disposition == NavigationDisposition::Document)
-            .then(|| self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine));
+        let page_reservation = matches!(
+            disposition,
+            NavigationDisposition::Document | NavigationDisposition::InvalidResponse
+        )
+        .then(|| self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine));
         PreparedCapturedNavigationResponse {
             engine,
             disposition,

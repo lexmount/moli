@@ -214,8 +214,10 @@ pub fn is_supported_document_mime_type(input: &str) -> bool {
     let Some(essence) = mime_essence(input) else {
         return false;
     };
+    if is_binary_document_mime_essence(&essence) {
+        return is_inline_media_mime_essence(&essence);
+    }
     is_text_mime_essence(&essence)
-        || is_media_mime_essence(&essence)
         || is_javascript_mime_essence(&essence)
         || is_json_mime_essence(&essence)
         || matches!(
@@ -246,12 +248,37 @@ fn is_media_mime_essence(mime: &str) -> bool {
     is_audio_mime_essence(mime) || is_image_mime_essence(mime) || is_video_mime_essence(mime)
 }
 
-/// Browsers can display media and PDF inline. Download-only types still
-/// start a download when a 204 or 205 leaves no bytes to save.
-pub(crate) fn is_download_only_mime_essence(mime: &str) -> bool {
-    is_binary_navigation_mime_essence(mime)
-        && mime != "application/pdf"
-        && (!is_media_mime_essence(mime) || mime.ends_with("+xml"))
+/// Navigation recognizes a finite set of inline formats. A media prefix or
+/// an XML suffix alone does not imply that a browser has a viewer.
+pub(crate) fn is_inline_media_mime_essence(mime: &str) -> bool {
+    use crate::media::{MediaMimeSupport, media_mime_support_essence};
+
+    media_mime_support_essence(mime) != MediaMimeSupport::Unsupported
+        || matches!(
+            mime,
+            "image/svg+xml"
+                | "image/apng"
+                | "image/avif"
+                | "image/bmp"
+                | "image/gif"
+                | "image/jpeg"
+                | "image/jpg"
+                | "image/jxl"
+                | "image/pjpeg"
+                | "image/png"
+                | "image/vnd.microsoft.icon"
+                | "image/webp"
+                | "image/x-icon"
+                | "image/x-png"
+                | "image/x-xbitmap"
+                | "audio/mp4"
+                | "audio/x-m4a"
+                | "audio/x-mp3"
+                | "audio/x-wav"
+                | "video/3gpp"
+                | "video/x-m4v"
+                | "video/x-matroska"
+        )
 }
 
 fn is_binary_document_mime_essence(mime: &str) -> bool {

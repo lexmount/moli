@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use http::StatusCode;
 
+pub const NET_ERR_INVALID_RESPONSE_ERROR_TEXT: &str = "net::ERR_INVALID_RESPONSE";
 pub const NET_ERR_ABORTED_ERROR_TEXT: &str = "net::ERR_ABORTED";
 
 /// Explicit request cancellation, independent of diagnostic context or wording.

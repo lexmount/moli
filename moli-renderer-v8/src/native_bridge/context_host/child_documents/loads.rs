@@ -28,7 +28,7 @@ use crate::{
         SubresourceResourceType, SubresourceResponseBody,
     },
 };
-use moli_web_mime::{is_no_content_status, response_headers_require_download};
+use moli_web_mime::{NavigationDisposition, child_navigation_disposition, is_no_content_status};
 
 pub(crate) struct AppliedChildDocumentLoadCompletion {
     /// Initial parser-classic work produced by the committed child document.
@@ -448,6 +448,14 @@ impl PageScriptHost {
                     followup: None,
                     body_activity: ChildDocumentLoadBodyActivity::NoPageCodeOrEventDispatch,
                 };
+            }
+            // We received a real response, so keep its status and headers
+            // in the Document network events before applying the load error.
+            Ok(ChildDocumentLoadOutcome::IgnoredNavigation { network, .. })
+                if network.disposition == NavigationDisposition::InvalidResponse =>
+            {
+                self.record_child_document_load_network(&network_attribution, *network);
+                Err(moli_fetch::NET_ERR_INVALID_RESPONSE_ERROR_TEXT.to_owned())
             }
             result => result,
         };
@@ -1242,7 +1250,10 @@ impl ChildDocumentFetch {
                     ));
                 }
                 if !is_no_content_status(head.status)
-                    && response_headers_require_download(&head.headers)
+                    && matches!(
+                        child_navigation_disposition(head.status, &head.headers),
+                        NavigationDisposition::Download | NavigationDisposition::InvalidResponse
+                    )
                 {
                     body = Some(crate::network::ResourceInterceptionBody::new(
                         response,
@@ -1331,8 +1342,12 @@ impl ChildDocumentFetch {
         // A response-stage override can turn a download back into a
         // Document. Only that case needs materialization before committing.
         if response.as_ref().is_ok_and(|response| {
-            !is_no_content_status(response.status)
-                && !response_headers_require_download(&response.headers)
+            child_navigation_disposition(
+                response.status,
+                &response
+                    .network_metadata
+                    .document_headers(&response.headers),
+            ) == NavigationDisposition::Document
         }) && let Some(body) = self.response_body.take()
         {
             let loader = self.resource_loader.clone();
@@ -1585,8 +1600,9 @@ fn child_document_load_outcome_from_response(
     initial_request: Option<&moli_fetch::DispatchedRequest>,
     network_response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
 ) -> Result<ChildDocumentLoadOutcome, String> {
-    let no_content = is_no_content_status(head.status);
-    let bytes = if no_content {
+    let document_headers = head.network_metadata.document_headers(&head.headers);
+    let disposition = child_navigation_disposition(head.status, &document_headers);
+    let bytes = if is_no_content_status(head.status) {
         Vec::new()
     } else {
         body.try_into_materialized_bytes()
@@ -1599,6 +1615,7 @@ fn child_document_load_outcome_from_response(
         final_url: head.final_url.as_str().to_owned(),
         status: head.status,
         response_headers: head.headers.clone(),
+        disposition,
         encoded_data_length: bytes.len(),
         response_body: None,
         from_cache: head.from_cache,
@@ -1611,8 +1628,9 @@ fn child_document_load_outcome_from_response(
     };
     let policy_container =
         DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &navigation_url);
-    let download = response_headers_require_download(&head.headers);
-    if download && download_policy.allows_response(&policy_container) {
+    if disposition == NavigationDisposition::Download
+        && download_policy.allows_response(&policy_container)
+    {
         let body = download_body
             .map(crate::runtime::RendererDownloadBody::Network)
             .unwrap_or_else(|| bytes.into());
@@ -1629,7 +1647,7 @@ fn child_document_load_outcome_from_response(
             },
         )));
     }
-    if download || no_content {
+    if disposition != NavigationDisposition::Document {
         if let Some(body) = download_body {
             body.cancel();
         }
@@ -1640,7 +1658,7 @@ fn child_document_load_outcome_from_response(
     }
     let response_body = SubresourceResponseBody::from_bytes(bytes);
     network.response_body = Some(response_body.clone());
-    let content_type = child_document_content_type_from_headers(&head.headers);
+    let content_type = child_document_content_type_from_headers(&document_headers);
     if content_type
         .as_deref()
         .is_some_and(|mime| !moli_web_mime::is_supported_document_mime_type(mime))
@@ -1663,7 +1681,7 @@ fn child_document_load_outcome_from_response(
             .map_err(|error| format!("failed to read child document response body: {error}"))?;
         let (markup, character_set) = decode_document_response(
             &body_bytes,
-            &head.headers,
+            &document_headers,
             content_type.as_deref(),
             &navigation_url,
             fallback,

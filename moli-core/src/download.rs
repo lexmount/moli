@@ -53,13 +53,15 @@ impl From<RendererDownloadBody> for DownloadBody {
 
 impl DownloadBody {
     /// Use the final status after interception. An empty 200 can be saved,
-    /// while a 204/205 attachment only announces a download. Cancel both
-    /// the download and any still-live transport before opening a file.
+    /// while 204/205 and HTTP errors must not create an artifact.
+    /// Cancel any still-live transport before opening a file.
     pub fn for_response_status(self, status: u16, cancel: &FetchCancelHandle) -> Result<Self> {
-        if moli_web_mime::is_no_content_status(status) {
+        if moli_web_mime::is_no_content_status(status)
+            || moli_web_mime::is_http_error_status(status)
+        {
             cancel.cancel();
             self.cancellation_handle().cancel();
-            anyhow::bail!("HTTP {status} has no download body");
+            anyhow::bail!("HTTP {status} cannot be saved as a download");
         }
         Ok(self)
     }

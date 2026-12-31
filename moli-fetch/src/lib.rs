@@ -56,8 +56,9 @@ pub use config::FetchConfig;
 pub use cors::{validate_cors_response_chain, validate_cors_response_for_origin};
 pub use cross_origin_resource_policy::CrossOriginResourcePolicy;
 pub use error::{
-    FetchCacheMiss, FetchCancelled, NET_ERR_ABORTED_ERROR_TEXT, ensure_http_status_success,
-    is_fetch_cancelled, tls_certificate_error_url,
+    FetchCacheMiss, FetchCancelled, NET_ERR_ABORTED_ERROR_TEXT,
+    NET_ERR_INVALID_RESPONSE_ERROR_TEXT, ensure_http_status_success, is_fetch_cancelled,
+    tls_certificate_error_url,
 };
 pub use fetch_url_list::FetchUrlList;
 pub use headers::{

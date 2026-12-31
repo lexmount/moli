@@ -3582,6 +3582,7 @@ fn collect_buffered_response(
                 network_metadata: crate::NetworkResponseMetadata {
                     negotiated_http_version,
                     connection: collector.network_metadata.connection.clone(),
+                    ..Default::default()
                 },
             },
             body,

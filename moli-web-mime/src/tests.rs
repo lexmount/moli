@@ -172,28 +172,71 @@ fn navigation_disposition_distinguishes_downloads_from_empty_documents() {
 }
 
 #[test]
-fn continued_empty_response_uses_original_mime_and_final_attachment() {
-    use NavigationDisposition::{Download, NoContent};
-    let text = [("Content-Type".into(), b"text/plain".to_vec())];
-    let binary = [("Content-Type".into(), b"application/octet-stream".to_vec())];
-    let attachment = [("Content-Disposition".into(), b"attachment".to_vec())];
-    for status in [204, 205] {
+fn error_responses_only_fail_when_they_would_download() {
+    use NavigationDisposition::{Document, InvalidResponse};
+    for classify in [navigation_disposition, child_navigation_disposition] {
+        for status in [400, 404, 500, 599] {
+            for (mime, expected) in [
+                ("text/html", Document),
+                ("image/svg+xml", Document),
+                ("application/octet-stream", InvalidResponse),
+                ("image/vnd.example+xml", InvalidResponse),
+            ] {
+                let mut headers = vec![("Content-Type".into(), mime.as_bytes().to_vec())];
+                assert_eq!(classify(status, &headers), expected, "{status} {mime}");
+                headers.push(("Content-Disposition".into(), b"attachment".to_vec()));
+                assert_eq!(classify(status, &headers), InvalidResponse);
+            }
+        }
+    }
+}
+
+#[test]
+fn inline_media_support_is_format_specific() {
+    use NavigationDisposition::{Document, Download, NoContent};
+    for mime in [
+        "image/png",
+        "image/x-icon",
+        "audio/mp4",
+        "audio/ogg",
+        "video/webm",
+        "application/pdf",
+    ] {
+        let headers = [("Content-Type".into(), mime.as_bytes().to_vec())];
         assert_eq!(
-            continued_navigation_disposition(status, &text, &binary),
-            Download
+            child_navigation_disposition(200, &headers),
+            Document,
+            "{mime}"
         );
-        assert_eq!(
-            continued_navigation_disposition(status, &binary, &text),
-            NoContent
-        );
-        assert_eq!(
-            continued_navigation_disposition(status, &attachment, &text),
-            Download
-        );
-        assert_eq!(
-            continued_navigation_disposition(status, &text, &attachment),
-            NoContent
-        );
+        for status in [204, 205] {
+            assert_eq!(
+                navigation_disposition(status, &headers),
+                NoContent,
+                "{mime}"
+            );
+            assert_eq!(
+                child_navigation_disposition(status, &headers),
+                NoContent,
+                "{mime}"
+            );
+        }
+    }
+    for mime in [
+        "image/vnd.acme",
+        "audio/vnd.acme",
+        "video/vnd.acme",
+        "image/vnd.acme+xml",
+    ] {
+        let headers = [("Content-Type".into(), mime.as_bytes().to_vec())];
+        assert!(!is_supported_document_mime_type(mime));
+        for status in [200, 204, 205] {
+            assert_eq!(navigation_disposition(status, &headers), Download, "{mime}");
+            assert_eq!(
+                child_navigation_disposition(status, &headers),
+                Download,
+                "{mime}"
+            );
+        }
     }
 }
 

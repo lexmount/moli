@@ -1522,10 +1522,20 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
         has_extra_info,
         has_extra_info,
     ));
-    if moli_web_mime::response_headers_require_download(&network.response_headers) {
+    use moli_web_mime::NavigationDisposition;
+    let failure = match network.disposition {
+        NavigationDisposition::Document => None,
+        NavigationDisposition::Download | NavigationDisposition::NoContent => {
+            Some(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT)
+        }
+        NavigationDisposition::InvalidResponse => {
+            Some(moli_fetch::NET_ERR_INVALID_RESPONSE_ERROR_TEXT)
+        }
+    };
+    if let Some(error_text) = failure {
         output.emit_event(MainDocumentNavigationProgressEvent::LoadingFailed {
             target,
-            error_text: moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned(),
+            error_text: error_text.to_owned(),
         });
         return;
     }

@@ -157,7 +157,7 @@ async fn load_followed_location_navigation(
                     ),
                 ));
             }
-            NavigationDisposition::NoContent => {
+            NavigationDisposition::InvalidResponse | NavigationDisposition::NoContent => {
                 return Ok(LoadedFollowedLocationNavigation::NoDocument);
             }
             NavigationDisposition::Document => {}
@@ -257,7 +257,7 @@ async fn load_followed_location_navigation(
                 ),
             ));
         }
-        NavigationDisposition::NoContent => {
+        NavigationDisposition::InvalidResponse | NavigationDisposition::NoContent => {
             let mut response = resource.fetch_result.into_response();
             while response.next_chunk().await.is_some() {
                 tokio::task::consume_budget().await;

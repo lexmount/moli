@@ -927,6 +927,7 @@ pub(super) fn stale_loaded_completion(
                 character_set: "UTF-8".to_owned(),
                 markup: "<!doctype html>".to_owned(),
                 document_network: Some(crate::protocol_types::ChildFrameDocumentNetworkSnapshot {
+                    disposition: Default::default(),
                     request_url: request_url.to_owned(),
                     request_method: "GET".to_owned(),
                     request_headers: Vec::new(),

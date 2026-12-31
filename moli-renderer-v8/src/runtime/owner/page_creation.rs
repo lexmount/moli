@@ -872,9 +872,11 @@ impl RendererOwnerHandle {
             network_offline,
             &blocked_url_patterns,
         );
-        if moli_web_mime::navigation_disposition(response_status, &response_headers)
-            == moli_web_mime::NavigationDisposition::Download
-        {
+        if matches!(
+            moli_web_mime::navigation_disposition(response_status, &response_headers),
+            moli_web_mime::NavigationDisposition::Download
+                | moli_web_mime::NavigationDisposition::InvalidResponse
+        ) {
             return Err(anyhow!(
                 "external raw streaming page request received download headers; CDP navigation must branch downloads before renderer page creation"
             ))

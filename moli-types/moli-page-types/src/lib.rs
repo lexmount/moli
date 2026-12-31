@@ -3632,6 +3632,10 @@ pub struct ChildFrameDocumentNetworkSnapshot {
     pub response_headers: Vec<(String, Vec<u8>)>,
     #[serde(default)]
     pub encoded_data_length: usize,
+    /// The final navigation decision, including the original MIME retained
+    /// across response interception. The exposed headers may differ.
+    #[serde(skip)]
+    pub disposition: moli_web_mime::NavigationDisposition,
     /// Exact in-process response body source for protocol consumers.
     ///
     /// Renderer/protocol transport shares this carrier without copying the
@@ -4400,6 +4404,7 @@ mod tests {
         assert!(request.renderer_transport_charge_bytes() >= before + 8192);
 
         let mut snapshot = ChildFrameDocumentNetworkSnapshot {
+            disposition: Default::default(),
             request_url: test_url("/first").to_string(),
             request_method: "GET".into(),
             request_headers: Vec::new(),
