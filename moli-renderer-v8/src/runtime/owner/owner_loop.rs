@@ -887,8 +887,8 @@ impl RendererOwnerHandle {
                 top_level_navigation_dispatch,
                 navigation_reply_policy,
             } => {
-                let (pending, begin_outcome) = match self
-                    .install_page_vm_and_begin_post_parse_lifecycle(
+                let (pending, begin_outcome) =
+                    match Box::pin(self.install_page_vm_and_begin_post_parse_lifecycle(
                         requested_url,
                         navigation_initiator_url,
                         navigation_redirected,
@@ -902,12 +902,12 @@ impl RendererOwnerHandle {
                         reply_boundary,
                         lifecycle_decider,
                         top_level_navigation_dispatch,
-                    )
+                    ))
                     .await
-                {
-                    Ok(outcome) => outcome,
-                    Err(error) => return Err(error).into(),
-                };
+                    {
+                        Ok(outcome) => outcome,
+                        Err(error) => return Err(error).into(),
+                    };
                 match begin_outcome {
                     DocumentLifecycleTurnOutcome {
                         readiness: DocumentLifecycleTurnReadiness::Runnable { document },

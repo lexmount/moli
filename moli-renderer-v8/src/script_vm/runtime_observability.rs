@@ -203,6 +203,15 @@ impl ScriptVm {
     }
 
     pub(super) fn sync_runtime_observable_source_events(&mut self) -> Result<()> {
+        let mut host = self._context_host.borrow_mut();
+        let pending_console_events = host.take_pending_runtime_observable_console_source_events();
+        drop(host);
+        // A task that neither emitted nor retained console events has
+        // nothing to resolve. Avoid enumerating realms and building the
+        // three lookup tables in this common case.
+        if pending_console_events.is_empty() && self.runtime_observable_source_queue.is_empty() {
+            return Ok(());
+        }
         let contexts = self.page_runtime_observable_contexts();
         let active_tokens = contexts
             .iter()
@@ -220,9 +229,6 @@ impl ScriptVm {
             .iter()
             .filter_map(|context| context.execution_context_id)
             .collect::<BTreeSet<_>>();
-        let mut host = self._context_host.borrow_mut();
-        let pending_console_events = host.take_pending_runtime_observable_console_source_events();
-        drop(host);
         self.runtime_observable_source_queue.sync_source_events(
             &active_contexts,
             &active_tokens,

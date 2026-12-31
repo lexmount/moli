@@ -216,9 +216,12 @@ impl PageVm {
                 Ok(())
             }
             RendererPageSchedulerTask::MainDocumentRuntime(task) => {
-                let outcome = self
-                    .apply_selected_page_main_document_runtime_turn(task, loader)
-                    .await?;
+                // Module continuations and post-parse work have a much
+                // larger future than the other task families. Allocate
+                // their state only on this path, on the same owner task.
+                let outcome =
+                    Box::pin(self.apply_selected_page_main_document_runtime_turn(task, loader))
+                        .await?;
                 let action = outcome.action;
                 let completion = match action {
                     crate::page_task_queue::PageMainDocumentRuntimeTurnAction::RuntimeScriptAdmission(
