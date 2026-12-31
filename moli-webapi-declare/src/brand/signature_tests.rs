@@ -493,6 +493,46 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
 }
 
 #[test]
+fn plain_receivers_use_the_closest_registered_template_in_either_order() {
+    ensure_v8();
+    let base = interfaces::Base::DESCRIPTOR;
+    let sample = interfaces::Sample::DESCRIPTOR;
+    for order in [[base, sample], [sample, base]] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        sample.register(scope).unwrap();
+        crate::enable_web_api_signatures(scope);
+        let parent = Batch::build(scope);
+        let child = Properties::build(scope);
+        child.inherit(parent);
+        for interface in order {
+            crate::register_plain_receiver(scope, interface, None);
+        }
+        let obj = child.instance_template(scope).new_instance(scope).unwrap();
+        let plain = super::plain_instance(scope, sample).unwrap();
+        sample.initialize(scope, plain).unwrap();
+        let global = context.global(scope);
+        for (name, value) in [("obj", obj), ("plain", plain)] {
+            global
+                .set(scope, v8str(scope, name).into(), value.into())
+                .unwrap();
+        }
+        assert!(eval(
+            scope,
+            r#"
+            const proto = Object.getPrototypeOf(obj);
+            const {get} = Object.getOwnPropertyDescriptor(proto, 'value');
+            Object.getPrototypeOf(plain) === Object.prototype &&
+            get.call(plain) === plain && proto.identify.call(plain) === 'Sample'
+        "#
+        ));
+    }
+}
+
+#[test]
 fn plain_receivers_follow_the_installed_base_callbacks() {
     #[derive(crate::WebApiObject)]
     #[webapi(interface = interfaces::Base, prototype = "Object")]
