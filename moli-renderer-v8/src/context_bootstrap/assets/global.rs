@@ -192,7 +192,9 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
     use crate::web_api_interfaces as api;
     matches!(
         owner.name(),
-        api::AudioData::NAME
+        api::AnimationTimeline::NAME
+            | api::AudioData::NAME
+            | api::AudioWorkletNode::NAME
             | api::CSSHSL::NAME
             | api::CSSHWB::NAME
             | api::CSSLCH::NAME
@@ -223,38 +225,76 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CSSVariableReferenceValue::NAME
             | api::CanvasGradient::NAME
             | api::CanvasPattern::NAME
+            | api::ChapterInformation::NAME
+            | api::CloseWatcher::NAME
+            | api::CrashReportContext::NAME
             | api::Crypto::NAME
             | api::CryptoKey::NAME
             | api::CustomEvent::NAME
+            | api::DOMParser::NAME
             | api::DOMPoint::NAME
             | api::DOMPointReadOnly::NAME
+            | api::DynamicsCompressorNode::NAME
+            | api::ElementInternals::NAME
             | api::EncodedAudioChunk::NAME
             | api::EventSource::NAME
+            | api::External::NAME
             | api::FileSystemDirectoryHandle::NAME
+            | api::FileSystemFileEntry::NAME
             | api::FileSystemHandle::NAME
             | api::FileSystemWritableFileStream::NAME
             | api::FontFaceSetLoadEvent::NAME
+            | api::Geolocation::NAME
+            | api::History::NAME
             | api::IDBFactory::NAME
             | api::IDBKeyRange::NAME
             | api::IDBVersionChangeEvent::NAME
+            | api::IdleDetector::NAME
+            | api::ImageCapture::NAME
+            | api::MediaMetadata::NAME
             | api::MessageChannel::NAME
+            | api::MimeTypeArray::NAME
+            | api::NavigationDestination::NAME
             | api::NavigatorUAData::NAME
             | api::OffscreenCanvas::NAME
+            | api::OpaqueRange::NAME
             | api::Path2D::NAME
+            | api::PaymentRequest::NAME
+            | api::PermissionStatus::NAME
             | api::PermissionsPolicyViolationReportBody::NAME
+            | api::Plugin::NAME
+            | api::PluginArray::NAME
+            | api::SVGAnimatedAngle::NAME
+            | api::SVGAnimatedBoolean::NAME
+            | api::SVGAnimatedInteger::NAME
+            | api::SVGAnimatedLength::NAME
+            | api::SVGAnimatedLengthList::NAME
+            | api::SVGAnimatedNumberList::NAME
+            | api::SVGAnimatedPreserveAspectRatio::NAME
+            | api::SVGAnimatedTransformList::NAME
+            | api::SVGNumber::NAME
+            | api::SVGPreserveAspectRatio::NAME
             | api::SecurityPolicyViolationEvent::NAME
             | api::StorageBucket::NAME
+            | api::StylePropertyMap::NAME
             | api::TaskPriorityChangeEvent::NAME
             | api::TextDecoderStream::NAME
             | api::TextEncoderStream::NAME
             | api::TrustedTypePolicy::NAME
+            | api::VTTRegion::NAME
+            | api::Viewport::NAME
+            | api::VisualViewport::NAME
             | api::WebGL2RenderingContext::NAME
             | api::WebGLActiveInfo::NAME
             | api::WebGLContextEvent::NAME
             | api::WebGLRenderingContext::NAME
             | api::WebGLShaderPrecisionFormat::NAME
             | api::WebSocketError::NAME
+            | api::WebSocketStream::NAME
             | api::Worker::NAME
+            | api::XMLSerializer::NAME
+            | api::XPathEvaluator::NAME
+            | api::XPathExpression::NAME
     ) || moli_webapi::webgpu::INTERFACES
         .iter()
         .any(|api| api.name() == owner.name())

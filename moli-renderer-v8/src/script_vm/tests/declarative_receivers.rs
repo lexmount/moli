@@ -32,6 +32,11 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::WebGLRenderingContext::DESCRIPTOR, true),
             (api::WebGL2RenderingContext::DESCRIPTOR, true),
             (api::GPUDevice::DESCRIPTOR, true),
+            (api::History::DESCRIPTOR, true),
+            (api::PluginArray::DESCRIPTOR, true),
+            (api::DOMParser::DESCRIPTOR, true),
+            (api::SVGAnimatedLength::DESCRIPTOR, true),
+            (api::VTTRegion::DESCRIPTOR, true),
             (api::CSSUnitValue::DESCRIPTOR, false),
             (api::Navigator::DESCRIPTOR, false),
             (api::IDBOpenDBRequest::DESCRIPTOR, false),
@@ -60,6 +65,38 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn window_signatures_accept_cross_realm_factories_before_and_after_prototype_changes() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check, getters} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const rect = other.document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        getters(realm, 'SVGAnimatedLength', rect.x, ['baseVal', 'animVal']);
+        getters(realm, 'PluginArray', other.navigator.plugins, ['length']);
+        getters(realm, 'History', other.history, ['length']);
+        const parser = new other.DOMParser();
+        const parse = realm.DOMParser.prototype.parseFromString;
+        check(realm, parser, parse);
+        Object.setPrototypeOf(parser, null);
+        const doc = parse.call(parser, '<i>outside</i>', 'text/html');
+        assert(doc.body.textContent === 'outside', 'parse with a detached prototype');
+
+        const region = new other.VTTRegion();
+        const width = Object.getOwnPropertyDescriptor(realm.VTTRegion.prototype, 'width');
+        check(realm, region, width.set);
+        Object.setPrototypeOf(region, null);
+        width.set.call(region, 42);
+        assert(width.get.call(region) === 42, 're-read the native region');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
 }
 
 #[test]

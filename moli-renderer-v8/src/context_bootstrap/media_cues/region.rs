@@ -102,7 +102,7 @@ impl Attribute {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::VTTRegion, enumerable)]
+#[webapi(interface = web_api_interfaces::VTTRegion, signature, enumerable)]
 struct RegionPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = get_attribute, resolved_setter = set_attribute, data = v8::Integer::new(scope, 0), setter_data = v8::Integer::new(scope, 0))]
     id: (),

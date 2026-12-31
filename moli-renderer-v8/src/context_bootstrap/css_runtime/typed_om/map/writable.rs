@@ -28,7 +28,7 @@ struct RuleMapDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::StylePropertyMap, enumerable)]
+#[webapi(interface = web_api_interfaces::StylePropertyMap, signature, enumerable)]
 struct MapPrototypeDeclaration {
     #[webapi(method, resolved_callback = set_callback, length = 1)]
     set: (),

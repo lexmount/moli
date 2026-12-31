@@ -36,7 +36,7 @@ struct WebSocketTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebSocketStream, enumerable)]
+#[webapi(interface = web_api_interfaces::WebSocketStream, signature, enumerable)]
 struct WebSocketStreamTemplateMethodsDeclaration {
     #[webapi(method, length = 0, callback = websocket_stream_close_callback)]
     close: (),

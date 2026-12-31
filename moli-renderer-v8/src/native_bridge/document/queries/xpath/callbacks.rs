@@ -18,7 +18,7 @@ use crate::webidl;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::XPathEvaluator, enumerable)]
+#[webapi(interface = web_api_interfaces::XPathEvaluator, signature, enumerable)]
 struct XPathEvaluatorPrototypeDeclaration {
     #[webapi(method, length = 1, callback = xpath_evaluator_create_expression_callback)]
     create_expression: (),
@@ -33,7 +33,7 @@ struct XPathEvaluatorPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::XPathExpression, enumerable)]
+#[webapi(interface = web_api_interfaces::XPathExpression, signature, enumerable)]
 struct XPathExpressionPrototypeDeclaration {
     #[webapi(method, length = 1, resolved_callback = xpath_expression_evaluate_callback)]
     evaluate: (),

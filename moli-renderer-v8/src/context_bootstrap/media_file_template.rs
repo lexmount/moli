@@ -89,7 +89,7 @@ struct FileReaderTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::XMLSerializer, enumerable)]
+#[webapi(interface = web_api_interfaces::XMLSerializer, signature, enumerable)]
 struct XmlSerializerTemplateMethodsDeclaration {
     #[webapi(
         method,

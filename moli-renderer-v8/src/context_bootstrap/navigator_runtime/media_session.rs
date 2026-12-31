@@ -108,7 +108,7 @@ pub(super) fn install<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaMetadata, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaMetadata, signature, enumerable)]
 struct MediaMetadataPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = media_metadata::attribute, resolved_setter = media_metadata::set_text, data = v8str(scope, "title"))]
     title: (),

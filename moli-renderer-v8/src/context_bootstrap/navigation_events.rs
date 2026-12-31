@@ -79,7 +79,7 @@ struct ActiveNavigateEventDataDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::NavigationDestination, enumerable)]
+#[webapi(interface = web_api_interfaces::NavigationDestination, signature, enumerable)]
 struct NavigationDestinationPrototypeDeclaration {
     #[webapi(accessor_property, getter = navigation_destination_url_getter)]
     url: (),
