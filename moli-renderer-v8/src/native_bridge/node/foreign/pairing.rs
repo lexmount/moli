@@ -4,7 +4,7 @@ use super::js_values::{js_child_node_objects, js_node_type};
 use crate::{
     dom::native::NodeType,
     dom_parser::{DOM_PARSER_FOREIGN_NODE_SLOT, map_live_value_to_foreign},
-    native_bridge::document::{DETACHED_LIVE_DELEGATE_SLOT, canonical_detached_node_object},
+    native_bridge::document::{DetachedLiveDelegate, canonical_detached_node_object},
     util::set_private_value,
 };
 
@@ -155,7 +155,7 @@ fn set_detached_live_delegate(
     } else {
         live_wrapper.into()
     };
-    set_private_value(scope, foreign, DETACHED_LIVE_DELEGATE_SLOT, delegate);
+    DetachedLiveDelegate::set(scope, foreign, delegate);
     Some(())
 }
 
@@ -194,6 +194,7 @@ fn set_foreign_identity_live_handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native_bridge::document::DETACHED_LIVE_DELEGATE_SLOT;
     use std::pin::pin;
 
     #[test]
@@ -213,7 +214,12 @@ mod tests {
         moli_webapi_declare::register_web_api_proxy(scope, alias).unwrap();
         let delegate = v8::Object::new(scope);
 
+        assert_eq!(DetachedLiveDelegate::get_object(scope, backing), None);
         set_detached_live_delegate(scope, alias.into(), delegate).unwrap();
+        assert_eq!(
+            DetachedLiveDelegate::get_object(scope, backing),
+            Some(delegate)
+        );
         assert_eq!(
             crate::util::get_private_object(scope, backing, DETACHED_LIVE_DELEGATE_SLOT),
             Some(delegate)
@@ -224,6 +230,7 @@ mod tests {
         );
 
         set_detached_live_delegate(scope, alias.into(), backing).unwrap();
+        assert_eq!(DetachedLiveDelegate::get_object(scope, backing), None);
         assert!(
             crate::util::get_private_object(scope, backing, DETACHED_LIVE_DELEGATE_SLOT).is_none(),
             "returning to the original backing must neither keep the old delegate nor delegate to itself"

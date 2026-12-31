@@ -9,6 +9,7 @@ use crate::{
         set_private_value,
     },
 };
+use moli_v8_util::CachedPrivateSlot;
 use smallvec::SmallVec;
 
 pub(in crate::native_bridge::document) fn detached_is_node<'s>(
@@ -1172,7 +1173,7 @@ pub(in crate::native_bridge::document) fn detached_live_delegate_object<'s>(
     node: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let node = node_backing_object(scope, node)?;
-    get_private_object(scope, node, DETACHED_LIVE_DELEGATE_SLOT)
+    DetachedLiveDelegate::get_object(scope, node)
 }
 
 pub(in crate::native_bridge::document) fn detached_state_kind<'s>(

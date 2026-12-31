@@ -8,10 +8,10 @@ use super::pairing::{
 };
 use crate::{
     native_bridge::document::{
-        DETACHED_LIVE_DELEGATE_SLOT, define_detached_native_handle,
-        detached_native_handle_for_runtime, is_attr_node_value,
+        DetachedLiveDelegate, define_detached_native_handle, detached_native_handle_for_runtime,
+        is_attr_node_value,
     },
-    util::{get_private_object, get_private_value},
+    util::get_private_value,
 };
 
 enum NodeArgumentResolution<'s> {
@@ -38,7 +38,7 @@ pub(in crate::native_bridge) fn live_delegate_arg_handle(
     let object = v8::Global::new(scope, object);
     let object = v8::Local::new(scope, object);
     let object = node_backing_object(scope, object)?;
-    let delegate = get_private_object(scope, object, DETACHED_LIVE_DELEGATE_SLOT)?;
+    let delegate = DetachedLiveDelegate::get_object(scope, object)?;
     let (delegate_runtime_ptr, handle) =
         node_runtime_and_handle_from_object(scope, delegate).ok()?;
     (delegate_runtime_ptr == runtime_ptr).then_some(handle)
