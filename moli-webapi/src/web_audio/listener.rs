@@ -18,7 +18,7 @@ const PARAMETERS: [(&str, f64); 9] = [
 struct AudioListenerObjectDeclaration {}
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AudioListener, enumerable)]
+#[webapi(interface = web_api_interfaces::AudioListener, enumerable, signature)]
 struct AudioListenerPrototypeDeclaration {
     #[webapi(accessor_property = "positionX", resolved_getter = parameter, data = v8str(scope, "positionX"))]
     position_x: (),

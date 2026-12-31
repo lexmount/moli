@@ -488,6 +488,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::Path2D::NAME
             | api::PaymentRequest::NAME
             | api::PermissionStatus::NAME
+            | api::AudioListener::NAME
+            | api::AudioScheduledSourceNode::NAME
             | api::BarProp::NAME
             | api::IdleDeadline::NAME
             | api::IntersectionObserver::NAME

@@ -29,7 +29,7 @@ struct BufferSourceObjectDeclaration {}
 struct ConstantSourceObjectDeclaration {}
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AudioScheduledSourceNode, enumerable)]
+#[webapi(interface = web_api_interfaces::AudioScheduledSourceNode, enumerable, signature)]
 struct ScheduledSourcePrototypeDeclaration {
     #[webapi(method, length = 0, resolved_callback = start)]
     start: (),
