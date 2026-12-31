@@ -103,7 +103,7 @@ struct XmlSerializerTemplateMethodsDeclaration {
 macro_rules! canvas_2d_templates {
     ($($members:tt)*) => {
         #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = web_api_interfaces::CanvasRenderingContext2D, enumerable)]
+        #[webapi(interface = web_api_interfaces::CanvasRenderingContext2D, enumerable, signature)]
         struct CanvasRenderingContext2dTemplateDeclaration {
             $($members)*
         }

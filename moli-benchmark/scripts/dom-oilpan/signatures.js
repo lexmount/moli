@@ -237,6 +237,8 @@
     unitUnit: stable(() => CSS.px(12), v => v.unit),
     unitSet: repeatedWrite(() => CSS.px(12), (v, i) => { v.value = i; }, v => v.value),
     classListLength: stable(classTokens, v => v.length),
+    canvasGlobalAlpha: stable(() => document.createElement('canvas').getContext('2d'), v => v.globalAlpha),
+    canvasLineWidth: stable(() => document.createElement('canvas').getContext('2d'), v => v.lineWidth),
     classListValue: stable(classTokens, v => v.value),
     classListContains: stable(classTokens, v => v.contains('b'), 'calls'),
     classListItem: stable(classTokens, v => v.item(1), 'calls'),

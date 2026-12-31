@@ -66,3 +66,29 @@ fn gradient_factories_and_stops_check_conversions_in_the_callee_realm() {
 fn clipping_checks_path_and_context_brands_before_conversion() {
     check_canvas_operations(include_str!("canvas_clipping.js"), "", 176);
 }
+
+#[test]
+fn window_canvas_2d_mixin_checks_its_specific_context_type() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const {getters} = receiverChecks;
+        const proto = realm.CanvasRenderingContext2D.prototype;
+        const alpha = Object.getOwnPropertyDescriptor(proto, 'globalAlpha');
+        const context = other.document.createElement('canvas').getContext('2d');
+        const offscreen = new other.OffscreenCanvas(2, 2).getContext('2d');
+        getters(realm, 'CanvasRenderingContext2D', context, ['canvas', 'globalAlpha', 'lineWidth']);
+        for (const fn of [alpha.set, proto.save, proto.fillRect]) {
+          check(realm, context, fn);
+          let error;
+          try { fn.call(offscreen, 1, 1, 1, 1); } catch (e) { error = e; }
+          assert(error instanceof realm.TypeError, 'offscreen context accepted');
+        }
+        Object.setPrototypeOf(context, null);
+        proto.save.call(context);
+        alpha.set.call(context, 0.25);
+        assert(alpha.get.call(context) === 0.25, 'bare context state');
+        proto.restore.call(context);
+        assert(alpha.get.call(context) === 1, 'restore');
+        "#,
+    );
+}
