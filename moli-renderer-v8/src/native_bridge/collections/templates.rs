@@ -95,6 +95,33 @@ struct LinkedTemplate {
     objects: WebApiObjectTemplate,
 }
 
+// A private binding marker scoped to the isolate. A retained document
+// continues to use its list's descriptor after its native tree is exported.
+struct ChildListKey(v8::Global<v8::Symbol>);
+
+pub(in crate::native_bridge) fn has_child_list_marker(
+    scope: &v8::PinScope<'_, '_>,
+    field: v8::Local<'_, v8::Data>,
+) -> bool {
+    scope
+        .get_slot::<ChildListKey>()
+        .is_some_and(|key| key.0 == field)
+}
+
+// The isolate owns the symbol. Only unbound sources and their primary
+// holders may carry it. It never identifies an individual list or owner.
+fn mark_child_holder(scope: &mut v8::PinScope<'_, '_>, wrapper: v8::Local<'_, v8::Object>) {
+    let marker = if let Some(key) = scope.get_slot::<ChildListKey>() {
+        v8::Local::new(scope, &key.0)
+    } else {
+        let key = v8::Symbol::new(scope, None);
+        let global = v8::Global::new(scope, key);
+        scope.set_slot(ChildListKey(global));
+        key
+    };
+    assert!(wrapper.set_internal_field(LIVE_COLLECTION_ID_INTERNAL_FIELD, marker.into()));
+}
+
 #[derive(Default)]
 struct RealmChildTemplates {
     // A number is published only after this context owns its boilerplate.
@@ -165,14 +192,14 @@ pub(super) fn link_primary_child_template(scope: &mut v8::PinScope<'_, '_>, kind
         constructor.define_property(scope, key.into(), &property),
         Some(true)
     );
-    // Only the immutable Web IDL type is initialized. This object never
-    // receives a child-list binding, a JS expando or a live owner. Keep
-    // the first, already bound holder separate from this private source.
+    // Copy only the Web IDL type and isolate marker. Neither this source
+    // nor another holder can share the first wrapper's traced view.
     let source = linked
         .objects
         .new_instance(scope)
         .expect("unbound child holder");
     assert!(source.is_api_wrapper());
+    mark_child_holder(scope, source);
     context.set_embedder_data(slot, source.into());
     assert!(ready.set(slot).is_ok());
 }
@@ -203,10 +230,16 @@ pub(in crate::native_bridge) unsafe fn new_primary_child_holder<'s>(
                 v8::Local::<v8::Object>::try_from(value).expect("child template is an object");
             // SAFETY: The active context owns this unbound API object.
             // Its indexed and named handlers live on the immutable map.
-            // The new object stays private until its own CHILD_LIST_TAG
-            // and isolate marker have both been installed by the caller.
+            // Each clone starts with the marker and no native pointer.
+            // The caller installs its CHILD_LIST_TAG before publication.
             let isolate = unsafe { scope.as_raw_isolate_ptr() };
             let holder = unsafe { scope.unseal(moli_clone_node_wrapper(isolate, &source)) };
+            debug_assert!(has_child_list_marker(
+                scope,
+                holder
+                    .get_internal_field(scope, LIVE_COLLECTION_ID_INTERNAL_FIELD)
+                    .unwrap()
+            ));
             return (holder, true);
         }
     }
@@ -238,12 +271,11 @@ pub(in crate::native_bridge) unsafe fn new_primary_child_holder<'s>(
         LiveCollectionQueryKind::ChildNodes => &templates.child_nodes,
         _ => unreachable!("only fixed child lists have this template"),
     };
-    (
-        factory
-            .new_instance(scope)
-            .expect("primary child list holder"),
-        false,
-    )
+    let holder = factory
+        .new_instance(scope)
+        .expect("primary child list holder");
+    mark_child_holder(scope, holder);
+    (holder, false)
 }
 
 fn primary_child_indexed_getter(

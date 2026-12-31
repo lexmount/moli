@@ -8,10 +8,6 @@ use moli_dom::native::oilpan::TracedNode;
 
 const CHILD_LIST_TAG: u16 = 7;
 
-// A private binding marker scoped to the isolate. A retained document
-// continues to use its list's descriptor after its native tree is exported.
-struct ChildListKey(v8::Global<v8::Symbol>);
-
 pub(super) struct ChildList {
     pub(super) owner: Member<HeapNode>,
     graph: u64,
@@ -41,11 +37,13 @@ impl ChildList {
         wrapper: v8::Local<'_, v8::Object>,
         field: v8::Local<'_, v8::Data>,
     ) -> Option<UnsafePtr<CachedView>> {
-        if scope.get_slot::<ChildListKey>()?.0 != field || !wrapper.is_api_wrapper() {
+        if !crate::native_bridge::collections::has_child_list_marker(scope, field)
+            || !wrapper.is_api_wrapper()
+        {
             return None;
         }
-        // SAFETY: Only new_primary_child_list installs this isolate's symbol
-        // after publishing the matching CHILD_LIST_TAG binding.
+        // SAFETY: This marker is confined to primary holders and their
+        // unbound sources. A missing CHILD_LIST_TAG binding returns None.
         unsafe { v8::Object::unwrap::<CHILD_LIST_TAG, CachedView>(scope, wrapper) }
     }
 }
@@ -263,14 +261,6 @@ impl Graph {
             crate::native_bridge::collections::new_primary_child_holder(scope, context, kind)
         };
         assert!(wrapper.is_api_wrapper());
-        let marker = if let Some(key) = scope.get_slot::<ChildListKey>() {
-            v8::Local::new(scope, &key.0)
-        } else {
-            let key = v8::Symbol::new(scope, None);
-            let global = v8::Global::new(scope, key);
-            scope.set_slot(ChildListKey(global));
-            key
-        };
         let list = ChildList {
             owner: Member::new(&owner),
             graph: self.key,
@@ -297,10 +287,6 @@ impl Graph {
         } else {
             debug_assert!(record.has_pending_wrapper());
         }
-        assert!(wrapper.set_internal_field(
-            crate::native_bridge::collections::LIVE_COLLECTION_ID_INTERNAL_FIELD,
-            marker.into()
-        ));
         (wrapper, linked)
     }
 }

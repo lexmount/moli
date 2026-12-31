@@ -275,9 +275,10 @@ unsafe extern "C" {
 }
 
 // The realm owns its unbound objects through V8 context slots. Rust keeps
-// only readiness bits and a weak realm identity, so retiring a realm does
+// a graph ID, readiness bits and a weak realm identity. Retiring a realm does
 // not leave its prototype chain rooted by the bridge.
 struct ReadyNodeInterfaces {
+    graph: u64,
     realm: v8::Weak<v8::Context>,
     entries: Box<[Cell<bool>]>,
 }
@@ -361,14 +362,25 @@ impl NativeBridgeTemplates {
         scope: &mut v8::PinScope<'s, '_>,
         context: v8::Local<'_, v8::Context>,
         template: &NodeWrapperTemplate,
+        graph: u64,
+        marker: impl FnOnce(&mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Symbol>,
     ) -> v8::Local<'s, v8::Object> {
         debug_assert_eq!(scope.get_current_context(), context);
         let ready = self.ready_nodes.get_or_init(|| ReadyNodeInterfaces {
+            graph,
             realm: v8::Weak::new(scope, context),
             entries: vec![Cell::new(false); node_bridge_descriptors().len()].into_boxed_slice(),
         });
-        if ready.realm != context {
-            return template.allocate(scope);
+        // Clone the immutable type and the private graph marker together.
+        // The marker selects a graph, never a node. The source stays unbound
+        // and every clone gets a new traced edge before publication.
+        let allocate = |scope: &mut v8::PinScope<'s, '_>| {
+            let object = template.allocate(scope);
+            assert!(object.set_internal_field(1, marker(scope).into()));
+            object
+        };
+        if ready.graph != graph || ready.realm != context {
+            return allocate(scope);
         }
         let initialized = &ready.entries[template.index];
         let slot = moli_v8_util::context_slots::node_wrapper_template(template.index);
@@ -378,9 +390,8 @@ impl NativeBridgeTemplates {
                 .expect("initialized Node template");
             v8::Local::<v8::Object>::try_from(object).expect("Node template is an object")
         } else {
-            // This private instance has only the immutable Web IDL type.
-            // Never expose it to script or bind it to a native record.
-            let object = template.allocate(scope);
+            // Never expose the source to script or bind it to a native record.
+            let object = allocate(scope);
             context.set_embedder_data(slot, object.into());
             initialized.set(true);
             object

@@ -494,7 +494,6 @@ impl PageScriptHost {
         entries: &mut Vec<v8::Local<'s, v8::Value>>,
     ) {
         Self::with_primary_query(scope, wrapper, |scope, context, _, host, graph, tree| {
-            let mut wrappers = graph.members(context, host);
             for base in (0..length).step_by(BLOCK_SIZE) {
                 // SAFETY: The holder Local roots these immutable edges
                 // throughout allocation and publication of each wrapper.
@@ -506,7 +505,7 @@ impl PageScriptHost {
                     let Some(node) = (unsafe { UnsafePtr::new(member) }) else {
                         return;
                     };
-                    let Some(item) = wrappers.get(scope, &node) else {
+                    let Some(item) = graph.member_wrapper(scope, context, host, &node) else {
                         return;
                     };
                     entries.push(item.into());
