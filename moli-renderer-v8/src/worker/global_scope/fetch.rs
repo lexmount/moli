@@ -539,11 +539,6 @@ fn worker_websocket_frame_opcode(opcode: moli_websocket::FrameOpcode) -> WebSock
     }
 }
 
-pub(in crate::worker) fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
-    body.as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
-}
-
 pub(in crate::worker) fn make_rejected_promise<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     message: &str,

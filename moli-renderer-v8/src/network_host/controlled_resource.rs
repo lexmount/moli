@@ -308,11 +308,7 @@ impl ControlledResourceLoad {
         );
         self.info.request_body_bytes = self.request.body.clone();
         self.info.load_metadata = Some(self.request.load_metadata());
-        self.info.request_body = self
-            .request
-            .body
-            .as_ref()
-            .map(|body| String::from_utf8_lossy(body).into_owned());
+        self.info.request_body = super::request_body_text(&self.request.body);
     }
 
     fn apply_request_overrides(&mut self, overrides: moli_fetch::RequestOverrides) {

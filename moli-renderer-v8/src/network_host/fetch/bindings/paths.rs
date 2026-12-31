@@ -311,8 +311,3 @@ fn window_fetch_script_metadata(
         ..ScriptFetchRequestMetadata::default()
     })
 }
-
-fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
-    body.as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
-}

@@ -425,11 +425,6 @@ fn navigator_beacon_body<'s>(
     }
 }
 
-fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
-    body.as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
-}
-
 fn record_beacon_failure(
     host: &mut PageScriptHost,
     info: PendingSubresourceFetchInfo,

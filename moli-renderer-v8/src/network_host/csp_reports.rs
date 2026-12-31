@@ -209,7 +209,7 @@ fn dispatch_service_worker_content_security_policy_report(
         request_context.policy_context,
         info.clone(),
     );
-    let request_body_text = report_request_body_text(&request);
+    let request_body_text = request_body_text(&request.body);
     let dispatch = ServiceWorkerFetchDispatch {
         internal_id,
         request: host.service_worker_fetch_request(
@@ -280,7 +280,7 @@ fn spawn_content_security_policy_report_fetch(
         request_context.policy_context,
         info.clone(),
     );
-    let request_body_text = report_request_body_text(&request);
+    let request_body_text = request_body_text(&request.body);
     spawn_async_subresource_fetch(
         task_runner,
         host.resource_completion_sender(),
@@ -319,7 +319,7 @@ fn report_subresource_fetch_info(
         websocket_socket_id: None,
         method: request.method.clone(),
         request_headers: request.request_headers.clone(),
-        request_body: report_request_body_text(request),
+        request_body: request_body_text(&request.body),
         request_body_bytes: request.body.clone(),
         resource_type: SubresourceResourceType::CspReport,
         request_cookie_report: observe_subresource_request_cookie_report(
@@ -389,13 +389,6 @@ fn window_csp_report_request_context_for_identity(
         ),
         client_id,
     })
-}
-
-fn report_request_body_text(request: &Request) -> Option<String> {
-    request
-        .body
-        .as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
 }
 
 fn record_content_security_policy_report_failure(
