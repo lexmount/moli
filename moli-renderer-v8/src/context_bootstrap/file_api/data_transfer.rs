@@ -129,7 +129,7 @@ struct DataTransferItemListObjectDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DataTransferItemList)]
+#[webapi(interface = web_api_interfaces::DataTransferItemList, signature)]
 struct DataTransferItemListPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = data_transfer_item_list_length_getter, enumerable)]
     length: (),
@@ -729,11 +729,13 @@ fn build_data_transfer_item_list_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let list = indexed_list::new_object::<TransferItems>(scope);
-    DataTransferItemListObjectDeclaration::new(owner)
-        .bind_into(scope, list)
-        .ok()?;
-    Some(list)
+    web_api_interfaces::DataTransferItemList::DESCRIPTOR
+        .bind_indexed(
+            scope,
+            DataTransferItemListObjectDeclaration::new(owner),
+            indexed_list::configure::<TransferItems>,
+        )
+        .ok()
 }
 
 fn build_data_transfer_item_for_file<'s>(

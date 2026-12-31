@@ -241,6 +241,7 @@
     classListContains: stable(classTokens, v => v.contains('b'), 'calls'),
     classListItem: stable(classTokens, v => v.item(1), 'calls'),
     classListIndex: stable(classTokens, v => v[1]),
+    transferLength: stable(() => new DataTransfer().items, v => v.length),
     detachedClassListLength: stable(
       () => classTokens(document.implementation.createHTMLDocument('')), v => v.length),
     navigatorLanguage: stable(() => navigator, v => v.language),
