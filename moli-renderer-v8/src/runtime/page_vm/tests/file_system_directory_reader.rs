@@ -546,3 +546,68 @@ Promise.resolve().then(() => { __directoryPreservedCheckpoint += 1; });
     .await
     .expect("directory-reader calling-target/callback-Realm test should run");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn drag_entries_share_one_virtual_root_and_readers_snapshot_its_children() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let url = Url::parse("https://entries.test/virtual-root")?;
+        let (mut page_vm, _resource_source, _wakes) =
+            page_vm_with_bound_task_sources_and_owner_wake(&loader, url);
+        install_directory_reader(&mut page_vm, 2)?;
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                r#"
+const fs = __directoryEntry.filesystem;
+const root = fs.root;
+const results = {};
+root.createReader().readEntries(entries => {
+  results.top = entries.length === 1 && entries[0] === __directoryEntry;
+});
+__directoryReader.readEntries(entries => {
+  results.nested = entries.length === 2 && entries.every(file => file.filesystem === fs);
+});
+const data = new DataTransfer();
+const add = name => data.items.add(new File(['x'], name)).webkitGetAsEntry();
+const first = add('one');
+data.setData('text/plain', 'not a file');
+const second = add('two');
+const other = first.filesystem;
+const before = other.root.createReader();
+data.items.remove(0);
+before.readEntries(entries => {
+  results.before = entries.length === 2 && entries[0] === first && entries[1] === second;
+});
+other.root.createReader().readEntries(entries => {
+  results.after = entries.length === 1 && entries[0] === second;
+});
+data.items.clear();
+other.root.createReader().readEntries(entries => { results.empty = entries.length === 0; });
+root === fs.root && root.filesystem === fs && root.name === '' && root.fullPath === '/' &&
+  root.isDirectory && !root.isFile && fs.name.length > 0 && fs.name !== other.name &&
+  other === second.filesystem && other !== fs
+"#
+            )?,
+            "true"
+        );
+        for _ in 0..5 {
+            assert!(
+                page_vm
+                    .run_exact_selected_page_task_for_test(
+                        PageSelectedTaskTestSelector::FileReading,
+                        &loader,
+                    )
+                    .await?
+            );
+        }
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                "[results.top, results.nested, results.before, results.after, results.empty].join()"
+            )?,
+            "true,true,true,true,true"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("read a file system root and a nested directory");
+}

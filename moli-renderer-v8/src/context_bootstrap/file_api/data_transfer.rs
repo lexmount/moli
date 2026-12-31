@@ -18,7 +18,7 @@ use moli_webapi::drag_data_values::{
     DATA_TRANSFER_ITEM_OWNER_SLOT, DATA_TRANSFER_ITEM_RECORD_SLOT, DATA_TRANSFER_ITEM_STRING_SLOT,
     DATA_TRANSFER_ITEM_TYPE_SLOT, DataTransferFileItemObjectDeclaration,
     DataTransferItemViewDeclaration, FILE_SYSTEM_DIRECTORY_ENTRY_ENTRIES_SLOT,
-    FILE_SYSTEM_FILE_ENTRY_FILE_SLOT, FileSystemFileEntryObjectDeclaration,
+    FILE_SYSTEM_FILE_ENTRY_FILE_SLOT, FILE_SYSTEM_ROOT_SLOT, FileSystemFileEntryObjectDeclaration,
     build_data_transfer_item_for_string, build_file_system_directory_reader,
     build_file_system_object,
 };
@@ -37,6 +37,7 @@ const DATA_TRANSFER_TYPES_SLOT: &str = "__lmDataTransferTypes";
 const DATA_TRANSFER_DROP_EFFECT_SLOT: &str = "__lmDataTransferDropEffect";
 const DATA_TRANSFER_EFFECT_ALLOWED_SLOT: &str = "__lmDataTransferEffectAllowed";
 const DATA_TRANSFER_STORE_SLOT: &str = "__lmDataTransferStore";
+const DATA_TRANSFER_STORE_FILE_SYSTEM_SLOT: &str = "__lmDragDataStoreFileSystem";
 const DATA_TRANSFER_STORE_ITEMS_SLOT: &str = "__lmDragDataStoreItems";
 const DATA_TRANSFER_MODE_SLOT: &str = "__lmDataTransferMode";
 const DATA_TRANSFER_ITEM_LIST_ARRAY_SLOT: &str = "__lmDataTransferItemArray";
@@ -315,6 +316,19 @@ fn set_item_list_records<'s>(
     if let Some(owner) = item_list_owner(scope, item_list)
         && let Some(store) = get_private_object(scope, owner, DATA_TRANSFER_STORE_SLOT)
     {
+        // A writable list can replace its record array without starting a new drag.
+        if let Some(previous) =
+            private_property_as_array(scope, store, DATA_TRANSFER_STORE_ITEMS_SLOT)
+            && let Some(filesystem) =
+                get_private_object(scope, previous.into(), DATA_TRANSFER_STORE_FILE_SYSTEM_SLOT)
+        {
+            set_private_value(
+                scope,
+                records.into(),
+                DATA_TRANSFER_STORE_FILE_SYSTEM_SLOT,
+                filesystem.into(),
+            );
+        }
         set_private_value(scope, store, DATA_TRANSFER_STORE_ITEMS_SLOT, records.into());
     }
 }
@@ -736,12 +750,34 @@ fn build_data_transfer_item_list_object<'s>(
     Some(list)
 }
 
+fn file_system_for_records<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    records: v8::Local<'s, v8::Array>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if let Some(filesystem) =
+        get_private_object(scope, records.into(), DATA_TRANSFER_STORE_FILE_SYSTEM_SLOT)
+    {
+        return Some(filesystem);
+    }
+    let name = format!("isolated-{:032x}", fastrand::u128(..));
+    let filesystem = build_file_system_object(scope, name)?;
+    set_private_value(
+        scope,
+        records.into(),
+        DATA_TRANSFER_STORE_FILE_SYSTEM_SLOT,
+        filesystem.into(),
+    );
+    Some(filesystem)
+}
+
 fn build_data_transfer_item_for_file<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    records: v8::Local<'s, v8::Array>,
     file: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let mime_type = blob::blob_mime_type_from_object(scope, file).unwrap_or_default();
-    let entry = build_file_system_file_entry(scope, file)?;
+    let filesystem = file_system_for_records(scope, records)?;
+    let entry = build_file_system_file_entry(scope, filesystem, file)?;
     let record = crate::util::new_null_prototype_object(scope);
     DataTransferFileItemObjectDeclaration::new(&mime_type, file, entry)
         .initialize(scope, record)
@@ -751,20 +787,21 @@ fn build_data_transfer_item_for_file<'s>(
 
 fn build_file_system_file_entry<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    filesystem: v8::Local<'s, v8::Object>,
     file: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let name = file_name_from_object(scope, file).unwrap_or_default();
     let full_path = format!("/{name}");
-    build_file_system_file_entry_with_full_path(scope, file, &full_path)
+    build_file_system_file_entry_with_full_path(scope, filesystem, file, &full_path)
 }
 
 fn build_file_system_file_entry_with_full_path<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    filesystem: v8::Local<'s, v8::Object>,
     file: v8::Local<'s, v8::Object>,
     full_path: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let name = file_name_from_object(scope, file).unwrap_or_default();
-    let filesystem = build_file_system_object(scope)?;
     FileSystemFileEntryObjectDeclaration::new(filesystem, full_path, &name, file)
         .bind(scope)
         .ok()
@@ -872,6 +909,15 @@ fn refresh_data_transfer_item_views<'s>(
     if mode.can_read_types()
         && let Some(records) = item_list_records(scope, item_list)
     {
+        // Keep only direct file and directory entries in the virtual root.
+        // Preserve the last readable snapshot when the drag view is protected.
+        let root = if mode.can_read_data() {
+            get_private_object(scope, records.into(), DATA_TRANSFER_STORE_FILE_SYSTEM_SLOT)
+                .and_then(|filesystem| get_private_object(scope, filesystem, FILE_SYSTEM_ROOT_SLOT))
+        } else {
+            None
+        };
+        let mut entries = Vec::new();
         for index in 0..records.length() {
             let Some(record) = records
                 .get_index(scope, index)
@@ -888,11 +934,26 @@ fn refresh_data_transfer_item_views<'s>(
                 continue;
             };
             views.push(view.into());
-            if item_kind(scope, view).as_deref() == Some("file")
-                && let Some(file) = item_file_object(scope, view)
-            {
-                files.push(file);
+            if item_kind(scope, view).as_deref() == Some("file") {
+                if let Some(file) = item_file_object(scope, view) {
+                    files.push(file);
+                }
+                if root.is_some()
+                    && let Some(entry) =
+                        get_private_object(scope, record, DATA_TRANSFER_ITEM_ENTRY_SLOT)
+                {
+                    entries.push(entry.into());
+                }
             }
+        }
+        if let Some(root) = root {
+            let entries = v8::Array::new_with_elements(scope, &entries);
+            set_private_value(
+                scope,
+                root,
+                FILE_SYSTEM_DIRECTORY_ENTRY_ENTRIES_SLOT,
+                entries.into(),
+            );
         }
     }
     for index in 0..previous_views.length() {
@@ -1221,7 +1282,8 @@ pub(crate) fn data_transfer_item_list_add_callback<'s>(
             rv.set(v8::null(scope).into());
             return;
         }
-        build_data_transfer_item_for_file(scope, parsed.file)
+        item_list_records(scope, instance.target())
+            .and_then(|records| build_data_transfer_item_for_file(scope, records, parsed.file))
     };
 
     let Some(item) = item else {
@@ -1282,19 +1344,12 @@ pub(crate) fn data_transfer_item_webkit_get_as_entry_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
+    // All file and directory records carry the entry for this store.
     if let Some(entry) = item_entry_object(scope, instance.target()) {
         rv.set(entry.into());
-        return;
+    } else {
+        rv.set(v8::null(scope).into());
     }
-    let Some(file) = item_file_object(scope, instance.target()) else {
-        rv.set(v8::null(scope).into());
-        return;
-    };
-    let Some(entry) = build_file_system_file_entry(scope, file) else {
-        rv.set(v8::null(scope).into());
-        return;
-    };
-    rv.set(entry.into());
 }
 
 pub(super) fn file_system_file_entry_file_object<'s>(

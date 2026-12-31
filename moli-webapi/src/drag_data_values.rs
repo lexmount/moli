@@ -1,7 +1,7 @@
 //! File and directory entry objects and item records for drag-data snapshots.
 
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{new_null_prototype_object, v8str};
+use moli_v8_util::{new_null_prototype_object, set_private_value, v8str};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 
 pub const DATA_TRANSFER_ITEM_ENTRY_SLOT: &str = "__lmDataTransferItemEntry";
@@ -19,7 +19,7 @@ pub const FILE_SYSTEM_DIRECTORY_READER_ENTRIES_SLOT: &str = "__lmFileSystemDirec
 pub const FILE_SYSTEM_DIRECTORY_READER_ERROR_SLOT: &str = "__lmFileSystemDirectoryReaderError";
 pub const FILE_SYSTEM_DIRECTORY_READER_OFFSET_SLOT: &str = "__lmFileSystemDirectoryReaderOffset";
 const FILE_SYSTEM_NAME_SLOT: &str = "__lmFileSystemName";
-const FILE_SYSTEM_ROOT_SLOT: &str = "__lmFileSystemRoot";
+pub const FILE_SYSTEM_ROOT_SLOT: &str = "__lmFileSystemRoot";
 const FILE_SYSTEM_ENTRY_FILESYSTEM_SLOT: &str = "__lmFileSystemEntryFilesystem";
 const FILE_SYSTEM_ENTRY_FULL_PATH_SLOT: &str = "__lmFileSystemEntryFullPath";
 const FILE_SYSTEM_ENTRY_IS_DIRECTORY_SLOT: &str = "__lmFileSystemEntryIsDirectory";
@@ -73,11 +73,9 @@ pub struct DataTransferItemViewDeclaration<'s> {
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::FileSystem, require_prototype)]
-struct FileSystemObjectDeclaration<'s> {
-    #[webapi(slot = FILE_SYSTEM_NAME_SLOT, constructor_default = "")]
-    name: &'static str,
-    #[webapi(slot = FILE_SYSTEM_ROOT_SLOT)]
-    root: v8::Local<'s, v8::Value>,
+struct FileSystemObjectDeclaration {
+    #[webapi(slot = FILE_SYSTEM_NAME_SLOT)]
+    name: String,
 }
 
 #[derive(WebApiObject)]
@@ -175,10 +173,16 @@ pub fn build_data_transfer_item_for_string<'s>(
 
 pub fn build_file_system_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    name: String,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    FileSystemObjectDeclaration::new(v8::null(scope).into())
+    // The virtual root and the FileSystem refer to one another. Link them
+    // before either object is exposed to script.
+    let filesystem = FileSystemObjectDeclaration::new(name).bind(scope).ok()?;
+    let root = FileSystemDirectoryEntryObjectDeclaration::new(filesystem, "/", "", Vec::new())
         .bind(scope)
-        .ok()
+        .ok()?;
+    set_private_value(scope, filesystem, FILE_SYSTEM_ROOT_SLOT, root.into());
+    Some(filesystem)
 }
 
 pub fn build_file_system_directory_reader<'s>(
