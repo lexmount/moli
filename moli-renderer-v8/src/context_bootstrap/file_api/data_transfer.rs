@@ -213,6 +213,9 @@ pub(super) fn install_data_transfer_template_bindings<'s>(
                 scope, prototype,
             );
         }
+        "FileSystem" => {
+            moli_webapi::drag_data_values::install_file_system_template_bindings(scope, prototype);
+        }
         "FileSystemEntry" => {
             moli_webapi::drag_data_values::install_file_system_entry_template_bindings(
                 scope, prototype,

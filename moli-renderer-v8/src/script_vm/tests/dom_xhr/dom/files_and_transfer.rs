@@ -1777,3 +1777,34 @@ fn data_transfer_add_uses_arity_and_converts_string_arguments_left_to_right() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn file_system_attributes_live_on_the_prototype_and_require_file_systems() {
+    let mut vm = new_parsed_test_vm("https://entries.test/", "<!doctype html><body>");
+    let result = vm.eval(
+        r#"
+        (() => {
+            const item = new DataTransfer().items.add(new File(['data'], 'note.txt'));
+            const entry = item.webkitGetAsEntry();
+            const fs = entry.filesystem;
+            const proto = FileSystem.prototype;
+            const values = [fs.name, fs.root];
+            if (Object.getPrototypeOf(fs) !== proto || values.includes(undefined)) return false;
+            for (const [i, name] of ['name', 'root'].entries()) {
+                const {get, set, enumerable, configurable} = Object.getOwnPropertyDescriptor(proto, name);
+                if (!enumerable || !configurable || set || Object.hasOwn(fs, name)) return false;
+                if (Reflect.set(fs, name, 'other') || get.call(fs) !== values[i]) return false;
+                for (const receiver of [{}, Object.create(proto), new Proxy(fs, {}), entry]) {
+                    try { get.call(receiver); return false; }
+                    catch (e) { if (!(e instanceof TypeError)) throw e; }
+                }
+                Object.defineProperty(fs, name, {value: 'shadow'});
+            }
+            Object.setPrototypeOf(fs, null);
+            return ['name', 'root'].every((name, i) =>
+                Object.getOwnPropertyDescriptor(proto, name).get.call(fs) === values[i]);
+        })()
+        "#,
+    ).expect("FileSystem getter checks");
+    assert_eq!(result, "true");
+}
