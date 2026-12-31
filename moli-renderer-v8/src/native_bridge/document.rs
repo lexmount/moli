@@ -1624,7 +1624,7 @@ fn document_associated_window_for_object<'s>(
     if !node_is_document(runtime, handle) {
         return None;
     }
-    let backing = super::node::node_backing_object(scope, document)?;
+    let backing = super::node::node_backing_object(document)?;
     if let Some(window) = get_private_value(scope, backing, DOCUMENT_ASSOCIATED_WINDOW_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
@@ -1657,7 +1657,7 @@ pub(in crate::native_bridge) fn set_document_associated_window<'s>(
     document: v8::Local<'s, v8::Object>,
     window: v8::Local<'s, v8::Object>,
 ) {
-    let Some(document) = super::node::node_backing_object(scope, document) else {
+    let Some(document) = super::node::node_backing_object(document) else {
         return;
     };
     set_private_value(

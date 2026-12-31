@@ -165,19 +165,11 @@ fn signed_and_checked_getters_validate_the_same_objects_before_conversion() {
             assert!(eval(scope, "rejects(get, obj) && conversions === 0"));
         }
         assert!(object.set_internal_field(0, field));
-        let handler = v8::Object::new(scope);
-        let native = v8::Proxy::new(scope, object, handler).unwrap();
-        crate::register_web_api_proxy(scope, native).unwrap();
-        global
-            .set(scope, v8str(scope, "native").into(), native.into())
-            .unwrap();
         assert!(eval(
             scope,
-            "raw.call(native) === obj && get.call(obj, effect) === obj && conversions === 1"
+            "rejects(raw, proxy) && rejects(get, proxy) && traps === 0 && conversions === 0 &&
+             get.call(obj, effect) === obj && conversions === 1"
         ));
-        if !signed {
-            assert!(eval(scope, "get.call(native) === obj"));
-        }
     }
 }
 

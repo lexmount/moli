@@ -138,10 +138,10 @@ mod video_codec_support;
 
 mod event_prototype_attributes;
 
+mod borrowed_receivers;
 mod event_target_identity;
 mod event_target_prototype;
 mod named_node_map_receivers;
-mod node_native_aliases;
 mod node_tree_mutation_bindings;
 mod range_bindings;
 

@@ -357,7 +357,7 @@ pub(crate) fn css_keyframes_rule_length_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let length = css_keyframes_rule_length(scope, this);
     rv.set(v8::Integer::new_from_unsigned(scope, length).into());
 }

@@ -128,12 +128,9 @@ fn text_metrics_snapshot_getters_preserve_receiver_checks_and_slots() {
         publish(scope, "snapshot", snapshot);
         publish(scope, "pending", pending);
         publish(scope, "legacy", legacy);
-        if !signed {
-            let handler = v8::Object::new(scope);
-            let proxy = v8::Proxy::new(scope, snapshot, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            publish(scope, "nativeProxy", proxy.into());
-        }
+        let handler = v8::Object::new(scope);
+        let proxy = v8::Proxy::new(scope, snapshot, handler).unwrap();
+        publish(scope, "hostProxy", proxy.into());
         eval(
             scope,
             r#"
@@ -150,9 +147,7 @@ fn text_metrics_snapshot_getters_preserve_receiver_checks_and_slots() {
                     throw 'descriptor ' + key;
                 if (!Object.is(get.call(snapshot), direct) || get.call(legacy) !== fallback)
                     throw 'value ' + key;
-                if ('nativeProxy' in globalThis && !Object.is(get.call(nativeProxy), direct))
-                    throw 'native proxy ' + key;
-                for (const bad of [pending, Object.create(proto), new Proxy(snapshot, {})]) {
+                for (const bad of [pending, Object.create(proto), hostProxy, new Proxy(snapshot, {})]) {
                     try { get.call(bad); throw 'accepted ' + key; }
                     catch (e) { if (!(e instanceof TypeError)) throw e; }
                 }

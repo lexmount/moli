@@ -37,7 +37,7 @@ pub(in crate::native_bridge) fn live_delegate_arg_handle(
 ) -> Option<DomHandle> {
     let object = v8::Global::new(scope, object);
     let object = v8::Local::new(scope, object);
-    let object = node_backing_object(scope, object)?;
+    let object = node_backing_object(object)?;
     let delegate = DetachedLiveDelegate::get_object(scope, object)?;
     let (delegate_runtime_ptr, handle) =
         node_runtime_and_handle_from_object(scope, delegate).ok()?;
@@ -58,7 +58,7 @@ fn foreign_identity_arg_handle<'s>(
     runtime_ptr: *mut PageScriptHost,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<DomHandle> {
-    let object = node_backing_object(scope, object)?;
+    let object = node_backing_object(object)?;
     let value = get_private_value(scope, object, FOREIGN_IDENTITY_LIVE_HANDLE_SLOT)?;
     let big = v8::Local::<v8::BigInt>::try_from(value).ok()?;
     let (index, lossless) = big.u64_value();
@@ -129,7 +129,7 @@ fn resolve_node_argument<'s>(
     let object = v8::Local::new(scope, object);
     // Resolve private state and materialize nodes through their backing. DOM
     // callbacks retain the original JavaScript argument for return identity.
-    let Some(object) = node_backing_object(scope, object) else {
+    let Some(object) = node_backing_object(object) else {
         return NodeArgumentResolution::Invalid;
     };
     if let Ok((object_runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, object) {
@@ -271,7 +271,7 @@ pub(in crate::native_bridge) fn node_or_foreign_arg_handle_preserve_detached<'s>
         return Some(handle);
     }
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
-    let object = node_backing_object(scope, object)?;
+    let object = node_backing_object(object)?;
     if let Some(handle) = foreign_identity_arg_handle(scope, runtime_ptr, object) {
         return Some(handle);
     }

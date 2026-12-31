@@ -183,16 +183,6 @@ pub(crate) fn retire_css_rule_list_for_stylesheet_replacement<'s>(
     reset_css_rule_list_materialized_items(scope, rules);
 }
 
-// Generated receiver checks run before these callbacks. Resolve registered
-// native Proxies to the object that owns the rule's native slots.
-pub(crate) fn css_rule_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> v8::Local<'s, v8::Object> {
-    moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("CSS rule receiver was validated by the binding")
-}
-
 fn bind_css_at_rule_declaration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     declaration: CssAtRuleDeclaration<'s>,

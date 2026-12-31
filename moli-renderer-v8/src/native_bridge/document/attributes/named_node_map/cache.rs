@@ -9,7 +9,7 @@ fn live_named_node_map_cache<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let element = crate::native_bridge::node::node_backing_object(scope, element)?;
+    let element = crate::native_bridge::node::node_backing_object(element)?;
     get_private_value(scope, element, NAMED_NODE_MAP_CACHE_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
@@ -19,7 +19,7 @@ fn set_live_named_node_map_cache<'s>(
     element: v8::Local<'s, v8::Object>,
     wrapper: v8::Local<'s, v8::Object>,
 ) {
-    if let Some(backing) = crate::native_bridge::node::node_backing_object(scope, element) {
+    if let Some(backing) = crate::native_bridge::node::node_backing_object(element) {
         set_private_value(scope, backing, NAMED_NODE_MAP_CACHE_SLOT, wrapper.into());
     }
 }

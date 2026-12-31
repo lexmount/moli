@@ -1854,7 +1854,6 @@ fn aria_cached_frozen_element_array<'s>(
     attribute: &str,
     values: &[v8::Local<'s, v8::Value>],
 ) -> v8::Local<'s, v8::Array> {
-    let receiver = moli_webapi_declare::web_api_object_target(scope, receiver).unwrap_or(receiver);
     let slot = aria_element_reference_array_cache_slot(attribute);
     if let Some(cached) = get_private_value(scope, receiver, &slot)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
@@ -1885,7 +1884,6 @@ fn clear_aria_element_reference_array_cache<'s>(
     receiver: v8::Local<'s, v8::Object>,
     attribute: &str,
 ) {
-    let receiver = moli_webapi_declare::web_api_object_target(scope, receiver).unwrap_or(receiver);
     let slot = aria_element_reference_array_cache_slot(attribute);
     let undefined = v8::undefined(scope);
     set_private_value(scope, receiver, &slot, undefined.into());

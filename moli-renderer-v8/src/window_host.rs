@@ -1974,9 +1974,8 @@ fn dom_handle_from_marker_value(
         .map(|value| crate::document_runtime::DomHandle::new(value as usize))
 }
 
-// The public operation resolves native aliases once. DOM/Window keep their
-// existing handle identity and dispatcher; object-backed fixed dispatch targets
-// do not replace a DOM propagation target or its per-listener retargeting.
+// DOM and Window targets use their own handle for propagation and retargeting.
+// Fixed dispatch targets apply only to object-backed event targets.
 // A wrapper retained by an opener may now represent a node in a popup.
 fn event_target_host<'s>(
     scope: &mut v8::PinScope<'s, '_>,

@@ -27,29 +27,21 @@ pub fn return_snapshot<'s>(
     if js::is_stopping(scope) {
         return;
     }
-    // Only ordinary field reads and native template checks are safe outside
-    // invoke_native. A native Proxy needs a private lookup to find its target.
+    // Only field reads and native template checks run outside invoke_native.
     let instance = if signed {
         signed_instance(scope, object, owner)
-    } else if object.is_proxy() {
-        return js::invoke_native(scope, |scope| {
-            let Some(instance) = owner.resolve_instance(scope, object) else {
-                return throw_illegal_invocation(scope);
-            };
-            snapshot.read::<true>(scope, instance, rv);
-        });
     } else {
         owner.resolve_instance(scope, object)
     };
     let Some(instance) = instance else {
         return js::invoke_native(scope, throw_illegal_invocation);
     };
-    snapshot.read::<false>(scope, instance, rv);
+    snapshot.read(scope, instance, rv);
 }
 
 impl WebApiSnapshot {
     #[inline(always)]
-    fn read<'s, const IN_HANDLER: bool>(
+    fn read<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
         instance: WebApiInstance<'s>,
@@ -69,8 +61,6 @@ impl WebApiSnapshot {
                     .filter(|value| !value.is_undefined())
                 {
                     rv.set(value);
-                } else if IN_HANDLER {
-                    read_private(scope, target, rv, slot, property);
                 } else {
                     js::invoke_native(scope, |scope| {
                         read_private(scope, target, rv, slot, property)

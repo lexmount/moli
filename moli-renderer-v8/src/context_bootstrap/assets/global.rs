@@ -113,9 +113,8 @@ impl ContextBootstrapAssets {
     }
 }
 
-// These node interfaces use the same native V8 template for live and
-// detached wrappers, including clones. Keep aliases, their ancestors and
-// the private named/indexed wrapper templates on full receiver resolution.
+// A signed node interface must cover live nodes, detached nodes, clones
+// and any private named or indexed templates used by its descendants.
 fn window_node_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor) -> bool {
     use crate::web_api_interfaces as api;
     matches!(
@@ -179,11 +178,9 @@ fn window_node_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescri
     )
 }
 
-// A signature rejects valid native proxies and generic wrappers before the
-// callback can unwrap them. Opt in only owners with template-backed factories
-// across all Window realms, including factories for inherited receivers.
-// For example, CSSUnitValue has native aliases, so CSSNumericValue must also
-// keep resolving receivers. WebGPU allocates its exposed types from one table.
+// V8 checks the receiver before entering the callback. Only opt in when
+// every Window realm creates the owner and its subtypes from the same
+// template hierarchy. A generic shell cannot pass that check.
 fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor) -> bool {
     if window_node_signature_owner(owner) {
         return true;

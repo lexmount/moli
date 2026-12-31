@@ -967,7 +967,7 @@ fn set_child_document_ready_state<'s>(
     document: v8::Local<'s, v8::Object>,
     ready_state: DocumentReadyState,
 ) -> bool {
-    let backing = crate::native_bridge::node::node_backing_object(scope, document);
+    let backing = crate::native_bridge::node::node_backing_object(document);
     if let Some(state) =
         backing.and_then(|backing| get_private_object(scope, backing, DETACHED_STATE_SLOT))
     {

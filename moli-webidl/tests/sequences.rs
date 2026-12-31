@@ -212,9 +212,14 @@ fn run_checks(source: &str) {
         interfaces::Derived::DESCRIPTOR
             .initialize(scope, foreign)
             .unwrap();
-        let handler = v8::Object::new(scope);
-        let native = v8::Proxy::new(scope, foreign, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, native).unwrap();
+        let bare = moli_webapi_declare::web_api_object(scope);
+        interfaces::Derived::DESCRIPTOR
+            .initialize(scope, bare)
+            .unwrap();
+        assert_eq!(
+            bare.set_prototype(scope, v8::null(scope).into()),
+            Some(true)
+        );
         let key = v8::String::new(scope, "TypeError").unwrap();
         let type_error = callee.global(scope).get(scope, key.into()).unwrap();
         [
@@ -248,7 +253,7 @@ fn run_checks(source: &str) {
             ),
             ("CalleeTypeError", type_error),
             ("foreign", foreign.into()),
-            ("native", native.into()),
+            ("bare", bare.into()),
             ("special", callee.global(scope).into()),
         ]
     };
@@ -279,14 +284,14 @@ fn run_checks(source: &str) {
 }
 
 #[test]
-fn interface_sequences_accept_iterables_and_retain_native_proxy_and_cross_realm_identity() {
+fn interface_sequences_keep_cross_realm_identity_after_prototype_removal() {
     run_checks(
         r#"
         const assert = (ok, message) => { if (!ok) throw new Error(message); };
         Object.setPrototypeOf(real, null);
-        const output = sequenceArgs('before', new Set([real, foreign, native]), 'after');
-        assert(output[1][0] === real && output[1][1] === foreign && output[1][2] === native, 'sequence identity');
-        assert(sequence({objects: [native]})[1][0] === native, 'dictionary sequence');
+        const output = sequenceArgs('before', new Set([real, foreign, bare]), 'after');
+        assert(output[1][0] === real && output[1][1] === foreign && output[1][2] === bare, 'sequence identity');
+        assert(sequence({objects: [bare]})[1][0] === bare, 'dictionary sequence');
         const fail = value => {
             let error;
             try { sequenceArgs('', value); } catch (caught) {error = caught;}

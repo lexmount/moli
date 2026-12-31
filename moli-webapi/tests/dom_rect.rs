@@ -100,7 +100,7 @@ fn rectangle_declarations_and_callbacks_work_without_a_renderer() {
 }
 
 #[test]
-fn rectangle_accessors_and_to_json_share_only_registered_proxy_targets() {
+fn borrowed_rectangle_members_use_the_receiver_during_reentrant_conversion() {
     ensure_v8();
     let mut isolate = v8::Isolate::new(Default::default());
     let scope = pin!(v8::HandleScope::new(&mut isolate));
@@ -109,23 +109,19 @@ fn rectangle_accessors_and_to_json_share_only_registered_proxy_targets() {
     let scope = &mut v8::ContextScope::new(scope, context);
     install_rectangles(scope);
     let rect = dom_rect::build_dom_rect_object(scope, 2., 3., 5., 7.);
-    let handler = v8::Object::new(scope);
-    let wrapper = v8::Proxy::new(scope, rect, handler).unwrap();
-    moli_webapi_declare::register_web_api_proxy(scope, wrapper).unwrap();
     let global = context.global(scope);
-    for (name, object) in [("rect", rect), ("wrapper", wrapper.into())] {
-        let key = v8str(scope, name);
-        global.set(scope, key.into(), object.into()).unwrap();
-    }
+    global
+        .set(scope, v8str(scope, "rect").into(), rect.into())
+        .unwrap();
     assert!(
         eval(
             scope,
             r#"(() => {
         const {get, set} = Object.getOwnPropertyDescriptor(DOMRect.prototype, 'x');
         const right = Object.getOwnPropertyDescriptor(DOMRectReadOnly.prototype, 'right').get;
-        set.call(wrapper, {valueOf() { rect.width = 12; return 6; }});
-        if (get.call(wrapper) !== 6 || rect.x !== 6 || right.call(wrapper) !== 18 ||
-            DOMRectReadOnly.prototype.toJSON.call(wrapper).right !== 18) return false;
+        set.call(rect, {valueOf() { rect.width = 12; return 6; }});
+        if (get.call(rect) !== 6 || rect.x !== 6 || right.call(rect) !== 18 ||
+            DOMRectReadOnly.prototype.toJSON.call(rect).right !== 18) return false;
         let converted = false;
         try {
             set.call(new Proxy(rect, {}), {valueOf() { converted = true; return 0; }});

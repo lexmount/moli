@@ -250,7 +250,7 @@ fn native_constructors_brand_successful_receivers_and_replacement_objects() {
 }
 
 #[test]
-fn only_explicitly_registered_native_proxies_share_target_identity() {
+fn host_created_nested_and_revoked_proxies_have_no_platform_identity() {
     ensure_v8();
     let mut isolate = v8::Isolate::new(Default::default());
     let scope = pin!(v8::HandleScope::new(&mut isolate));
@@ -265,18 +265,12 @@ fn only_explicitly_registered_native_proxies_share_target_identity() {
     assert!(base.resolve_instance(scope, native_object).is_none());
     assert_eq!(web_api_object_type(scope, native_object), None);
     assert_eq!(web_api_object_target(scope, native_object), None);
-    moli_webapi_declare::register_web_api_proxy(scope, native).unwrap();
-    assert!(implements_interface(scope, native_object, "TestBase"));
-    assert_eq!(web_api_object_target(scope, native_object), Some(target));
-    let instance = base.resolve_instance(scope, native_object).unwrap();
+    assert!(!implements_interface(scope, native_object, "TestBase"));
+    assert!(initialize_web_api_object(scope, native_object, "TestBase").is_err());
+    let instance = base.resolve_instance(scope, target).unwrap();
     assert_eq!(instance.target(), target);
     assert_eq!(instance.ty().name(), interfaces::TestDerived::NAME);
-    assert!(
-        interfaces::NativeConstructor::DESCRIPTOR
-            .resolve_instance(scope, native_object)
-            .is_none()
-    );
-    initialize_web_api_object(scope, native_object, "TestBase").unwrap();
+    assert_eq!(web_api_object_target(scope, target), Some(target));
     let impostor = v8::Proxy::new(scope, target, handler).unwrap();
     assert_eq!(web_api_object_type(scope, impostor.into()), None);
     assert_eq!(web_api_object_target(scope, impostor.into()), None);
@@ -284,7 +278,7 @@ fn only_explicitly_registered_native_proxies_share_target_identity() {
     let outer = v8::Proxy::new(scope, native_object, outer_handler).unwrap();
     assert_eq!(web_api_object_type(scope, outer.into()), None);
     assert_eq!(web_api_object_target(scope, outer.into()), None);
-    assert!(moli_webapi_declare::register_web_api_proxy(scope, outer).is_err());
+    assert!(initialize_web_api_object(scope, outer.into(), "TestBase").is_err());
     native.revoke();
     assert!(base.resolve_instance(scope, native_object).is_none());
     assert_eq!(web_api_object_type(scope, native_object), None);
@@ -313,7 +307,7 @@ fn resolved_target<'s>(
     mut rv: v8::ReturnValue<'s>,
 ) {
     assert_eq!(receiver.ty().name(), interfaces::TestDerived::NAME);
-    assert!(args.this().is_proxy());
+    assert_eq!(args.this(), receiver.target());
     rv.set(receiver.target().into());
 }
 
@@ -360,7 +354,6 @@ fn generated_interface_receivers_accept_subtypes_and_reject_forgery_before_conve
     global.set(scope, object_key.into(), object.into());
     let handler = v8::Object::new(scope);
     let native = v8::Proxy::new(scope, object, handler).unwrap();
-    moli_webapi_declare::register_web_api_proxy(scope, native).unwrap();
     let key = v8::String::new(scope, "native").unwrap();
     global.set(scope, key.into(), native.into());
     assert!(eval(scope, r#"
@@ -371,10 +364,10 @@ fn generated_interface_receivers_accept_subtypes_and_reject_forgery_before_conve
           Object.setPrototypeOf(real, null);
           const {get, set} = Object.getOwnPropertyDescriptor(TestBase.prototype, 'target');
           const shared = Object.getOwnPropertyDescriptor(TestBase.prototype, 'sharedTarget');
-          if (get.call(native) !== real || shared.get.call(native) !== real) return false;
-          set.call(native, input);
+          if (get.call(real) !== real || shared.get.call(real) !== real) return false;
+          set.call(real, input);
           if (method.call(real, input) !== 'converted') return false;
-          for (const fake of [{}, Object.create(TestBase.prototype), Object.create(real), new Proxy(real, {})]) {
+          for (const fake of [{}, Object.create(TestBase.prototype), Object.create(real), native, new Proxy(real, {})]) {
             try { get.call(fake); return false; }
             catch (error) { if (!(error instanceof TypeError)) return false; }
             try { shared.set.call(fake, input); return false; }
@@ -860,10 +853,8 @@ fn a_factory_proves_only_its_own_fresh_layout_across_realms_and_late_registratio
 }
 
 #[test]
-fn field_receivers_validate_arity_values_and_the_exact_proxy_on_every_use() {
-    use moli_webapi_declare::{
-        WebApiInstance, register_web_api_proxy, register_web_api_type_field,
-    };
+fn field_receivers_validate_arity_and_values_on_every_use() {
+    use moli_webapi_declare::{WebApiInstance, register_web_api_type_field};
 
     ensure_v8();
     let mut isolate = v8::Isolate::new(Default::default());
@@ -906,12 +897,10 @@ fn field_receivers_validate_arity_values_and_the_exact_proxy_on_every_use() {
         v8::Local::<v8::Object>::try_from(eval(scope, "({ get() { throw Error('trap') } })"))
             .unwrap();
     let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-    register_web_api_proxy(scope, proxy).unwrap();
-    let fake = v8::Proxy::new(scope, target, handler).unwrap();
     let bases = [catalog::Other::DESCRIPTOR, catalog::Parent::DESCRIPTOR];
-    assert!(WebApiInstance::resolve_any(scope, fake.into(), &bases).is_none());
+    assert!(WebApiInstance::resolve_any(scope, proxy.into(), &bases).is_none());
     assert_eq!(
-        WebApiInstance::resolve_any(scope, proxy.into(), &bases)
+        WebApiInstance::resolve_any(scope, target, &bases)
             .unwrap()
             .target(),
         target
@@ -937,7 +926,8 @@ fn field_receivers_validate_arity_values_and_the_exact_proxy_on_every_use() {
         );
     }
     assert!(target.set_internal_field(0, id));
-    assert!(catalog::Root::is_instance(scope, proxy.into()));
+    assert!(catalog::Root::is_instance(scope, target));
+    assert!(!catalog::Root::is_instance(scope, proxy.into()));
     proxy.revoke();
     assert!(web_api_object_type(scope, proxy.into()).is_none());
     assert!(catalog::Leaf::is_instance(scope, target));

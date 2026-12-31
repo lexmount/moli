@@ -12,7 +12,7 @@ pub struct Dictionary<T>(pub T);
 /// A platform object validated against native WebIDL interface identity.
 ///
 /// Argument and dictionary derives unwrap this to `v8::Local<v8::Object>`.
-/// Validation preserves the original object, including registered native proxies.
+/// Validation preserves the identity of the original platform object.
 #[derive(Debug, Clone, Copy)]
 pub struct InterfaceObject<'s>(pub v8::Local<'s, v8::Object>);
 
