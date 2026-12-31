@@ -1,3 +1,6 @@
+#[path = "child_module_records.rs"]
+mod child_module_records;
+
 #[path = "referrer_policy_inheritance.rs"]
 mod referrer_policy_inheritance;
 
@@ -166,6 +169,12 @@ fn fixture_response(
     let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
     let javascript = "Content-Type: text/javascript\r\n";
     match path {
+        "/module-records.html"
+        | "/module-record.js"
+        | "/module-record-tla.js"
+        | "/module-record-wrapper.js"
+        | "/module-record-redirect.js"
+        | "/module-record-tla-page.html" => child_module_records::fixture_response(&request.path, cross),
         "/module-csp.html" | "/module-csp-privacy.html" | "/module-csp-report-uri" | "/module-csp-report-to" | "/module-csp-hash-preload.html" | "/module-csp-hash-tampered.js" | "/module-csp.text" | "/module-csp.json" | "/module-csp.css" | "/module-csp.js" | "/module-csp.wasm" => {
             module_csp::fixture_response(path, query, origin, cross)
         }
