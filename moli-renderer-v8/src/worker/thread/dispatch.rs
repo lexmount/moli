@@ -371,7 +371,7 @@ pub(super) fn run_worker_task_with_admission<'s>(
     {
         return false;
     }
-    let _execution = moli_v8_util::js::ExecutionScope::enter(scope);
+    let _execution = moli_v8_util::js::ExecutionScope::enter_with_read_only_stop_checks(scope);
     if !task(scope) {
         return false;
     }
