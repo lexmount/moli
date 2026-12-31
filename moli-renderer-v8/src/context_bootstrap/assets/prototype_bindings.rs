@@ -299,7 +299,7 @@ struct FileSystemFileEntryTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemDirectoryEntry, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemDirectoryEntry, enumerable, signature)]
 struct FileSystemDirectoryEntryTemplateMethodsDeclaration {
     #[webapi(
         method = "createReader",
@@ -310,7 +310,7 @@ struct FileSystemDirectoryEntryTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemDirectoryReader, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemDirectoryReader, enumerable, signature)]
 struct FileSystemDirectoryReaderTemplateMethodsDeclaration {
     #[webapi(
         method = "readEntries",

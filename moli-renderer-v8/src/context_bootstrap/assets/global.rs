@@ -239,7 +239,9 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::EncodedAudioChunk::NAME
             | api::EventSource::NAME
             | api::External::NAME
+            | api::FileSystemDirectoryEntry::NAME
             | api::FileSystemDirectoryHandle::NAME
+            | api::FileSystemDirectoryReader::NAME
             | api::FileSystemFileEntry::NAME
             | api::FileSystemHandle::NAME
             | api::FileSystemWritableFileStream::NAME
