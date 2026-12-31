@@ -3860,3 +3860,49 @@ fn svg_anchor_rel_list_forwards_to_the_live_rel_attribute() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn svg_values_inherit_their_interface_tag() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-value-tags.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ns = 'http://www.w3.org/2000/svg';
+  const tag = Symbol.toStringTag;
+  for (const doc of [document, document.querySelector('iframe').contentDocument,
+                     document.implementation.createDocument(ns, 'svg')]) {
+    const make = name => doc.createElementNS(ns, name);
+    const text = make('text'), svg = make('svg');
+    const transform = svg.createSVGTransform();
+    const values = {
+      SVGAnimatedBoolean: make('feConvolveMatrix').preserveAlpha,
+      SVGAnimatedInteger: make('feTurbulence').numOctaves,
+      SVGAnimatedEnumeration: make('linearGradient').spreadMethod,
+      SVGAnimatedNumber: make('feGaussianBlur').stdDeviationX,
+      SVGAnimatedString: text.className,
+      SVGAnimatedLengthList: text.x, SVGLengthList: text.x.baseVal,
+      SVGAnimatedNumberList: text.rotate, SVGNumberList: text.rotate.baseVal,
+      SVGAnimatedTransformList: text.transform, SVGTransformList: text.transform.baseVal,
+      SVGPointList: make('polyline').points, SVGStringList: text.systemLanguage,
+      SVGTransform: transform, SVGMatrix: transform.matrix, SVGNumber: svg.createSVGNumber()
+    };
+    for (const [name, value] of Object.entries(values)) {
+      const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(value), tag);
+      if (Object.hasOwn(value, tag) || desc?.value !== name || desc.enumerable ||
+          desc.writable || !desc.configurable) return 'owner ' + name;
+      if (Object.prototype.toString.call(value) !== '[object ' + name + ']') return 'tag ' + name;
+      Object.setPrototypeOf(value, null);
+      if (Object.prototype.toString.call(value) !== '[object Object]') return 'detached ' + name;
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("SVG interface tag ownership");
+    assert_eq!(result, "ok");
+}

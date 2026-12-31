@@ -20,7 +20,7 @@ const SVG_MATRIX_ACCESSOR_NAMES: &[&str] = &[
 ];
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::SVGMatrix, own_to_string_tag = "SVGMatrix")]
+#[webapi(interface = web_api_interfaces::SVGMatrix)]
 struct SvgMatrixObjectDeclaration {
     #[webapi(slot = SVG_MATRIX_A_SLOT)]
     a: f64,
