@@ -265,6 +265,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DOMParser::NAME
             | api::DOMPoint::NAME
             | api::DOMPointReadOnly::NAME
+            | api::DOMStringList::NAME
             | api::DOMTokenList::NAME
             | api::DOMQuad::NAME
             | api::DOMRect::NAME
@@ -296,8 +297,17 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::Response::NAME
             | api::Geolocation::NAME
             | api::History::NAME
+            | api::IDBCursor::NAME
+            | api::IDBCursorWithValue::NAME
+            | api::IDBDatabase::NAME
             | api::IDBFactory::NAME
+            | api::IDBIndex::NAME
             | api::IDBKeyRange::NAME
+            | api::IDBObjectStore::NAME
+            | api::IDBOpenDBRequest::NAME
+            | api::IDBRecord::NAME
+            | api::IDBRequest::NAME
+            | api::IDBTransaction::NAME
             | api::IDBVersionChangeEvent::NAME
             | api::IdleDetector::NAME
             | api::ImageCapture::NAME

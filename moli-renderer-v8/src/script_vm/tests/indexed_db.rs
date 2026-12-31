@@ -7866,3 +7866,57 @@ fn indexed_db_rejects_invalid_explicit_keys() {
 
     assert_eq!(result, "DataError|DataError|DataError|DataError");
 }
+
+#[test]
+fn indexed_db_native_cursors_and_records_allow_borrowed_getters_across_realms() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://idb-templates.test/");
+    vm.eval(
+        r#"(() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const open = indexedDB.open('template-cursors', 1);
+        globalThis.checks = [];
+        function check(type, key, target) {
+            const get = Object.getOwnPropertyDescriptor(child[type].prototype, key).get;
+            const expected = target[key];
+            const prototype = Object.getPrototypeOf(target);
+            try {
+                Object.setPrototypeOf(target, null);
+                if (get.call(target) !== expected) throw Error(type);
+                let error;
+                try { get.call(new Proxy(target, {})); } catch (caught) { error = caught; }
+                if (!(error instanceof child.TypeError)) throw Error('accepted ' + type);
+                checks.push(type);
+            } finally {
+                Object.setPrototypeOf(target, prototype);
+            }
+        }
+        check('IDBOpenDBRequest', 'onblocked', open);
+        check('IDBRequest', 'readyState', open);
+        open.onupgradeneeded = () => {
+            const db = open.result;
+            const store = db.createObjectStore('items', {keyPath: 'id'});
+            const index = store.createIndex('by-id', 'id');
+            check('IDBDatabase', 'name', db);
+            check('DOMStringList', 'length', db.objectStoreNames);
+            check('IDBTransaction', 'mode', open.transaction);
+            check('IDBObjectStore', 'name', store);
+            check('IDBIndex', 'name', index);
+            store.put({id: 1});
+            const cursor = index.openCursor();
+            cursor.onsuccess = () => {
+                check('IDBCursor', 'direction', cursor.result);
+                check('IDBCursorWithValue', 'value', cursor.result);
+            };
+            const records = store.getAllRecords();
+            records.onsuccess = () => check('IDBRecord', 'key', records.result[0]);
+        };
+        open.onsuccess = () => { open.result.close(); checks.push('closed'); };
+    })()"#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("checks.length + ':' + checks.at(-1)")
+            .unwrap(),
+        "11:closed"
+    );
+}
