@@ -853,7 +853,17 @@ fn value_subclass_constructors_keep_payloads_flags_and_own_property_shapes() {
             } else assert(e[property] === expected, Ctor.name + '.' + property);
         }
         const custom = new CustomEvent('c', {detail: details});
-        assert(Object.hasOwn(custom, 'detail') && !Object.hasOwn(custom, 'initCustomEvent'));
+        const detail = Object.getOwnPropertyDescriptor(CustomEvent.prototype, 'detail');
+        assert(!Object.hasOwn(custom, 'detail') && !Object.hasOwn(custom, 'initCustomEvent'));
+        assert(detail.enumerable && detail.configurable && detail.set === undefined);
+        assert(detail.get.call(custom) === details);
+        Object.setPrototypeOf(custom, null);
+        assert(detail.get.call(custom) === details);
+        for (const value of [new Event('c'), Object.create(custom), new Proxy(custom, {})]) {
+            let error;
+            try {detail.get.call(value);} catch (e) {error = e;}
+            assert(error instanceof TypeError);
+        }
         const toggle = new ToggleEvent('t', {newState: 'open'});
         const d = Object.getOwnPropertyDescriptor(ToggleEvent.prototype, 'newState');
         assert(!Object.hasOwn(toggle, 'newState') && d.enumerable && d.configurable);
