@@ -290,6 +290,8 @@
     intersectionRoot: stable(() => new IntersectionObserver(() => {}), v => v.root),
     markDuration: stable(() => performance.mark('moli-signature'), v => v.duration),
     timeOrigin: stable(() => performance, v => v.timeOrigin),
+    ruleListSize: stable(() => new CSSStyleSheet().cssRules, v => v.length),
+    mediaListSize: stable(() => new CSSStyleSheet().media, v => v.length),
     historyLength: stable(() => history, v => v.length),
     implementationFeature: stable(() => document.implementation, v => v.hasFeature()),
     documentImplementation: stable(() => document, v => v.implementation),

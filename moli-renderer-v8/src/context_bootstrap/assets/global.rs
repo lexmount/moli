@@ -324,6 +324,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CSSPerspective::NAME
             | api::CSSRGB::NAME
             | api::CSSRotate::NAME
+            | api::CSSRuleList::NAME
+            | api::MediaList::NAME
             | api::CSSScale::NAME
             | api::CSSSkew::NAME
             | api::CSSSkewX::NAME

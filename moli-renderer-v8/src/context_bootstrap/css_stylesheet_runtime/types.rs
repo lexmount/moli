@@ -158,7 +158,7 @@ pub struct StyleSheetListPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSRuleList, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSRuleList, enumerable, signature)]
 pub struct CssRuleListPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_rule_list_length_getter_callback)]
     pub length: (),
@@ -172,7 +172,7 @@ pub struct CssRuleListPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaList, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaList, enumerable, signature)]
 pub struct MediaListPrototypeDeclaration {
     #[webapi(
         accessor_property,
