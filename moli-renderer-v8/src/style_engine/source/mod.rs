@@ -464,7 +464,7 @@ impl MoliStyleEngine {
                 self.apply_style_element_change_with_host(host, change);
                 continue;
             }
-            if !host.is_html_element_named(owner, "link") {
+            if !host.is_linked_style_sheet_owner(owner) {
                 continue;
             }
             if matches!(

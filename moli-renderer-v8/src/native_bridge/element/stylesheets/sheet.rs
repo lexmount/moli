@@ -7,7 +7,6 @@ use crate::style_engine::link_rel_qualifies_as_stylesheet;
 use crate::util::{
     context_host_ptr_from_global_bridge, get_private_value, set_private_value, throw_type_error,
 };
-use moli_web_mime::is_css_stylesheet_type_hint;
 
 use super::super::super::node::node_runtime_and_handle_from_object;
 
@@ -102,29 +101,24 @@ pub(crate) fn style_sheet_for_element<'s>(
         detached_owner.or_else(|| node_runtime_and_handle_from_object(scope, receiver).ok())?;
     let runtime = unsafe { &mut *runtime_ptr };
     let node = runtime.dom_host().node(handle)?;
-    if let Some(processing_instruction) = node.as_processing_instruction() {
-        let target = processing_instruction.target().to_owned();
-        let data = processing_instruction.data().to_owned();
-        return style_sheet_for_processing_instruction(
-            scope, receiver, runtime, handle, &target, &data,
-        );
-    }
-    let element = node.as_element()?;
-    let is_style = element.is_inline_style_element();
-    let is_css_link = element.is_html_element("link")
-        && link_rel_qualifies_as_stylesheet(element.attribute("rel"), element.attribute("title"));
-    if (!is_style && !is_css_link)
-        || !crate::style_engine::stylesheet_owner_type_is_supported(element)
-        || (is_css_link
-            && runtime
-                .dom_host()
-                .get_attribute(handle, "disabled")
-                .is_some())
-    {
-        return None;
-    }
-    // Adoption preserves the element wrapper. Check the current tree even
-    // when a regular Window-created element moved into a windowless Document.
+    let is_style = if let Some(element) = node.as_element() {
+        let inline = element.is_inline_style_element();
+        let link = element.is_html_element("link")
+            && link_rel_qualifies_as_stylesheet(
+                element.attribute("rel"),
+                element.attribute("title"),
+            )
+            && element.attribute("disabled").is_none();
+        if (!inline && !link) || !crate::style_engine::stylesheet_owner_type_is_supported(element) {
+            return None;
+        }
+        inline
+    } else {
+        node.xml_stylesheet_instruction()?;
+        false
+    };
+    // Adoption preserves the wrapper. Check the current tree even when a
+    // Window-created node moved into a windowless Document.
     if !runtime.dom_host().is_connected(handle)
         && !runtime.dom_host().is_connected_to_document(handle)
     {
@@ -133,11 +127,12 @@ pub(crate) fn style_sheet_for_element<'s>(
     if is_style && runtime.owner_style_sheet_source(handle).is_none() {
         return None;
     }
-    let linked_source = is_css_link
+    let linked_source = (!is_style)
         .then(|| linked_stylesheet_source(runtime, handle))
         .flatten();
-    let link_csp_blocked = is_css_link && runtime.stylesheet_owner_is_csp_blocked(handle);
-    if is_css_link && linked_source.is_none() && !link_csp_blocked {
+    let link_csp_blocked =
+        !is_style && node.as_element().is_some() && runtime.stylesheet_owner_is_csp_blocked(handle);
+    if !is_style && linked_source.is_none() && !link_csp_blocked {
         return None;
     }
     let owner_live_stylesheet = is_style
@@ -224,97 +219,4 @@ pub(crate) fn detach_cached_style_sheet_if_live_stylesheet_changed<'s>(
     }
     detach_cached_style_sheet_for_element(scope, receiver);
     true
-}
-
-fn style_sheet_for_processing_instruction<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    runtime: &mut crate::native_bridge::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-    target: &str,
-    data: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if !target.eq_ignore_ascii_case("xml-stylesheet") || !runtime.dom_host().is_connected(handle) {
-        return None;
-    }
-    let type_attr = processing_instruction_pseudo_attribute(data, "type");
-    if !is_css_stylesheet_type_hint(type_attr.as_deref()) {
-        return None;
-    }
-    processing_instruction_pseudo_attribute(data, "href")?;
-
-    if let Some(existing) = get_private_value(scope, receiver, STYLE_SHEET_CACHE_SLOT)
-        && let Ok(existing) = v8::Local::<v8::Object>::try_from(existing)
-    {
-        let source = linked_stylesheet_source(runtime, handle)?;
-        sync_sheet_from_linked_source(scope, existing, runtime, &source).then_some(())?;
-        set_css_style_sheet_owner_node(scope, existing, receiver);
-        return Some(existing);
-    }
-
-    let sheet = new_css_style_sheet_object(scope);
-    set_css_style_sheet_owner_node(scope, sheet, receiver);
-    let source = linked_stylesheet_source(runtime, handle)?;
-    sync_sheet_from_linked_source(scope, sheet, runtime, &source).then_some(())?;
-    set_private_value(scope, receiver, STYLE_SHEET_CACHE_SLOT, sheet.into());
-    Some(sheet)
-}
-
-fn processing_instruction_pseudo_attribute(data: &str, name: &str) -> Option<String> {
-    let mut input = data.trim_start();
-    while !input.is_empty() {
-        let name_end = input
-            .find(|ch: char| ch.is_ascii_whitespace() || ch == '=')
-            .unwrap_or(input.len());
-        let attribute_name = &input[..name_end];
-        input = input[name_end..].trim_start();
-        if !input.starts_with('=') {
-            continue;
-        }
-        input = input[1..].trim_start();
-        let (value, rest) = match input.chars().next()? {
-            quote @ ('"' | '\'') => {
-                let value_start = quote.len_utf8();
-                let value_end = input[value_start..].find(quote)? + value_start;
-                (
-                    &input[value_start..value_end],
-                    &input[value_end + quote.len_utf8()..],
-                )
-            }
-            _ => {
-                let value_end = input.find(char::is_whitespace).unwrap_or(input.len());
-                (&input[..value_end], &input[value_end..])
-            }
-        };
-        if attribute_name == name {
-            return Some(value.to_owned());
-        }
-        input = rest.trim_start();
-    }
-    None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::processing_instruction_pseudo_attribute;
-
-    #[test]
-    fn processing_instruction_attribute_parser_preserves_attributes_after_flags() {
-        assert_eq!(
-            processing_instruction_pseudo_attribute(
-                r#"alternate href="style.css" type="text/css""#,
-                "href",
-            )
-            .as_deref(),
-            Some("style.css")
-        );
-        assert_eq!(
-            processing_instruction_pseudo_attribute(
-                r#"alternate href="style.css" type="text/css""#,
-                "type",
-            )
-            .as_deref(),
-            Some("text/css")
-        );
-    }
 }

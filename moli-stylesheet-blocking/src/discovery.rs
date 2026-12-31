@@ -101,10 +101,20 @@ pub struct DocumentOwnedStylesheetDiscoveryInput {
     render_blocking: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum StylesheetOwnerKind {
+    HtmlLink,
+    HtmlStyle,
+    XmlStylesheet {
+        alternate: bool,
+    },
+    #[default]
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StylesheetElementRead {
-    is_html_element: bool,
-    local_name: String,
+    kind: StylesheetOwnerKind,
     parser_created: bool,
     parser_blocking_eligible: bool,
     render_blocking_eligible: bool,
@@ -126,6 +136,19 @@ pub struct StylesheetElementRead {
 impl StylesheetElementRead {
     pub fn from_dom(dom: &NativeDom, node_id: NativeNodeId) -> Option<Self> {
         let node = dom.node(node_id)?;
+        if let Some(pi) = node.xml_stylesheet_instruction() {
+            return Some(Self {
+                kind: StylesheetOwnerKind::XmlStylesheet {
+                    alternate: pi.attribute("alternate") == Some("yes"),
+                },
+                parser_created: node.flags().parser_created(),
+                parser_blocking_eligible: node.flags().parser_created(),
+                href: pi.attribute("href").map(str::to_owned),
+                media: pi.attribute("media").map(str::to_owned),
+                charset: pi.attribute("charset").map(str::to_owned),
+                ..Self::default()
+            });
+        }
         let element = node.as_element()?;
         if element.is_declarative_css_module() {
             return None;
@@ -150,8 +173,13 @@ impl StylesheetElementRead {
             moli_encoding::form_output_encoding_for_label(document.character_set())
         });
         Some(Self {
-            is_html_element: element.namespace() == "http://www.w3.org/1999/xhtml",
-            local_name: element.local_name().to_owned(),
+            kind: if element.is_html_element("link") {
+                StylesheetOwnerKind::HtmlLink
+            } else if element.is_html_element("style") {
+                StylesheetOwnerKind::HtmlStyle
+            } else {
+                StylesheetOwnerKind::Other
+            },
             parser_created: node.flags().parser_created(),
             parser_blocking_eligible,
             render_blocking_eligible,
@@ -174,10 +202,6 @@ impl StylesheetElementRead {
         })
     }
 
-    fn is_html_element(&self, local_name: &str) -> bool {
-        self.is_html_element && self.local_name == local_name
-    }
-
     fn link_url(
         &self,
         document: &(impl StylesheetBlockingReadView + ?Sized),
@@ -191,24 +215,13 @@ impl StylesheetElementRead {
     #[cfg(test)]
     pub(crate) fn parser_created_html_link_for_test(href: &str, media: Option<&str>) -> Self {
         Self {
-            is_html_element: true,
-            local_name: "link".to_owned(),
+            kind: StylesheetOwnerKind::HtmlLink,
             parser_created: true,
             parser_blocking_eligible: true,
-            render_blocking_eligible: false,
             rel: Some("stylesheet".to_owned()),
             href: Some(href.to_owned()),
-            query_encoding: None,
-            as_attr: None,
-            type_attr: None,
-            disabled: false,
             media: media.map(str::to_owned),
-            cross_origin: None,
-            referrer_policy: None,
-            integrity: None,
-            nonce: None,
-            charset: None,
-            fetch_priority: None,
+            ..Self::default()
         }
     }
 }
@@ -453,7 +466,7 @@ pub fn style_element_render_blocking(
     node_id: NativeNodeId,
 ) -> bool {
     document.stylesheet_element(node_id).is_some_and(|element| {
-        element.is_html_element("style")
+        element.kind == StylesheetOwnerKind::HtmlStyle
             && element.render_blocking_eligible
             && document.media_query_matches(element.media.as_deref().unwrap_or_default())
     })
@@ -488,7 +501,7 @@ pub fn stylesheet_preload_link_request(
 ) -> Option<StylesheetPreloadLinkRequest> {
     let native_node_id = NativeNodeId::new(node_id.index());
     let element = document.stylesheet_element(native_node_id)?;
-    if !element.is_html_element("link")
+    if element.kind != StylesheetOwnerKind::HtmlLink
         || element.disabled
         || element
             .type_attr
@@ -525,16 +538,20 @@ fn stylesheet_link_disposition_in_view(
 ) -> Option<StylesheetLinkDisposition> {
     let native_node_id = NativeNodeId::new(node_id.index());
     let element = document.stylesheet_element(native_node_id)?;
-    if !element.is_html_element("link") {
-        return None;
-    }
-    let rel = element.rel.as_deref()?;
-    if !link_rel_includes_token(rel, "stylesheet") {
-        return None;
-    }
-    if element.disabled || !stylesheet_type_is_supported(element.type_attr.as_deref()) {
-        return None;
-    }
+    let is_alternate = match element.kind {
+        StylesheetOwnerKind::XmlStylesheet { alternate } => alternate,
+        StylesheetOwnerKind::HtmlLink => {
+            let rel = element.rel.as_deref()?;
+            if !link_rel_includes_token(rel, "stylesheet")
+                || element.disabled
+                || !stylesheet_type_is_supported(element.type_attr.as_deref())
+            {
+                return None;
+            }
+            link_rel_includes_token(rel, "alternate")
+        }
+        _ => return None,
+    };
 
     let url = element.link_url(document, native_node_id)?;
     let options = StylesheetFetchOptions::from_link_attributes(
@@ -546,13 +563,14 @@ fn stylesheet_link_disposition_in_view(
         element.fetch_priority.as_deref(),
     )
     .with_quirks_mode_mime_compatibility(document.document_is_quirks_mode());
-    let is_alternate = link_rel_includes_token(rel, "alternate");
     let blocking =
         !is_alternate && document.media_query_matches(element.media.as_deref().unwrap_or_default());
     let options = options
         .with_render_blocking(blocking && element.render_blocking_eligible)
         .with_synchronous_data_load(
-            element.parser_created && is_alternate && url.scheme() == "data",
+            url.scheme() == "data"
+                && (matches!(element.kind, StylesheetOwnerKind::XmlStylesheet { .. })
+                    || (element.parser_created && is_alternate)),
         );
     Some(if blocking {
         StylesheetLinkDisposition::Blocking { url, options }
@@ -572,7 +590,7 @@ pub fn connected_preload_like_link_url(
 ) -> Option<Url> {
     let native_node_id = NativeNodeId::new(node_id.index());
     let element = document.stylesheet_element(native_node_id)?;
-    if !element.is_html_element("link") {
+    if element.kind != StylesheetOwnerKind::HtmlLink {
         return None;
     }
     let rel = element.rel.as_deref()?;
@@ -823,7 +841,7 @@ fn parser_created_style_import_urls(
 ) -> Option<Vec<Url>> {
     let native_node_id = NativeNodeId::new(node_id.index());
     let element = document.stylesheet_element(native_node_id)?;
-    if !element.is_html_element("style") || !element.parser_blocking_eligible {
+    if element.kind != StylesheetOwnerKind::HtmlStyle || !element.parser_blocking_eligible {
         return None;
     }
     if !moli_web_mime::is_css_style_element_type_attribute(element.type_attr.as_deref()) {

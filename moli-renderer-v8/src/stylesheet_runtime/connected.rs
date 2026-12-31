@@ -615,9 +615,9 @@ impl DocumentRuntime {
         let mut handles = Vec::new();
         let mut stack = vec![root];
         while let Some(handle) = stack.pop() {
-            if let Some(element) = self.dom_host.node(handle).and_then(Node::as_element)
+            if let Some(node) = self.dom_host.node(handle)
                 && self.dom_host.is_connected(handle)
-                && connected_style_owner_kind(element)
+                && connected_style_owner_kind(node)
                     .is_some_and(ConnectedStyleOwnerKind::uses_connected_load_lifecycle)
             {
                 handles.push(handle);
@@ -671,7 +671,6 @@ impl DocumentRuntime {
         let kind = self
             .dom_host
             .node(element)
-            .and_then(Node::as_element)
             .and_then(connected_style_owner_kind);
         if kind != Some(ConnectedStyleOwnerKind::ClassicStyle)
             || !self.dom_host.is_connected_to_document(element)
@@ -728,7 +727,6 @@ impl DocumentRuntime {
                 let kind = self
                     .dom_host
                     .node(handle)
-                    .and_then(Node::as_element)
                     .and_then(connected_style_owner_kind)?;
                 (self.dom_host.is_connected(handle)
                     && (skip_existing
@@ -1075,12 +1073,10 @@ impl DocumentRuntime {
     ) -> ConnectedStyleEventElementKind {
         if self.dom_host.is_inline_style_sheet_owner(handle) {
             ConnectedStyleEventElementKind::Style
-        } else if self.dom_host.is_html_element_named(handle, "link") {
+        } else if self.dom_host.is_linked_style_sheet_owner(handle) {
             ConnectedStyleEventElementKind::Link
         } else {
-            panic!(
-                "connected stylesheet processing owner {handle:?} must be a <style> or <link> element"
-            );
+            panic!("unexpected connected stylesheet owner {handle:?}");
         }
     }
 
@@ -2189,7 +2185,7 @@ impl DocumentRuntime {
                 .is_some_and(|source| source.from_dom_api);
             let cached_linked_stylesheet_url = self
                 .dom_host
-                .is_html_element_named(owner, "link")
+                .is_linked_style_sheet_owner(owner)
                 .then(|| stylesheet_link_disposition(&self.dom_host, NodeId::new(owner.index())))
                 .flatten()
                 .filter(|disposition| !defers_data_stylesheet_response(from_dom_api, disposition))
@@ -2817,9 +2813,11 @@ fn connected_modulepreload_invalid_as(
         .map(str::to_ascii_lowercase)
 }
 
-fn connected_style_owner_kind(
-    element: &crate::dom::native::Element,
-) -> Option<ConnectedStyleOwnerKind> {
+fn connected_style_owner_kind(node: &Node) -> Option<ConnectedStyleOwnerKind> {
+    if node.xml_stylesheet_instruction().is_some() {
+        return Some(ConnectedStyleOwnerKind::Link);
+    }
+    let element = node.as_element()?;
     if super::is_inline_style_element(element) {
         if element.style_children_parsing() {
             return None;

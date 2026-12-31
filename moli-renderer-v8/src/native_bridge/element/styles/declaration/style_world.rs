@@ -354,7 +354,16 @@ pub(super) fn active_stylesheet_handles(
         .iter()
         .copied()
         .filter(|handle| {
-            let Some(element) = runtime.dom_host().node(*handle).and_then(Node::as_element) else {
+            let Some(node) = runtime.dom_host().node(*handle) else {
+                return false;
+            };
+            if node.as_processing_instruction().is_some() {
+                return node.xml_stylesheet_instruction().is_some()
+                    && runtime
+                        .linked_live_stylesheet(*handle)
+                        .is_some_and(|sheet| !sheet.disabled());
+            }
+            let Some(element) = node.as_element() else {
                 return false;
             };
             let style = element.is_inline_style_element();
@@ -371,9 +380,8 @@ pub(super) fn active_stylesheet_handles(
     let title = |handle: DomHandle| {
         runtime
             .dom_host()
-            .dom()
-            .element(handle)?
-            .attribute("title")
+            .node(handle)?
+            .stylesheet_attribute("title")
             .filter(|title| !title.is_empty())
     };
     let preferred_title = default_style.or_else(|| {
@@ -392,20 +400,15 @@ pub(super) fn active_stylesheet_handles(
 fn stylesheet_source(runtime: &PageScriptHost, handle: DomHandle) -> StyloStylesheetSource {
     let media = runtime
         .dom_host()
-        .dom()
-        .element(handle)
-        .and_then(|element| element.attribute("media"))
+        .node(handle)
+        .and_then(|node| node.stylesheet_attribute("media"))
         .unwrap_or_default();
     let mode = if media.is_empty() {
         style::context::QuirksMode::NoQuirks
     } else {
         quirks_mode(runtime, runtime.dom_host().owner_document_handle(handle))
     };
-    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
-        return StyloStylesheetSource::new(String::new(), style_base_url(runtime, handle))
-            .with_owner_media_text(media, mode);
-    };
-    if element.is_html_element("link") {
+    if runtime.dom_host().is_linked_style_sheet_owner(handle) {
         return runtime
             .linked_stylesheet_source_for_owner(handle)
             .unwrap_or_else(|| {
@@ -417,7 +420,7 @@ fn stylesheet_source(runtime: &PageScriptHost, handle: DomHandle) -> StyloStyles
             ))
             .with_owner_media_text(media, mode);
     }
-    if element.is_inline_style_element() {
+    if runtime.dom_host().is_inline_style_sheet_owner(handle) {
         let dom = runtime.dom_host();
         let source = if dom
             .owner_document_handle(handle)

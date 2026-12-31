@@ -22,10 +22,11 @@ pub(super) fn sync_document_style_sheets<'s>(
         let Some(node) = dom_host.node(sheet_handle) else {
             continue;
         };
-        let Some(element) = node.as_element() else {
-            continue;
-        };
-        if !crate::style_engine::stylesheet_owner_type_is_supported(element) {
+        if let Some(element) = node.as_element() {
+            if !crate::style_engine::stylesheet_owner_type_is_supported(element) {
+                continue;
+            }
+        } else if node.xml_stylesheet_instruction().is_none() {
             continue;
         }
         // Adoption keeps the public wrapper, even when the document changes.
@@ -34,7 +35,9 @@ pub(super) fn sync_document_style_sheets<'s>(
         else {
             continue;
         };
-        if element.local_name() == "link"
+        if node
+            .as_element()
+            .is_some_and(|element| element.local_name() == "link")
             && object_bool_property(scope, wrapper, "disabled").unwrap_or(false)
         {
             continue;

@@ -1620,6 +1620,23 @@ impl PageScriptHost {
             )
     }
 
+    fn initialize_linked_sheet_attributes(
+        &self,
+        owner: DomHandle,
+        stylesheet: &crate::live_stylesheet::LiveStylesheet,
+    ) {
+        let Some(node) = self.dom_host().node(owner) else {
+            return;
+        };
+        stylesheet.set_media_text(node.stylesheet_attribute("media").unwrap_or_default());
+        let disabled = if let Some(pi) = node.as_processing_instruction() {
+            pi.attribute("alternate") == Some("yes")
+        } else {
+            node.stylesheet_attribute("disabled").is_some()
+        };
+        stylesheet.set_disabled(disabled);
+    }
+
     pub(crate) fn install_linked_stylesheet(
         &mut self,
         operation: crate::document_runtime::InstallLinkedStylesheet,
@@ -1641,12 +1658,7 @@ impl PageScriptHost {
             Some(stylesheet)
         };
         if let Some(stylesheet) = &live_stylesheet {
-            let media = self
-                .dom_host()
-                .get_attribute(owner, "media")
-                .unwrap_or_default();
-            stylesheet.set_media_text(&media);
-            stylesheet.set_disabled(self.dom_host().get_attribute(owner, "disabled").is_some());
+            self.initialize_linked_sheet_attributes(owner, stylesheet);
             stylesheet.set_origin_clean(prepared.source().origin_clean());
         }
         let dom_host = self.dom_host() as *const _;
@@ -1721,15 +1733,7 @@ impl PageScriptHost {
                     })
             });
         if let Some(stylesheet) = &live_stylesheet {
-            let media = unsafe { &*dom_host }
-                .get_attribute(owner, "media")
-                .unwrap_or_default();
-            stylesheet.set_media_text(&media);
-            stylesheet.set_disabled(
-                unsafe { &*dom_host }
-                    .get_attribute(owner, "disabled")
-                    .is_some(),
-            );
+            self.initialize_linked_sheet_attributes(owner, stylesheet);
             stylesheet.set_origin_clean(source.origin_clean());
         }
         self.style_engine

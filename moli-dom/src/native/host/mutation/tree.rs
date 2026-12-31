@@ -1040,6 +1040,11 @@ impl DomHost {
         // comments, processing instructions and replacements with equal data.
         if let Some(parent) = parent {
             self.mark_stylesheet_owner_contents_change_for_parent(&mut effects, parent);
+            if self.is_linked_style_sheet_owner(handle)
+                && self.node(parent).is_some_and(Node::is_document)
+            {
+                effects.mark_stylesheet_owner_contents_change(handle, Some(parent));
+            }
         }
         if should_record {
             effects.mark_character_data_mutation(handle, old_value);

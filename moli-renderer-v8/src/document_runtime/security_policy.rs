@@ -783,13 +783,13 @@ impl DocumentRuntime {
         for change in stylesheet_owner_changes {
             let owner = change.owner();
             let is_inline_style = self.dom_host.is_inline_style_sheet_owner(owner);
-            let is_link = self.dom_host.is_html_element_named(owner, "link");
+            let is_link = self.dom_host.is_linked_style_sheet_owner(owner);
             let reprocesses_owner = match change.kind() {
                 DomStylesheetOwnerChangeKind::Registered
                 | DomStylesheetOwnerChangeKind::OwnerDocumentChanged
                 | DomStylesheetOwnerChangeKind::TreeConnectionChanged { connected: true } => true,
-                DomStylesheetOwnerChangeKind::Contents
-                | DomStylesheetOwnerChangeKind::ParsingFinished => is_inline_style,
+                DomStylesheetOwnerChangeKind::Contents => is_inline_style || is_link,
+                DomStylesheetOwnerChangeKind::ParsingFinished => is_inline_style,
                 DomStylesheetOwnerChangeKind::Attribute {
                     namespace,
                     local_name,

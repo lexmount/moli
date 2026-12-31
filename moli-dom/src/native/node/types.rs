@@ -154,6 +154,10 @@ impl ProcessingInstruction {
         &self.metadata.attributes
     }
 
+    pub fn attribute(&self, name: &str) -> Option<&str> {
+        self.attributes().get(&name.into())?.as_str()
+    }
+
     pub(crate) fn replace_attributes(
         &mut self,
         attributes: super::ProcessingInstructionAttributes,

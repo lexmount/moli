@@ -410,8 +410,15 @@ pub(crate) fn css_style_sheet_title_getter_callback<'s>(
         if !dom.node(root)?.is_document() {
             return None;
         }
-        dom.node(handle)?
-            .as_element()?
+        let node = dom.node(handle)?;
+        if let Some(pi) = node.as_processing_instruction() {
+            return pi
+                .attributes()
+                .get(&"title".into())
+                .filter(|title| !title.is_empty())
+                .cloned();
+        }
+        node.as_element()?
             .attribute_ns_dom_string("", "title")
             .filter(|title| !title.is_empty())
     });

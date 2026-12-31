@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
 use moli_dom::native::{DomHost, NativeDom, NativeNodeId, Node, NodeData, NodeType};
-use xmlparser::{ElementEnd, Token, Tokenizer};
 
 use crate::live_target::ParserStreamHtmlTreeSinkTarget;
 
@@ -216,52 +215,9 @@ fn should_transform(document: &NativeDom) -> bool {
         .any(|handle| {
             document
                 .node(handle)
-                .and_then(|node| node.as_processing_instruction())
-                .is_some_and(|instruction| {
-                    instruction.target() == "xml-stylesheet"
-                        && processing_instruction_is_css(instruction.data())
-                })
+                .and_then(Node::xml_stylesheet_instruction)
+                .is_some()
         })
-}
-
-fn processing_instruction_is_css(data: &str) -> bool {
-    let Some(attributes) = parse_processing_instruction_attributes(data) else {
-        return false;
-    };
-    attributes
-        .iter()
-        .find(|(name, _)| name == "type")
-        .is_none_or(|(_, value)| value.is_empty() || value == "text/css")
-}
-
-fn parse_processing_instruction_attributes(data: &str) -> Option<Vec<(String, String)>> {
-    let wrapped = format!("<xml-stylesheet {data}/>");
-    let mut attributes = Vec::new();
-    let mut saw_start = false;
-    let mut saw_end = false;
-    for token in Tokenizer::from(wrapped.as_str()) {
-        match token.ok()? {
-            Token::ElementStart { prefix, local, .. }
-                if prefix.as_str().is_empty() && local.as_str() == "xml-stylesheet" =>
-            {
-                saw_start = true;
-            }
-            Token::Attribute {
-                prefix,
-                local,
-                value,
-                ..
-            } if prefix.as_str().is_empty() => {
-                attributes.push((local.as_str().to_owned(), value.as_str().to_owned()));
-            }
-            Token::ElementEnd {
-                end: ElementEnd::Empty,
-                ..
-            } => saw_end = true,
-            _ => return None,
-        }
-    }
-    (saw_start && saw_end).then_some(attributes)
 }
 
 fn first_rendered_source_node_is_xml_stylesheet(
@@ -622,6 +578,7 @@ mod tests {
             "<math xmlns='http://www.w3.org/1998/Math/MathML'/>",
             "<?xml-stylesheet href='style.css'?><root/>",
             "<?xml-stylesheet type='text/css' href='style.css'?><root/>",
+            "<?xml-stylesheet type='text/&#99;ss' href='style.css'?><root/>",
             "<root>",
         ] {
             let document = parse_top_level(source);
@@ -645,6 +602,7 @@ mod tests {
             "<root xmlns='urn:example'/>",
             "<?xml-stylesheet type='application/json' href='data.json'?><root/>",
             "<?xml-stylesheet alternate href='style.css'?><root/>",
+            "<?xml-stylesheet href='a.css' href='b.css'?><root/>",
             "<root><?xml-stylesheet type='text/css' href='style.css'?></root>",
         ] {
             let document = parse_top_level(source);

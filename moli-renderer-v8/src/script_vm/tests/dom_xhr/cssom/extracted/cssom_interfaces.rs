@@ -769,6 +769,75 @@ fn sheet_getters_require_the_declaring_link_style_owner() {
     assert_eq!(result, "ok");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn xml_stylesheet_processing_instruction_tracks_data_and_owner() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, _completions) = new_parsed_test_vm_with_loader_and_resource_completion_queue(
+        "https://xml-stylesheet.test/",
+        "<!doctype html><style>body { --order: last }</style><body>",
+        &loader,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const raw = 'href="data:text/css,&#x41;&amp;&apos;" type="text/&#99;ss"';
+  const pi = document.createProcessingInstruction('xml-stylesheet', raw);
+  document.body.append(pi);
+  if (pi.sheet !== null) return 'nested';
+  document.insertBefore(pi, document.documentElement);
+  const first = pi.sheet;
+  if (!first || pi.data !== raw || first.href !== "data:text/css,A&'") return 'references';
+  if (first.ownerNode !== pi || first !== pi.sheet || document.styleSheets[0] !== first)
+    return 'association';
+  pi.data = 'href="data:text/css,body{--pi:&#65;;--order:first}" media="screen" title="a&amp;b"';
+  const second = pi.sheet;
+  if (!second || first === second || first.ownerNode !== null) return 'replacement';
+  if (second.cssRules.length !== 1 || second.title !== 'a&b' || second.media.mediaText !== 'screen')
+    return 'metadata';
+  const style = getComputedStyle(document.body);
+  if (style.getPropertyValue('--pi') !== 'A' || style.getPropertyValue('--order').trim() !== 'last')
+    return 'cascade';
+  pi.remove();
+  if (second.ownerNode !== null || pi.sheet !== null || document.styleSheets.length !== 1 ||
+      getComputedStyle(document.body).getPropertyValue('--pi') !== '') return 'removal';
+  return 'ok';
+})()
+"#,
+        )
+        .expect("processing instruction stylesheet lifecycle");
+    assert_eq!(result, "ok");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn xml_stylesheet_processing_instruction_requires_valid_pseudo_attributes() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, _completions) = new_parsed_test_vm_with_loader_and_resource_completion_queue(
+        "https://xml-stylesheet-attributes.test/",
+        "<!doctype html><body>",
+        &loader,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const href = 'href="data:text/css,body{}"';
+  const wrong = document.createProcessingInstruction('XML-stylesheet', href);
+  document.append(wrong);
+  if (wrong.sheet) return 'target';
+  const pi = document.createProcessingInstruction('xml-stylesheet', href);
+  document.append(pi);
+  for (const data of [href + ' ' + href, href + ' alternate', href + ' title="&missing;"',
+                      href + ' type="text/plain"', href + ' alternate="yes"', 'HREF="data:text/css,"']) {
+    pi.data = data;
+    if (pi.sheet || document.styleSheets.length) return data;
+  }
+  pi.data = href + ' alternate="yes"';
+  pi.setAttribute('title', 'extra');
+  return pi.sheet?.disabled && document.styleSheets[0] === pi.sheet ? 'ok' : 'alternate';
+})()
+"#).expect("processing instruction stylesheet eligibility");
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn css_scope_nested_declarations_are_exposed_in_cssom() {
     let mut vm = new_storage_test_vm("https://css-scope-nested-declarations-cssom.test/");

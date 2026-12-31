@@ -321,11 +321,12 @@ impl NativeDom {
     }
 
     pub(super) fn is_stylesheet_candidate(&self, handle: NativeNodeId) -> bool {
-        self.node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.is_html_element("link") || element.is_inline_style_element()
-            })
+        self.node(handle).is_some_and(|node| {
+            node.is_linked_style_sheet_owner()
+                || node
+                    .as_element()
+                    .is_some_and(Element::is_inline_style_element)
+        })
     }
 
     fn handle_precedes(&self, left: NativeNodeId, right: NativeNodeId) -> bool {
@@ -335,7 +336,47 @@ impl NativeDom {
     }
 }
 
+impl Node {
+    // Membership must survive a change to the data, or removal from the tree.
+    // Only the target is immutable for a processing instruction.
+    pub fn is_linked_style_sheet_owner(&self) -> bool {
+        self.as_element()
+            .is_some_and(|element| element.is_html_element("link"))
+            || self
+                .as_processing_instruction()
+                .is_some_and(|pi| pi.target() == "xml-stylesheet")
+    }
+
+    pub fn xml_stylesheet_instruction(&self) -> Option<&crate::native::ProcessingInstruction> {
+        let pi = self.as_processing_instruction()?;
+        if pi.target() != "xml-stylesheet"
+            || self.parent_node()? != self.owner_document()?
+            || pi
+                .attribute("type")
+                .is_some_and(|value| !matches!(value, "" | "text/css"))
+            || pi.attribute("href")?.trim().is_empty()
+            || (pi.attribute("alternate") == Some("yes")
+                && pi.attribute("title").is_none_or(str::is_empty))
+        {
+            return None;
+        }
+        Some(pi)
+    }
+
+    pub fn stylesheet_attribute(&self, name: &str) -> Option<&str> {
+        if let Some(element) = self.as_element() {
+            return element.attribute(name);
+        }
+        self.as_processing_instruction()?.attribute(name)
+    }
+}
+
 impl DomHost {
+    pub fn is_linked_style_sheet_owner(&self, handle: DomHandle) -> bool {
+        self.node(handle)
+            .is_some_and(Node::is_linked_style_sheet_owner)
+    }
+
     pub fn is_inline_style_sheet_owner(&self, handle: DomHandle) -> bool {
         self.node(handle)
             .and_then(Node::as_element)

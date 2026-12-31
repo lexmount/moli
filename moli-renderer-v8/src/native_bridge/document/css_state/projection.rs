@@ -158,7 +158,7 @@ pub(crate) fn apply_stylesheet_owner_css_projections(
             continue;
         }
         let owner = change.owner();
-        let should_detach_cached_sheet = if host.dom_host().is_html_element_named(owner, "link") {
+        let should_detach_cached_sheet = if host.dom_host().is_linked_style_sheet_owner(owner) {
             owner_change_detaches_cached_link_sheet(host, change)
         } else {
             owner_change_detaches_cached_inline_sheet(host, change)
@@ -246,7 +246,7 @@ pub(crate) fn apply_stylesheet_source_css_projection(
     host: &PageScriptHost,
     owner: DomHandle,
 ) {
-    if host.dom_host().is_html_element_named(owner, "link")
+    if host.dom_host().is_linked_style_sheet_owner(owner)
         && let Some(expected_id) = host
             .linked_stylesheet_source_for_owner(owner)
             .and_then(|source| source.live_stylesheet_id())
