@@ -71,6 +71,13 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::WebSocket::DESCRIPTOR, true),
             (api::XMLHttpRequest::DESCRIPTOR, true),
             (api::XMLHttpRequestEventTarget::DESCRIPTOR, true),
+            (api::Blob::DESCRIPTOR, true),
+            (api::DOMException::DESCRIPTOR, true),
+            (api::File::DESCRIPTOR, true),
+            (api::FileList::DESCRIPTOR, true),
+            (api::FileReader::DESCRIPTOR, true),
+            (api::QuotaExceededError::DESCRIPTOR, true),
+            (api::WebTransportError::DESCRIPTOR, true),
             (api::FileSystem::DESCRIPTOR, true),
             (api::FileSystemDirectoryEntry::DESCRIPTOR, true),
             (api::FileSystemDirectoryReader::DESCRIPTOR, true),
@@ -164,6 +171,42 @@ fn set_matrix_value_checks_mutable_receivers_before_string_conversion() {
         const returned = set.call(matrix, 'matrix(1, 0, 0, 1, 4, 6)');
         assert(returned === matrix && get.call(matrix) === 4, 'detached mutable receiver');
         assert(set.call(matrix, '') === matrix && get.call(matrix) === 0, 'reset');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_file_and_exception_receivers_keep_inherited_brands_after_cloning() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const input = other.document.createElement('input');
+        input.type = 'file';
+        const file = new other.File(['hi'], 'file.txt');
+        const quota = new other.QuotaExceededError('limit', {quota: 3, requested: 5});
+        for (const [name, property, value] of [
+            ['Blob', 'size', file],
+            ['File', 'name', other.structuredClone(file)],
+            ['FileList', 'length', input.files],
+            ['FileReader', 'readyState', new other.FileReader()],
+            ['DOMException', 'name', quota],
+            ['QuotaExceededError', 'requested', other.structuredClone(quota)],
+            ['WebTransportError', 'source', new other.WebTransportError()],
+        ]) {
+          const get = Object.getOwnPropertyDescriptor(realm[name].prototype, property).get;
+          const expected = value[property];
+          check(realm, value, get);
+          Object.setPrototypeOf(value, null);
+          assert(get.call(value) === expected, name + '.' + property);
+        }
+        check(realm, file, realm.Blob.prototype.text, true);
+        assert(realm.Blob.prototype.slice.call(file, 1).size === 1, 'foreign file slice');
       }
     })()"#,
     )
