@@ -1855,7 +1855,7 @@ struct SvgMarkerElementPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGAElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGAElement, enumerable, signature)]
 struct SvgAElementTargetAccessorsDeclaration {
     #[webapi(accessor_property = "target", resolved_getter = svg_a_target_getter)]
     target: (),

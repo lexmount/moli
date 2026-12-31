@@ -39,6 +39,15 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::CSSRGB::DESCRIPTOR, true),
             (api::CSSColor::DESCRIPTOR, true),
             (api::CSSKeywordValue::DESCRIPTOR, true),
+            (api::AbstractRange::DESCRIPTOR, true),
+            (api::Animation::DESCRIPTOR, true),
+            (api::CSSAnimation::DESCRIPTOR, true),
+            (api::CSSTransition::DESCRIPTOR, true),
+            (api::CaretPosition::DESCRIPTOR, true),
+            (api::KeyframeEffect::DESCRIPTOR, true),
+            (api::Range::DESCRIPTOR, true),
+            (api::ViewTransition::DESCRIPTOR, true),
+            (api::XPathResult::DESCRIPTOR, true),
             (api::CSSNumericValue::DESCRIPTOR, true),
             (api::CSSStyleValue::DESCRIPTOR, true),
             (api::CSSUnitValue::DESCRIPTOR, true),
@@ -794,6 +803,95 @@ fn window_document_and_shadow_root_members_use_their_native_identity() {
         check(realm, shadow, get);
         Object.setPrototypeOf(shadow, null);
         assert(get.call(shadow) === host, 'wrong host');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_animation_and_keyframe_effect_operations_check_native_receivers() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const node = other.document.createElement('div');
+        const effect = new other.KeyframeEffect(node, [{opacity: 0}, {opacity: 1}], 100);
+        const animation = new other.Animation(effect);
+        getters(realm, 'Animation', animation, ['playState', 'effect', 'id']);
+        getters(realm, 'KeyframeEffect', effect, ['target']);
+        const cancel = realm.Animation.prototype.cancel;
+        const timing = realm.KeyframeEffect.prototype.getTiming;
+        check(realm, animation, cancel);
+        check(realm, effect, timing);
+        check(realm, animation, Object.getOwnPropertyDescriptor(realm.Animation.prototype, 'finished').get, true);
+        Object.setPrototypeOf(animation, null);
+        Object.setPrototypeOf(effect, null);
+        assert(timing.call(effect).duration === 100, 'keyframe duration');
+        cancel.call(animation);
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_range_and_xpath_members_keep_native_state_across_realms() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const doc = other.document;
+        const node = doc.createTextNode('hello');
+        const range = doc.createRange();
+        range.selectNodeContents(node);
+        const fixed = new other.StaticRange({startContainer: node, startOffset: 1, endContainer: node, endOffset: 3});
+        for (const value of [range, fixed])
+          receiverChecks.getters(realm, 'AbstractRange', value, ['startContainer', 'startOffset', 'endOffset', 'collapsed']);
+        const set = realm.Range.prototype.setStart;
+        const read = Object.getOwnPropertyDescriptor(realm.AbstractRange.prototype, 'startOffset').get;
+        check(realm, range, set);
+        let error;
+        try { set.call(fixed, node, 0); } catch (e) { error = e; }
+        assert(error instanceof realm.TypeError, 'validated mutable range');
+        Object.setPrototypeOf(range, null);
+        set.call(range, node, 2);
+        assert(read.call(range) === 2, 'mutable Range');
+        const result = doc.evaluate('count(//body)', doc, null, other.XPathResult.NUMBER_TYPE, null);
+        receiverChecks.getters(realm, 'XPathResult', result, ['resultType', 'numberValue']);
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_supplementary_members_use_their_existing_owner_templates() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const link = other.document.createElementNS('http://www.w3.org/2000/svg', 'a');
+        const {getters} = receiverChecks;
+        getters(realm, 'SVGAElement', link, ['target']);
+        getters(realm, 'XMLHttpRequest', new other.XMLHttpRequest(), ['responseXML']);
+        const stringify = realm.DOMMatrixReadOnly.prototype.toString;
+        for (const matrix of [new other.DOMMatrix(), new other.DOMMatrixReadOnly()]) {
+          const expected = String(matrix);
+          check(realm, matrix, stringify);
+          Object.setPrototypeOf(matrix, null);
+          assert(stringify.call(matrix) === expected, 'borrowed DOMMatrix stringifier');
+        }
       }
     })()"#,
     )

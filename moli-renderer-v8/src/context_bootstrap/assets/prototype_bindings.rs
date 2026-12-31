@@ -93,7 +93,7 @@ struct HtmlDocumentTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Animation, enumerable)]
+#[webapi(interface = web_api_interfaces::Animation, enumerable, signature)]
 struct AnimationTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "playState", resolved_getter = animation_play_state_getter)]
     play_state: (),
