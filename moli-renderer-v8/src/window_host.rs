@@ -441,13 +441,19 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     };
     let legacy_click_activation = click_activation_target
         .and_then(|handle| prepare_legacy_activation_for_dispatched_click(scope, host_ptr, handle));
-    match host.dispatch_public_event_with_state(
-        scope,
-        host_ptr,
-        target,
-        state,
-        event_type.as_deref(),
-    ) {
+    let mut dispatch = |scope: &mut v8::PinScope<'s, '_>| {
+        host.dispatch_public_event_with_state(scope, host_ptr, target, state, event_type.as_deref())
+    };
+    // Window event paths project their target through the current global.
+    // Enter the receiver realm only for dispatch, after argument validation.
+    let result = if target == EventTargetHandle::Window
+        && let Some(context) = foreign_window_event_context(scope, identity.listener_owner)
+    {
+        dispatch(&mut v8::ContextScope::new(scope, context))
+    } else {
+        dispatch(scope)
+    };
+    match result {
         Ok(dispatch) => {
             let return_value = dispatch.dispatch_event_return_value();
             if let Some(activation) = legacy_click_activation {
@@ -1994,7 +2000,24 @@ fn event_target_host<'s>(
     {
         return Some(host);
     }
+    // A borrowed operation runs in its function's realm. A same-origin
+    // auxiliary global can belong to a different Page from that realm.
+    if let Some(context) = foreign_window_event_context(scope, receiver) {
+        if !crate::context_bootstrap::require_same_origin_window_receiver(scope, receiver) {
+            return None;
+        }
+        return crate::util::context_host_ptr_from_context_slot(context);
+    }
     context_host_ptr_from_global_bridge(scope)
+}
+
+fn foreign_window_event_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Context>> {
+    let context = receiver.get_creation_context(scope)?;
+    (context != scope.get_current_context() && receiver.strict_equals(context.global(scope).into()))
+        .then_some(context)
 }
 
 fn event_target_handle_from_receiver<'s>(
