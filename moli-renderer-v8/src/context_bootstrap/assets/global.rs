@@ -388,6 +388,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::SourceBuffer::NAME
             | api::Selection::NAME
             | api::SourceBufferList::NAME
+            | api::Storage::NAME
             | api::StorageBucket::NAME
             | api::StylePropertyMap::NAME
             | api::TaskController::NAME
