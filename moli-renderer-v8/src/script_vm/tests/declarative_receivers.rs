@@ -103,6 +103,35 @@ fn window_signatures_accept_cross_realm_factories_before_and_after_prototype_cha
 }
 
 #[test]
+fn set_matrix_value_checks_mutable_receivers_before_string_conversion() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const set = realm.DOMMatrix.prototype.setMatrixValue;
+        const matrix = new other.DOMMatrix();
+        check(realm, matrix, set);
+        let error, conversions = 0;
+        try {
+          set.call(new other.DOMMatrixReadOnly(), {toString() { conversions++; return ''; }});
+        } catch (e) { error = e; }
+        assert(error instanceof realm.TypeError && conversions === 0, 'read-only receiver');
+
+        const get = Object.getOwnPropertyDescriptor(other.DOMMatrix.prototype, 'e').get;
+        Object.setPrototypeOf(matrix, null);
+        const returned = set.call(matrix, 'matrix(1, 0, 0, 1, 4, 6)');
+        assert(returned === matrix && get.call(matrix) === 4, 'detached mutable receiver');
+        assert(set.call(matrix, '') === matrix && get.call(matrix) === 0, 'reset');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn webrtc_declarations_validate_foreign_receivers_before_converting_arguments() {
     let mut vm = receiver_test_vm();
     vm.eval(r#"(() => {
