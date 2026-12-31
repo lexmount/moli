@@ -183,3 +183,105 @@ fn numeric_preparation_only_visits_replaced_block_styles() {
         before = after;
     }
 }
+
+#[test]
+fn retained_rounding_skips_stationary_children_but_follows_the_unrounded_origin() {
+    let mut services = DocumentLayoutServices::default();
+    let request = request(true).with_screen_paint(true);
+    let fixture = |width, x| {
+        let mut f = panel(width);
+        f.set_size(2, 80.006, 72.);
+        f.styles.get_mut(&2).unwrap().1.margin.left = LengthPercentageAuto::length(x);
+        f
+    };
+    let mut before = fixture(155., 0.006);
+    let mut pass = before.cold(&mut services, request);
+    // Moving to zero does not change the panel's rounded left edge. Its
+    // children's right edges do cross a subpixel boundary.
+    for (width, x, target, moved) in [
+        (180., 0.006, 1, false),
+        (180., 0., 2, true),
+        (190., 0., 1, false),
+        (190., 0.006, 2, true),
+    ] {
+        let after = fixture(width, x);
+        let prepared = prepare(
+            &before,
+            &after,
+            &mut pass,
+            &[LayoutSourceChange::ElementStyle(target)],
+            LayoutSourceUpdate::Node,
+        );
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        assert!(measured.numeric_metrics.reused_tree);
+        let world = &measured.prepared.world;
+        let leaves = world
+            .rounded_boxes
+            .iter()
+            .filter(|&&id| world.boxes[id].source.unwrap() >= 3)
+            .count();
+        assert_eq!(leaves, if moved { 100 } else { 0 });
+        let cold = after.cold(&mut services, request);
+        assert_eq!(
+            pass.client_rects_for_source(102) != cold.client_rects_for_source(102),
+            moved
+        );
+        pass = finish_measured_layout_pass(
+            measured,
+            &after,
+            &mut NoEmbeddedFrames,
+            crate::InlineSvgConsumers::default(),
+        )
+        .unwrap();
+        assert_eq!(pass.boxes, cold.boxes);
+        assert_eq!(pass.fragments, cold.fragments);
+        before = after;
+    }
+}
+
+#[test]
+fn only_the_outermost_moving_branch_rounds_its_cached_descendants() {
+    let mut services = DocumentLayoutServices::default();
+    let request = request(true).with_screen_paint(true);
+    let mut before = panel(155.);
+    before.children.insert(0, vec![1, 103]);
+    before.children.insert(103, (104..204).collect());
+    before.set_size(103, 80., 72.);
+    for node in 104..204 {
+        before.set_size(node, 10., 1.);
+    }
+    let mut pass = before.cold(&mut services, request);
+    let mut after = before.clone();
+    after.set_size(1, 184.012, 72.);
+    after.styles.get_mut(&3).unwrap().1.margin.left = LengthPercentageAuto::length(0.007);
+    after.set_size(104, 12.2, 1.);
+    let prepared = prepare(
+        &before,
+        &after,
+        &mut pass,
+        &[1, 3, 104].map(LayoutSourceChange::ElementStyle),
+        LayoutSourceUpdate::Node,
+    );
+    let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+    let world = &measured.prepared.world;
+    let mut rounded: Vec<_> = world
+        .rounded_boxes
+        .iter()
+        .map(|&id| world.boxes[id].source.unwrap())
+        .filter(|&node| node >= 3 && node != 103)
+        .collect();
+    rounded.sort_unstable();
+    // Child 3 is already covered by the panel's move. The stationary
+    // sibling contributes just its independently resized leaf.
+    assert_eq!(rounded, (3..103).chain([104]).collect::<Vec<_>>());
+    let actual = finish_measured_layout_pass(
+        measured,
+        &after,
+        &mut NoEmbeddedFrames,
+        crate::InlineSvgConsumers::default(),
+    )
+    .unwrap();
+    let cold = after.cold(&mut services, request);
+    assert_eq!(actual.boxes, cold.boxes);
+    assert_eq!(actual.fragments, cold.fragments);
+}

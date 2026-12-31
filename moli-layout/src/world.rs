@@ -24,6 +24,11 @@ pub(crate) enum NumericWrite {
     Unrounded = 1,
     Final = 2,
     Cache = 4,
+    Moved = 8,
+}
+
+impl NumericWrite {
+    const GEOMETRY: u8 = Self::Unrounded as u8 | Self::Moved as u8;
 }
 
 mod storage;
@@ -714,6 +719,8 @@ where
         Option<HashMap<LayoutBoxId, crate::taffy_tree::CompleteMeasureCache>>,
     #[cfg(test)]
     pub(crate) uncached_layout_calls: usize,
+    #[cfg(test)]
+    pub(crate) rounded_boxes: Vec<LayoutBoxId>,
     numeric_layout_tracking: bool,
     numeric_layout_touched: Vec<LayoutBoxId>,
     numeric_layout_touched_marks: Vec<u8>,
@@ -1153,6 +1160,8 @@ where
             complete_measurements: None,
             #[cfg(test)]
             uncached_layout_calls: 0,
+            #[cfg(test)]
+            rounded_boxes: Vec::new(),
             numeric_layout_tracking: false,
             numeric_layout_touched: Vec::new(),
             numeric_layout_touched_marks: vec![0],
@@ -1358,6 +1367,13 @@ where
             replacement.inline_context_owner = old.inline_context_owner;
             replacement.inline_flattened = old.inline_flattened;
             if crate::taffy_tree::same_numeric_box_role(old, &replacement, is_document_element) {
+                // A restyle clears the solver cache, but the previous pair is
+                // still the baseline for rounding. In particular a box can
+                // move *to* (0, 0) while its children keep their cache hits.
+                if self.layout_results.is_some() {
+                    replacement.unrounded_layout = old.unrounded_layout;
+                    replacement.final_layout = old.final_layout;
+                }
                 replacement.layout_parent = old.layout_parent;
                 replacement.layout_children = std::mem::take(&mut old.layout_children);
                 replacement.positioned_containing_block = old.positioned_containing_block;
@@ -1602,6 +1618,21 @@ where
         *mark |= reason as u8;
     }
 
+    pub(crate) fn rounding_candidates(&self) -> Option<impl Iterator<Item = LayoutBoxId> + '_> {
+        let touched = &self.numeric_layout_touched;
+        // Dense writes are cheaper to walk directly in tree order.
+        (self.numeric_layout_tracking && touched.len() * 2 < self.len()).then(|| {
+            touched.iter().copied().filter(|&id| {
+                self.numeric_layout_touched_marks[self.boxes.index_of(id)] & NumericWrite::GEOMETRY
+                    != 0
+            })
+        })
+    }
+
+    pub(crate) fn numeric_origin_changed(&self, id: LayoutBoxId) -> bool {
+        self.numeric_layout_touched_marks[self.boxes.index_of(id)] & NumericWrite::Moved as u8 != 0
+    }
+
     pub(crate) fn finish_numeric_layout_tracking(&mut self) -> Vec<LayoutBoxId> {
         assert!(
             self.numeric_layout_tracking,
@@ -1615,7 +1646,7 @@ where
             let flags =
                 std::mem::take(&mut self.numeric_layout_touched_marks[self.boxes.index_of(id)]);
             if profile {
-                unrounded += usize::from(flags & NumericWrite::Unrounded as u8 != 0);
+                unrounded += usize::from(flags & NumericWrite::GEOMETRY != 0);
                 final_writes += usize::from(flags & NumericWrite::Final as u8 != 0);
                 cache_only += usize::from(flags == NumericWrite::Cache as u8);
             }
