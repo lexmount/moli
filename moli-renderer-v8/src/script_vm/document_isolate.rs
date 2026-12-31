@@ -1224,7 +1224,7 @@ fn with_entered_owned_isolate<T>(
     }
     let _guard = EnteredIsolateGuard(isolate);
     let _execution = moli_v8_util::js::ExecutionScope::enter(isolate);
-    op(isolate)
+    crate::util::with_window_host_hint(isolate, op)
 }
 
 #[derive(Default)]

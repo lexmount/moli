@@ -611,13 +611,39 @@ pub(super) fn remember_window_slots(
     moli_v8_util::context_slots::WeakSlot::<ContextHostPointerSlot>::remember(isolate, context);
 }
 
+type WindowHostHint = moli_v8_util::context_slots::WeakSlot<ContextHostPointerSlot>;
+
+scoped_tls::scoped_thread_local!(static WINDOW_HOST: Option<Rc<WindowHostHint>>);
+
+/// Only the weak lookup hint spans the entry. Nested entries install their
+/// own hint (including None) and restore the caller's even when unwinding.
+pub(crate) fn with_window_host_hint<T>(
+    isolate: &mut v8::OwnedIsolate,
+    op: impl FnOnce(&mut v8::OwnedIsolate) -> T,
+) -> T {
+    let hint = WindowHostHint::remembered(isolate).cloned();
+    WINDOW_HOST.set(&hint, || op(isolate))
+}
+
+#[inline]
+fn window_host_slot(
+    scope: &v8::PinScope<'_, '_>,
+    context: v8::Local<'_, v8::Context>,
+) -> Option<Rc<ContextHostPointerSlot>> {
+    if WINDOW_HOST.is_set()
+        && let Some(slot) = WINDOW_HOST.with(|hint| hint.as_ref()?.resolve(context))
+    {
+        return Some(slot);
+    }
+    WindowHostHint::get(scope, context)
+}
+
 #[inline]
 pub(super) fn live_context_host(
     scope: &v8::PinScope<'_, '_>,
     context: v8::Local<'_, v8::Context>,
 ) -> Option<*mut PageScriptHost> {
-    moli_v8_util::context_slots::WeakSlot::<ContextHostPointerSlot>::get(scope, context)?
-        .live_host()
+    window_host_slot(scope, context)?.live_host()
 }
 
 #[inline]
@@ -625,8 +651,7 @@ pub(super) fn active_document_host(
     scope: &v8::PinScope<'_, '_>,
     context: v8::Local<'_, v8::Context>,
 ) -> Option<*mut PageScriptHost> {
-    moli_v8_util::context_slots::WeakSlot::<ContextHostPointerSlot>::get(scope, context)?
-        .active_host()
+    window_host_slot(scope, context)?.active_host()
 }
 
 /// The fast path for a live Document requires both an attached realm
@@ -1041,6 +1066,55 @@ mod tests {
             options.set(scope, index, value.into());
         }
         options.into()
+    }
+
+    #[test]
+    fn window_hint_survives_a_nested_entry_but_does_not_keep_the_host_active() {
+        use super::{
+            ContextHostLifecycle, ContextHostPointerSlot, WINDOW_HOST, WindowHostHint,
+            active_document_host, live_context_host, with_window_host_hint,
+        };
+        use std::{cell::Cell, ptr::NonNull, rc::Rc};
+
+        ensure_v8();
+        let mut outer = v8::Isolate::new(v8::CreateParams::default());
+        let lifecycle = Rc::new(Cell::new(ContextHostLifecycle::Active));
+        // Only compare identity. The synthetic host must never be dereferenced.
+        let host = NonNull::dangling();
+        let context = {
+            let scope = pin!(v8::HandleScope::new(&mut outer));
+            let scope = &mut scope.init();
+            let context = v8::Context::new(scope, Default::default());
+            context.set_slot(Rc::new(ContextHostPointerSlot {
+                host_ptr: host,
+                host_lifecycle: lifecycle.clone(),
+                retained_realm_owner: Default::default(),
+                detached_document: Cell::new(false),
+            }));
+            WindowHostHint::remember(scope, context);
+            v8::Global::new(scope, context)
+        };
+
+        with_window_host_hint(&mut outer, |isolate| {
+            let scope = pin!(v8::HandleScope::new(isolate));
+            let scope = &mut scope.init();
+            let context = v8::Local::new(scope, &context);
+            let other = v8::Context::new(scope, Default::default());
+            let scope = &mut v8::ContextScope::new(scope, context);
+            assert_eq!(active_document_host(scope, context), Some(host.as_ptr()));
+            assert!(live_context_host(scope, other).is_none());
+            {
+                let mut inner = v8::Isolate::new(v8::CreateParams::default());
+                with_window_host_hint(&mut inner, |_| {
+                    assert!(WINDOW_HOST.with(Option::is_none));
+                });
+            }
+            assert!(WINDOW_HOST.with(|hint| hint.as_ref().unwrap().resolve(context).is_some()));
+            lifecycle.set(ContextHostLifecycle::Destroyed);
+            assert!(active_document_host(scope, context).is_none());
+            assert!(live_context_host(scope, context).is_none());
+        });
+        assert!(!WINDOW_HOST.is_set());
     }
 
     #[test]
