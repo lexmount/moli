@@ -2513,7 +2513,7 @@ async fn coordinate_touch_end_releases_only_the_requested_contact() {
             <button id='btn' style='width:80px;height:80px'>tap</button>
             <script>
               window.__touchContacts = [];
-              for (const type of ['touchmove', 'touchend']) {
+              for (const type of ['touchstart', 'touchmove', 'touchend']) {
                 document.addEventListener(type, e => __touchContacts.push([
                   type, Array.from(e.touches, t => t.identifier),
                   Array.from(e.changedTouches, t => t.identifier)
@@ -2560,7 +2560,7 @@ async fn coordinate_touch_end_releases_only_the_requested_contact() {
     }
     assert_eq!(
         evaluate_string(&mut ctx, "JSON.stringify(__touchContacts)").await,
-        r#"[["touchend",[12],[11]],["touchmove",[12],[12]],["touchend",[],[12]]]"#
+        r#"[["touchstart",[11],[11]],["touchstart",[11,12],[12]],["touchend",[12],[11]],["touchmove",[12],[12]],["touchend",[],[12]]]"#
     );
 }
 

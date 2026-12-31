@@ -12,6 +12,7 @@ use crate::automation::{
     DevToolsDragEventType, DevToolsElementClickOperation, DevToolsError, DevToolsErrorKind,
     DevToolsKeyEventType, DevToolsMouseEventType, DevToolsPointerType,
     DevToolsSynthesizeTapGestureCommand, DevToolsTouchEventType, DevToolsTouchPoint,
+    FrontendProtocol,
 };
 use crate::conn::{
     BackgroundProtocolEvent, CdpConnection, Cmd, CommandDispatchContext, CommandOwnerScope,
@@ -1215,7 +1216,16 @@ fn start_devtools_dispatch_touch_event_command(
         command_id,
         owner,
         PendingInputCommandKind::DispatchTouchEvent,
-        |page| page.start_dispatch_touch_contact_updates_with_outcome(points, event_name),
+        |page| match command.context.protocol {
+            FrontendProtocol::Cdp => {
+                page.start_dispatch_touch_contact_updates_with_outcome(points, event_name)
+            }
+            // WebDriver already groups the changed contacts of one action tick.
+            // Keep them together so each target gets one event with the full list.
+            FrontendProtocol::WebDriverClassic | FrontendProtocol::WebDriverBidi => {
+                page.start_dispatch_touch_event_at_points_with_outcome(points, event_name, false)
+            }
+        },
     )
 }
 

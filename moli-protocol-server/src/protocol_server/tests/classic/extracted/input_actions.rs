@@ -2058,6 +2058,67 @@ async fn webdriver_classic_actions_touch_pointer_dispatches_with_real_geometry()
     .await;
 }
 #[tokio::test]
+async fn webdriver_classic_groups_touch_changes_from_the_same_tick() {
+    let app = build_router(test_state());
+    let session = classic_request_json(app.clone(), Method::POST, "/session").await;
+    let session_id = session["value"]["sessionId"].as_str().unwrap();
+    let url = r#"data:text/html,<!doctype html>
+        <main style="width:200px;height:200px"></main>
+        <script>
+          window.events = [];
+          for (const type of ['touchstart', 'touchmove', 'touchend']) {
+            document.addEventListener(type, event => events.push([
+              type, event.touches.length, Array.from(event.changedTouches, t => t.clientX)
+            ]));
+          }
+        </script>"#;
+    let response = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/url"),
+        json!({"url":url}),
+    )
+    .await;
+    assert_eq!(response, json!({"value":null}));
+    classic_capture_layout(app.clone(), session_id).await;
+
+    let finger = |id: &str, x: i32| {
+        json!({
+            "type": "pointer", "id": id, "parameters": {"pointerType": "touch"},
+            "actions": [
+                {"type": "pointerMove", "origin": "viewport", "x": x, "y": 30},
+                {"type": "pointerDown", "button": 0},
+                {"type": "pointerMove", "origin": "pointer", "x": 5, "y": 0},
+                {"type": "pointerUp", "button": 0}
+            ]
+        })
+    };
+    let response = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/actions"),
+        json!({"actions":[finger("a", 20), finger("b", 60)]}),
+    )
+    .await;
+    assert_eq!(response, json!({"value":null}));
+    let events = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/execute/sync"),
+        json!({"script":"return window.events","args":[]}),
+    )
+    .await;
+    assert_eq!(
+        events,
+        json!({"value":[
+            ["touchstart", 2, [20, 60]],
+            ["touchmove", 2, [25, 65]],
+            ["touchend", 0, [25, 65]]
+        ]})
+    );
+    let _ = classic_request_json(app, Method::DELETE, &format!("/session/{session_id}")).await;
+}
+#[tokio::test]
 async fn webdriver_classic_actions_touch_pointer_capture_uses_real_geometry() {
     let app = build_router(test_state());
 
