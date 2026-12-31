@@ -35,6 +35,7 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::History::DESCRIPTOR, true),
             (api::FileSystemDirectoryEntry::DESCRIPTOR, true),
             (api::FileSystemDirectoryReader::DESCRIPTOR, true),
+            (api::FileSystemEntry::DESCRIPTOR, true),
             (api::PluginArray::DESCRIPTOR, true),
             (api::DOMParser::DESCRIPTOR, true),
             (api::SVGAnimatedLength::DESCRIPTOR, true),

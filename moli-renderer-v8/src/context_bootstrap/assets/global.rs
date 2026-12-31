@@ -242,6 +242,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::FileSystemDirectoryEntry::NAME
             | api::FileSystemDirectoryHandle::NAME
             | api::FileSystemDirectoryReader::NAME
+            | api::FileSystemEntry::NAME
             | api::FileSystemFileEntry::NAME
             | api::FileSystemHandle::NAME
             | api::FileSystemWritableFileStream::NAME

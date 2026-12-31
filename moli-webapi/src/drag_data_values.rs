@@ -1,8 +1,8 @@
 //! File and directory entry objects and item records for drag-data snapshots.
 
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{get_private_value, new_null_prototype_object, v8_string, v8str};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_v8_util::{new_null_prototype_object, v8str};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 
 pub const DATA_TRANSFER_ITEM_ENTRY_SLOT: &str = "__lmDataTransferItemEntry";
 pub const DATA_TRANSFER_ITEM_FILE_SLOT: &str = "__lmDataTransferItemFile";
@@ -136,30 +136,17 @@ struct FileSystemDirectoryReaderObjectDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-// The legacy entry getters return empty values when the receiver has no entry.
-#[webapi(interface = web_api_interfaces::FileSystemEntry, receiver = false)]
+#[webapi(interface = web_api_interfaces::FileSystemEntry, enumerable, signature)]
 struct FileSystemEntryPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = file_system_entry_filesystem_getter, enumerable)]
+    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_FILESYSTEM_SLOT))]
     filesystem: (),
-    #[webapi(
-        accessor_property = "fullPath",
-        getter = file_system_entry_full_path_getter,
-        enumerable
-    )]
+    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_FULL_PATH_SLOT))]
     full_path: (),
-    #[webapi(
-        accessor_property = "isDirectory",
-        getter = file_system_entry_is_directory_getter,
-        enumerable
-    )]
+    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_IS_DIRECTORY_SLOT))]
     is_directory: (),
-    #[webapi(
-        accessor_property = "isFile",
-        getter = file_system_entry_is_file_getter,
-        enumerable
-    )]
+    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_IS_FILE_SLOT))]
     is_file: (),
-    #[webapi(accessor_property, getter = file_system_entry_name_getter, enumerable)]
+    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_NAME_SLOT))]
     name: (),
 }
 
@@ -205,62 +192,16 @@ pub fn install_file_system_entry_template_bindings<'s>(
     FileSystemEntryPrototypeAccessorsDeclaration::initialize_prototype_template(scope, prototype);
 }
 
-fn file_system_entry_filesystem_getter<'s>(
+// File and directory factories store the final JS values in private slots.
+fn entry_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = get_private_value(scope, args.this(), FILE_SYSTEM_ENTRY_FILESYSTEM_SLOT)
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    rv.set(value);
-}
-
-fn file_system_entry_full_path_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let value = get_private_value(scope, args.this(), FILE_SYSTEM_ENTRY_FULL_PATH_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .and_then(|value| v8_string(scope, &value).map(Into::into))
-        .unwrap_or_else(|| v8str(scope, "").into());
-    rv.set(value);
-}
-
-fn file_system_entry_is_directory_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    rv.set_bool(
-        get_private_value(scope, args.this(), FILE_SYSTEM_ENTRY_IS_DIRECTORY_SLOT)
-            .map(|value| value.boolean_value(scope))
-            .unwrap_or(false),
-    );
-}
-
-fn file_system_entry_is_file_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    rv.set_bool(
-        get_private_value(scope, args.this(), FILE_SYSTEM_ENTRY_IS_FILE_SLOT)
-            .map(|value| value.boolean_value(scope))
-            .unwrap_or(false),
-    );
-}
-
-fn file_system_entry_name_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let value = get_private_value(scope, args.this(), FILE_SYSTEM_ENTRY_NAME_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .and_then(|value| v8_string(scope, &value).map(Into::into))
-        .unwrap_or_else(|| v8str(scope, "").into());
-    rv.set(value);
+    let name = v8::Local::<v8::String>::try_from(args.data()).expect("entry attribute slot");
+    let slot = v8::Private::for_api(scope, Some(name));
+    if let Some(value) = instance.target().get_private(scope, slot) {
+        rv.set(value);
+    }
 }
