@@ -156,7 +156,7 @@ struct ShadowRootAnimationMethods {
     get_animations: (),
 }
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface=web_api_interfaces::AnimationTimeline,enumerable)]
+#[webapi(interface=web_api_interfaces::AnimationTimeline, signature,enumerable)]
 struct TimelineAccessors {
     #[webapi(accessor_property="currentTime",resolved_getter=timeline::timeline_current_time_getter)]
     current_time: (),

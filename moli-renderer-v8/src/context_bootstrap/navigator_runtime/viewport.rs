@@ -4,7 +4,7 @@ use moli_webapi::dom_rect::build_dom_rect_object;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Viewport)]
+#[webapi(interface = web_api_interfaces::Viewport, signature)]
 struct ViewportPrototypeDeclaration {
     #[webapi(accessor_property, getter = viewport_segments_getter, enumerable)]
     segments: (),

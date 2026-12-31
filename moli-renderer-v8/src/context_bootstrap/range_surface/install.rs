@@ -86,7 +86,7 @@ struct RangePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::OpaqueRange, enumerable)]
+#[webapi(interface = web_api_interfaces::OpaqueRange, signature, enumerable)]
 struct OpaqueRangePrototypeDeclaration {
     #[webapi(method, length = 0, callback = super::opaque::disconnect_callback)]
     disconnect: (),

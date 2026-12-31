@@ -92,7 +92,7 @@ struct Chapter<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = interfaces::ChapterInformation, enumerable)]
+#[webapi(interface = interfaces::ChapterInformation, signature, enumerable)]
 pub struct ChapterPrototype {
     #[webapi(accessor_property, resolved_getter = attribute, data = v8str(scope, "title"))]
     title: (),

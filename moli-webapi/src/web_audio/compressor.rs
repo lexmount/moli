@@ -25,7 +25,7 @@ struct ObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DynamicsCompressorNode, enumerable)]
+#[webapi(interface = web_api_interfaces::DynamicsCompressorNode, signature, enumerable)]
 struct PrototypeDeclaration {
     #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, THRESHOLD))]
     threshold: (),

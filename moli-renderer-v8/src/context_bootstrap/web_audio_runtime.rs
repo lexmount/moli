@@ -132,6 +132,7 @@ struct AudioContextTemplateDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::AudioWorkletNode,
+    signature,
     constructor_callback = audio_worklet_node_constructor_callback,
     constructor_length = 2,
     enumerable

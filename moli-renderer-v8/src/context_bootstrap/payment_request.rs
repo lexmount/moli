@@ -35,7 +35,7 @@ struct PaymentRequestObject<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PaymentRequest, enumerable)]
+#[webapi(interface = web_api_interfaces::PaymentRequest, signature, enumerable)]
 struct PaymentRequestPrototype {
     #[webapi(accessor_property, getter = payment_request_id)]
     id: (),

@@ -13,7 +13,7 @@ struct CaptureSlots<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ImageCapture, enumerable)]
+#[webapi(interface = web_api_interfaces::ImageCapture, signature, enumerable)]
 pub(super) struct ImageCapturePrototype {
     #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, TRACK))]
     track: (),

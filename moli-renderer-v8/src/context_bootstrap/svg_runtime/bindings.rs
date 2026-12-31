@@ -739,7 +739,7 @@ struct SvgAnimatedStringTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGAnimatedBoolean, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedBoolean, signature, enumerable)]
 struct SvgAnimatedBooleanTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
@@ -758,7 +758,7 @@ struct SvgAnimatedBooleanTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGAnimatedLength, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedLength, signature, enumerable)]
 struct SvgAnimatedLengthTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
@@ -776,7 +776,7 @@ struct SvgAnimatedLengthTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGAnimatedAngle, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedAngle, signature, enumerable)]
 struct SvgAnimatedAngleTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
@@ -812,7 +812,7 @@ struct SvgAnimatedRectTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGPreserveAspectRatio, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGPreserveAspectRatio, signature, enumerable)]
 struct SvgPreserveAspectRatioTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "align",
@@ -832,7 +832,7 @@ struct SvgPreserveAspectRatioTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGAnimatedPreserveAspectRatio, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedPreserveAspectRatio, signature, enumerable)]
 struct SvgAnimatedPreserveAspectRatioTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
@@ -850,7 +850,7 @@ struct SvgAnimatedPreserveAspectRatioTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGNumber, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGNumber, signature, enumerable)]
 struct SvgNumberTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "value",
@@ -861,7 +861,7 @@ struct SvgNumberTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGAnimatedLengthList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedLengthList, signature, enumerable)]
 struct SvgAnimatedLengthListTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
@@ -898,7 +898,7 @@ struct SvgAnimatedNumberTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGAnimatedInteger, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedInteger, signature, enumerable)]
 struct SvgAnimatedIntegerTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
@@ -917,7 +917,7 @@ struct SvgAnimatedIntegerTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGAnimatedNumberList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedNumberList, signature, enumerable)]
 struct SvgAnimatedNumberListTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
@@ -1006,7 +1006,7 @@ struct SvgStringListTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGAnimatedTransformList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedTransformList, signature, enumerable)]
 struct SvgAnimatedTransformListTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",

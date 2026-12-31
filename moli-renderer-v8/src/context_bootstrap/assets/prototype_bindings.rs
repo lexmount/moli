@@ -288,7 +288,7 @@ struct DataTransferItemListTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemFileEntry, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemFileEntry, signature, enumerable)]
 struct FileSystemFileEntryTemplateMethodsDeclaration {
     #[webapi(
         method = "file",

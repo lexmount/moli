@@ -79,7 +79,7 @@ fn dom_parser_source_arg<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMParser, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMParser, signature, enumerable)]
 struct DomParserPrototypeMethodsDeclaration {
     #[webapi(method, length = 2, callback = dom_parser_parse_from_string_callback)]
     parse_from_string: (),

@@ -28,7 +28,7 @@ impl ScrollRestoration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::History)]
+#[webapi(interface = web_api_interfaces::History, signature)]
 pub(super) struct HistoryPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, getter = history_length_getter_function, enumerable)]
     length: (),
