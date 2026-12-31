@@ -55,37 +55,29 @@ fn video_frame_raw_planes_lifecycle_conversion_and_serialization() {
 }
 
 #[test]
-fn video_frame_registered_native_proxy_receivers_preserve_identity() {
+fn video_frame_members_keep_identity_after_prototype_removal() {
     let mut vm = new_storage_page_task_executor_test_vm("https://video-frame.test/");
     vm.eval("globalThis.frame=new VideoFrame(new Uint8Array([1,2,3,255]),{format:'RGBA',codedWidth:1,codedHeight:1,timestamp:7})").unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "frame");
-        let frame =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, frame, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
-        vm.eval("frame.timestamp+'|'+frame.clone().format+'|'+frame.allocationSize()")
-            .unwrap(),
+        vm.eval(
+            r#"
+            const proto = VideoFrame.prototype;
+            Object.setPrototypeOf(frame, null);
+            [Reflect.get(proto, 'timestamp', frame), proto.clone.call(frame).format,
+                proto.allocationSize.call(frame)].join('|')
+        "#
+        )
+        .unwrap(),
         "7|RGBA|4"
     );
     assert_eq!(
-        vm.eval("try{new Proxy(frame,{}).clone();'accepted'}catch(e){e.name}")
+        vm.eval("try{proto.clone.call(new Proxy(frame,{}));'accepted'}catch(e){e.name}")
             .unwrap(),
         "TypeError"
     );
     assert_eq!(
-        vm.eval("frame.close();frame.format===null").unwrap(),
+        vm.eval("proto.close.call(frame);Reflect.get(proto, 'format', frame) === null")
+            .unwrap(),
         "true"
     );
 }

@@ -23,7 +23,7 @@
     for (let receiverRealm = 0; receiverRealm < realms.length; receiverRealm++) {
       const realm = realms[receiverRealm];
       const detached = realm.document.implementation.createHTMLDocument('');
-      const nativeProxy = detached.createElement('select');
+      const detachedSelect = detached.createElement('select');
       for (const kind of makers) {
         const prefix = `${methodRealm}/${receiverRealm}/${kind}: `;
         const make = () => {
@@ -55,7 +55,7 @@
         }
         const validTargets = [null, undefined, new realm.EventTarget(), realm,
           realm.document, realm.document.body, realm.document.createTextNode('text'),
-          nativeProxy, child.document.body];
+          detachedSelect, child.document.body];
         validTargets.forEach((target, index) => {
           const event = make();
           const values = args(); values[14] = target;
@@ -85,10 +85,10 @@
           check(prefix + 'invalid Window ' + index + ' conversion order', order.join() === 'type');
           check(prefix + 'invalid Window ' + index + ' atomic state', unchanged(event, before));
         });
-        const revokedTarget = Proxy.revocable(nativeProxy, {}); revokedTarget.revoke();
+        const revokedTarget = Proxy.revocable(detachedSelect, {}); revokedTarget.revoke();
         const invalidTargets = [{}, 1, 'target', true, Symbol('target'), 1n,
-          Object.create(realm.EventTarget.prototype), Object.create(nativeProxy),
-          new Proxy(nativeProxy, trap), revokedTarget.proxy, new realm.Event('event')];
+          Object.create(realm.EventTarget.prototype), Object.create(detachedSelect),
+          new Proxy(detachedSelect, trap), revokedTarget.proxy, new realm.Event('event')];
         invalidTargets.forEach((related, index) => {
           const event = make(); event.preventDefault(); event.stopPropagation();
           const before = snapshot(event), order = [], values = args(null, related);
@@ -119,7 +119,7 @@
               .every(value => value === expected));
         }
         {
-          const event = make(), order = [], values = args(child, nativeProxy);
+          const event = make(), order = [], values = args(child, detachedSelect);
           values[0] = {toString() { order.push(0); return 'new\ud800\0\udc00'; }};
           for (const index of [4, 5, 6, 7, 8, 13]) values[index] = {
             valueOf() { order.push(index); return index === 13 ? 65535 : index; }};
@@ -131,7 +131,7 @@
             event.bubbles && event.cancelable && event.ctrlKey && event.altKey && event.shiftKey && event.metaKey);
           check(prefix + 'converted values', event.view === child && event.detail === 4 &&
             event.screenX === 5 && event.screenY === 6 && event.clientX === 7 &&
-            event.clientY === 8 && event.button === -1 && event.relatedTarget === nativeProxy);
+            event.clientY === 8 && event.button === -1 && event.relatedTarget === detachedSelect);
         }
         for (const index of [0, 4, 5, 6, 7, 8, 13]) {
           for (const input of [Symbol('conversion'), 1n, 'sentinel']) {
@@ -163,7 +163,7 @@
           const event = make(), target = new realm.EventTarget(); let called = 0;
           target.addEventListener('before', current => {
             called++; current.preventDefault(); const before = snapshot(current), order = [];
-            const values = args(null, nativeProxy);
+            const values = args(null, detachedSelect);
             values[0] = {toString() { order.push('type'); return 'after'; }};
             values[13] = {valueOf() { order.push('button'); return 65535; }};
             method.apply(current, values);
@@ -179,9 +179,9 @@
           });
           check(prefix + 'dispatch remains canceled', target.dispatchEvent(event) === false && called === 1);
           const stamp = event.timeStamp, composed = event.composed;
-          method.apply(event, args(null, nativeProxy, 32768));
+          method.apply(event, args(null, detachedSelect, 32768));
           check(prefix + 'reusable after dispatch', event.type === 'after' && event.view === null &&
-            event.relatedTarget === nativeProxy && event.button === -32768 && !event.defaultPrevented &&
+            event.relatedTarget === detachedSelect && event.button === -32768 && !event.defaultPrevented &&
             event.target === null && event.currentTarget === null && event.timeStamp === stamp && event.composed === composed);
         }
       }

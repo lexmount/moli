@@ -112,13 +112,13 @@
       svg.remove(); element.remove(); sheet.remove();
     }
     const detachedDocument = document.implementation.createHTMLDocument('');
-    const nativeProxy = detachedDocument.createElement('select');
-    record('native registered Proxy accepted', () => window.getComputedStyle(nativeProxy).length === 0);
+    const detachedSelect = detachedDocument.createElement('select');
+    record('detached select accepted', () => window.getComputedStyle(detachedSelect).length === 0);
     let conversions = 0;
     const pseudo = {toString() { conversions++; return ''; }};
-    const failure = capture(() => window.getComputedStyle(new Proxy(nativeProxy, {}), pseudo));
-    record('author Proxy around native Proxy rejected', () => failure.threw && failure.error instanceof TypeError);
-    record('author Proxy around native Proxy conversion order', () => conversions === 0);
+    const failure = capture(() => window.getComputedStyle(new Proxy(detachedSelect, {}), pseudo));
+    record('author Proxy around detached select rejected', () => failure.threw && failure.error instanceof TypeError);
+    record('author Proxy around detached select conversion order', () => conversions === 0);
     globalThis.__computedStyleArgumentsResults = {
       complete: true, total: checks.length,
       passed: checks.filter(row => row.passed).length, checks,

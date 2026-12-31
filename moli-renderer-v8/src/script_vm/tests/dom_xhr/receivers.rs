@@ -67,72 +67,46 @@ fn xhr_generated_receivers_preserve_cross_realm_native_objects() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 32)]
-async fn xhr_generated_receivers_preserve_registered_native_proxy_state_and_loads() {
+async fn xhr_generated_receivers_keep_state_and_loads_across_realms() {
     let loader = static_http_loader(std::iter::empty::<String>());
     let mut vm =
-        new_storage_page_task_executor_test_vm_with_loader("https://xhr-proxy.test/", &loader);
+        new_storage_page_task_executor_test_vm_with_loader("https://xhr-realms.test/", &loader);
     vm.eval("document.body.innerHTML = '<iframe></iframe>';")
         .unwrap();
     vm.eval(
         "globalThis.xhrOwner = document.querySelector('iframe').contentWindow; globalThis.realXhr = new xhrOwner.XMLHttpRequest(); globalThis.realUpload = realXhr.upload;",
     ).unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for (name, alias) in [("realXhr", "xhrProxy"), ("realUpload", "uploadProxy")] {
-            let key = crate::util::v8str(scope, name);
-            let target =
-                v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            assert!(proxy.is_proxy());
-            assert!(
-                crate::web_api_interfaces::XMLHttpRequestEventTarget::is_instance(
-                    scope,
-                    proxy.into()
-                )
-            );
-            let alias = crate::util::v8str(scope, alias);
-            assert_eq!(
-                global.create_data_property(scope, alias.into(), proxy.into()),
-                Some(true)
-            );
-        }
-        Ok(())
-    })
-    .unwrap();
     vm.eval(r#"
-globalThis.xhrProxyResult = 'pending';
+globalThis.xhrRealmResult = 'pending';
 (async () => {
   const assert = (condition, message) => { if (!condition) throw Error(message); };
   for (const realm of [window, xhrOwner]) {
     const prototype = realm.XMLHttpRequest.prototype;
     const property = name => Object.getOwnPropertyDescriptor(prototype, name);
-    property('timeout').set.call(xhrProxy, 12345);
-    assert(property('timeout').get.call(realXhr) === 12345, 'Proxy writes the native timeout');
-    property('timeout').set.call(realXhr, 0);
-    assert(property('timeout').get.call(xhrProxy) === 0, 'Proxy reads the native timeout');
-    property('withCredentials').set.call(xhrProxy, true);
-    assert(property('withCredentials').get.call(realXhr), 'Proxy writes native credentials');
-    property('responseType').set.call(xhrProxy, '');
-    assert(property('upload').get.call(xhrProxy) === realUpload, 'native upload identity');
+    property('timeout').set.call(realXhr, 12345);
+    assert(realXhr.timeout === 12345, 'borrowed setter writes the native timeout');
+    realXhr.timeout = 0;
+    assert(property('timeout').get.call(realXhr) === 0, 'borrowed getter reads the native timeout');
+    property('withCredentials').set.call(realXhr, true);
+    assert(realXhr.withCredentials, 'borrowed setter writes native credentials');
+    property('responseType').set.call(realXhr, '');
+    assert(property('upload').get.call(realXhr) === realUpload, 'native upload identity');
     const onload = Object.getOwnPropertyDescriptor(realm.XMLHttpRequestEventTarget.prototype, 'onload');
-    for (const [proxy, target] of [[xhrProxy, realXhr], [uploadProxy, realUpload]]) {
+    for (const target of [realXhr, realUpload]) {
       let calls = 0;
       const listener = function(event) {
         assert(this === target && event.target === target, 'native event target identity');
         calls++;
       };
-      onload.set.call(proxy, listener);
-      assert(onload.get.call(target) === listener && onload.get.call(proxy) === listener, 'shared handler state');
+      onload.set.call(target, listener);
+      assert(onload.get.call(target) === listener && target.onload === listener, 'shared handler state');
       realm.EventTarget.prototype.dispatchEvent.call(target, new realm.Event('load'));
       assert(calls === 1, 'registered handler reaches the native listener registry');
-      onload.set.call(target, null);
-      assert(onload.get.call(proxy) === null, 'native handler removal reaches Proxy');
+      target.onload = null;
+      assert(onload.get.call(target) === null, 'borrowed getter observes handler removal');
     }
     let traps = 0, conversions = 0;
-    const author = new Proxy(xhrProxy, {get() { traps++; throw 42; }, getPrototypeOf() { traps++; throw 42; }});
+    const author = new Proxy(realXhr, {get() { traps++; throw 42; }, getPrototypeOf() { traps++; throw 42; }});
     try { property('timeout').set.call(author, {valueOf() { conversions++; return 1; }}); throw Error('accepted author Proxy'); }
     catch (error) { assert(Object.getPrototypeOf(error) === realm.TypeError.prototype, 'author wrapper has no native identity'); }
     assert(traps === 0 && conversions === 0, 'reject author wrapper before author code');
@@ -142,34 +116,34 @@ globalThis.xhrProxyResult = 'pending';
   for (const realm of [window, xhrOwner]) {
     const prototype = realm.XMLHttpRequest.prototype;
     const property = name => Object.getOwnPropertyDescriptor(prototype, name);
-    for (const [opener, sender] of [[xhrProxy, realXhr], [realXhr, xhrProxy]]) {
+    for (const sender of [XMLHttpRequest.prototype, xhrOwner.XMLHttpRequest.prototype]) {
       const url = URL.createObjectURL(new Blob(['native reply'], {type: 'text/plain'}));
-      prototype.open.call(opener, 'GET', url);
+      prototype.open.call(realXhr, 'GET', url);
       const onloadend = Object.getOwnPropertyDescriptor(realm.XMLHttpRequestEventTarget.prototype, 'onloadend');
-      const done = new Promise(resolve => onloadend.set.call(xhrProxy, resolve));
-      prototype.send.call(sender);
+      const done = new Promise(resolve => onloadend.set.call(realXhr, resolve));
+      sender.send.call(realXhr);
       await done;
       URL.revokeObjectURL(url);
-      assert(property('readyState').get.call(xhrProxy) === 4, 'native DONE state');
-      assert(property('status').get.call(xhrProxy) === 200, 'registered Proxy loads the same Blob response');
-      assert(property('responseText').get.call(xhrProxy) === 'native reply', 'shared response text');
+      assert(property('readyState').get.call(realXhr) === 4, 'native DONE state');
+      assert(property('status').get.call(realXhr) === 200, 'borrowed send loads the Blob response');
+      assert(property('responseText').get.call(realXhr) === 'native reply', 'shared response text');
       assert(property('response').get.call(realXhr) === 'native reply', 'shared response value');
-      assert(prototype.getResponseHeader.call(xhrProxy, 'content-type') === 'text/plain', 'shared response headers');
-      assert(prototype.getAllResponseHeaders.call(xhrProxy).includes('content-type: text/plain\r\n'), 'shared serialized headers');
-      prototype.abort.call(xhrProxy);
+      assert(prototype.getResponseHeader.call(realXhr, 'content-type') === 'text/plain', 'shared response headers');
+      assert(prototype.getAllResponseHeaders.call(realXhr).includes('content-type: text/plain\r\n'), 'shared serialized headers');
+      prototype.abort.call(realXhr);
       assert(property('readyState').get.call(realXhr) === 0, 'native abort resets the same state');
     }
   }
-  xhrProxyResult = 'ok';
-})().catch(error => { xhrProxyResult = String(error.stack || error); });
+  xhrRealmResult = 'ok';
+})().catch(error => { xhrRealmResult = String(error.stack || error); });
 "#).unwrap();
     advance_page_task_executor_until_eval_equals(
         &mut vm,
         &loader,
-        "xhrProxyResult !== 'pending'",
+        "xhrRealmResult !== 'pending'",
         "true",
-        "registered native Proxy XHR loading",
+        "cross-realm XHR loading",
     )
     .await;
-    assert_eq!(vm.eval("xhrProxyResult").unwrap(), "ok");
+    assert_eq!(vm.eval("xhrRealmResult").unwrap(), "ok");
 }

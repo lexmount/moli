@@ -1,32 +1,21 @@
 use super::*;
 
-fn new_native_proxy_file_reader_test_vm(
-    url: &str,
-) -> crate::runtime::PageVmTaskExecutorTestHarness {
+fn new_cross_realm_file_reader_test_vm(url: &str) -> crate::runtime::PageVmTaskExecutorTestHarness {
     let mut vm = new_storage_page_task_executor_test_vm(url);
-    vm.eval("document.body.innerHTML = '<iframe></iframe>'; globalThis.foreign = document.querySelector('iframe').contentWindow; globalThis.reader = new foreign.FileReader();").unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "reader");
-        let reader = global.get(scope, key.into()).unwrap();
-        let reader = v8::Local::<v8::Object>::try_from(reader).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, reader, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "nativeReaderProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
+    vm.eval(
+        r#"
+        document.body.innerHTML = '<iframe></iframe>';
+        globalThis.foreign = document.querySelector('iframe').contentWindow;
+        globalThis.reader = new foreign.FileReader();
+    "#,
+    )
     .unwrap();
     vm
 }
 
 #[test]
-fn file_reader_prototype_handlers_share_native_proxy_state_and_listener_order() {
-    let mut vm = new_native_proxy_file_reader_test_vm("https://file-reader-handlers.test/");
+fn file_reader_prototype_handlers_share_cross_realm_state_and_listener_order() {
+    let mut vm = new_cross_realm_file_reader_test_vm("https://file-reader-handlers.test/");
     assert_eq!(vm.eval(r#"(() => {
       const assert = (ok, name) => {if (!ok) throw Error(name);};
       const names = ['onloadstart','onprogress','onload','onabort','onerror','onloadend'];
@@ -34,18 +23,18 @@ fn file_reader_prototype_handlers_share_native_proxy_state_and_listener_order() 
         for (const name of names) {
           const d = Object.getOwnPropertyDescriptor(callee.FileReader.prototype, name);
           assert(d.enumerable && d.configurable && d.get.length === 0 && d.set.length === 1, name + '/descriptor');
-          assert(!Object.hasOwn(reader, name) && d.get.call(nativeReaderProxy) === null, name + '/prototype');
+          assert(!Object.hasOwn(reader, name) && d.get.call(reader) === null, name + '/prototype');
           const handler = () => {};
-          d.set.call(nativeReaderProxy, handler);
-          assert(reader[name] === handler && d.get.call(nativeReaderProxy) === handler, name + '/native-state');
+          d.set.call(reader, handler);
+          assert(reader[name] === handler && d.get.call(reader) === handler, name + '/native-state');
           let objectHandlerCalls = 0;
           const nonCallable = {handleEvent() {objectHandlerCalls++;}};
           d.set.call(reader, nonCallable);
-          assert(d.get.call(nativeReaderProxy) === nonCallable, name + '/object-handler');
+          assert(d.get.call(reader) === nonCallable, name + '/object-handler');
           reader.dispatchEvent(new Event(name.slice(2)));
           assert(objectHandlerCalls === 0, name + '/object-is-not-event-listener');
           d.set.call(reader, 42);
-          assert(d.get.call(nativeReaderProxy) === null, name + '/primitive-handler');
+          assert(d.get.call(reader) === null, name + '/primitive-handler');
           let traps = 0;
           const author = new Proxy(reader, {get() {traps++; throw 42;}, getPrototypeOf() {traps++; throw 42;}});
           const revoked = Proxy.revocable(reader, {}); revoked.revoke();
@@ -57,19 +46,21 @@ fn file_reader_prototype_handlers_share_native_proxy_state_and_listener_order() 
           }
         }
       }
-      assert(nativeReaderProxy.readyState === 0 && nativeReaderProxy.result === null && nativeReaderProxy.error === null, 'native getter state');
+      assert(Reflect.get(FileReader.prototype, 'readyState', reader) === 0 &&
+        Reflect.get(FileReader.prototype, 'result', reader) === null &&
+        Reflect.get(FileReader.prototype, 'error', reader) === null, 'native getter state');
       const calls = [], listener = () => calls.push('listener');
-      FileReader.prototype.addEventListener.call(nativeReaderProxy, 'load', listener);
-      nativeReaderProxy.onload = () => calls.push('handler');
+      FileReader.prototype.addEventListener.call(reader, 'load', listener);
+      reader.onload = () => calls.push('handler');
       reader.addEventListener('load', () => calls.push('tail'));
       reader.dispatchEvent(new Event('load'));
       assert(calls.join() === 'listener,handler,tail', 'ordered handler insertion');
-      nativeReaderProxy.onload = () => calls.push('replacement');
-      FileReader.prototype.removeEventListener.call(nativeReaderProxy, 'load', listener);
+      reader.onload = () => calls.push('replacement');
+      FileReader.prototype.removeEventListener.call(reader, 'load', listener);
       calls.length = 0; reader.dispatchEvent(new Event('load'));
       assert(calls.join() === 'replacement,tail', 'replacement retains order and native removal');
-      nativeReaderProxy.onload = null;
-      nativeReaderProxy.onload = () => calls.push('readded');
+      reader.onload = null;
+      reader.onload = () => calls.push('readded');
       calls.length = 0; reader.dispatchEvent(new Event('load'));
       assert(calls.join() === 'tail,readded', 'readding follows later listeners');
       return true;
@@ -77,31 +68,32 @@ fn file_reader_prototype_handlers_share_native_proxy_state_and_listener_order() 
 }
 
 #[test]
-fn file_reader_native_proxy_abort_dispatches_on_backing_reader() {
-    let mut vm = new_native_proxy_file_reader_test_vm("https://file-reader-proxy-abort.test/");
+fn file_reader_borrowed_abort_dispatches_on_the_foreign_reader() {
+    let mut vm = new_cross_realm_file_reader_test_vm("https://file-reader-cross-realm-abort.test/");
     assert_eq!(vm.eval(r#"(() => {
       const assert = (ok, name) => {if (!ok) throw Error(name);};
       const calls = [];
       const record = label => function(event) {
         calls.push([label, this === reader, event.target === reader,
           event.currentTarget === reader, reader.readyState === FileReader.DONE,
-          nativeReaderProxy.result === null, nativeReaderProxy.error === null].join(':'));
+          Reflect.get(FileReader.prototype, 'result', reader) === null,
+          Reflect.get(FileReader.prototype, 'error', reader) === null].join(':'));
       };
       reader.addEventListener('abort', record('abort'));
-      nativeReaderProxy.onabort = record('abort-handler');
-      nativeReaderProxy.addEventListener('loadend', record('loadend'));
+      reader.onabort = record('abort-handler');
+      EventTarget.prototype.addEventListener.call(reader, 'loadend', record('loadend'));
       reader.onloadend = record('loadend-handler');
       const expected = ['abort', 'abort-handler', 'loadend', 'loadend-handler']
         .map(label => label + ':true:true:true:true:true:true').join();
-      for (const abort of [() => nativeReaderProxy.abort(),
-          () => FileReader.prototype.abort.call(nativeReaderProxy),
-          () => foreign.FileReader.prototype.abort.call(nativeReaderProxy)]) {
-        nativeReaderProxy.readAsText(new Blob(['test']));
-        assert(reader.readyState === FileReader.LOADING, 'proxy starts reading');
+      for (const abort of [() => reader.abort(),
+          () => FileReader.prototype.abort.call(reader),
+          () => foreign.FileReader.prototype.abort.call(reader)]) {
+        FileReader.prototype.readAsText.call(reader, new Blob(['test']));
+        assert(reader.readyState === FileReader.LOADING, 'borrowed readAsText starts reading');
         calls.length = 0;
         abort();
-        assert(calls.join() === expected, 'proxy abort dispatch: ' + calls.join());
-        assert(reader.readyState === FileReader.DONE && nativeReaderProxy.readyState === FileReader.DONE,
+        assert(calls.join() === expected, 'abort dispatch: ' + calls.join());
+        assert(reader.readyState === FileReader.DONE && Reflect.get(FileReader.prototype, 'readyState', reader) === FileReader.DONE,
           'shared aborted state');
         abort();
         assert(calls.join() === expected, 'second abort does not dispatch');
@@ -111,8 +103,9 @@ fn file_reader_native_proxy_abort_dispatches_on_backing_reader() {
 }
 
 #[test]
-fn file_reader_native_proxy_inherited_event_target_methods_share_listener_registry() {
-    let mut vm = new_native_proxy_file_reader_test_vm("https://file-reader-proxy-dispatch.test/");
+fn file_reader_inherited_event_target_methods_share_listener_registry() {
+    let mut vm =
+        new_cross_realm_file_reader_test_vm("https://file-reader-cross-realm-dispatch.test/");
     assert_eq!(vm.eval(r#"(() => {
       const assert = (ok, name) => {if (!ok) throw Error(name);};
       const calls = [];
@@ -126,25 +119,25 @@ fn file_reader_native_proxy_inherited_event_target_methods_share_listener_regist
           assert(!Object.hasOwn(callee.FileReader.prototype, name) &&
             callee.FileReader.prototype[name] === prototype[name], name + '/inherited');
         }
-        prototype.addEventListener.call(nativeReaderProxy, 'custom', listener);
+        prototype.addEventListener.call(reader, 'custom', listener);
         reader.addEventListener('custom', listener);
         calls.length = 0;
         const event = new callee.Event('custom', {cancelable: true});
-        assert(prototype.dispatchEvent.call(nativeReaderProxy, event) === false, 'canceled proxy dispatch');
+        assert(prototype.dispatchEvent.call(reader, event) === false, 'canceled borrowed dispatch');
         assert(calls.join() === 'true:true:true', 'shared listener identity and duplicate suppression');
         assert(event.target === reader && event.currentTarget === null && event.defaultPrevented,
           'event target and dispatch cleanup');
-        prototype.removeEventListener.call(nativeReaderProxy, 'custom', listener);
+        prototype.removeEventListener.call(reader, 'custom', listener);
         calls.length = 0;
         assert(reader.dispatchEvent(new Event('custom')) === true && calls.length === 0,
-          'inherited proxy removal updates reader');
+          'inherited removal updates reader');
         reader.addEventListener('custom', listener);
-        assert(nativeReaderProxy.dispatchEvent(new Event('custom', {cancelable: true})) === false,
-          'inherited dispatchEvent through proxy');
-        assert(calls.join() === 'true:true:true', 'proxy dispatch reaches reader listener');
-        nativeReaderProxy.removeEventListener('custom', listener);
+        assert(reader.dispatchEvent(new Event('custom', {cancelable: true})) === false,
+          'inherited dispatchEvent');
+        assert(calls.join() === 'true:true:true', 'direct dispatch reaches reader listener');
+        reader.removeEventListener('custom', listener);
         let traps = 0;
-        const author = new Proxy(nativeReaderProxy, {
+        const author = new Proxy(reader, {
           get() {traps++; throw 42;}, getPrototypeOf() {traps++; throw 42;}
         });
         const revoked = Proxy.revocable(reader, {}); revoked.revoke();
@@ -165,17 +158,17 @@ fn file_reader_native_proxy_inherited_event_target_methods_share_listener_regist
 
 #[test]
 fn file_reader_abort_observes_listener_changes_before_loadend() {
-    let mut vm = new_native_proxy_file_reader_test_vm("https://file-reader-next-listener.test/");
+    let mut vm = new_cross_realm_file_reader_test_vm("https://file-reader-next-listener.test/");
     let result = vm
         .eval(
             r#"(() => {
         const calls = [];
         const readAndCancel = () => {
             reader.readAsText(new Blob(['a']));
-            nativeReaderProxy.abort();
+            FileReader.prototype.abort.call(reader);
         };
         readAndCancel();
-        nativeReaderProxy.onabort = () => {
+        reader.onabort = () => {
             calls.push('abort');
             reader.addEventListener('loadend', event => {
                 calls.push(event instanceof foreign.ProgressEvent && event.target === reader

@@ -41,11 +41,11 @@ fn event_target_prototype_methods_preserve_native_state_and_realm_semantics() {
 }
 
 #[test]
-fn event_target_prototype_methods_accept_registered_native_proxies() {
-    let mut vm = new_storage_html_test_vm("https://event-target-native-proxy.test/");
+fn event_target_prototype_methods_accept_bare_objects_and_reject_their_proxies() {
+    let mut vm = new_storage_html_test_vm("https://event-target-borrowed.test/");
     vm.eval(
         r#"
-        globalThis.nativeTarget = new EventTarget();
+        globalThis.nativeTarget = Object.setPrototypeOf(new EventTarget(), null);
         globalThis.nativeTargetTraps = 0;
         globalThis.nativeTargetProxy = new Proxy(nativeTarget, {
           get() {nativeTargetTraps++; throw new Error('get trap');},
@@ -60,8 +60,7 @@ fn event_target_prototype_methods_accept_registered_native_proxies() {
         let key = v8::String::new(scope, "nativeTargetProxy").unwrap();
         let value = global.get(scope, key.into()).unwrap();
         let proxy = v8::Local::<v8::Proxy>::try_from(value).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert!(crate::web_api_interfaces::EventTarget::is_instance(
+        assert!(!crate::web_api_interfaces::EventTarget::is_instance(
             scope,
             proxy.into()
         ));
@@ -74,14 +73,14 @@ fn event_target_prototype_methods_accept_registered_native_proxies() {
               const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} = EventTarget.prototype;
               let calls = 0;
               function listener(event) {
-                if (this === nativeTargetProxy && event.target === nativeTargetProxy && event.currentTarget === nativeTargetProxy) calls++;
+                if (this === nativeTarget && event.target === nativeTarget && event.currentTarget === nativeTarget) calls++;
               }
-              add.call(nativeTargetProxy, 'x', listener);
-              if (!dispatch.call(nativeTargetProxy, new Event('x')) || calls !== 1) return false;
-              remove.call(nativeTargetProxy, 'x', listener);
-              dispatch.call(nativeTargetProxy, new Event('x'));
+              add.call(nativeTarget, 'x', listener);
+              if (!dispatch.call(nativeTarget, new Event('x')) || calls !== 1) return false;
+              remove.call(nativeTarget, 'x', listener);
+              dispatch.call(nativeTarget, new Event('x'));
               if (calls !== 1 || nativeTargetTraps !== 0) return false;
-              const author = new Proxy(nativeTargetProxy, {});
+              const author = nativeTargetProxy;
               let conversions = 0;
               const type = {toString() {conversions++; return 'x';}};
               for (const call of [() => add.call(author, type, null), () => remove.call(author, type, null), () => dispatch.call(author, new Event('x'))]) {
@@ -103,7 +102,7 @@ fn event_target_prototype_methods_separate_listener_owner_from_dispatch_target()
         globalThis.listenerOwner = new EventTarget();
         globalThis.dispatchTarget = new EventTarget();
         globalThis.identityTraps = 0;
-        globalThis.nativeIdentityProxy = new Proxy(listenerOwner, {
+        globalThis.invalidOwner = new Proxy(listenerOwner, {
             get() {identityTraps++; throw new Error('get trap');},
             getPrototypeOf() {identityTraps++; throw new Error('prototype trap');}
         });
@@ -121,14 +120,6 @@ fn event_target_prototype_methods_separate_listener_owner_from_dispatch_target()
             .get(scope, crate::util::v8str(scope, "dispatchTarget").into())
             .unwrap();
         let identity = v8::Local::<v8::Object>::try_from(identity).unwrap();
-        let proxy = global
-            .get(
-                scope,
-                crate::util::v8str(scope, "nativeIdentityProxy").into(),
-            )
-            .unwrap();
-        let proxy = v8::Local::<v8::Proxy>::try_from(proxy).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
         crate::context_bootstrap::install_simple_event_target_handlers(scope, owner, &["onprobe"]);
         crate::context_bootstrap::bind_dispatch_target(scope, owner, identity);
         Ok(())
@@ -151,20 +142,23 @@ fn event_target_prototype_methods_separate_listener_owner_from_dispatch_target()
         const object = {handleEvent(event) {
             observe(this === object ? 'object' : 'wrong-this', event.currentTarget, event);
         }};
-        add.call(nativeIdentityProxy, 'probe', listener);
+        let error;
+        try { add.call(invalidOwner, 'probe', listener); } catch (caught) { error = caught; }
+        assert(error instanceof TypeError, 'proxy cannot add listeners');
         add.call(listenerOwner, 'probe', listener);
-        handler.set.call(nativeIdentityProxy, onprobe);
+        listenerOwner.addEventListener('probe', listener);
+        handler.set.call(listenerOwner, onprobe);
         add.call(listenerOwner, 'probe', object, {once: true});
         assert(handler.get.call(listenerOwner) === onprobe &&
-            handler.get.call(nativeIdentityProxy) === onprobe &&
+            listenerOwner.onprobe === onprobe &&
             handler.get.call(dispatchTarget) === null, 'handler state stays on native receiver');
         const event = new Event('probe', {cancelable: true});
-        assert(dispatch.call(nativeIdentityProxy, event) === false, 'cancellation');
+        assert(dispatch.call(listenerOwner, event) === false, 'cancellation');
         assert(JSON.stringify(calls) === JSON.stringify(['listener','handler','object']
             .map(label => [label,true,true,true,true])), 'listener owner and public identity');
         assert(otherCalls === 0 && event.target === dispatchTarget && event.currentTarget === null &&
             event.composedPath().length === 0, 'dispatch does not use public target registry');
-        remove.call(nativeIdentityProxy, 'probe', listener);
+        remove.call(listenerOwner, 'probe', listener);
         handler.set.call(listenerOwner, null);
         calls.length = 0;
         assert(dispatch.call(listenerOwner, new Event('probe')) && calls.length === 0,
@@ -172,12 +166,12 @@ fn event_target_prototype_methods_separate_listener_owner_from_dispatch_target()
         dispatchTarget.dispatchEvent(new Event('probe'));
         assert(otherCalls === 1, 'other registry is untouched');
         const controller = new AbortController();
-        add.call(nativeIdentityProxy, 'probe', listener, {signal: controller.signal});
+        add.call(listenerOwner, 'probe', listener, {signal: controller.signal});
         controller.abort();
         dispatch.call(listenerOwner, new Event('probe'));
         assert(calls.length === 0, 'abort cleanup uses listener owner');
         globalThis.nativeIdentityCalls = 0;
-        add.call(nativeIdentityProxy, 'native-probe', function(event) {
+        add.call(listenerOwner, 'native-probe', function(event) {
             if (this === dispatchTarget && event.target === dispatchTarget &&
                 event.currentTarget === dispatchTarget && event.isTrusted) nativeIdentityCalls++;
         }, {once: true});
@@ -185,19 +179,16 @@ fn event_target_prototype_methods_separate_listener_owner_from_dispatch_target()
     })()"#).unwrap(), "true");
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
         let global = scope.get_current_context().global(scope);
-        let proxy = global
-            .get(
-                scope,
-                crate::util::v8str(scope, "nativeIdentityProxy").into(),
-            )
+        let owner = global
+            .get(scope, crate::util::v8str(scope, "listenerOwner").into())
             .unwrap();
-        let proxy = v8::Local::<v8::Object>::try_from(proxy).unwrap();
+        let owner = v8::Local::<v8::Object>::try_from(owner).unwrap();
         let event =
             crate::context_bootstrap::construct_original_event(scope, "native-probe").unwrap();
         assert!(
             crate::context_bootstrap::dispatch_simple_event_target_event(
                 scope,
-                proxy,
+                owner,
                 "native-probe",
                 event,
             )
@@ -213,7 +204,7 @@ fn event_target_prototype_methods_separate_listener_owner_from_dispatch_target()
 }
 
 #[test]
-fn event_target_native_aliases_preserve_shared_world_targets_and_handler_state() {
+fn borrowed_event_target_methods_preserve_shared_world_targets_and_handler_state() {
     let mut vm = new_storage_test_vm("https://event-target-native-worlds.test/");
     vm.eval(
         r#"
@@ -238,49 +229,31 @@ fn event_target_native_aliases_preserve_shared_world_targets_and_handler_state()
     vm.eval(
         r#"
         history.pushState({}, '', '#capture-signal');
-        globalThis.aliasTraps = 0;
-        const makeAlias = target => new Proxy(target, {
-            get() {aliasTraps++; throw new Error('get trap');},
-            getPrototypeOf() {aliasTraps++; throw new Error('prototype trap');}
-        });
-        globalThis.navigationAlias = makeAlias(navigation);
-        globalThis.signalAlias = makeAlias(mainSignal);
+        let traps = 0;
+        const trap = () => {traps++; throw Error('unexpected proxy trap');};
         globalThis.mainEntry = navigation.currentEntry;
-        globalThis.entryAlias = makeAlias(mainEntry);
-        true;
-    "#,
-    )
-    .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for name in ["navigationAlias", "signalAlias", "entryAlias"] {
-            let value = global
-                .get(scope, crate::util::v8str(scope, name).into())
-                .unwrap();
-            let proxy = v8::Local::<v8::Proxy>::try_from(value).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        }
-        Ok(())
-    })
-    .unwrap();
-    vm.eval(r#"
         globalThis.mainFacts = [];
         globalThis.mainSpecs = [
-            [navigation, navigationAlias, 'navigate', 'onnavigate',
+            [navigation, 'navigate', 'onnavigate',
                 Object.getOwnPropertyDescriptor(navigation, 'onnavigate')],
-            [mainSignal, signalAlias, 'abort', 'onabort',
+            [mainSignal, 'abort', 'onabort',
                 Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'onabort')],
-            [mainEntry, entryAlias, 'dispose', 'ondispose',
+            [mainEntry, 'dispose', 'ondispose',
                 Object.getOwnPropertyDescriptor(mainEntry, 'ondispose')],
         ];
-        globalThis.mainHandlers = mainSpecs.map(([target, alias, type, slot, descriptor]) => {
+        globalThis.mainHandlers = mainSpecs.map(([target, type, slot, descriptor]) => {
             const handler = function(event) {
                 mainFacts.push([this === target, event.target === target,
                     event.currentTarget === target, event instanceof CustomEvent, event.pageOnly === 42]);
             };
-            descriptor.set.call(alias, handler);
-            if (descriptor.get.call(alias) !== handler || descriptor.get.call(target) !== handler)
-                throw Error(type + ': alias handler owner');
+            const proxy = new Proxy(target, {get: trap, getPrototypeOf: trap});
+            let error;
+            try {EventTarget.prototype.addEventListener.call(proxy, type, handler);}
+            catch (caught) {error = caught;}
+            if (!(error instanceof TypeError)) throw Error(type + ': proxy accepted');
+            descriptor.set.call(target, handler);
+            if (descriptor.get.call(target) !== handler || target[slot] !== handler)
+                throw Error(type + ': handler owner');
             return handler;
         });
         true;
@@ -307,10 +280,10 @@ fn event_target_native_aliases_preserve_shared_world_targets_and_handler_state()
         });
         true;
     "#).unwrap();
-    assert_eq!(vm.eval(r#"JSON.stringify(mainSpecs.map(([target, alias, type]) => {
+    assert_eq!(vm.eval(r#"JSON.stringify(mainSpecs.map(([target, type]) => {
         const event = new CustomEvent(type, {detail: 7, cancelable: true});
         event.pageOnly = 42;
-        return [EventTarget.prototype.dispatchEvent.call(alias, event), event.defaultPrevented,
+        return [EventTarget.prototype.dispatchEvent.call(target, event), event.defaultPrevented,
             event.target === target, event.currentTarget === null, event.composedPath().length === 0];
     }))"#).unwrap(), "[[false,true,true,true,true],[false,true,true,true,true],[false,true,true,true,true]]");
     assert_eq!(vm.eval_in_isolated_context(isolated, r#"String(
@@ -322,13 +295,13 @@ fn event_target_native_aliases_preserve_shared_world_targets_and_handler_state()
                 return target[slot] === null;
             })
     )"#).unwrap(), "true");
-    assert_eq!(vm.eval(r#"String(mainSpecs.every(([target, alias, type, slot, descriptor], index) => {
-        if (descriptor.get.call(alias) !== mainHandlers[index] || target[slot] !== mainHandlers[index])
+    assert_eq!(vm.eval(r#"String(mainSpecs.every(([target, type, slot, descriptor], index) => {
+        if (descriptor.get.call(target) !== mainHandlers[index] || target[slot] !== mainHandlers[index])
             return false;
         const event = new CustomEvent(type, {detail: 7, cancelable: true});
         event.pageOnly = 42;
-        return EventTarget.prototype.dispatchEvent.call(alias, event) && !event.defaultPrevented;
-    }) && mainFacts.length === 6 && mainFacts.every(row => row.every(Boolean)) && aliasTraps === 0)"#).unwrap(), "true");
+        return EventTarget.prototype.dispatchEvent.call(target, event) && !event.defaultPrevented;
+    }) && mainFacts.length === 6 && mainFacts.every(row => row.every(Boolean)) && traps === 0)"#).unwrap(), "true");
     assert_eq!(
         vm.eval_in_isolated_context(isolated, "String(worldFacts.length === 6)")
             .unwrap(),
@@ -346,7 +319,7 @@ fn event_target_native_aliases_preserve_shared_world_targets_and_handler_state()
                 event.currentTarget === expected, event.composedPath()[0] === expected);
         }`)(navigation, facts);
         navigation.addEventListener('foreign-probe', listener, {once: true});
-        EventTarget.prototype.dispatchEvent.call(navigationAlias, new Event('foreign-probe'));
+        EventTarget.prototype.dispatchEvent.call(navigation, new Event('foreign-probe'));
         frame.remove();
         return JSON.stringify(facts);
     })()"#
@@ -401,7 +374,7 @@ fn fixed_event_dispatch_targets_are_receiver_local_with_shared_listeners() {
             globalThis.ownerTarget = new EventTarget();
             globalThis.wrapperTarget = new EventTarget();
             globalThis.traps = 0;
-            globalThis.alias = new Proxy(wrapper, {
+            globalThis.invalidWrapper = new Proxy(wrapper, {
                 get() {traps++; throw Error('get trap');},
                 getPrototypeOf() {traps++; throw Error('prototype trap');}
             });
@@ -420,8 +393,6 @@ fn fixed_event_dispatch_targets_are_receiver_local_with_shared_listeners() {
             let owner = object("owner");
             let wrapper = object("wrapper");
             let target = object("ownerTarget");
-            let proxy = v8::Local::<v8::Proxy>::try_from(object("alias")).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
             if fixed_first {
                 crate::context_bootstrap::bind_dispatch_target(scope, owner, target);
             }
@@ -451,9 +422,9 @@ fn fixed_event_dispatch_targets_are_receiver_local_with_shared_listeners() {
                     event.currentTarget === expectedTarget && event.composedPath()[0] === expectedTarget);
             };
             owner.addEventListener('probe', observe);
-            EventTarget.prototype.addEventListener.call(alias, 'probe', observe);
+            EventTarget.prototype.addEventListener.call(wrapper, 'probe', observe);
             owner.onprobe = observe;
-            Object.getOwnPropertyDescriptor(wrapper, 'onprobe').set.call(alias, observe);
+            Object.getOwnPropertyDescriptor(wrapper, 'onprobe').set.call(wrapper, observe);
             globalThis.checkDispatch = receiver => {
                 calls.length = 0;
                 const event = new Event('probe');
@@ -466,13 +437,17 @@ fn fixed_event_dispatch_targets_are_receiver_local_with_shared_listeners() {
             checkDispatch(owner);
             expectedTarget = wrapper;
             checkDispatch(wrapper);
-            checkDispatch(alias);
+            let error;
+            try { checkDispatch(invalidWrapper); } catch (caught) { error = caught; }
+            if (!(error instanceof TypeError)) throw Error('proxy dispatch was accepted');
+            Object.setPrototypeOf(wrapper, null);
+            checkDispatch(wrapper);
             true;
         "#).unwrap();
         vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
             let global = scope.get_current_context().global(scope);
             let wrapper = global
-                .get(scope, crate::util::v8str(scope, "alias").into())
+                .get(scope, crate::util::v8str(scope, "wrapper").into())
                 .unwrap();
             let target = global
                 .get(scope, crate::util::v8str(scope, "wrapperTarget").into())
@@ -490,13 +465,12 @@ fn fixed_event_dispatch_targets_are_receiver_local_with_shared_listeners() {
                 r#"(() => {
             expectedTarget = wrapperTarget;
             checkDispatch(wrapper);
-            checkDispatch(alias);
             expectedTarget = ownerTarget;
             checkDispatch(owner);
             const handler = Object.getOwnPropertyDescriptor(wrapper, 'onprobe');
-            handler.set.call(alias, null);
+            handler.set.call(wrapper, null);
             if (owner.onprobe !== observe || handler.get.call(wrapper) !== null) return false;
-            EventTarget.prototype.removeEventListener.call(alias, 'probe', observe);
+            EventTarget.prototype.removeEventListener.call(wrapper, 'probe', observe);
             calls.length = 0;
             owner.dispatchEvent(new Event('probe'));
             return calls.length === 1 && calls[0] && traps === 0;
@@ -510,13 +484,13 @@ fn fixed_event_dispatch_targets_are_receiver_local_with_shared_listeners() {
 }
 
 #[test]
-fn model_context_native_aliases_project_shared_listener_targets_into_worlds() {
+fn model_context_borrowed_methods_project_shared_listener_targets_into_worlds() {
     let mut vm = new_storage_html_test_vm("https://model-context-native-worlds.test/");
     vm.eval(
         r#"
         globalThis.model = document.modelContext;
         globalThis.traps = 0;
-        globalThis.alias = new Proxy(model, {
+        globalThis.invalidModel = new Proxy(model, {
             get() {traps++; throw Error('get trap');},
             getPrototypeOf() {traps++; throw Error('prototype trap');}
         });
@@ -542,19 +516,6 @@ fn model_context_native_aliases_project_shared_listener_targets_into_worlds() {
     "#,
     )
     .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let value = global
-            .get(scope, crate::util::v8str(scope, "alias").into())
-            .unwrap();
-        moli_webapi_declare::register_web_api_proxy(
-            scope,
-            v8::Local::<v8::Proxy>::try_from(value).unwrap(),
-        )
-        .unwrap();
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(vm.eval(r#"(() => {
         const facts = [];
         function listener(event) {
@@ -562,13 +523,16 @@ fn model_context_native_aliases_project_shared_listener_targets_into_worlds() {
                 event.composedPath()[0] === model && event.pageOnly === 42);
         }
         const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} = EventTarget.prototype;
-        add.call(alias, 'probe', listener);
+        let error;
+        try {add.call(invalidModel, 'probe', listener);} catch (caught) {error = caught;}
+        if (!(error instanceof TypeError)) return false;
+        add.call(model, 'probe', listener);
         model.addEventListener('probe', listener);
         const event = new CustomEvent('probe', {detail: 7, cancelable: true});
         event.pageOnly = 42;
-        if (dispatch.call(alias, event) || !event.defaultPrevented || event.target !== model ||
+        if (dispatch.call(model, event) || !event.defaultPrevented || event.target !== model ||
             event.currentTarget !== null || event.composedPath().length !== 0) return false;
-        remove.call(alias, 'probe', listener);
+        remove.call(model, 'probe', listener);
         return model.dispatchEvent(new Event('probe')) && facts.length === 1 && facts[0] && traps === 0;
     })()"#).unwrap(), "true");
     assert_eq!(

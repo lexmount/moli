@@ -173,40 +173,24 @@ fn duplicate_cue_ids_resolve_in_the_current_order_after_retiming_and_renaming() 
 }
 
 #[test]
-fn cue_bindings_use_the_registered_target_for_slots_and_methods() {
+fn borrowed_cue_members_preserve_timing_text_and_handlers() {
     let mut vm = new_storage_page_task_executor_test_vm("https://cue.test/");
-    vm.eval("globalThis.original = globalThis.cue = new VTTCue(0, 3, 'one')")
+    vm.eval("globalThis.original = new VTTCue(0, 3, 'one')")
         .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "cue");
-        let target =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
-
     assert_eq!(
         vm.eval(
             r#"(() => {
-        cue.startTime = 1;
-        cue.text = 'two';
-        cue.pauseOnExit = true;
+        const proto = Object.getPrototypeOf(original);
+        Reflect.set(proto, 'startTime', 1, original);
+        Reflect.set(proto, 'text', 'two', original);
+        Reflect.set(proto, 'pauseOnExit', true, original);
         const enter = () => {};
-        cue.onenter = enter;
+        Reflect.set(proto, 'onenter', enter, original);
         if (original.startTime !== 1 || original.text !== 'two' ||
             !original.pauseOnExit || original.onenter !== enter) return 'write';
         original.id = 'updated';
-        if (cue.id !== 'updated' || cue.endTime !== 3 ||
-            cue.getCueAsHTML().textContent !== 'two') return 'read';
+        if (Reflect.get(proto, 'id', original) !== 'updated' || Reflect.get(proto, 'endTime', original) !== 3 ||
+            proto.getCueAsHTML.call(original).textContent !== 'two') return 'read';
         let converted = false;
         const setter = Object.getOwnPropertyDescriptor(TextTrackCue.prototype, 'startTime').set;
         try {
@@ -1882,7 +1866,7 @@ async fn slotted_media_state_invalidates_shadow_stylesheet_source() {
 }
 
 #[test]
-fn native_proxy_track_and_cue_lists_share_their_live_targets() {
+fn borrowed_track_and_cue_list_members_follow_live_changes() {
     let mut vm = new_storage_page_task_executor_test_vm("https://lists.test/");
     vm.eval(
         r#"
@@ -1898,40 +1882,25 @@ fn native_proxy_track_and_cue_lists_share_their_live_targets() {
     "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for name in ["tracks", "targetTrack", "cueList"] {
-            let key = crate::util::v8str(scope, name);
-            let target =
-                v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            assert_eq!(
-                global.create_data_property(scope, key.into(), proxy.into()),
-                Some(true)
-            );
-        }
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
-        if (tracks.length !== 1 || tracks.getTrackById('sub') !== el.track) return 'track list';
-        if (targetTrack.label !== 'Titles' || targetTrack.cues !== el.track.cues) return 'metadata';
+        const tracksProto = Object.getPrototypeOf(tracks);
+        const targetTrackProto = Object.getPrototypeOf(targetTrack);
+        const cueListProto = Object.getPrototypeOf(cueList);
+        if (Reflect.get(tracksProto, 'length', tracks) !== 1 || tracksProto.getTrackById.call(tracks, 'sub') !== el.track) return 'track list';
+        if (Reflect.get(targetTrackProto, 'label', targetTrack) !== 'Titles' || Reflect.get(targetTrackProto, 'cues', targetTrack) !== el.track.cues) return 'metadata';
         const fn = () => {};
-        tracks.onaddtrack = fn;
-        targetTrack.oncuechange = fn;
+        Reflect.set(tracksProto, 'onaddtrack', fn, tracks);
+        Reflect.set(targetTrackProto, 'oncuechange', fn, targetTrack);
         if (video.textTracks.onaddtrack !== fn || el.track.oncuechange !== fn) return 'handlers';
         const cue = new VTTCue(0, 1, 'sample');
         cue.id = 'test';
-        targetTrack.addCue(cue);
-        if (cueList.length !== 1 || cueList.getCueById('test') !== cue || cue.track !== el.track)
+        targetTrackProto.addCue.call(targetTrack, cue);
+        if (Reflect.get(cueListProto, 'length', cueList) !== 1 || cueListProto.getCueById.call(cueList, 'test') !== cue || cue.track !== el.track)
             return 'membership';
-        targetTrack.removeCue(cue);
-        if (cueList.length || cue.track !== null) return 'removal';
+        targetTrackProto.removeCue.call(targetTrack, cue);
+        if (Reflect.get(cueListProto, 'length', cueList) || cue.track !== null) return 'removal';
         try {
             Object.getOwnPropertyDescriptor(TextTrackList.prototype, 'length').get.call(cueList);
             return 'wrong list';

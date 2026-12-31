@@ -91,9 +91,9 @@ fn shadow_root_init_converts_once_before_attaching_live_or_detached_roots() {
 }
 
 #[test]
-fn shadow_root_members_accept_registered_native_proxies_without_author_traps() {
+fn borrowed_shadow_root_members_preserve_state_and_reject_proxies_before_conversion() {
     let mut vm = new_parsed_test_vm(
-        "https://shadow-root-native-proxies.test/",
+        "https://shadow-root-borrowed.test/",
         "<!doctype html><iframe id=child></iframe>",
     );
     vm.eval(
@@ -137,34 +137,21 @@ fn shadow_root_members_accept_registered_native_proxies_without_author_traps() {
             let key = v8::String::new(scope, "target").unwrap();
             let value = record.get(scope, key.into()).unwrap();
             let target = v8::Local::<v8::Object>::try_from(value).unwrap();
-            let target = moli_webapi_declare::web_api_object_target(scope, target).unwrap();
-            let context = target.get_creation_context(scope).unwrap();
-            let key = v8::String::new(scope, "handler").unwrap();
-            let value = record.get(scope, key.into()).unwrap();
-            let handler = v8::Local::<v8::Object>::try_from(value).unwrap();
-            let proxy = {
-                let scope = &mut v8::ContextScope::new(scope, context);
-                let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-                moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-                proxy
-            };
             assert_eq!(
-                crate::web_api_interfaces::ShadowRoot::is_instance(scope, proxy.into()),
+                crate::web_api_interfaces::ShadowRoot::is_instance(scope, target),
                 index % 2 == 0,
             );
             assert_eq!(
-                crate::web_api_interfaces::Text::is_instance(scope, proxy.into()),
+                crate::web_api_interfaces::Text::is_instance(scope, target),
                 index % 2 != 0,
             );
-            let key = v8::String::new(scope, "proxy").unwrap();
-            assert!(record.set(scope, key.into(), proxy.into()).unwrap());
         }
         Ok(())
     })
     .unwrap();
     assert_eq!(vm.eval(r#"(() => {
       for (const [index, record] of shadowProxyRecords.entries()) {
-        const {callee, target, proxy, kind, root, host, mode, slot} = record;
+        const {callee, target, kind, root, host, mode, slot} = record;
         const check = (passed, name) => {if (!passed) throw Error(`${index}/${kind}: ${name}`);};
         const proto = callee[kind].prototype;
         const descriptor = name => Object.getOwnPropertyDescriptor(proto, name);
@@ -172,18 +159,18 @@ fn shadow_root_members_accept_registered_native_proxies_without_author_traps() {
           try {body(); return false;}
           catch (error) {return Object.getPrototypeOf(error) === callee.TypeError.prototype;}
         };
-        const author = new Proxy(proxy, {});
+        const author = new Proxy(target, record.handler);
         if (kind === 'Text') {
-          check(descriptor('assignedSlot').get.call(proxy) === (mode === 'open' ? slot : null), 'native slot');
+          check(descriptor('assignedSlot').get.call(target) === (mode === 'open' ? slot : null), 'native slot');
           check(typeError(() => descriptor('assignedSlot').get.call(author)), 'author Text proxy');
         } else {
           for (const name of ['host', 'mode', 'delegatesFocus', 'slotAssignment', 'clonable',
             'serializable', 'activeElement', 'innerHTML', 'styleSheets', 'adoptedStyleSheets', 'onslotchange']) {
             const get = descriptor(name).get;
-            check(get.call(proxy) === get.call(target), 'native getter ' + name);
+            check(get.call(target) === target[name], 'native getter ' + name);
             check(typeError(() => get.call(author)), 'author root proxy ' + name);
           }
-          check(descriptor('host').get.call(proxy) === host && descriptor('mode').get.call(proxy) === mode,
+          check(descriptor('host').get.call(target) === host && descriptor('mode').get.call(target) === mode,
             'native shadow state');
           let conversions = 0;
           const poison = {toString() {conversions++; return '';},
@@ -196,14 +183,14 @@ fn shadow_root_members_accept_registered_native_proxies_without_author_traps() {
             'author proxy before conversion');
           let calls = 0;
           const handler = () => calls++;
-          descriptor('onslotchange').set.call(proxy, handler);
-          callee.EventTarget.prototype.dispatchEvent.call(proxy, new callee.Event('slotchange'));
+          descriptor('onslotchange').set.call(target, handler);
+          callee.EventTarget.prototype.dispatchEvent.call(target, new callee.Event('slotchange'));
           check(calls === 1 && descriptor('onslotchange').get.call(target) === handler, 'native event handler');
-          descriptor('onslotchange').set.call(proxy, null);
-          descriptor('adoptedStyleSheets').set.call(proxy, []);
+          descriptor('onslotchange').set.call(target, null);
+          descriptor('adoptedStyleSheets').set.call(target, []);
           check(descriptor('adoptedStyleSheets').get.call(root).length === 0, 'native stylesheet setter');
-          check(proto.getHTML.call(proxy) === proto.getHTML.call(target), 'native serialization');
-          check(proto.getSelection.call(proxy) === proto.getSelection.call(target), 'native selection');
+          check(proto.getHTML.call(target) === target.getHTML(), 'native serialization');
+          check(proto.getSelection.call(target) === target.getSelection(), 'native selection');
         }
         check(shadowProxyTraps === 0, 'no author traps');
       }

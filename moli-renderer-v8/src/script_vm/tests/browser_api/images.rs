@@ -1859,46 +1859,8 @@ fn image_decode_rejects_pending_request_when_its_frame_is_removed() {
 }
 
 #[test]
-fn image_decode_registered_native_proxies_preserve_target_realms() {
+fn image_decode_preserves_the_realm_of_a_receiver_without_a_prototype() {
     let mut vm = image_decode_receiver_test_vm();
-    vm.eval(
-        r#"
-        globalThis.__nativeHtmlSource = document.createElement('img');
-        globalThis.__nativeSvgSource = document.createElementNS('http://www.w3.org/2000/svg', 'image');
-        globalThis.__foreignHtmlSource = __imageDecodeReceiverOtherWindow.document.createElement('img');
-        globalThis.__foreignSvgSource = __imageDecodeReceiverOtherWindow.document.createElementNS('http://www.w3.org/2000/svg', 'image');
-        "#,
-    )
-    .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for (source, alias) in [
-            ("__nativeHtmlSource", "nativeHtml"),
-            ("__nativeSvgSource", "nativeSvg"),
-            ("__foreignHtmlSource", "foreignHtml"),
-            ("__foreignSvgSource", "foreignSvg"),
-        ] {
-            let key = crate::util::v8str(scope, source);
-            let object =
-                v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-            let target = moli_webapi_declare::web_api_object_target(scope, object).unwrap();
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            let registered: v8::Local<v8::Object> = proxy.into();
-            assert!(
-                crate::web_api_interfaces::HTMLImageElement::is_instance(scope, registered)
-                    || crate::web_api_interfaces::SVGImageElement::is_instance(scope, registered)
-            );
-            let key = crate::util::v8str(scope, alias);
-            assert_eq!(
-                global.create_data_property(scope, key.into(), proxy.into()),
-                Some(true)
-            );
-        }
-        Ok(())
-    })
-    .unwrap();
     vm.eval(
         r#"
         globalThis.__nativeImageDecodeResult = 'pending';
@@ -1908,9 +1870,12 @@ fn image_decode_registered_native_proxies_preserve_target_realms() {
           let traps = 0;
           const trap = () => { traps++; throw Error('author Proxy trap'); };
           for (const [receiver, owner, name] of [
-            [nativeHtml, window, 'HTMLImageElement'], [nativeSvg, window, 'SVGImageElement'],
-            [foreignHtml, other, 'HTMLImageElement'], [foreignSvg, other, 'SVGImageElement']
+            [document.createElement('img'), window, 'HTMLImageElement'],
+            [document.createElementNS('http://www.w3.org/2000/svg', 'image'), window, 'SVGImageElement'],
+            [other.document.createElement('img'), other, 'HTMLImageElement'],
+            [other.document.createElementNS('http://www.w3.org/2000/svg', 'image'), other, 'SVGImageElement']
           ]) for (const callee of [window, other]) {
+            Object.setPrototypeOf(receiver, null);
             const method = callee[name].prototype.decode;
             const promise = method.call(receiver);
             assert(Object.getPrototypeOf(promise) === owner.Promise.prototype, 'native target Promise realm');

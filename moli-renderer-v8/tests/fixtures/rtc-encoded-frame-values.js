@@ -3,9 +3,9 @@
   const assert = (value, name) => { if (!value) throw Error(name); };
   const other = document.querySelector('iframe').contentWindow;
   const base = ['captureTime', 'contributingSources', 'mimeType', 'payloadType', 'receiveTime', 'rtpTimestamp', 'senderCaptureTimeOffset', 'synchronizationSource'];
-  for (const [name, original, nativeProxy, own] of [
-    ['RTCEncodedAudioFrame', audioFrame, nativeaudioFrame, ['audioLevel', 'sequenceNumber']],
-    ['RTCEncodedVideoFrame', videoFrame, nativevideoFrame, ['dependencies', 'frameId', 'height', 'spatialIndex', 'temporalIndex', 'timestamp', 'width']]
+  for (const [name, original, own] of [
+    ['RTCEncodedAudioFrame', audioFrame, ['audioLevel', 'sequenceNumber']],
+    ['RTCEncodedVideoFrame', videoFrame, ['dependencies', 'frameId', 'height', 'spatialIndex', 'temporalIndex', 'timestamp', 'width']]
   ]) {
     const C = window[name], childC = other[name];
     class DerivedFrame extends C {}
@@ -14,8 +14,10 @@
     const metadata = C.prototype.getMetadata.call(original);
     const data = d.get.call(original);
     assert(data === d.get.call(original) && data.byteLength === 4, name + ' data identity');
-    assert(d.get.call(nativeProxy) === data, name + ' native proxy identity');
-    const clone = new childC(nativeProxy);
+    Object.setPrototypeOf(original, null);
+    const childData = Object.getOwnPropertyDescriptor(childC.prototype, 'data');
+    assert(childData.get.call(original) === data, name + ' borrowed data identity');
+    const clone = new childC(original);
     assert(clone instanceof childC && clone.data instanceof other.ArrayBuffer && clone.data !== data, name + ' clone realm and buffer isolation');
     assert(JSON.stringify(clone.getMetadata()) === JSON.stringify(metadata), name + ' copied metadata');
     assert(clone.getMetadata() instanceof other.Object && clone.getMetadata().contributingSources instanceof other.Array, name + ' metadata realm');
@@ -30,7 +32,7 @@
       assert(clone.type === 'key', name + ' type copied');
     }
     const replacement = new other.ArrayBuffer(3);
-    d.set.call(nativeProxy, replacement);
+    childData.set.call(original, replacement);
     assert(d.get.call(original) === replacement, name + ' setter retains input identity and realm');
     for (const invalid of [undefined, null, {}, new Uint8Array(1), new Proxy(new ArrayBuffer(1), {}), new ArrayBuffer(1, {maxByteLength: 2})]) {
       let error;

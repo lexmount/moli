@@ -72,48 +72,21 @@ async fn idb_sqlite_rename_abort_restores_existing_identity_and_keeps_created_na
     assert_eq!(vm.eval("String(saved)").unwrap(), "0");
 }
 
-fn install_registered_proxy(vm: &mut ScriptVm) {
-    fn register_proxy<'s>(
-        scope: &mut v8::PinScope<'s, '_>,
-        args: v8::FunctionCallbackArguments<'s>,
-        mut rv: v8::ReturnValue<'s>,
-    ) {
-        let target = v8::Local::<v8::Object>::try_from(args.get(0)).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        rv.set(proxy.into());
-    }
-
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let function = v8::Function::new(scope, register_proxy).unwrap();
-        let key = crate::util::v8str(scope, "registeredProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), function.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
-}
-
 #[tokio::test]
-async fn schema_rename_through_wrappers_updates_the_live_upgrade_transaction() {
+async fn schema_rename_through_borrowed_setters_updates_the_live_upgrade_transaction() {
     let (mut vm, loader, backend) = fixture();
-    install_registered_proxy(&mut vm);
     backend.upgrade(&mut vm);
     let result = vm
         .eval(
             r#"
         const store = upgrade.objectStore('records');
         const idx = store.index('unique');
-        const storeAlias = registeredProxy(store);
-        const indexAlias = registeredProxy(idx);
-        indexAlias.name = 'byValue';
-        storeAlias.name = 'renamed';
-        [idx.name, indexAlias.name, store.name, storeAlias.name,
-         store.index('byValue') === idx, storeAlias.index('byValue') === idx,
+        const storeName = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, 'name');
+        const indexName = Object.getOwnPropertyDescriptor(IDBIndex.prototype, 'name');
+        indexName.set.call(idx, 'byValue');
+        storeName.set.call(store, 'renamed');
+        [idx.name, indexName.get.call(idx), store.name, storeName.get.call(store),
+         store.index('byValue') === idx, IDBObjectStore.prototype.index.call(store, 'byValue') === idx,
          upgrade.objectStore('renamed') === store, idx.objectStore === store].join('|')
     "#,
         )
@@ -126,21 +99,20 @@ async fn schema_rename_through_wrappers_updates_the_live_upgrade_transaction() {
 }
 
 #[tokio::test]
-async fn idb_sqlite_registered_store_can_replace_an_index_during_upgrade() {
+async fn idb_sqlite_borrowed_store_methods_can_replace_an_index_during_upgrade() {
     let (mut vm, loader, backend) = fixture();
-    install_registered_proxy(&mut vm);
     backend.upgrade(&mut vm);
     let result = vm
         .eval(
             r#"
         const store = upgrade.objectStore('records');
-        const alias = registeredProxy(store);
+        const proto = IDBObjectStore.prototype;
         const original = store.index('unique');
         original.name = 'renamed';
-        alias.deleteIndex('renamed');
-        const replacement = alias.createIndex('renamed', 'id');
+        proto.deleteIndex.call(store, 'renamed');
+        const replacement = proto.createIndex.call(store, 'renamed', 'id');
         replacement !== original && replacement.objectStore === store &&
-            store.index('renamed') === replacement && alias.index('renamed') === replacement
+            store.index('renamed') === replacement && proto.index.call(store, 'renamed') === replacement
     "#,
         )
         .unwrap();
@@ -155,16 +127,15 @@ async fn idb_sqlite_registered_store_can_replace_an_index_during_upgrade() {
 }
 
 #[tokio::test]
-async fn idb_sqlite_registered_index_lookup_is_scoped_to_one_transaction() {
+async fn idb_sqlite_borrowed_index_lookup_is_scoped_to_one_transaction() {
     let (mut vm, loader, backend) = fixture();
-    install_registered_proxy(&mut vm);
     let result = vm
         .eval(
             r#"
         const tx = db.transaction('records');
         const store = tx.objectStore('records');
-        const alias = registeredProxy(store);
-        const index = alias.index('unique');
+        const proto = IDBObjectStore.prototype;
+        const index = proto.index.call(store, 'unique');
         const other = db.transaction('records').objectStore('records');
         if (tx.objectStore('records') !== store || store.index('unique') !== index ||
             index.objectStore !== store || other === store || other.index('unique') === index)
@@ -173,16 +144,17 @@ async fn idb_sqlite_registered_index_lookup_is_scoped_to_one_transaction() {
             try { operation(); } catch (error) { return error.name; }
             return 'no error';
         }
-        [errorName(() => alias.index('missing')),
-         errorName(() => alias.createIndex('new', 'id')),
-         errorName(() => alias.deleteIndex('unique'))].join('|')
+        [errorName(() => proto.index.call(store, 'missing')),
+         errorName(() => proto.createIndex.call(store, 'new', 'id')),
+         errorName(() => proto.deleteIndex.call(store, 'unique'))].join('|')
     "#,
         )
         .unwrap();
     assert_eq!(result, "NotFoundError|InvalidStateError|InvalidStateError");
     backend.drain(&mut vm, &loader).await;
     assert_eq!(
-        vm.eval("errorName(() => alias.index('unique'))").unwrap(),
+        vm.eval("errorName(() => proto.index.call(store, 'unique'))")
+            .unwrap(),
         "InvalidStateError"
     );
 }
@@ -258,27 +230,28 @@ async fn idb_sqlite_rename_preserves_canonical_handles_generator_and_cursor_fifo
 #[tokio::test]
 async fn idb_sqlite_rename_uses_native_identity_across_realms_shadows_and_conversion_reentry() {
     let (mut vm, loader, backend) = fixture();
-    install_registered_proxy(&mut vm);
     backend.upgrade(&mut vm);
-    vm.eval(r#"
+    vm.eval(
+        r#"
         document.body.innerHTML='<iframe></iframe>';
         const other=document.querySelector('iframe').contentWindow;
         const store=upgrade.objectStore('records');const index=store.index('unique');
-        const nativeStore=registeredProxy(store);const nativeIndex=registeredProxy(index);
         const s=Object.getOwnPropertyDescriptor(other.IDBObjectStore.prototype,'name');
         const i=Object.getOwnPropertyDescriptor(other.IDBIndex.prototype,'name');
         globalThis.nativeNameResults=[!Object.hasOwn(store,'name'),!Object.hasOwn(index,'name')];
         globalThis.nameShadowCalls=0;
         for(const handle of [store,index]) Object.defineProperty(handle,'name',{
           configurable:true,get(){nameShadowCalls++;throw 42},set(){nameShadowCalls++;throw 42}});
-        s.set.call(nativeStore,{toString(){s.set.call(nativeStore,'middle');return '\ud800'}});
-        i.set.call(nativeIndex,{toString(){i.set.call(nativeIndex,'');return '\udc00'}});
-        nativeNameResults.push(s.get.call(nativeStore).charCodeAt(0),i.get.call(nativeIndex).charCodeAt(0),
+        s.set.call(store,{toString(){s.set.call(store,'middle');return '\ud800'}});
+        i.set.call(index,{toString(){i.set.call(index,'');return '\udc00'}});
+        nativeNameResults.push(s.get.call(store).charCodeAt(0),i.get.call(index).charCodeAt(0),
           upgrade.objectStore('\ud800')===store,store.index('\udc00')===index);
         globalThis.nativeCount=-1;
         index.count().onsuccess=e=>nativeCount=e.target.result;
         'queued'
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
     assert_eq!(
         vm.eval("JSON.stringify(nativeNameResults)").unwrap(),
         "[true,true,55296,56320,true,true]"

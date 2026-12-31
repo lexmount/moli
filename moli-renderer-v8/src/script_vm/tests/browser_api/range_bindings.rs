@@ -122,9 +122,9 @@ fn range_members_validate_native_receivers_before_argument_conversion() {
 }
 
 #[test]
-fn range_registered_native_proxies_share_boundaries_and_selection_identity() {
+fn borrowed_range_members_share_boundaries_and_selection_identity_across_realms() {
     let mut vm = new_parsed_test_vm(
-        "https://range-native-proxies.test/",
+        "https://range-borrowed.test/",
         "<!doctype html><iframe id=child></iframe>",
     );
     vm.eval(
@@ -173,39 +173,27 @@ fn range_registered_native_proxies_share_boundaries_and_selection_identity() {
             let key = v8::String::new(scope, "target").unwrap();
             let value = record.get(scope, key.into()).unwrap();
             let target = v8::Local::<v8::Object>::try_from(value).unwrap();
-            let context = target.get_creation_context(scope).unwrap();
-            let key = v8::String::new(scope, "handler").unwrap();
-            let value = record.get(scope, key.into()).unwrap();
-            let handler = v8::Local::<v8::Object>::try_from(value).unwrap();
-            let proxy = {
-                let scope = &mut v8::ContextScope::new(scope, context);
-                let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-                moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-                proxy
-            };
             assert!(crate::web_api_interfaces::AbstractRange::is_instance(
-                scope,
-                proxy.into()
+                scope, target
             ));
             assert_eq!(
-                crate::web_api_interfaces::Range::is_instance(scope, proxy.into()),
+                crate::web_api_interfaces::Range::is_instance(scope, target),
                 index % 2 == 0
             );
             assert_eq!(
-                crate::web_api_interfaces::StaticRange::is_instance(scope, proxy.into()),
+                crate::web_api_interfaces::StaticRange::is_instance(scope, target),
                 index % 2 != 0
             );
-            let key = v8::String::new(scope, "proxy").unwrap();
-            assert!(record.set(scope, key.into(), proxy.into()).unwrap());
         }
         Ok(())
     })
     .unwrap();
     assert_eq!(vm.eval(r#"(() => {
       for (const [index, record] of rangeProxyRecords.entries()) {
-        const {kind, flavor, owner, callee, proxy, target, root, text} = record;
+        const {kind, flavor, owner, callee, handler, target, root, text} = record;
+        const author = new Proxy(target, handler);
         const check = (passed, name) => {if (!passed) throw Error(`${index}/${kind}: ${name}`);};
-        const get = name => Object.getOwnPropertyDescriptor(callee.AbstractRange.prototype, name).get.call(proxy);
+        const get = name => Object.getOwnPropertyDescriptor(callee.AbstractRange.prototype, name).get.call(target);
         const typeError = body => {
           try {body(); return false;}
           catch (error) {return Object.getPrototypeOf(error) === callee.TypeError.prototype;}
@@ -215,40 +203,39 @@ fn range_registered_native_proxies_share_boundaries_and_selection_identity() {
         if (kind === 'Range') {
           const methods = callee.Range.prototype;
           const common = Object.getOwnPropertyDescriptor(methods, 'commonAncestorContainer').get;
-          check(common.call(proxy) === text && methods.toString.call(proxy) === 'bc', 'native reads');
+          check(common.call(target) === text && methods.toString.call(target) === 'bc', 'native reads');
           const selected = flavor === 'live' ? owner.getSelection() : null;
           if (selected) {selected.removeAllRanges(); selected.addRange(target);}
-          methods.setStart.call(proxy, text, 2);
-          check(get('startOffset') === 2 && target.startOffset === 2 && methods.toString.call(proxy) === 'c', 'shared record');
+          methods.setStart.call(target, text, 2);
+          check(get('startOffset') === 2 && target.startOffset === 2 && methods.toString.call(target) === 'c', 'shared record');
           if (selected) check(selected.anchorNode === text && selected.anchorOffset === 2 &&
             selected.focusOffset === 3 && selected.getRangeAt(0) === target, 'selection association');
-          const clone = methods.cloneRange.call(proxy);
+          const clone = methods.cloneRange.call(target);
           check(clone !== target && clone.startContainer === text && clone.startOffset === 2, 'cloneRange');
-          const fragment = methods.cloneContents.call(proxy);
+          const fragment = methods.cloneContents.call(target);
           check(fragment.textContent === 'c' && fragment.ownerDocument === text.ownerDocument, 'cloneContents');
-          methods.collapse.call(proxy, false);
+          methods.collapse.call(target, false);
           check(get('collapsed') && get('startOffset') === 3 && target.startOffset === 3, 'collapse');
           if (selected) {
             check(selected.isCollapsed && selected.anchorOffset === 3, 'selection collapse');
             selected.removeAllRanges(); selected.addRange(clone);
-            methods.setStart.call(proxy, text, 1);
+            methods.setStart.call(target, text, 1);
             check(selected.anchorOffset === 2 && selected.focusOffset === 3 &&
               selected.getRangeAt(0) === clone, 'replacement selection association');
             methods.collapse.call(clone, true);
             check(selected.isCollapsed && selected.anchorOffset === 2 &&
               selected.getRangeAt(0) === clone, 'cross-realm clone selection association');
             selected.removeAllRanges();
-            methods.setStart.call(proxy, text, 0); methods.setEnd.call(clone, text, 3);
+            methods.setStart.call(target, text, 0); methods.setEnd.call(clone, text, 3);
             check(selected.rangeCount === 0, 'cleared selection association');
           }
           let conversions = 0;
           const poison = {valueOf() {conversions++; throw 1;}, toString() {conversions++; throw 1;}};
-          const author = new Proxy(proxy, {});
+
           check(typeError(() => methods.setStart.call(author, text, poison)) &&
             typeError(() => methods.createContextualFragment.call(author, poison)) &&
             typeError(() => common.call(author)) && conversions === 0, 'author proxy rejects before conversion');
         }
-        const author = new Proxy(proxy, {});
         for (const name of ['startContainer', 'startOffset', 'endContainer', 'endOffset', 'collapsed'])
           check(typeError(() => Object.getOwnPropertyDescriptor(callee.AbstractRange.prototype, name).get.call(author)), 'author proxy ' + name);
         check(rangeProxyTraps === 0, 'no traps');
@@ -280,7 +267,7 @@ fn range_arguments_use_webidl_interface_conversion_and_native_node_state() {
 }
 
 #[test]
-fn range_arguments_preserve_registered_native_proxy_identity_without_traps() {
+fn range_arguments_preserve_node_identity_and_reject_proxies_before_conversion() {
     let mut vm = new_parsed_test_vm(
         "https://range-native-node-arguments.test/",
         "<!doctype html><iframe id=child></iframe>",
@@ -305,7 +292,7 @@ fn range_arguments_preserve_registered_native_proxy_identity_without_traps() {
               get() {nodeArgumentTraps++; throw Error('get trap');},
               getPrototypeOf() {nodeArgumentTraps++; throw Error('prototype trap');}
             };
-            nodeArgumentRecords.push({owner, doc, root, text, range, kind, target, handler,
+            nodeArgumentRecords.push({owner, doc, root, text, range, kind, target, author: new Proxy(target, handler),
               callee: owner === globalThis ? other : globalThis});
           }
         }
@@ -325,22 +312,12 @@ fn range_arguments_preserve_registered_native_proxy_identity_without_traps() {
             let key = v8::String::new(scope, "target").unwrap();
             let value = record.get(scope, key.into()).unwrap();
             let target = v8::Local::<v8::Object>::try_from(value).unwrap();
-            let context = target.get_creation_context(scope).unwrap();
-            let key = v8::String::new(scope, "handler").unwrap();
-            let value = record.get(scope, key.into()).unwrap();
-            let handler = v8::Local::<v8::Object>::try_from(value).unwrap();
-            let proxy = {
-                let scope = &mut v8::ContextScope::new(scope, context);
-                let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-                moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-                proxy
-            };
             assert_eq!(
-                crate::web_api_interfaces::Node::is_instance(scope, proxy.into()),
+                crate::web_api_interfaces::Node::is_instance(scope, target),
                 index % 5 != 4
             );
             assert_eq!(
-                crate::web_api_interfaces::Range::is_instance(scope, proxy.into()),
+                crate::web_api_interfaces::Range::is_instance(scope, target),
                 index % 5 == 4
             );
             let reference = crate::native_bridge::NativeNodeReference::from_object(scope, target);
@@ -348,21 +325,19 @@ fn range_arguments_preserve_registered_native_proxy_identity_without_traps() {
                 assert!(reference.is_none());
             } else {
                 let reference = reference.unwrap();
-                let alias =
-                    crate::native_bridge::NativeNodeReference::from_object(scope, proxy.into())
-                        .unwrap();
-                assert!(reference.is_same(&alias));
                 assert_eq!(reference.tree_node().is_none(), index % 5 == 2);
             }
-            let key = v8::String::new(scope, "proxy").unwrap();
-            assert!(record.set(scope, key.into(), proxy.into()).unwrap());
+            let key = v8::String::new(scope, "author").unwrap();
+            let value = record.get(scope, key.into()).unwrap();
+            let proxy = v8::Local::<v8::Object>::try_from(value).unwrap();
+            assert!(crate::native_bridge::NativeNodeReference::from_object(scope, proxy).is_none());
         }
         Ok(())
     })
     .unwrap();
     assert_eq!(vm.eval(r#"(() => {
       for (const [index, record] of nodeArgumentRecords.entries()) {
-        const {callee, doc, root, text, range, kind, target, proxy} = record;
+        const {callee, doc, root, text, range, kind, target, author} = record;
         const methods = callee.Range.prototype;
         const check = (passed, name) => {if (!passed) throw Error(`${index}/${kind}: ${name}`);};
         const typeError = body => {
@@ -370,10 +345,10 @@ fn range_arguments_preserve_registered_native_proxy_identity_without_traps() {
           catch (error) {return Object.getPrototypeOf(error) === callee.TypeError.prototype;}
         };
         if (kind === 'Range') {
-          check(methods.compareBoundaryPoints.call(range, 0, proxy) === 0, 'Range source');
-          check(typeError(() => methods.compareBoundaryPoints.call(range, 0, new Proxy(proxy, {}))), 'author Range proxy');
+          check(methods.compareBoundaryPoints.call(range, 0, target) === 0, 'Range source');
+          check(typeError(() => methods.compareBoundaryPoints.call(range, 0, author)), 'author Range proxy');
         } else {
-          const init = {startContainer: proxy, startOffset: 0, endContainer: proxy, endOffset: 0};
+          const init = {startContainer: target, startOffset: 0, endContainer: target, endOffset: 0};
           if (kind === 'Attr' || kind === 'DocumentType') {
             let caught;
             try {new callee.StaticRange(init);} catch (error) {caught = error;}
@@ -381,32 +356,32 @@ fn range_arguments_preserve_registered_native_proxy_identity_without_traps() {
               Object.getPrototypeOf(caught) === callee.DOMException.prototype, 'native invalid endpoint type');
           } else {
             const staticRange = new callee.StaticRange(init);
-            check(staticRange.startContainer === proxy && staticRange.endContainer === proxy, 'snapshot identity');
+            check(staticRange.startContainer === target && staticRange.endContainer === target, 'snapshot identity');
           }
           let conversions = 0;
-          check(typeError(() => methods.setStart.call(range, new Proxy(proxy, {}), {
+          check(typeError(() => methods.setStart.call(range, author, {
             valueOf() {conversions++; return 0;}
           })) && conversions === 0, 'author Node proxy before offset');
           if (kind === 'Text') {
-            methods.setStart.call(range, proxy, 1); methods.setEnd.call(range, proxy, 2);
+            methods.setStart.call(range, target, 1); methods.setEnd.call(range, target, 2);
             check(range.startContainer === text && range.startOffset === 1 && range.endOffset === 2, 'native boundaries');
-            check(methods.comparePoint.call(range, proxy, 1) === 0 &&
-              methods.isPointInRange.call(range, proxy, 1) && methods.intersectsNode.call(range, proxy), 'native point comparison');
+            check(methods.comparePoint.call(range, target, 1) === 0 &&
+              methods.isPointInRange.call(range, target, 1) && methods.intersectsNode.call(range, target), 'native point comparison');
             for (const name of ['setStartBefore', 'setStartAfter', 'setEndBefore', 'setEndAfter', 'selectNode']) {
-              methods[name].call(range, proxy);
+              methods[name].call(range, target);
               const side = name.includes('End') ? 'end' : 'start';
               check(range[side + 'Container'] === root && range[side + 'Offset'] === (name.endsWith('After') ? 1 : 0), name);
             }
-            methods.selectNodeContents.call(range, proxy);
+            methods.selectNodeContents.call(range, target);
             check(range.startContainer === text && range.startOffset === 0 && range.endOffset === 6, 'selectNodeContents');
           } else if (kind === 'Element') {
             const insertion = doc.createRange();
             insertion.selectNodeContents(root); insertion.collapse(true);
-            methods.insertNode.call(insertion, proxy);
+            methods.insertNode.call(insertion, target);
             check(root.firstChild === target && target.nextSibling === text &&
               root.textContent === 'abcdef', 'insertNode');
             target.remove();
-            methods.surroundContents.call(range, proxy);
+            methods.surroundContents.call(range, target);
             check(target.textContent === 'abc' && root.textContent === 'abcdef', 'surroundContents');
           }
         }

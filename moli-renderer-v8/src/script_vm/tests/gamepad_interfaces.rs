@@ -16,7 +16,7 @@ fn gamepad_interfaces_use_native_brands_and_shared_event_payloads() {
 }
 
 #[test]
-fn gamepad_events_preserve_native_payload_identity_and_registered_proxy_brands() {
+fn gamepad_events_preserve_native_payload_identity_and_reject_author_proxies() {
     let mut vm = new_storage_page_task_executor_test_vm("https://gamepad-payload.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
         .unwrap();
@@ -42,23 +42,6 @@ fn gamepad_events_preserve_native_payload_identity_and_registered_proxy_brands()
                 ),
                 Some(true)
             );
-            if interface == "Gamepad" {
-                let handler = crate::util::new_null_prototype_object(scope);
-                let proxy = v8::Proxy::new(scope, object, handler).unwrap();
-                moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-                assert!(crate::web_api_interfaces::Gamepad::is_instance(
-                    scope,
-                    proxy.into()
-                ));
-                assert_eq!(
-                    global.create_data_property(
-                        scope,
-                        crate::util::v8str(scope, "nativeGamepadProxy").into(),
-                        proxy.into()
-                    ),
-                    Some(true)
-                );
-            }
         }
         Ok(())
     })
@@ -67,7 +50,8 @@ fn gamepad_events_preserve_native_payload_identity_and_registered_proxy_brands()
       const assert = (ok, message) => { if (!ok) throw Error(message); };
       const foreign = document.getElementById('child').contentWindow;
       const getter = Object.getOwnPropertyDescriptor(foreign.GamepadEvent.prototype, 'gamepad').get;
-      for (const gamepad of [nativeGamepad, nativeGamepadProxy]) {
+      for (const prototype of [Gamepad.prototype, null]) {
+        const gamepad = Object.setPrototypeOf(nativeGamepad, prototype);
         let reads = 0;
         Object.defineProperty(gamepad, 'id', {configurable: true, get() { reads++; throw Error('author lookup'); }});
         const event = new foreign.GamepadEvent('gamepadconnected', {gamepad});
@@ -105,7 +89,6 @@ fn gamepad_events_preserve_native_payload_identity_and_registered_proxy_brands()
         assert(traps === 0, 'payload validation does not execute author traps');
         delete gamepad.id;
       }
-      Object.setPrototypeOf(nativeGamepad, null);
       assert(new GamepadEvent('test', {gamepad: nativeGamepad}).gamepad === nativeGamepad, 'native payload brand survives prototype removal');
       nativeActuator.__moliGamepadEffects = ['dual-rumble'];
       for (const name of ['playEffect','reset']) {

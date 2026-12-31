@@ -27,7 +27,7 @@ fn css_keyframes_receivers_use_native_brands_before_cross_realm_argument_convers
 }
 
 #[test]
-fn css_keyframes_receivers_share_native_proxy_backing_slots_and_owner_realm_caches() {
+fn css_keyframes_members_preserve_slots_and_owner_realm_caches() {
     let mut vm = new_storage_page_task_executor_test_vm("https://css-keyframes.test/");
     vm.eval(
         r#"
@@ -40,51 +40,35 @@ fn css_keyframes_receivers_share_native_proxy_backing_slots_and_owner_realm_cach
     "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for (name, proxy_name) in [("keyframes", "framesProxy"), ("frame", "frameProxy")] {
-            let key = crate::util::v8str(scope, name);
-            let target =
-                v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            let key = crate::util::v8str(scope, proxy_name);
-            global.create_data_property(scope, key.into(), proxy.into());
-        }
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(vm.eval(r#"
 (() => {
   const assert=(value,message)=>{if(!value)throw Error(message);};
   for(const bindings of [globalThis,other]) {
     const fp=bindings.CSSKeyframesRule.prototype,kp=bindings.CSSKeyframeRule.prototype;
     const descriptor=(p,n)=>Object.getOwnPropertyDescriptor(p,n);
-    assert(descriptor(fp,'name').get.call(framesProxy)===keyframes.name,'native name');
-    descriptor(fp,'name').set.call(framesProxy,'renamed');
+    assert(descriptor(fp,'name').get.call(keyframes)===keyframes.name,'native name');
+    descriptor(fp,'name').set.call(keyframes,'renamed');
     assert(keyframes.name==='renamed','name slots shared');
-    const rules=descriptor(fp,'cssRules').get.call(framesProxy);
+    const rules=descriptor(fp,'cssRules').get.call(keyframes);
     assert(rules===keyframes.cssRules && rules instanceof other.CSSRuleList,'owner list realm and identity');
-    assert(descriptor(fp,'length').get.call(framesProxy)===2,'native length');
-    fp.appendRule.call(framesProxy,'75% {left:75px}');
-    assert(keyframes.length===3 && fp.findRule.call(framesProxy,'75%')===keyframes[2],'native append/find');
-    fp.deleteRule.call(framesProxy,'75%');assert(keyframes.length===2,'native delete');
-    descriptor(kp,'keyText').set.call(frameProxy,'25%');
-    assert(descriptor(kp,'keyText').get.call(frameProxy)==='25%' && frame.keyText==='25%','selector slots shared');
-    const style=descriptor(kp,'style').get.call(frameProxy);
+    assert(descriptor(fp,'length').get.call(keyframes)===2,'native length');
+    fp.appendRule.call(keyframes,'75% {left:75px}');
+    assert(keyframes.length===3 && fp.findRule.call(keyframes,'75%')===keyframes[2],'native append/find');
+    fp.deleteRule.call(keyframes,'75%');assert(keyframes.length===2,'native delete');
+    descriptor(kp,'keyText').set.call(frame,'25%');
+    assert(descriptor(kp,'keyText').get.call(frame)==='25%' && frame.keyText==='25%','selector slots shared');
+    const style=descriptor(kp,'style').get.call(frame);
     assert(style===frame.style && style instanceof other.CSSStyleDeclaration,'owner style realm and identity');
-    descriptor(kp,'style').set.call(frameProxy,'left:12px');
+    descriptor(kp,'style').set.call(frame,'left:12px');
     assert(style.getPropertyValue('left')==='12px','PutForwards native mutation');
     let traps=0,conversions=0;
-    for(const [p,name,kind,real] of [[fp,'name','get',framesProxy],[fp,'name','set',framesProxy],
-      [fp,'cssRules','get',framesProxy],[fp,'length','get',framesProxy],
-      [fp,'appendRule','value',framesProxy],[fp,'deleteRule','value',framesProxy],[fp,'findRule','value',framesProxy],
-      [kp,'keyText','get',frameProxy],[kp,'keyText','set',frameProxy],[kp,'style','get',frameProxy],[kp,'style','set',frameProxy]]) {
+    for(const [p,name,kind,real] of [[fp,'name','get',keyframes],[fp,'name','set',keyframes],
+      [fp,'cssRules','get',keyframes],[fp,'length','get',keyframes],
+      [fp,'appendRule','value',keyframes],[fp,'deleteRule','value',keyframes],[fp,'findRule','value',keyframes],
+      [kp,'keyText','get',frame],[kp,'keyText','set',frame],[kp,'style','get',frame],[kp,'style','set',frame]]) {
       const proxy=new Proxy(real,{get(){traps++;throw Error('trap');},getPrototypeOf(){traps++;throw Error('trap');}});
       let error;try {descriptor(p,name)[kind].call(proxy,{toString(){conversions++;return 'changed';}});} catch(caught){error=caught;}
-      assert(error instanceof bindings.TypeError,name+' rejects author Proxy around native Proxy');
+      assert(error instanceof bindings.TypeError,name+' rejects a Proxy around an instance');
     }
     assert(traps===0 && conversions===0,'brand check precedes author code');
   }

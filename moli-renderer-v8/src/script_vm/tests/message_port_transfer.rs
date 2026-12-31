@@ -43,41 +43,26 @@ async fn message_port_transfer_checks_live_state_after_serialization_across_real
 }
 
 #[test]
-fn message_port_transfer_respects_registered_native_proxy_identity() {
+fn message_port_transfer_rejects_duplicate_entries_before_reading_payloads() {
     let mut vm = new_storage_page_task_executor_test_vm("https://port-transfer.test/");
     vm.eval("globalThis.channel=new MessageChannel();globalThis.original=channel.port1")
         .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "original");
-        let target =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "nativeProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
-    vm.eval("channel.port2.onmessage=event=>globalThis.__nativePortMessage=event.data;nativeProxy.postMessage('native proxy');").unwrap();
+    vm.eval("channel.port2.onmessage=event=>globalThis.__nativePortMessage=event.data;MessagePort.prototype.postMessage.call(original, 'before transfer');").unwrap();
     assert_eq!(
         vm.eval_after_selected_page_tasks("__nativePortMessage")
             .unwrap(),
-        "native proxy"
+        "before transfer"
     );
     assert_eq!(vm.eval(r#"(() => {
-        for(const list of [[original,nativeProxy],[nativeProxy,original]]) {
+        const proxy = new Proxy(original, {});
+        for (const list of [[original, original], [original, proxy], [proxy, original]]) {
             let reads=0,error;
             try{structuredClone({get value(){reads++;}},{transfer:list});}catch(caught){error=caught;}
             if(!(error instanceof DOMException)||error.name!=='DataCloneError'||reads!==0)return false;
         }
-        const copy=structuredClone({port:original},{transfer:[nativeProxy]});
-        nativeProxy.close();
+        Object.setPrototypeOf(original, null);
+        const copy=structuredClone({port:original},{transfer:[original]});
+        MessagePort.prototype.close.call(original);
         let error;try{structuredClone(1,{transfer:[original]});}catch(caught){error=caught;}
         copy.port.close();channel.port2.close();
         return copy.port instanceof MessagePort&&error instanceof DOMException&&error.name==='DataCloneError';

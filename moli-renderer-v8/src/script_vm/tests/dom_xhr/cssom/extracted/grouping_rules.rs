@@ -334,7 +334,7 @@ fn css_grouping_child_css_text_reset_syncs_parent_rule_from_stylo() {
     );
 }
 #[test]
-fn media_list_methods_and_accessors_use_one_registered_target() {
+fn borrowed_media_list_members_update_the_stylesheet() {
     let mut vm = new_storage_page_task_executor_test_vm("https://lists.test/");
     vm.eval(
         r#"
@@ -343,31 +343,16 @@ fn media_list_methods_and_accessors_use_one_registered_target() {
     "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "media");
-        let target =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
-        if (media.mediaText !== 'print' || String(media) !== 'print') return 'string';
-        media.appendMedium('screen');
-        if (sheet.media.length !== 2 || media.item(1) !== 'screen') return 'append';
-        media.deleteMedium('print');
-        if (media.length !== 1 || sheet.media.mediaText !== 'screen') return 'delete';
-        media.mediaText = 'print';
+        const proto = Object.getPrototypeOf(media);
+        if (Reflect.get(proto, 'mediaText', media) !== 'print' || String(media) !== 'print') return 'string';
+        proto.appendMedium.call(media, 'screen');
+        if (sheet.media.length !== 2 || proto.item.call(media, 1) !== 'screen') return 'append';
+        proto.deleteMedium.call(media, 'print');
+        if (Reflect.get(proto, 'length', media) !== 1 || sheet.media.mediaText !== 'screen') return 'delete';
+        Reflect.set(proto, 'mediaText', 'print', media);
         if (sheet.media.item(0) !== 'print') return 'set';
         let reads = 0;
         try {

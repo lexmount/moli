@@ -198,7 +198,7 @@ mod tests {
     use std::pin::pin;
 
     #[test]
-    fn native_alias_delegate_updates_only_backing_and_clears_self_rebinding() {
+    fn live_delegate_rejects_proxies_and_clears_self_rebinding() {
         crate::ensure_v8_for_test();
         let mut isolate = v8::Isolate::new(v8::CreateParams::default());
         let scope = pin!(v8::HandleScope::new(&mut isolate));
@@ -210,12 +210,13 @@ mod tests {
             .initialize(scope, backing)
             .unwrap();
         let handler = crate::util::new_null_prototype_object(scope);
-        let alias = v8::Proxy::new(scope, backing, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, alias).unwrap();
+        let proxy = v8::Proxy::new(scope, backing, handler).unwrap();
         let delegate = v8::Object::new(scope);
 
         assert_eq!(DetachedLiveDelegate::get_object(scope, backing), None);
-        set_detached_live_delegate(scope, alias.into(), delegate).unwrap();
+        assert!(set_detached_live_delegate(scope, proxy.into(), delegate).is_none());
+        assert_eq!(DetachedLiveDelegate::get_object(scope, backing), None);
+        set_detached_live_delegate(scope, backing, delegate).unwrap();
         assert_eq!(
             DetachedLiveDelegate::get_object(scope, backing),
             Some(delegate)
@@ -225,18 +226,23 @@ mod tests {
             Some(delegate)
         );
         assert!(
-            crate::util::get_private_value(scope, alias.into(), DETACHED_LIVE_DELEGATE_SLOT)
+            crate::util::get_private_value(scope, proxy.into(), DETACHED_LIVE_DELEGATE_SLOT)
                 .is_none()
         );
 
-        set_detached_live_delegate(scope, alias.into(), backing).unwrap();
+        assert!(set_detached_live_delegate(scope, proxy.into(), backing).is_none());
+        assert_eq!(
+            DetachedLiveDelegate::get_object(scope, backing),
+            Some(delegate)
+        );
+        set_detached_live_delegate(scope, backing, backing).unwrap();
         assert_eq!(DetachedLiveDelegate::get_object(scope, backing), None);
         assert!(
             crate::util::get_private_object(scope, backing, DETACHED_LIVE_DELEGATE_SLOT).is_none(),
             "returning to the original backing must neither keep the old delegate nor delegate to itself"
         );
         assert!(
-            crate::util::get_private_value(scope, alias.into(), DETACHED_LIVE_DELEGATE_SLOT)
+            crate::util::get_private_value(scope, proxy.into(), DETACHED_LIVE_DELEGATE_SLOT)
                 .is_none()
         );
     }
