@@ -112,7 +112,7 @@ pub(super) struct HtmlLegendElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLButtonElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLButtonElement, enumerable, signature)]
 pub(super) struct HtmlButtonElementValuePrototypeDeclaration {
     #[webapi(
         accessor_property,

@@ -1674,7 +1674,7 @@ pub(super) struct MathMlAnchorElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLImageElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLImageElement, enumerable, signature)]
 pub(super) struct HtmlImageElementUrlPrototypeDeclaration {
     #[webapi(
         accessor_property,

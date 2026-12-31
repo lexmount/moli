@@ -130,7 +130,7 @@ struct AnimationTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLCanvasElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLCanvasElement, enumerable, signature)]
 struct HtmlCanvasElementTemplateMethodsDeclaration {
     #[webapi(
         method,

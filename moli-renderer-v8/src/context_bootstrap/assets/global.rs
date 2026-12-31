@@ -123,18 +123,28 @@ fn window_node_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescri
             | api::HTMLAreaElement::NAME
             | api::HTMLBRElement::NAME
             | api::HTMLBaseElement::NAME
+            | api::HTMLBodyElement::NAME
+            | api::HTMLButtonElement::NAME
+            | api::HTMLCanvasElement::NAME
+            | api::HTMLDListElement::NAME
             | api::HTMLDataElement::NAME
             | api::HTMLDataListElement::NAME
             | api::HTMLDetailsElement::NAME
             | api::HTMLDialogElement::NAME
+            | api::HTMLDirectoryElement::NAME
+            | api::HTMLDivElement::NAME
+            | api::HTMLElement::NAME
             | api::HTMLEmbedElement::NAME
             | api::HTMLFieldSetElement::NAME
             | api::HTMLFontElement::NAME
+            | api::HTMLFormElement::NAME
             | api::HTMLFrameElement::NAME
             | api::HTMLFrameSetElement::NAME
             | api::HTMLHRElement::NAME
+            | api::HTMLHeadingElement::NAME
             | api::HTMLHtmlElement::NAME
             | api::HTMLIFrameElement::NAME
+            | api::HTMLImageElement::NAME
             | api::HTMLInputElement::NAME
             | api::HTMLLIElement::NAME
             | api::HTMLLabelElement::NAME
@@ -142,6 +152,8 @@ fn window_node_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescri
             | api::HTMLLinkElement::NAME
             | api::HTMLMapElement::NAME
             | api::HTMLMarqueeElement::NAME
+            | api::HTMLMediaElement::NAME
+            | api::HTMLMenuElement::NAME
             | api::HTMLMetaElement::NAME
             | api::HTMLMeterElement::NAME
             | api::HTMLModElement::NAME
@@ -150,14 +162,17 @@ fn window_node_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescri
             | api::HTMLOptGroupElement::NAME
             | api::HTMLOptionElement::NAME
             | api::HTMLOutputElement::NAME
+            | api::HTMLParagraphElement::NAME
             | api::HTMLParamElement::NAME
             | api::HTMLPreElement::NAME
             | api::HTMLProgressElement::NAME
             | api::HTMLQuoteElement::NAME
             | api::HTMLScriptElement::NAME
+            | api::HTMLSelectElement::NAME
             | api::HTMLSlotElement::NAME
             | api::HTMLSourceElement::NAME
             | api::HTMLStyleElement::NAME
+            | api::HTMLTableCaptionElement::NAME
             | api::HTMLTableCellElement::NAME
             | api::HTMLTableColElement::NAME
             | api::HTMLTableElement::NAME
@@ -173,6 +188,8 @@ fn window_node_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescri
             | api::MathMLElement::NAME
             | api::ProcessingInstruction::NAME
             | api::SVGAElement::NAME
+            | api::HTMLVideoElement::NAME
+            | api::SVGElement::NAME
             | api::SVGScriptElement::NAME
             | api::SVGStyleElement::NAME
     )
