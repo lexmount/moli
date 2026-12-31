@@ -309,17 +309,36 @@ fn synthetic_module_steps_report_an_unexplained_missing_result() {
 
 #[test]
 fn synthetic_module_steps_provide_an_exception_when_a_host_stop_precedes_v8_termination() {
-    with_synthetic_module_context(|scope| {
-        let context = scope.get_current_context();
-        let handler = std::pin::pin!(v8::TryCatch::new(scope));
-        let scope = &mut handler.init();
-        let result = super::run_synthetic_module_steps(scope, |scope| {
+    fn stopped<'s>(
+        context: v8::Local<'s, v8::Context>,
+        _module: v8::Local<'s, v8::Module>,
+    ) -> Option<v8::Local<'s, v8::Promise>> {
+        v8::callback_scope!(unsafe scope, context);
+        super::run_synthetic_module_steps(scope, |scope| {
             moli_v8_util::js::install_termination_check(context, |_| true);
             super::completed_synthetic_module_evaluation(scope)
-        });
-        assert!(result.is_none());
+        })
+    }
+
+    with_synthetic_module_context(|scope| {
+        // V8 reads the pending exception before returning from evaluate.
+        // Calling the Rust steps directly would bypass that contract.
+        let name = v8::String::new(scope, "stopped").unwrap();
+        let module = v8::Module::create_synthetic_module(scope, name, &[], stopped);
+        module
+            .instantiate_module(scope, |_, _, _, _| unreachable!())
+            .unwrap();
+        let handler = std::pin::pin!(v8::TryCatch::new(scope));
+        let scope = &mut handler.init();
+        assert!(matches!(
+            crate::script_execution::evaluate_module(scope, module),
+            Err(moli_v8_util::js::JsFailure::Terminated)
+        ));
         assert!(scope.has_caught());
         assert!(!scope.has_terminated());
+        assert!(moli_v8_util::js::is_stopping(scope));
+        assert_eq!(module.get_status(), v8::ModuleStatus::Errored);
+        assert!(module.get_exception().is_undefined());
     });
 }
 
