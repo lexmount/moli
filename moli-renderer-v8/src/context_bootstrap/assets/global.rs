@@ -389,8 +389,13 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::SVGAnimatedNumberList::NAME
             | api::SVGAnimatedPreserveAspectRatio::NAME
             | api::SVGAnimatedTransformList::NAME
+            | api::SVGLengthList::NAME
             | api::SVGNumber::NAME
+            | api::SVGNumberList::NAME
+            | api::SVGPointList::NAME
+            | api::SVGStringList::NAME
             | api::SVGPreserveAspectRatio::NAME
+            | api::SVGTransformList::NAME
             | api::SecurityPolicyViolationEvent::NAME
             | api::Screen::NAME
             | api::ScreenOrientation::NAME
