@@ -35,6 +35,12 @@ pub(crate) fn live_named_node_map_wrapper<'s>(
         refresh_named_node_map_wrapper(scope, wrapper, element);
         return wrapper;
     }
+    // The first access can be a borrowed getter. Allocate the cached map
+    // in the element's realm, including after a cross-document adoption.
+    let context = element
+        .get_creation_context(scope)
+        .expect("element wrapper must have a creation context");
+    let scope = &mut v8::ContextScope::new(scope, context);
     // The attributes getter already resolved this host from the receiver.
     // The public bridge can be absent while that host is still installed.
     let template = unsafe { &mut *runtime_ptr }
