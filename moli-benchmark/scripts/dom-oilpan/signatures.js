@@ -226,6 +226,21 @@
       return document.createElement('x-internals').internals;
     }, v => v.shadowRoot),
   };
+  // Drain once to separate next() receiver checks from cursor construction.
+  for (const [name, open] of [
+    ['eventCountsNext', () => performance.eventCounts.keys()],
+    ['headersNext', () => new Headers().keys()],
+    ['formDataNext', () => new FormData().entries()],
+    ['paramsNext', () => new URLSearchParams().values()],
+    ['fontSetNext', () => document.fonts.values()],
+    ['styleMapNext', () => document.body.attributeStyleMap.keys()],
+  ]) {
+    cases[name] = stable(() => {
+      const cursor = open();
+      while (!cursor.next().done) {}
+      return cursor;
+    }, cursor => cursor.next().done, 'calls');
+  }
   for (const [name, test] of Object.entries(shared)) {
     cases[name + 'Worker'] = {...test, worker: true};
   }

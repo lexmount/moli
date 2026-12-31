@@ -190,6 +190,24 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
     }
 
     use crate::web_api_interfaces as api;
+    // These iterators each allocate from a dedicated hidden template.
+    if matches!(
+        owner.name(),
+        api::CSSFontFeatureValuesMapIterator::NAME
+            | api::CustomStateSetIterator::NAME
+            | api::EventCountsIterator::NAME
+            | api::FontFaceSetIterator::NAME
+            | api::FormDataIterator::NAME
+            | api::GPUSupportedFeaturesIterator::NAME
+            | api::HeadersIterator::NAME
+            | api::StylePropertyMapReadOnlyIterator::NAME
+            | api::URLSearchParamsIterator::NAME
+            | api::ViewTransitionTypeSetIterator::NAME
+            | api::WGSLLanguageFeaturesIterator::NAME
+    ) {
+        return true;
+    }
+
     matches!(
         owner.name(),
         api::AnimationTimeline::NAME
