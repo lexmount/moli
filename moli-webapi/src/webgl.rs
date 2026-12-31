@@ -1851,7 +1851,7 @@ struct WebGl2RenderingContextTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WEBGLLoseContext, enumerable)]
+#[webapi(interface = web_api_interfaces::WEBGLLoseContext, enumerable, signature)]
 struct WebGlLoseContextTemplateMethodsDeclaration {
     #[webapi(method = "loseContext", length = 0, callback = webgl_lose_context_noop_callback)]
     lose_context: (),
