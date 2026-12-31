@@ -37,7 +37,6 @@ pub(crate) struct ResolvedEventTarget<'s> {
     pub(super) handler_owner: v8::Local<'s, v8::Object>,
     // A logical target: realm projection and DOM retargeting remain separate.
     pub(super) dispatch_target: v8::Local<'s, v8::Object>,
-    shared: bool,
 }
 
 fn native_target<'s>(
@@ -61,7 +60,6 @@ pub(crate) fn resolve_event_target<'s>(
         listener_owner: owner.unwrap_or(handler_owner),
         handler_owner,
         dispatch_target: DispatchTarget::get_object(scope, handler_owner).unwrap_or(receiver),
-        shared: owner.is_some(),
     })
 }
 
@@ -77,20 +75,35 @@ pub(crate) fn bind_dispatch_target<'s>(
     DispatchTarget::set(scope, target, dispatch_target.into());
 }
 
+// Projection already has its logical dispatch target. It only needs the
+// native wrapper and the shared registry owner, if one was registered.
+fn shared_owners<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>)> {
+    let native = native_target(scope, receiver)?;
+    Some((native, ListenerOwner::get_object(scope, native)?))
+}
+
 pub(super) fn is_shared_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> bool {
-    resolve_event_target(scope, target).is_some_and(|target| target.shared)
+    shared_owners(scope, target).is_some()
 }
 
-pub(super) fn shared_target_owner<'s>(
+/// Listener registration and removal only need the registry owner. Read the
+/// fixed dispatch target separately when an event is actually dispatched.
+pub(crate) fn shared_target_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
     // Native aliases share the backing registry while dispatch keeps the
     // original wrapper for callback this and Event.target.
-    resolve_event_target(scope, target).map_or(target, |target| target.listener_owner)
+    let Some(native) = native_target(scope, target) else {
+        return target;
+    };
+    ListenerOwner::get_object(scope, native).unwrap_or(native)
 }
 
 /// Share listener storage and register the wrapper for realm projection.
@@ -141,17 +154,10 @@ pub(super) fn target_in_realm<'s>(
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
             .unwrap_or(target);
     }
-    let receiver = target;
-    let Some(identity) = resolve_event_target(scope, target) else {
-        return receiver;
+    let Some((target, owner)) = shared_owners(scope, target) else {
+        // Ordinary native aliases retain their own public identity.
+        return target;
     };
-    if !identity.shared {
-        // Ordinary native aliases retain their own public identity. Shared
-        // platform objects instead project the native receiver's world wrapper.
-        return receiver;
-    }
-    let target = identity.handler_owner;
-    let owner = identity.listener_owner;
     if crate::web_api_interfaces::Animation::is_instance(scope, target) {
         return super::animation_runtime::animation_target_in_realm(scope, target, context)
             .unwrap_or(target);

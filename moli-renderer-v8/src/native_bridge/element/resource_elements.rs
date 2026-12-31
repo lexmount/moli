@@ -1393,7 +1393,7 @@ fn html_script_element_supports_callback<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLScriptElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLScriptElement, enumerable, signature)]
 pub(super) struct HtmlScriptElementTemplateDeclaration {
     #[webapi(static_method, length = 1, callback = html_script_element_supports_callback)]
     supports: (),
@@ -1494,7 +1494,7 @@ pub(super) struct HtmlScriptElementTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGScriptElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGScriptElement, enumerable, signature)]
 pub(super) struct SvgScriptElementPrototypeDeclaration {
     #[webapi(
         accessor_property = "fetchPriority",
@@ -1544,7 +1544,7 @@ pub(super) struct SvgImageElementPrototypeDeclaration {
 macro_rules! hyperlink_url_bindings {
     ($name:ident, $interface:ident, $href_setter:ident $(, $stringifier:ident)?) => {
         #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+        #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
         pub(super) struct $name {
             $(
                 #[webapi(method = "toString", length = 0, callback = $stringifier)]
@@ -1634,7 +1634,7 @@ hyperlink_url_bindings!(
 );
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MathMLAnchorElement, enumerable)]
+#[webapi(interface = web_api_interfaces::MathMLAnchorElement, enumerable, signature)]
 pub(super) struct MathMlAnchorElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1808,7 +1808,7 @@ pub(super) struct HtmlImageElementUrlPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLSourceElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLSourceElement, enumerable, signature)]
 pub(super) struct HtmlSourceElementUrlPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1858,7 +1858,7 @@ pub(super) struct HtmlSourceElementUrlPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLEmbedElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLEmbedElement, enumerable, signature)]
 pub(super) struct HtmlEmbedElementUrlPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1910,7 +1910,7 @@ pub(super) struct HtmlEmbedElementUrlPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLFrameElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLFrameElement, enumerable, signature)]
 pub(super) struct HtmlFrameElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property = "noResize",
@@ -2001,7 +2001,7 @@ fn iframe_allow_payment_request_setter<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLIFrameElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLIFrameElement, enumerable, signature)]
 pub(super) struct HtmlIFrameElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2045,8 +2045,8 @@ pub(super) struct HtmlIFrameElementPrototypeDeclaration {
     referrer_policy: (),
     #[webapi(
         accessor_property,
-        getter = node_sandbox_getter_function,
-        setter = node_sandbox_setter_function
+        getter = class_list::iframe_sandbox_getter_function,
+        setter = class_list::iframe_sandbox_setter_function
     )]
     sandbox: (),
     #[webapi(
@@ -2135,7 +2135,7 @@ pub(super) struct HtmlIFrameElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLBaseElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLBaseElement, enumerable, signature)]
 pub(super) struct HtmlBaseElementUrlPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2146,7 +2146,7 @@ pub(super) struct HtmlBaseElementUrlPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLLinkElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLLinkElement, enumerable, signature)]
 pub(super) struct HtmlLinkElementUrlPrototypeDeclaration {
     #[webapi(
         accessor_property = "imageSizes",
@@ -2253,7 +2253,7 @@ pub(super) struct HtmlLinkElementUrlPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLStyleElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLStyleElement, enumerable, signature)]
 pub(super) struct HtmlStyleElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2284,7 +2284,7 @@ pub(super) struct HtmlStyleElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGStyleElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGStyleElement, enumerable, signature)]
 pub(super) struct SvgStyleElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2316,7 +2316,7 @@ pub(super) struct SvgStyleElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLDetailsElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLDetailsElement, enumerable, signature)]
 pub(super) struct HtmlDetailsElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2327,7 +2327,7 @@ pub(super) struct HtmlDetailsElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLDialogElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLDialogElement, enumerable, signature)]
 pub(super) struct HtmlDialogElementPrototypeDeclaration {
     #[webapi(
         accessor_property = "closedBy",
@@ -2358,7 +2358,7 @@ pub(super) struct HtmlDialogElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLMetaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLMetaElement, enumerable, signature)]
 pub(super) struct HtmlMetaElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2384,7 +2384,7 @@ pub(super) struct HtmlMetaElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLMetaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLMetaElement, enumerable, signature)]
 pub(super) struct HtmlMetaElementMediaPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2396,7 +2396,7 @@ pub(super) struct HtmlMetaElementMediaPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAnchorElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLAnchorElement, enumerable, signature)]
 pub(super) struct HtmlAnchorElementTargetPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2413,7 +2413,7 @@ pub(super) struct HtmlAnchorElementTargetPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable, signature)]
 pub(super) struct HtmlAreaElementTargetPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2430,7 +2430,7 @@ pub(super) struct HtmlAreaElementTargetPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable, signature)]
 pub(super) struct HtmlAreaElementReferrerPolicyPrototypeDeclaration {
     #[webapi(
         accessor_property = "referrerPolicy",
@@ -2442,7 +2442,7 @@ pub(super) struct HtmlAreaElementReferrerPolicyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable, signature)]
 pub(super) struct HtmlAreaElementPrototypeDeclaration {
     #[webapi(
         accessor_property = "windowFeatures",
@@ -2509,7 +2509,7 @@ pub(super) struct HtmlAreaElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLBaseElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLBaseElement, enumerable, signature)]
 pub(super) struct HtmlBaseElementTargetPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2520,7 +2520,7 @@ pub(super) struct HtmlBaseElementTargetPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLLinkElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLLinkElement, enumerable, signature)]
 pub(super) struct HtmlLinkElementTargetPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2534,7 +2534,7 @@ macro_rules! html_rel_bindings {
     ($(($name:ident, $interface:ident, $reflection:ident)),+ $(,)?) => {
         $(
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+            #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
             pub(super) struct $name {
                 #[webapi(
                     accessor_property,
@@ -2566,7 +2566,7 @@ html_rel_bindings! {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGAElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGAElement, enumerable, signature)]
 pub(super) struct SvgAElementPrototypeDeclaration {
     #[webapi(
         accessor_property,

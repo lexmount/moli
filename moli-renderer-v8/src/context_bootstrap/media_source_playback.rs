@@ -51,7 +51,7 @@ struct SourcePrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SourceBuffer, enumerable)]
+#[webapi(interface = web_api_interfaces::SourceBuffer, enumerable, signature)]
 struct BufferPrototype {
     #[webapi(accessor_property, resolved_getter = updating)]
     updating: (),
@@ -72,7 +72,7 @@ struct BufferPrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SourceBufferList, enumerable)]
+#[webapi(interface = web_api_interfaces::SourceBufferList, enumerable, signature)]
 struct ListPrototype {
     #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onaddsourcebuffer"))]
     onaddsourcebuffer: (),
@@ -141,7 +141,8 @@ pub(super) fn install<'s>(
             template.prototype_template(scope),
         ),
         "SourceBufferList" => {
-            ListPrototype::initialize_prototype_template(scope, template.prototype_template(scope))
+            ListPrototype::initialize_prototype_template(scope, template.prototype_template(scope));
+            install_list_index(template.instance_template(scope));
         }
         _ => {}
     }
@@ -425,18 +426,13 @@ fn lists<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let template = moli_webapi_declare::web_api_object_template(scope, 1);
-    template.set_indexed_property_handler(
-        v8::IndexedPropertyHandlerConfiguration::new()
-            .getter(index)
-            .query(query_index),
-    );
-    let Some(list) = template.new_instance(scope) else {
+    let Ok(list) = web_api_interfaces::SourceBufferList::DESCRIPTOR.bind_indexed(
+        scope,
+        ListObject::new(source),
+        install_list_index,
+    ) else {
         return;
     };
-    if ListObject::new(source).bind_into(scope, list).is_err() {
-        return;
-    }
     initialize_simple_event_target(scope, list);
     set_private_value(scope, source, &key, list.into());
     rv.set(list.into());
@@ -473,6 +469,14 @@ fn list_length<'s>(
 ) {
     let list = target(scope, args.this());
     rv.set_uint32(list_buffers(scope, list).map_or(0, |buffers| buffers.length()));
+}
+
+fn install_list_index(template: v8::Local<'_, v8::ObjectTemplate>) {
+    template.set_indexed_property_handler(
+        v8::IndexedPropertyHandlerConfiguration::new()
+            .getter(index)
+            .query(query_index),
+    );
 }
 
 fn index<'s>(

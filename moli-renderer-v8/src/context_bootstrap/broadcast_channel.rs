@@ -48,7 +48,7 @@ struct BroadcastChannelObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::BroadcastChannel, enumerable)]
+#[webapi(interface = web_api_interfaces::BroadcastChannel, enumerable, signature)]
 struct BroadcastChannelPrototypeDeclaration {
     #[webapi(
         accessor_property,

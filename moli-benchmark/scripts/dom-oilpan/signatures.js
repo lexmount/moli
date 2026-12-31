@@ -1,0 +1,254 @@
+// Each case runs in its own realm. Create receivers before timing.
+// The iteration case includes cursor creation. Worker startup stays outside the timer.
+(() => {
+  const count = 262144;
+  const points = () => Array.from({length: 128}, (_, i) => new DOMPoint(i, 1));
+
+  function workload(make, measure, unit) {
+    let values;
+    return {
+      count, unit,
+      setup() { values ??= make(); },
+      run() { return measure(values); },
+    };
+  }
+
+  function webglCases(kind) {
+    const prototype = () => kind === 'webgl'
+      ? WebGLRenderingContext.prototype : WebGL2RenderingContext.prototype;
+    const make = () => {
+      const gl = new OffscreenCanvas(4, 4).getContext(kind);
+      if (!gl) throw Error(kind + ' unavailable');
+      return gl;
+    };
+    const calls = (name, measure, setup = make) => workload(setup, values => {
+      const hits = measure(values);
+      if (hits !== count) throw Error(kind + '.' + name);
+      return hits;
+    }, 'calls');
+    return {
+      [kind + 'Call']: calls('isContextLost', gl => {
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += gl.isContextLost() === false;
+        return hits;
+      }),
+      [kind + 'Bind']: calls('bindBuffer', gl => {
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += gl.bindBuffer(0x8892, null) === undefined;
+        return hits;
+      }),
+      [kind + 'Error']: calls('getError', gl => {
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += gl.getError() === 0;
+        return hits;
+      }),
+      [kind + 'Borrow']: calls('borrowed isContextLost', gl => {
+        const get = prototype().isContextLost;
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += get.call(gl) === false;
+        return hits;
+      }),
+      [kind + 'Param']: calls('getParameter', ({gl, expected}) => {
+        const get = prototype().getParameter;
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += get.call(gl, 0x0D33) === expected;
+        return hits;
+      }, () => {
+        const gl = make();
+        const expected = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+        if (!Number.isInteger(expected) || expected <= 0) throw Error(kind + '.MAX_TEXTURE_SIZE');
+        return {gl, expected};
+      }),
+      [kind + 'Blend']: calls('blendColor', gl => {
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += gl.blendColor(0.1, 0.5, 0, 1) === undefined;
+        return hits;
+      }),
+    };
+  }
+
+  // WebGL 2 also exposes this attribute on builds predating the WebGL 1 binding.
+  function colorContext() {
+    const gl = new OffscreenCanvas(4, 4).getContext('webgl2');
+    if (gl?.drawingBufferColorSpace !== 'srgb') throw Error('WebGL2 drawing buffer color space');
+    return gl;
+  }
+
+  // A native sRGB-only buffer can decline Display P3. Probe once outside the timer.
+  function requestedColorSpace(requested) {
+    const gl = colorContext();
+    if (requested !== 'srgb') gl.drawingBufferColorSpace = requested;
+    const expected = gl.drawingBufferColorSpace;
+    if (expected !== 'srgb' && expected !== requested) throw Error('WebGL2 color space');
+    return {gl, expected};
+  }
+
+  function colorRead(requested) {
+    return workload(() => requestedColorSpace(requested), ({gl, expected}) => {
+      let hits = 0;
+      for (let i = 0; i < count; ++i) hits += gl.drawingBufferColorSpace === expected;
+      if (hits !== count) throw Error('WebGL2 color space read');
+      return hits;
+    }, 'reads');
+  }
+
+  const shared = {
+    canvasAlpha: workload(() => new OffscreenCanvas(4, 4).getContext('2d'), context => {
+      let sum = 0;
+      for (let i = 0; i < count; ++i) sum += context.globalAlpha;
+      if (sum !== count) throw Error('OffscreenCanvasRenderingContext2D.globalAlpha');
+      return sum;
+    }, 'reads'),
+    eventType: workload(
+      () => Array.from({length: 128}, () => new Event('tick')),
+      events => {
+        let sum = 0;
+        for (let i = 0; i < count; ++i) sum += events[i & 127].type.length;
+        if (sum !== count * 4) throw Error('Event.type');
+        return sum;
+      }, 'reads'),
+    eventDispatch: workload(() => [new EventTarget(), new Event('tick')], ([target, event]) => {
+      let sent = 0;
+      for (let i = 0; i < count; ++i) sent += target.dispatchEvent(event);
+      if (sent !== count) throw Error('EventTarget.dispatchEvent');
+      return sent;
+    }, 'calls'),
+    ...webglCases('webgl'),
+    ...webglCases('webgl2'),
+    webgl2ColorDefault: colorRead('srgb'),
+    webgl2ColorRead: colorRead('display-p3'),
+    webgl2ColorWrite: workload(() => requestedColorSpace('display-p3'), ({gl, expected}) => {
+      for (let i = 0; i < count; ++i) gl.drawingBufferColorSpace = i & 1 ? 'display-p3' : 'srgb';
+      if (gl.drawingBufferColorSpace !== expected) throw Error('WebGL2 color space write');
+      return count;
+    }, 'writes'),
+    unitRead: workload(
+      () => Array.from({length: 128}, (_, i) => CSS.px(i)),
+      values => {
+        let sum = 0;
+        for (let i = 0; i < count; ++i) sum += values[i & 127].value;
+        if (sum !== count * 63.5) throw Error('CSSUnitValue.value');
+        return sum;
+      }, 'reads'),
+    strategyRead: workload(
+      () => Array.from({length: 128}, (_, i) => new CountQueuingStrategy({highWaterMark: i})),
+      values => {
+        let sum = 0;
+        for (let i = 0; i < count; ++i) sum += values[i & 127].highWaterMark;
+        if (sum !== count * 63.5) throw Error('CountQueuingStrategy.highWaterMark');
+        return sum;
+      }, 'reads'),
+    pointRead: workload(points, values => {
+      let sum = 0;
+      for (let i = 0; i < count; ++i) sum += values[i & 127].x;
+      if (sum !== count * 63.5) throw Error('DOMPoint.x read');
+      return sum;
+    }, 'reads'),
+    pointWrite: workload(points, values => {
+      for (let i = 0; i < count; ++i) values[i & 127].x = i;
+      if (!values.every((point, i) => point.x === count - 128 + i))
+        throw Error('DOMPoint.x write');
+      return count;
+    }, 'writes'),
+    inheritedRead: workload(() => ({
+      values: points(),
+      get: Object.getOwnPropertyDescriptor(DOMPointReadOnly.prototype, 'x').get,
+    }), ({values, get}) => {
+      let sum = 0;
+      for (let i = 0; i < count; ++i) sum += get.call(values[i & 127]);
+      if (sum !== count * 63.5) throw Error('DOMPointReadOnly.x on DOMPoint');
+      return sum;
+    }, 'reads'),
+    paramsIteration: workload(() => new URLSearchParams('a=1&b=2&c=3'), params => {
+      let hits = 0;
+      for (let i = 0; i < count / 4; ++i) {
+        const cursor = params.keys();
+        hits += cursor.next().value === 'a';
+        hits += cursor.next().value === 'b';
+        hits += cursor.next().value === 'c';
+        hits += cursor.next().done;
+      }
+      if (hits !== count) throw Error('URLSearchParams Iterator.next');
+      return hits;
+    }, 'calls'),
+    paramsHas: workload(
+      () => Array.from({length: 128}, (_, i) => new URLSearchParams(i & 1 ? 'a=1' : 'b=2')),
+      values => {
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += values[i & 127].has('a');
+        if (hits !== count / 2) throw Error('URLSearchParams.has');
+        return hits;
+      }, 'calls'),
+  };
+  // Window bindings can return different values across engines. Snapshot
+  // each receiver outside the timing loop and verify repeat reads.
+  function stable(make, read, unit = 'reads') {
+    return workload(() => {
+      const value = make();
+      return {value, expected: read(value)};
+    }, ({value, expected}) => {
+      let hits = 0;
+      for (let i = 0; i < count; ++i) hits += read(value) === expected;
+      if (hits !== count) throw Error('Window receiver changed during measurement');
+      return hits;
+    }, unit);
+  }
+
+  function classTokens(doc = document) {
+    const el = doc.createElement('div');
+    el.className = 'a b c';
+    return el.classList;
+  }
+
+  const svgX = () => document.createElementNS('http://www.w3.org/2000/svg', 'rect').x;
+  const cases = {
+    ...shared,
+    classListLength: stable(classTokens, v => v.length),
+    classListValue: stable(classTokens, v => v.value),
+    classListContains: stable(classTokens, v => v.contains('b'), 'calls'),
+    classListItem: stable(classTokens, v => v.item(1), 'calls'),
+    classListIndex: stable(classTokens, v => v[1]),
+    detachedClassListLength: stable(
+      () => classTokens(document.implementation.createHTMLDocument('')), v => v.length),
+    historyLength: stable(() => history, v => v.length),
+    visualViewportWidth: stable(() => visualViewport, v => v.width),
+    pluginArrayLength: stable(() => navigator.plugins, v => v.length),
+    pluginItem: stable(() => navigator.plugins, v => v.item(0), 'calls'),
+    svgBaseVal: stable(svgX, v => v.baseVal),
+    svgNumberValue: stable(
+      () => document.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGNumber(),
+      v => v.value),
+    mediaMetadataTitle: stable(() => new MediaMetadata({title: 'example'}), v => v.title),
+    internalsRoot: stable(() => {
+      customElements.define('x-internals', class extends HTMLElement {
+        constructor() { super(); this.internals = this.attachInternals(); }
+      });
+      return document.createElement('x-internals').internals;
+    }, v => v.shadowRoot),
+  };
+  for (const [name, test] of Object.entries(shared)) {
+    cases[name + 'Worker'] = {...test, worker: true};
+  }
+  // Keep Window-only factories out of the Worker workloads.
+  for (const [name, tag, read, expected] of [
+    ['InputValue', 'input', v => v.value, ''],
+    ['InputType', 'input', v => v.type, 'text'],
+    ['InputDisabled', 'input', v => v.disabled, false],
+    ['TextAreaValue', 'textarea', v => v.value, ''],
+    ['AnchorHref', 'a', v => v.href, ''],
+  ]) {
+    for (const detached of [false, true]) {
+      const key = (detached ? 'detached' : 'window') + name;
+      cases[key] = workload(() => {
+        const doc = detached ? document.implementation.createHTMLDocument('') : document;
+        return Array.from({length: 128}, () => doc.createElement(tag));
+      }, values => {
+        let hits = 0;
+        for (let i = 0; i < count; ++i) hits += read(values[i & 127]) === expected;
+        if (hits !== count) throw Error(key);
+        return hits;
+      }, 'reads');
+    }
+  }
+  return cases;
+})()

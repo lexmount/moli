@@ -19,7 +19,7 @@ globalThis.__pointerCaptureProbe = realms => {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       const receivers = [['live', element], ['detached', document.createElement('div')],
         ['svg', svg], ['windowless', detachedDocument.createElement('div')],
-        ['native-proxy', detachedDocument.createElement('select')]];
+        ['windowless-select', Object.setPrototypeOf(detachedDocument.createElement('select'), null)]];
       for (const [kind, receiver] of receivers) {
         const label = `${prefix}/${owner}/${kind}`;
         run(label + '/required', () => {
@@ -28,7 +28,7 @@ globalThis.__pointerCaptureProbe = realms => {
         });
         for (const [n, value] of [undefined, null, false, 0, -0, NaN, Infinity, -Infinity, 2 ** 32, '0'].entries()) run(label + '/number-' + n, () => {
           const result = outcome(() => method.call(receiver, value));
-          const noFrame = kind === 'windowless' || kind === 'native-proxy';
+          const noFrame = kind === 'windowless' || kind === 'windowless-select';
           const expectedValue = name === 'hasPointerCapture' ? false : undefined;
           record(label + '/number-' + n, {result: noFrame || name === 'hasPointerCapture'
             ? !result.error && result.value === expectedValue
@@ -52,7 +52,7 @@ globalThis.__pointerCaptureProbe = realms => {
           const value = new Proxy({}, {get(_, key) {trace.push(String(key)); return key === Symbol.toPrimitive ? hint => {trace.push(hint); return 0;} : undefined;}});
           const result = outcome(() => method.call(receiver, value));
           record(label + '/author-number-proxy', {converted: JSON.stringify(trace) === JSON.stringify(['Symbol(Symbol.toPrimitive)', 'number']),
-            result: name === 'hasPointerCapture' ? !result.error && result.value === false : (kind === 'windowless' || kind === 'native-proxy') ? !result.error && result.value === undefined : result.error?.name === 'NotFoundError'}, trace);
+            result: name === 'hasPointerCapture' ? !result.error && result.value === false : (kind === 'windowless' || kind === 'windowless-select') ? !result.error && result.value === undefined : result.error?.name === 'NotFoundError'}, trace);
         });
       }
       const revoked = Proxy.revocable(element, {}); revoked.revoke();

@@ -23,8 +23,8 @@ fn svg_animated_number_receivers_and_float_reflection() {
 }
 
 #[test]
-fn svg_animated_number_registered_proxies_share_owner_and_value_state() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://svg-number-proxies.test/");
+fn svg_animated_number_borrowed_getters_and_setters_preserve_owner_and_value_state() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-number-borrowed.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")
         .unwrap();
     assert_svg_animated_number_probe(&mut vm, 31380);
@@ -44,31 +44,6 @@ fn svg_animated_number_registered_proxies_share_owner_and_value_state() {
       }
     "#,
     )
-    .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for name in ["__nativeSvgNumberOwners", "__nativeSvgNumberValues"] {
-            let key = crate::util::v8str(scope, name);
-            let entries = global.get(scope, key.into()).unwrap();
-            let entries = v8::Local::<v8::Array>::try_from(entries).unwrap();
-            for index in 0..entries.length() {
-                let entry = entries.get_index(scope, index).unwrap();
-                let entry = v8::Local::<v8::Object>::try_from(entry).unwrap();
-                let key = crate::util::v8str(scope, "target");
-                let target = entry.get(scope, key.into()).unwrap();
-                let target = v8::Local::<v8::Object>::try_from(target).unwrap();
-                let handler = crate::util::new_null_prototype_object(scope);
-                let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-                moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-                let key = crate::util::v8str(scope, "proxy");
-                assert_eq!(
-                    entry.create_data_property(scope, key.into(), proxy.into()),
-                    Some(true)
-                );
-            }
-        }
-        Ok(())
-    })
     .unwrap();
     assert_svg_animated_number_probe(&mut vm, 32106);
 }

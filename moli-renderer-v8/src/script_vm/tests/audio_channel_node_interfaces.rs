@@ -42,21 +42,15 @@ fn audio_graph_derived_arguments_preserve_ports_and_late_conversion_errors() {
 }
 
 #[test]
-fn registered_channel_factories_share_ports_with_the_context_graph() {
+fn borrowed_channel_factories_share_ports_with_the_context_graph() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.audio = new OfflineAudioContext(2, 128, 44100);
-        void (globalThis.view = new Proxy(audio, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
     let result = vm
         .eval(
-            r###"(() => {
-        const split = view.createChannelSplitter(3);
-        const merge = view.createChannelMerger(3);
+            r#"(() => {
+        const audio = new OfflineAudioContext(2, 128, 44100);
+        const proto = Object.getPrototypeOf(audio);
+        const split = proto.createChannelSplitter.call(audio, 3);
+        const merge = proto.createChannelMerger.call(audio, 3);
         if (split.context !== audio || merge.context !== audio) return 'graph';
         if (split.numberOfOutputs !== 3 || merge.numberOfInputs !== 3) return 'ports';
         audio.createGain().connect(split);
@@ -65,7 +59,7 @@ fn registered_channel_factories_share_ports_with_the_context_graph() {
         try { split.connect(merge, 3, 0); return 'invalid output'; }
         catch (e) { if (e.name !== 'IndexSizeError') throw e; }
         return 'ok';
-    })()"###,
+    })()"#,
         )
         .unwrap();
     assert_eq!(result, "ok");

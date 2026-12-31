@@ -33,7 +33,7 @@ fn svg_geometry_methods_validate_native_receivers_before_conversion() {
 }
 
 #[test]
-fn svg_geometry_methods_use_registered_proxy_geometry_without_author_traps() {
+fn svg_geometry_methods_preserve_geometry_and_reject_author_wrappers() {
     let mut vm =
         new_storage_page_task_executor_test_vm("https://svg-geometry-method-proxies.test/");
     vm.eval(
@@ -47,47 +47,30 @@ fn svg_geometry_methods_use_registered_proxy_geometry_without_author_traps() {
         "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "rect");
-        let rect = global.get(scope, key.into()).unwrap();
-        let rect = v8::Local::<v8::Object>::try_from(rect).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, rect, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "nativeProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
             for (const realm of [window, childWindow]) {
                 const graphics = realm.SVGGraphicsElement.prototype;
                 const geometry = realm.SVGGeometryElement.prototype;
-                const point = geometry.getPointAtLength.call(nativeProxy, 5);
+                const point = geometry.getPointAtLength.call(rect, 5);
                 if (point.x !== 7 || point.y !== 3 ||
                     Object.getPrototypeOf(point) !== realm.DOMPoint.prototype ||
-                    geometry.getTotalLength.call(nativeProxy) !== 40 ||
-                    !geometry.isPointInFill.call(nativeProxy, {x: 5, y: 5})) {
-                    throw Error('native proxy geometry or result realm');
+                    geometry.getTotalLength.call(rect) !== 40 ||
+                    !geometry.isPointInFill.call(rect, {x: 5, y: 5})) {
+                    throw Error('geometry or result realm');
                 }
-                const box = graphics.getBBox.call(nativeProxy);
+                const box = graphics.getBBox.call(rect);
                 if (Object.getPrototypeOf(box) !== realm.DOMRect.prototype) throw Error('box realm');
-                graphics.getCTM.call(nativeProxy);
-                graphics.getScreenCTM.call(nativeProxy);
-                geometry.isPointInStroke.call(nativeProxy, {x: 5, y: 5});
+                graphics.getCTM.call(rect);
+                graphics.getScreenCTM.call(rect);
+                geometry.isPointInStroke.call(rect, {x: 5, y: 5});
                 let traps = 0, conversions = 0;
-                const author = new Proxy(nativeProxy, {
+                const author = new Proxy(rect, {
                     get() {traps++; throw 42;}, getPrototypeOf() {traps++; throw 42;}
                 });
-                const revoked = Proxy.revocable(nativeProxy, {}); revoked.revoke();
-                for (const receiver of [author, revoked.proxy, Object.create(nativeProxy)]) {
+                const revoked = Proxy.revocable(rect, {}); revoked.revoke();
+                for (const receiver of [author, revoked.proxy, Object.create(rect)]) {
                     for (const method of [graphics.getBBox, graphics.getCTM, graphics.getScreenCTM,
                         geometry.isPointInFill, geometry.isPointInStroke, geometry.getTotalLength,
                         geometry.getPointAtLength]) {

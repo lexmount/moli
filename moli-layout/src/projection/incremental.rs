@@ -44,6 +44,8 @@ pub(super) struct FragmentPatch {
     pub(super) svg: Vec<crate::pass::InlineSvgViewport>,
     scroll_revision: u64,
     boxes: usize,
+    replacement_principals: Option<PrincipalBoxIndex>,
+    pub(super) principal_index_bytes: usize,
     fragments: FragmentEdit,
     registrations: HashMap<usize, Vec<LayoutFragmentId>>,
     models: usize,
@@ -168,11 +170,20 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             &output.affected,
             output.record_limit,
         )?;
+        // The staged suffix has no index. Budget and report the table
+        // that the complete publication will own after commit.
+        let replacement_principals = previous.principal_boxes.replacement(prefix, world.len());
+        let principal_index_bytes = replacement_principals
+            .as_ref()
+            .unwrap_or(&previous.principal_boxes)
+            .allocation_size();
         let mut patch = FragmentPatch {
             prior: prior.clone(),
             svg,
             scroll_revision: previous.scroll_projection.as_ref()?.scroll_revision,
             boxes: prefix,
+            replacement_principals,
+            principal_index_bytes,
             fragments,
             registrations: HashMap::new(),
             models,
@@ -505,6 +516,11 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         self.pass.tree.boxes.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn principal_index_bytes(&self) -> usize {
+        self.patch.principal_index_bytes
+    }
+
     /// Child layout precedes the atomic commit of all affected Documents.
     pub fn frame_viewport(&self, frame: &crate::FrozenEmbeddedFrame<N>) -> LayoutViewport {
         self.patch
@@ -556,6 +572,7 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         result.estimated_geometry_bytes = result
             .estimated_geometry_bytes
             .saturating_add(self.patch.geometry.retained_bytes)
+            .saturating_add(self.patch.principal_index_bytes)
             .saturating_add_signed(
                 self.patch
                     .fragments
@@ -662,7 +679,18 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
             b.svg_layout = old.svg_layout;
             *old = b;
         }
+        // stage_records verified that every edited prefix box kept its source.
+        let start = if let Some(replacement) = patch.replacement_principals {
+            tree.principal_boxes = replacement;
+            0
+        } else {
+            tree.principal_boxes = std::mem::take(&mut previous.principal_boxes);
+            tree.principal_boxes
+                .remove_tail(&previous.boxes[patch.boxes..]);
+            patch.boxes
+        };
         replace_tail(&mut previous.boxes, patch.boxes, &mut tree.boxes);
+        tree.principal_boxes.extend(&tree.boxes, start);
         tree.adopt_viewports(previous, patch.svg, patch.geometry.resized_frames);
         patch
             .fragments

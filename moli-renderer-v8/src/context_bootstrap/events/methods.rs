@@ -1,11 +1,8 @@
 use super::*;
 use moli_webapi::events::state::EventState;
 
-pub(crate) fn set_event_default_prevented(
-    scope: &mut v8::PinScope<'_, '_>,
-    event: v8::Local<'_, v8::Object>,
-) {
-    let event = super::base::event_backing(scope, event);
+pub(crate) fn set_event_default_prevented(scope: &mut v8::PinScope<'_, '_>, state: EventState<'_>) {
+    let event = state.backing();
     let key = v8str(scope, "defaultPrevented");
     let value = v8::Boolean::new(scope, true).into();
     let _ = event.define_own_property(scope, key.into(), value, Default::default());
@@ -19,7 +16,7 @@ pub(in crate::context_bootstrap) fn event_prevent_default_callback<'s>(
 ) {
     let state = EventState::new(scope, instance.target());
     if state.boolean(scope, "cancelable") && !state.flags(scope).passive() {
-        set_event_default_prevented(scope, state.event);
+        set_event_default_prevented(scope, state);
     }
 }
 
@@ -29,11 +26,10 @@ pub(in crate::context_bootstrap) fn event_return_value_getter_function<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let state = EventState::new(scope, instance.target());
-    if state.initialized(scope).is_none() {
+    let Some(state) = EventState::for_accessor(scope, instance.target()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
-    }
+    };
     let default_prevented = state.boolean(scope, "defaultPrevented");
     rv.set(v8::Boolean::new(scope, !default_prevented).into());
 }
@@ -44,18 +40,17 @@ pub(in crate::context_bootstrap) fn event_return_value_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let state = EventState::new(scope, instance.target());
-    if state.initialized(scope).is_none() {
+    let Some(state) = EventState::for_accessor(scope, instance.target()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
-    }
+    };
     if args.get(0).boolean_value(scope)
         || !state.boolean(scope, "cancelable")
         || state.flags(scope).passive()
     {
         return;
     }
-    set_event_default_prevented(scope, state.event);
+    set_event_default_prevented(scope, state);
 }
 
 pub(in crate::context_bootstrap) fn event_cancel_bubble_getter_function<'s>(
@@ -64,11 +59,10 @@ pub(in crate::context_bootstrap) fn event_cancel_bubble_getter_function<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let state = EventState::new(scope, instance.target());
-    if state.initialized(scope).is_none() {
+    let Some(state) = EventState::for_accessor(scope, instance.target()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
-    }
+    };
     let stopped = state.flags(scope).propagation_stopped();
     rv.set(v8::Boolean::new(scope, stopped).into());
 }
@@ -79,11 +73,10 @@ pub(in crate::context_bootstrap) fn event_cancel_bubble_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let state = EventState::new(scope, instance.target());
-    if state.initialized(scope).is_none() {
+    let Some(state) = EventState::for_accessor(scope, instance.target()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
-    }
+    };
     if !args.get(0).boolean_value(scope) {
         return;
     }

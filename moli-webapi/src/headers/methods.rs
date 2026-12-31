@@ -18,7 +18,7 @@ pub(super) use self::mutation::{
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Headers, enumerable)]
+#[webapi(interface = web_api_interfaces::Headers, enumerable, signature)]
 struct HeadersPrototypeMethodsDeclaration {
     #[webapi(method, length = 1, resolved_callback = headers_get_callback)]
     get: (),

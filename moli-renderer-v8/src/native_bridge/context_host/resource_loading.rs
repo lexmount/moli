@@ -2,8 +2,7 @@ use super::{OwnerDispatchScope, PageScriptHost};
 use crate::network::loads::{ResourceLoadDisposition, ResourceLoadKind, ResourceLoadLease};
 use crate::{
     module_runtime::{
-        ModuleAttributesKey, ModuleMapKey, PendingDynamicModuleEvaluationReaction,
-        PendingDynamicModuleImport, WasmModuleRecord,
+        ModuleMapKey, PendingDynamicModuleEvaluationReaction, PendingDynamicModuleImport,
     },
     page_task_queue::RendererResourceCompletionSender,
     renderer_resource_scheduler::RendererResourceScheduler,
@@ -79,14 +78,6 @@ impl PageScriptHost {
         unsafe { &mut *self.document_runtime }.resolve_module_specifier(specifier, base_url)
     }
 
-    pub(crate) fn native_module_wasm_record_for(
-        &self,
-        module: v8::Local<'_, v8::Module>,
-    ) -> Option<WasmModuleRecord> {
-        // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-        unsafe { &*self.document_runtime }.native_module_wasm_record_for(module)
-    }
-
     pub(crate) fn native_wasm_instance_for_namespace<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -94,24 +85,6 @@ impl PageScriptHost {
     ) -> Option<v8::Local<'s, v8::Object>> {
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
         unsafe { &*self.document_runtime }.native_wasm_instance_for_namespace(scope, namespace)
-    }
-
-    pub(crate) fn native_resolved_dependency_module_for(
-        &self,
-        referrer: v8::Local<'_, v8::Module>,
-        specifier: &str,
-        attributes: &ModuleAttributesKey,
-    ) -> Option<v8::Global<v8::Module>> {
-        // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-        unsafe { &*self.document_runtime }
-            .native_resolved_dependency_module_for(referrer, specifier, attributes)
-    }
-
-    pub(crate) fn native_document_modulator_ptr(
-        &self,
-    ) -> *const crate::module_runtime::NativeDocumentModulator {
-        // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-        unsafe { &*self.document_runtime }.native_document_modulator_ptr()
     }
 
     pub(crate) fn start_dynamic_import(
@@ -1491,7 +1464,11 @@ impl PageScriptHost {
     pub(crate) fn resource_scheduler(&self) -> RendererResourceScheduler {
         // Reusing the initial Window replaces its Document completion sender.
         // New requests snapshot that sender; in-flight work keeps its old one.
-        RendererResourceScheduler::new(self.resource_completion_sender())
+        RendererResourceScheduler::new(
+            self.resource_completion_sender(),
+            self.browser_context_runtime(),
+            self.service_worker_client_id_for_window_fetch(None),
+        )
     }
 
     #[cfg(test)]

@@ -122,7 +122,7 @@
       const result = [Object.getOwnPropertyDescriptor(other.Node.prototype, 'baseURI').get.call(a) === expected, reads];
       delete doc.baseURI; return result;
     });
-    check(label + '/registered-native-proxy', [1, label === 'xml' ? 'select' : 'SELECT', null, true, true], () => {
+    check(label + '/select-node', [1, label === 'xml' ? 'select' : 'SELECT', null, true, true], () => {
       const e = doc.createElement('select'); const p = Node.prototype;
       return [Object.getOwnPropertyDescriptor(p, 'nodeType').get.call(e),
         Object.getOwnPropertyDescriptor(p, 'nodeName').get.call(e),

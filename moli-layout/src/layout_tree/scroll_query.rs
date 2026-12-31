@@ -173,7 +173,7 @@ where
     ) -> Option<LayoutIntersectionGeometry> {
         let view = self.source_view(target);
         let mut tree = view.tree;
-        let output = tree.source_output(target).unwrap_or_default();
+        let output = tree.geometry_output(target).unwrap_or_default();
         let mut target_rects = tree.client_rects_for_output(&output);
         let target_box = output.principal_box;
         let target_visible = target_box

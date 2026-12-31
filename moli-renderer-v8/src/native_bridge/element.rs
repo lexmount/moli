@@ -204,8 +204,7 @@ pub(crate) use activation::{
     finish_legacy_activation_for_dispatched_click,
     perform_click_default_action_for_dispatched_event,
     prepare_legacy_activation_for_dispatched_click, replace_contenteditable_selection,
-    replace_contenteditable_selection_after_beforeinput, scroll_to_document_fragment_target,
-    scroll_to_url_fragment_or_top,
+    replace_contenteditable_selection_after_beforeinput, scroll_to_url_fragment_or_top,
 };
 pub(super) use activation::{
     input_show_picker_callback, node_click_callback, select_show_picker_callback,
@@ -240,11 +239,10 @@ pub(crate) use canvas::{
     html_canvas_height_getter_callback, html_canvas_height_setter_callback,
     html_canvas_width_getter_callback, html_canvas_width_setter_callback,
 };
-pub(crate) use class_list::install_dom_token_list_prototype_bindings;
+pub(crate) use class_list::install_dom_token_list_template_bindings;
 pub(super) use class_list::{
-    build_dom_token_list_wrapper_template, html_rel_list_getter_function,
-    html_rel_list_setter_function, link_sizes_getter_function, link_sizes_setter_function,
-    output_html_for_getter_function, output_html_for_setter_function,
+    html_rel_list_getter_function, html_rel_list_setter_function, link_sizes_getter_function,
+    link_sizes_setter_function, output_html_for_getter_function, output_html_for_setter_function,
 };
 pub(super) use content::{
     node_direct_text_content, node_get_html_callback, node_inner_html_getter_function,
@@ -331,8 +329,6 @@ pub(super) use forms::{
     button_form_enctype_getter_function, button_form_enctype_setter_function,
     button_form_method_getter_function, button_form_method_setter_function,
     button_form_no_validate_getter_function, button_form_no_validate_setter_function,
-    button_popover_target_action_getter_function, button_popover_target_action_setter_function,
-    button_popover_target_element_getter_function, button_popover_target_element_setter_function,
     button_type_getter_function, button_type_setter_function, control_check_validity_callback,
     control_labels_getter_function, control_report_validity_callback,
     control_set_custom_validity_callback, control_validation_message_getter_function,
@@ -391,6 +387,8 @@ pub(super) use forms::{
     option_text_setter_function, option_value_getter_function, option_value_setter_function,
     output_default_value_getter_function, output_default_value_setter_function,
     output_type_getter_function, output_value_getter_function, output_value_setter_function,
+    popover_target_action_getter_function, popover_target_action_setter_function,
+    popover_target_element_getter_function, popover_target_element_setter_function,
     progress_max_getter_function, progress_max_setter_function, progress_position_getter_function,
     progress_value_getter_function, progress_value_setter_function, select_add_callback,
     select_autocomplete_getter_function, select_autocomplete_setter_function,
@@ -453,7 +451,8 @@ pub(crate) use geometry::{
     clamp_scroll_position, observable_caret_position, observable_document_metrics,
     observable_event_relative_position, observable_geometry_batch, observable_hit_test,
     observable_hit_test_all, observable_sources_with_fragments, published_geometry_batch,
-    queue_scroll_observable_effects, scroll_node_into_view_at_start, throw_scroll_layout_error,
+    queue_scroll_observable_effects, scroll_document_to_start, scroll_node_into_view_at_start,
+    throw_scroll_layout_error,
 };
 pub(super) use geometry::{element_for_hit_source, live_interaction_target, live_point_target};
 pub(super) use geometry::{
@@ -511,10 +510,9 @@ pub(super) use global_attributes::{
     node_hidden_setter_function, node_inert_getter_function, node_inert_setter_function,
     node_input_mode_getter_function, node_input_mode_setter_function,
     node_is_content_editable_getter_function, node_lang_getter_function, node_lang_setter_function,
-    node_sandbox_getter_function, node_sandbox_setter_function, node_spellcheck_getter_function,
-    node_spellcheck_setter_function, node_tab_index_getter_function,
-    node_tab_index_setter_function, node_title_getter_function, node_title_setter_function,
-    node_translate_getter_function, node_translate_setter_function,
+    node_spellcheck_getter_function, node_spellcheck_setter_function,
+    node_tab_index_getter_function, node_tab_index_setter_function, node_title_getter_function,
+    node_title_setter_function, node_translate_getter_function, node_translate_setter_function,
     node_writing_suggestions_getter_function, node_writing_suggestions_setter_function,
     null_to_empty_dom_string_reflection_getter_function,
     null_to_empty_dom_string_reflection_setter_function, object_archive_getter_function,

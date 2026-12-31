@@ -19,7 +19,7 @@ use super::super::{
         EventSubclassKind, ValueEventKind, build_event_subclass_template,
         build_value_event_template, event_constructor_callback,
     },
-    exposed_interfaces::{TemplateBuildProfile, install_interface_template_metadata},
+    exposed_interfaces::{TemplateBuildProfile, install_interface_template_tag},
     file_api::{
         data_transfer_constructor_callback, file_constructor_callback,
         file_reader_constructor_callback, file_reader_sync_constructor_callback,
@@ -1323,8 +1323,11 @@ fn finalize_constructor_template<'s>(
         template.read_only_prototype();
     }
 
+    // Receiver signatures need the owner before any member is installed.
+    // Keep @@toStringTag in its original position among prototype keys.
+    moli_webapi_declare::register_web_api_constructor(scope, spec.interface, template)?;
     install_constructor_template_bindings(scope, template, spec, profile);
-    install_interface_template_metadata(scope, template, spec.interface)?;
+    install_interface_template_tag(scope, template, spec.interface);
     super::super::webgpu::install(scope, template, spec.interface.name());
 
     Ok(template)

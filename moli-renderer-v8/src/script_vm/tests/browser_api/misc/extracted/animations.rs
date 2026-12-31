@@ -69,7 +69,7 @@ fn animation_accessors_reject_incompatible_receivers() {
                 try { call(); } catch (error) { return error instanceof TypeError; }
                 return false;
             };
-            const members = ['playState', 'pending', 'ready', 'finished', 'effect', 'timeline'];
+            const members = ['playState', 'pending', 'effect', 'timeline'];
             members.every(name => {
                 const {get, set} = Object.getOwnPropertyDescriptor(Animation.prototype, name);
                 return rejects(() => get.call({})) && (!set || rejects(() => set.call({}, null)));
@@ -536,4 +536,36 @@ fn css_animation_interfaces_have_realm_local_constructors_and_exposure() {
 })()
 "#).unwrap(), "passed", "{url}");
     }
+}
+
+#[test]
+fn animation_promise_getters_reject_invalid_receivers() {
+    let mut vm = new_storage_html_test_vm(
+        "https://animation-promise-getters-reject-invalid-receivers.test/",
+    );
+    let result = vm
+        .evaluate_expression_payload_with_await(
+            r#"
+(async () => {
+    const value = document.body.animate([], 1000);
+    for (const name of ["ready", "finished"]) {
+        const get = Object.getOwnPropertyDescriptor(Animation.prototype, name).get;
+        const promise = get.call(value);
+        if (!(promise instanceof Promise) || promise !== value[name]) return name + " identity";
+        for (const receiver of [{}, Object.create(value)]) {
+            const invalid = get.call(receiver);
+            if (!(invalid instanceof Promise) ||
+                !await invalid.then(() => false, error => error instanceof TypeError)) {
+                return name + " receiver";
+            }
+        }
+    }
+    return "ok";
+})()
+"#,
+            true,
+            false,
+        )
+        .unwrap();
+    assert_eq!(result["value"], "ok");
 }

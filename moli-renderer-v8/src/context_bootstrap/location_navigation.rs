@@ -2,7 +2,7 @@ pub(super) use moli_webapi::navigation_values::options::NavigationNavigateHistor
 
 use super::location_runtime::{
     is_same_document_fragment_navigation, location_href_slot, resolve_location_navigation_target,
-    sync_location_object, urls_equal_ignoring_fragment,
+    sync_location_object,
 };
 use super::navigation_activation::install_navigation_transition;
 use super::navigation_callbacks::cancel_active_intercepted_same_document_navigation;
@@ -20,7 +20,7 @@ use super::navigation_events::{
     dispatch_navigation_navigate_event_with_outcome, dispatch_popstate_event,
     queue_hash_change_for_runtime_owner,
 };
-use super::navigation_lifecycle::finish_navigation_error_events;
+use super::navigation_lifecycle::{finish_navigation_error_events, scroll_navigated_document};
 use super::navigation_mutation::{
     apply_local_window_location_navigation, apply_navigation_navigate_same_document,
     sync_local_document_front_from_window, update_navigation_current_entry_for_same_document,
@@ -208,7 +208,7 @@ pub(crate) fn queue_related_popup_navigation<'s>(
     .then(|| LocationNavigateEvent {
         source_element,
         user_initiated,
-        can_intercept: urls_equal_ignoring_fragment(&current_url, &target)
+        can_intercept: moli_url::equal_ignoring_fragment(&current_url, &target)
             || (matches!(current_url.scheme(), "http" | "https")
                 && moli_url::same_origin(&current_url, &target)
                 && current_url.username() == target.username()
@@ -263,7 +263,7 @@ pub(crate) fn meta_refresh_navigation_kind(
     target_url: &url::Url,
     delay_ms: u32,
 ) -> LocationNavigationKind {
-    if urls_equal_ignoring_fragment(current_url, target_url) {
+    if moli_url::equal_ignoring_fragment(current_url, target_url) {
         if target_url.fragment().is_some() {
             LocationNavigationKind::Assign
         } else {
@@ -351,6 +351,7 @@ pub(crate) fn navigate_location_object_with_source_element<'s>(
         raw_target,
         LocationNavigationOptions {
             source_element,
+            dispatch_child_navigate_event_for_all_kinds: true,
             ..Default::default()
         },
     );
@@ -577,27 +578,6 @@ fn navigate_location_object_with_options<'s>(
         {
             return;
         }
-        // Hyperlink fragment activation runs after navigate accepts it.
-        // Intercepted navigation controls its own scroll timing.
-        if source_element.is_some()
-            && runtime_window_is_global(scope, owner)
-            && !navigate_outcome
-                .as_ref()
-                .is_some_and(|outcome| outcome.intercepted)
-            && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
-            && let Err(error) = crate::native_bridge::element::scroll_to_document_fragment_target(
-                scope, host_ptr, &resolved,
-            )
-        {
-            if let Some(message) = v8_string(
-                scope,
-                &format!("Layout failed while scrolling to fragment: {error}"),
-            ) {
-                let exception = v8::Exception::error(scope, message);
-                scope.throw_exception(exception);
-            }
-            return;
-        }
         if let Some(navigation) = navigation {
             cancel_pending_same_document_navigation_finishes(scope, navigation);
         }
@@ -659,29 +639,36 @@ fn navigate_location_object_with_options<'s>(
         } else {
             sync_local_document_front_from_window(scope, owner);
         }
+        if let Some(navigation) = navigation
+            && let Some(outcome) = navigate_outcome.take_if(|outcome| outcome.intercepted)
+        {
+            settle_location_intercepted_same_document_navigation(
+                scope,
+                navigation,
+                outcome,
+                transition_resolver,
+                &current_href,
+            );
+            return;
+        }
+
+        // Commit the URL and fire popstate before the synchronous fragment scroll.
+        // A second scroll at navigatesuccess would overwrite subsequent script scrolls.
+        // Opaque origins take this same path without Navigation API events.
+        if let Err(error) = scroll_navigated_document(scope, owner, &resolved) {
+            crate::native_bridge::element::throw_scroll_layout_error(
+                scope,
+                "fragment navigation",
+                error,
+            );
+            return;
+        }
         if let Some(navigation) = navigation {
-            if navigate_outcome
-                .as_ref()
-                .is_some_and(|outcome| outcome.intercepted)
-            {
-                let outcome = navigate_outcome
-                    .take()
-                    .expect("checked intercepted outcome");
-                settle_location_intercepted_same_document_navigation(
-                    scope,
-                    navigation,
-                    outcome,
-                    transition_resolver,
-                    &current_href,
-                );
-            } else {
-                queue_same_document_navigation_success(
-                    scope,
-                    navigation,
-                    navigate_outcome.as_ref().and_then(|outcome| outcome.signal),
-                    Some(resolved.as_str()),
-                );
-            }
+            queue_same_document_navigation_success(
+                scope,
+                navigation,
+                navigate_outcome.as_ref().and_then(|outcome| outcome.signal),
+            );
         }
         return;
     }

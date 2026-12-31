@@ -454,19 +454,8 @@ fn input_step_by(
         return;
     };
 
-    let outcome = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .filter(|element| element.is_html_input())
-        .ok_or(InputStepError::Unsupported)
-        .and_then(|element| step_input_value(element.input_step_state(), direction, n));
-    match outcome {
-        Ok(InputStepOutcome::Set(value)) => {
-            let runtime = unsafe { &mut *runtime_ptr };
-            let _ = runtime.set_input_value(handle, &value);
-        }
-        Ok(InputStepOutcome::NoChange) => {}
+    match apply_input_step(unsafe { &mut *runtime_ptr }, handle, direction, n) {
+        Ok(()) => {}
         Err(InputStepError::Unsupported) => {
             throw_dom_exception(
                 scope,
@@ -487,6 +476,26 @@ fn input_step_by(
         }
     }
     rv.set_undefined();
+}
+
+pub(in crate::native_bridge::element) fn apply_input_step(
+    runtime: &mut PageScriptHost,
+    handle: DomHandle,
+    direction: InputStepDirection,
+    n: f64,
+) -> Result<(), InputStepError> {
+    let element = runtime
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .filter(|element| element.is_html_input())
+        .ok_or(InputStepError::Unsupported)?;
+    if let InputStepOutcome::Set(value) =
+        step_input_value(element.input_step_state(), direction, n)?
+    {
+        let _ = runtime.set_input_value(handle, &value);
+    }
+    Ok(())
 }
 
 fn input_value_as_number(element: &Element) -> Option<f64> {

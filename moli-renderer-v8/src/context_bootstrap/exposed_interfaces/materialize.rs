@@ -4,7 +4,9 @@ use anyhow::{Result, anyhow};
 use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup};
 
 use super::finalize::finalize_materialized_interface;
-use super::metadata::{ExposedInterfaceMetadata, InterfaceId, ResolvedPrototypeProperty};
+use super::metadata::{
+    ExposedInterfaceMetadata, GlobalInstallation, InterfaceId, ResolvedPrototypeProperty,
+};
 use super::realm_registry::{IntrinsicInterfaceRegistry, RealmInterfaceEntry};
 use super::template_registry::ExposedInterfaceTemplateRegistry;
 use crate::context_bootstrap::constructors::html_element_constructor_with_early_sanity_trap;
@@ -22,6 +24,24 @@ fn named_interface<C>(
     Some((registry, id))
 }
 
+/// During worker bootstrap only template-backed allocations are ready. Keep
+/// constructor and prototype lookups unchanged until eager capture completes.
+pub(super) fn resolve_worker_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    name: &str,
+    kind: WebApiIntrinsicKind,
+) -> WebApiIntrinsicLookup<'s> {
+    if !matches!(kind, WebApiIntrinsicKind::Instance) {
+        return WebApiIntrinsicLookup::Unmanaged;
+    }
+    let Some((registry, id)) =
+        named_interface(scope, name).filter(|(registry, id)| registry.supports_interface(*id))
+    else {
+        return WebApiIntrinsicLookup::Unmanaged;
+    };
+    WebApiIntrinsicLookup::Managed(allocate_instance(scope, &registry, id))
+}
+
 /// Adapter for shared declaration helpers. Recognized Web APIs always resolve
 /// through the realm entry, even when a public binding was deleted or replaced.
 pub(super) fn resolve_web_api_intrinsic<'s>(
@@ -37,9 +57,7 @@ pub(super) fn resolve_web_api_intrinsic<'s>(
             .ok()
             .map(Into::into),
         WebApiIntrinsicKind::Prototype => intrinsic_prototype(scope, &registry, id).ok(),
-        WebApiIntrinsicKind::Instance => instance_template(scope, &registry, id)
-            .ok()
-            .and_then(|template| template.new_instance(scope)),
+        WebApiIntrinsicKind::Instance => allocate_instance(scope, &registry, id),
     })
 }
 
@@ -190,19 +208,19 @@ fn intrinsic_constructor<'s>(
         .map_err(|_| anyhow!("interface {} constructor is not a Function", id.index()))
 }
 
-fn instance_template<'s>(
+fn allocate_instance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     registry: &ExposedInterfaceTemplateRegistry,
     id: InterfaceId,
-) -> Result<v8::Local<'s, v8::ObjectTemplate>> {
-    let realm = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len())?;
+) -> Option<v8::Local<'s, v8::Object>> {
+    let realm = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len()).ok()?;
     if !realm.is_ready(id) {
-        materialize_in_realm(scope, registry, &realm, id)?;
+        materialize_in_realm(scope, registry, &realm, id).ok()?;
     }
-    let template = registry
-        .ready_template(scope, id)
-        .ok_or_else(|| anyhow!("missing FunctionTemplate for interface {}", id.index()))?;
-    Ok(template.instance_template(scope))
+    registry
+        .ready_template(scope, id)?
+        .instance_template(scope)
+        .new_instance(scope)
 }
 
 /// A template can be shared across contexts, but each realm must finish
@@ -211,14 +229,21 @@ fn instance_template<'s>(
 pub(crate) struct IntrinsicInterface(InterfaceId);
 
 impl IntrinsicInterface {
+    pub(crate) fn constructor_template<'s>(
+        scope: &mut v8::PinScope<'s, '_, ()>,
+        name: &str,
+    ) -> Result<(v8::Local<'s, v8::FunctionTemplate>, Self)> {
+        let (registry, id) = named_interface(scope, name)
+            .ok_or_else(|| anyhow!("unknown exposed interface `{name}`"))?;
+        Ok((registry.get_or_build_template(scope, id)?, Self(id)))
+    }
+
     pub(crate) fn template<'s>(
         scope: &mut v8::PinScope<'s, '_, ()>,
         name: &str,
     ) -> Result<(v8::Local<'s, v8::ObjectTemplate>, Self)> {
-        let (registry, id) = named_interface(scope, name)
-            .ok_or_else(|| anyhow!("unknown exposed interface `{name}`"))?;
-        let constructor = registry.get_or_build_template(scope, id)?;
-        Ok((constructor.instance_template(scope), Self(id)))
+        let (constructor, interface) = Self::constructor_template(scope, name)?;
+        Ok((constructor.instance_template(scope), interface))
     }
 
     pub(crate) fn ensure_ready(self, scope: &mut v8::PinScope<'_, '_>) -> Result<()> {
@@ -373,6 +398,16 @@ fn finish_materialized_interface<'s>(
         constructor_prototype,
         realm.realm_kind(),
     )?;
+    // V8 supplies a constructor property on every FunctionTemplate prototype.
+    // A LegacyNoInterfaceObject prototype must inherit Object's constructor.
+    if metadata.installation == GlobalInstallation::LegacyNoInterfaceObject
+        && constructor_prototype.delete(scope, v8str(scope, "constructor").into()) != Some(true)
+    {
+        return Err(anyhow!(
+            "failed to hide {}.prototype.constructor",
+            metadata.name
+        ));
+    }
     realm.publish_ready(
         scope,
         id,

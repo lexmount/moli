@@ -610,13 +610,13 @@ fn parse_xhr_response_document<'s>(
             &source
         }
     };
+    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+        return v8::null(scope).into();
+    };
+    let document_url = unsafe { &*host_ptr }.document_url().clone();
     let document = if metadata.mime == "text/html" {
-        dom_parser::parse_detached_document_from_string(scope, body_text, &metadata.mime)
+        dom_parser::parse_detached_html_document_from_source(scope, document_url, body_text, false)
     } else {
-        let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-            return v8::null(scope).into();
-        };
-        let document_url = unsafe { &*host_ptr }.document_url().clone();
         dom_parser::parse_detached_xml_document_from_source(
             scope,
             document_url,

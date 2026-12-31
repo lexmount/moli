@@ -14,6 +14,8 @@ const EVENT_INITIALIZED_SLOT: &str = "__moliEventInitialized";
 const EVENT_TRUSTED_PRIVATE_SLOT: &str = "__moliEventTrusted";
 const EVENT_TIMESTAMP_PRIVATE_SLOT: &str = "__moliEventTimeStamp";
 const EVENT_IS_TRUSTED_GETTER_FUNCTION_SLOT: &str = "__moliEventIsTrustedGetterFunction";
+/// Private link to a fully constructed event state. Use [`attach_event_backing`]
+/// when publishing a wrapper so its state is validated before any getter runs.
 pub const EVENT_BACKING_SLOT: &str = "__moliEventBacking";
 pub const EVENT_MOUSE_POSITIONLESS_SLOT: &str = "__moliMouseEventPositionless";
 pub const MOUSE_EVENT_RELATIVE_POSITION_SLOT: &str = "__moliMouseEventRelativePosition";
@@ -46,6 +48,20 @@ impl CachedPrivateSlot for ComposedPath {
 struct MouseRelativePosition;
 impl CachedPrivateSlot for MouseRelativePosition {
     const NAME: &'static str = MOUSE_EVENT_RELATIVE_POSITION_SLOT;
+}
+
+/// Bind a wrapper to event state only after the initialization marker exists.
+/// A false marker from Document.createEvent is valid until initEvent is called.
+pub fn attach_event_backing<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    wrapper: v8::Local<'s, v8::Object>,
+    backing: v8::Local<'s, v8::Object>,
+) -> Option<()> {
+    Initialized::get(scope, backing)?;
+    let key = EventBacking::key(scope)?;
+    wrapper
+        .set_private(scope, key, backing.into())?
+        .then_some(())
 }
 
 pub fn event_backing<'s>(
@@ -98,6 +114,17 @@ impl<'s> EventState<'s> {
         Self { event, backing }
     }
 
+    /// A wrapper's private link has already passed attach_event_backing.
+    /// Plain events carry their state directly and still need the marker check.
+    pub fn for_accessor(
+        scope: &mut v8::PinScope<'s, '_>,
+        event: v8::Local<'s, v8::Object>,
+    ) -> Option<Self> {
+        let backing = EventBacking::get_object(scope, event)
+            .or_else(|| Initialized::get(scope, event).map(|_| event))?;
+        Some(Self { event, backing })
+    }
+
     pub fn backing(self) -> v8::Local<'s, v8::Object> {
         self.backing
     }
@@ -139,6 +166,10 @@ impl<'s> EventState<'s> {
         value: v8::Local<'_, v8::Value>,
     ) {
         let _ = self.backing.set(scope, v8str(scope, key).into(), value);
+    }
+
+    pub fn trusted(self, scope: &mut v8::PinScope<'s, '_>) -> bool {
+        Trusted::get(scope, self.backing).is_some_and(|value| value.boolean_value(scope))
     }
 
     pub fn set_trusted(self, scope: &mut v8::PinScope<'s, '_>, trusted: bool) {
@@ -415,11 +446,11 @@ fn event_is_trusted_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, args.this()).is_none() {
+    let Some(state) = EventState::for_accessor(scope, args.this()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
-    }
-    let trusted = event_trusted(scope, args.this());
+    };
+    let trusted = state.trusted(scope);
     rv.set(v8::Boolean::new(scope, trusted).into());
 }
 
@@ -427,10 +458,7 @@ pub fn event_trusted<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
 ) -> bool {
-    let event = event_backing(scope, event);
-    Trusted::get(scope, event)
-        .map(|value| value.boolean_value(scope))
-        .unwrap_or(false)
+    EventState::new(scope, event).trusted(scope)
 }
 
 pub fn mark_event_trusted(scope: &mut v8::PinScope<'_, '_>, event: v8::Local<'_, v8::Object>) {
@@ -633,12 +661,11 @@ pub fn event_value_attribute_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, instance.target()).is_none() {
+    let Some(state) = EventState::for_accessor(scope, instance.target()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
-    }
-    let state = event_backing(scope, instance.target());
-    if let Some(value) = state.get(scope, args.data()) {
+    };
+    if let Some(value) = state.backing().get(scope, args.data()) {
         rv.set(value);
     }
 }
@@ -646,6 +673,33 @@ pub fn event_value_attribute_getter<'s>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn getter_state_requires_a_marker_before_a_wrapper_is_published() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let backing = v8::Object::new(scope);
+        let wrapper = v8::Object::new(scope);
+        assert!(attach_event_backing(scope, wrapper, backing).is_none());
+        assert!(EventState::for_accessor(scope, wrapper).is_none());
+        assert!(EventState::for_accessor(scope, backing).is_none());
+        set_event_initialized(scope, backing, false);
+        attach_event_backing(scope, wrapper, backing).unwrap();
+        for event in [backing, wrapper] {
+            let state = EventState::for_accessor(scope, event).unwrap();
+            assert_eq!(state.backing(), backing);
+            assert_eq!(state.initialized(scope), Some(false));
+        }
+        set_event_initialized(scope, wrapper, true);
+        assert_eq!(
+            EventState::new(scope, backing).initialized(scope),
+            Some(true)
+        );
+    }
 
     #[test]
     fn dispatch_keys_follow_the_backing_event_and_observe_reentrant_changes() {

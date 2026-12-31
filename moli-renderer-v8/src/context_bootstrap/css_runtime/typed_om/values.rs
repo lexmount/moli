@@ -150,7 +150,7 @@ impl<'s> StyleValueFactory<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable, signature)]
 struct CssStyleValuePrototypeDeclaration {
     #[webapi(method = "toString", resolved_callback = css_style_value_to_string_callback, length = 0)]
     to_string: (),

@@ -3,7 +3,7 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::History, enumerable)]
+#[webapi(interface = web_api_interfaces::History, signature, enumerable)]
 struct HistoryTemplateMethodsDeclaration {
     #[webapi(method, length = 0, callback = history_back_callback)]
     back: (),

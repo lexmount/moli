@@ -41,7 +41,7 @@ pub(super) fn history_entry_from_snapshot(
         document: snapshot.document_id.clone(),
         index: snapshot.index,
         scroll_restoration: snapshot.scroll_restoration,
-        scroll_offset: None,
+        scroll_offset: snapshot.scroll_offset,
     }
     .into_ref()
 }

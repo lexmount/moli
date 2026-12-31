@@ -1,10 +1,8 @@
 //! Task-end boundary for an exact child frame-owner `load` delivery.
 //!
-//! The HostLoad body synchronously dispatches the embedding element's `load`
-//! callback, matching Blink's `LocalDOMWindow::DispatchLoadEvent()` handoff to
-//! `FrameOwner::DispatchLoad()`. Microtasks are an ordinary selected-task
-//! boundary: the body leaves them pending and this module maps the typed
-//! post-execution result to the one central Page completion authority.
+//! Native listener callbacks run their own microtasks before the next load
+//! phase. The selected task still owns the final checkpoint and the follow-up
+//! for frames created or removed by those callbacks.
 
 use crate::page_task_queue::{PageChildHostLoadTargetEffect, PageChildHostLoadTurnAction};
 

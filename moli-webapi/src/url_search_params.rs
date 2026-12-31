@@ -1,6 +1,5 @@
-use super::url_api::{apply_url_update, callback_value_string, url_object_value};
+use super::url_api::{apply_url_update, url_object_value};
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{get_private_object, get_private_value, set_private_value};
 use moli_v8_util::{throw_type_error, v8_string};
 use moli_webapi_declare::WebApiFunctionTemplate;
 
@@ -16,7 +15,7 @@ pub use storage::url_search_params_request_body;
 pub use template::build_url_search_params_constructor_template;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::URLSearchParams, enumerable)]
+#[webapi(interface = web_api_interfaces::URLSearchParams, enumerable, signature)]
 struct UrlSearchParamsPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = callbacks::url_search_params_size_getter_callback, enumerable)]
     size: (),

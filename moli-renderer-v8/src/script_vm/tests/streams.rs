@@ -1535,32 +1535,26 @@ JSON.stringify((() => {
 }
 
 #[test]
-fn registered_async_iterator_return_drains_pending_reads_and_unlocks() {
+fn borrowed_async_iterator_return_drains_pending_reads_and_unlocks() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm
+        .eval(
+            r#"(() => {
         globalThis.reason = {};
         globalThis.source = new ReadableStream({
             start(c) { c.enqueue(7); },
             cancel(value) { globalThis.cancelled = value; }
         });
         globalThis.steps = source.values();
-        void (globalThis.stepView = new Proxy(steps, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["stepView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
+        const proto = Object.getPrototypeOf(steps);
         globalThis.outcome = 'pending';
-        Promise.all([stepView.next(), steps.return(reason), stepView.next()]).then(
+        Promise.all([proto.next.call(steps), steps.return(reason), proto.next.call(steps)]).then(
             ([first, last, end]) => {
                 outcome = [first.value, first.done, last.done, last.value === reason,
                     end.done, cancelled === reason, source.locked].join(':');
             }, e => { outcome = e.name; });
         return 'ok';
-    })()"###,
+    })()"#,
         )
         .unwrap();
     assert_eq!(result, "ok");

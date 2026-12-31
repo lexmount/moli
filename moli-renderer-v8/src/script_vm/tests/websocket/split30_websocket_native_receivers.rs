@@ -14,82 +14,63 @@ fn websocket_receivers_match_chromium_across_realms() {
 }
 
 #[test]
-fn websocket_registered_native_proxy_shares_state_and_handlers() {
+fn websocket_borrowed_members_update_state_and_handlers() {
     let mut vm = new_storage_page_task_executor_test_vm("https://websocket-receivers.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'; globalThis.foreign = document.querySelector('iframe').contentWindow; globalThis.socket = new foreign.WebSocket('wss://example.test/socket');").unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "socket");
-        let socket =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, socket, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert!(crate::web_api_interfaces::WebSocket::is_instance(
-            scope,
-            proxy.into()
-        ));
-        let key = crate::util::v8str(scope, "nativeSocket");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(vm.eval(r#"(() => {
+        const proto = Object.getPrototypeOf(socket);
         function check(value, message) { if (!value) throw Error(message); }
         for (const realm of [globalThis, foreign]) {
             for (const name of ['url', 'readyState', 'bufferedAmount', 'extensions', 'protocol', 'binaryType']) {
                 const getter = Object.getOwnPropertyDescriptor(realm.WebSocket.prototype, name).get;
-                check(getter.call(nativeSocket) === socket[name], name + '/canonical state');
+                check(getter.call(socket) === socket[name], name + '/canonical state');
             }
-            check(nativeSocket.readyState === WebSocket.CONNECTING, 'read real native state');
+            check(Reflect.get(proto, 'readyState', socket) === WebSocket.CONNECTING, 'read real native state');
             const setter = Object.getOwnPropertyDescriptor(realm.WebSocket.prototype, 'binaryType').set;
-            setter.call(nativeSocket, 'arraybuffer');
+            setter.call(socket, 'arraybuffer');
             check(socket.binaryType === 'arraybuffer', 'native setter updates target');
             socket.binaryType = 'blob';
-            check(nativeSocket.binaryType === 'blob', 'native getter observes target updates');
+            check(Reflect.get(proto, 'binaryType', socket) === 'blob', 'native getter observes target updates');
             for (const name of ['onopen', 'onmessage', 'onerror', 'onclose']) {
                 const descriptor = Object.getOwnPropertyDescriptor(realm.WebSocket.prototype, name);
                 const callback = () => {};
-                descriptor.set.call(nativeSocket, callback);
-                check(socket[name] === callback && descriptor.get.call(nativeSocket) === callback, name + '/canonical handler');
-                descriptor.set.call(nativeSocket, null);
+                descriptor.set.call(socket, callback);
+                check(socket[name] === callback && descriptor.get.call(socket) === callback, name + '/canonical handler');
+                descriptor.set.call(socket, null);
                 check(socket[name] === null, name + '/canonical handler removal');
             }
         }
         const calls = [], listener = () => calls.push('listener');
-        nativeSocket.addEventListener('message', listener);
-        nativeSocket.onmessage = function(event) {
+        proto.addEventListener.call(socket, 'message', listener);
+        Reflect.set(proto, 'onmessage', function(event) {
             check(this === socket && event.target === socket, 'canonical event target');
             calls.push('handler');
-        };
-        check(socket.onmessage === nativeSocket.onmessage, 'handler slot is shared');
+        }, socket);
+        check(socket.onmessage === Reflect.get(proto, 'onmessage', socket), 'handler slot is shared');
         socket.addEventListener('message', () => calls.push('tail'));
         socket.dispatchEvent(new MessageEvent('message'));
         check(calls.join() === 'listener,handler,tail', 'shared listener and handler dispatch order');
-        nativeSocket.onmessage = () => calls.push('replacement');
+        Reflect.set(proto, 'onmessage', () => calls.push('replacement'), socket);
         calls.length = 0;
         socket.dispatchEvent(new MessageEvent('message'));
         check(calls.join() === 'listener,replacement,tail', 'replacement preserves order');
-        nativeSocket.onmessage = null;
-        nativeSocket.removeEventListener('message', listener);
+        Reflect.set(proto, 'onmessage', null, socket);
+        proto.removeEventListener.call(socket, 'message', listener);
         calls.length = 0;
         socket.dispatchEvent(new MessageEvent('message'));
         check(calls.join() === 'tail' && socket.onmessage === null, 'canonical removal');
         let traps = 0, conversions = 0;
-        const author = new Proxy(nativeSocket, {get() {traps++; throw 42;}});
-        const revoked = Proxy.revocable(nativeSocket, {}); revoked.revoke();
+        const author = new Proxy(socket, {get() {traps++; throw 42;}});
+        const revoked = Proxy.revocable(socket, {}); revoked.revoke();
         const setter = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'binaryType').set;
-        for (const receiver of [Object.create(nativeSocket), author, revoked.proxy]) {
+        for (const receiver of [Object.create(socket), author, revoked.proxy]) {
             let error;
             try { setter.call(receiver, {toString() {conversions++; return 'blob';}}); }
             catch (caught) { error = caught; }
             check(error instanceof TypeError && conversions === 0 && traps === 0, 'author wrappers cannot inherit native identity');
         }
-        nativeSocket.close();
-        check(socket.readyState !== WebSocket.CONNECTING && nativeSocket.readyState === socket.readyState, 'close updates canonical state');
+        proto.close.call(socket);
+        check(socket.readyState !== WebSocket.CONNECTING && Reflect.get(proto, 'readyState', socket) === socket.readyState, 'close updates canonical state');
         return 'ok';
     })()"#).unwrap(), "ok");
 }

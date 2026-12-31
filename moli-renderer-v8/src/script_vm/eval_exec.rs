@@ -258,7 +258,7 @@ fn execute_source_text_on_current_stack_with_completion(
     // A forced close can outlive an inner TryCatch. There is no exception to
     // report to the closing Window and no further checkpoint for this entry.
     if matches!(run_result, Err(moli_v8_util::js::JsFailure::Terminated))
-        || super::page_close_termination_active(&scope)
+        || super::page_close_termination_active(scope.get_current_context())
     {
         return Ok(stopped());
     }

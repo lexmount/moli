@@ -50,14 +50,14 @@ struct RequestCloneShellDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Request, enumerable)]
+#[webapi(interface = web_api_interfaces::Request, enumerable, signature)]
 struct RequestTemplateMethodsDeclaration {
     #[webapi(method = "clone", length = 0, resolved_callback = request_clone_callback)]
     clone: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Response, enumerable)]
+#[webapi(interface = web_api_interfaces::Response, enumerable, signature)]
 struct ResponseTemplateMethodsDeclaration {
     #[webapi(static_method = "error", length = 0, callback = response_static_error_callback)]
     error: (),
@@ -77,7 +77,7 @@ struct ResponseTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Request, enumerable)]
+#[webapi(interface = web_api_interfaces::Request, enumerable, signature)]
 struct RequestSlotAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
     method: (),
@@ -118,7 +118,7 @@ struct RequestSlotAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Response, enumerable)]
+#[webapi(interface = web_api_interfaces::Response, enumerable, signature)]
 struct ResponseSlotAccessorsDeclaration {
     #[webapi(accessor_property, name = "type", resolved_getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 18))]
     response_type: (),

@@ -1,10 +1,43 @@
 use moli_v8_util::v8str;
 
-type MemberCallback = for<'s, 'i> fn(
-    &mut v8::PinScope<'s, 'i>,
-    v8::FunctionCallbackArguments<'s>,
-    v8::ReturnValue<'s>,
-);
+type MemberCallback<'s> =
+    for<'i> fn(&mut v8::PinScope<'s, 'i>, v8::FunctionCallbackArguments<'s>, v8::ReturnValue<'s>);
+
+/// Keep the V8 exception and termination boundary shared across ordinary
+/// methods and accessors. V8 still gets a distinct native entry per member.
+#[inline(never)]
+pub fn invoke_member_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s>,
+    callback: MemberCallback<'s>,
+) {
+    moli_v8_util::js::invoke_native(scope, |scope| callback(scope, args, rv));
+}
+
+/// Validate the receiver inside the native exception boundary. Plain checks
+/// return the unit value. Resolved checks pass the native instance on once.
+#[inline(never)]
+pub fn invoke_checked_member_callback<'s, T>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s>,
+    resolve: for<'i> fn(&mut v8::PinScope<'s, 'i>, v8::Local<'s, v8::Object>) -> Option<T>,
+    callback: for<'i> fn(
+        &mut v8::PinScope<'s, 'i>,
+        T,
+        v8::FunctionCallbackArguments<'s>,
+        v8::ReturnValue<'s>,
+    ),
+) {
+    moli_v8_util::js::invoke_native(scope, |scope| {
+        if let Some(receiver) = resolve(scope, args.this()) {
+            callback(scope, receiver, args, rv);
+        } else {
+            throw_illegal_invocation(scope);
+        }
+    });
+}
 
 /// Completes native constructor identity only after a successful callback.
 /// Callback data, subclass receivers, and replacement return objects retain
@@ -15,7 +48,7 @@ pub fn invoke_web_api_constructor<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
     interface: crate::WebApiInterfaceDescriptor,
-    callback: MemberCallback,
+    callback: MemberCallback<'s>,
 ) {
     if moli_v8_util::js::is_stopping(scope) {
         return;
@@ -59,7 +92,7 @@ pub fn invoke_promise_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
-    callback: MemberCallback,
+    callback: MemberCallback<'s>,
 ) {
     if moli_v8_util::js::is_stopping(scope) {
         return;

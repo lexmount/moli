@@ -413,6 +413,25 @@ fn canvas_styles_round_trip_hsl_and_hwb_with_non_finite_components() {
 }
 
 #[test]
+fn window_webgl_members_check_their_own_interface() {
+    if crate::context_bootstrap::canvas::native_webgl_enabled() {
+        return;
+    }
+    let mut vm = new_storage_html_test_vm("https://webgl-receivers.test/");
+    vm.eval(
+        r#"
+        const gl = document.createElement('canvas').getContext('webgl');
+        const gl2 = new OffscreenCanvas(4, 4).getContext('webgl2');
+    "#,
+    )
+    .unwrap();
+    let result = vm
+        .eval(include_str!("../../../tests/fixtures/webgl-receivers.js"))
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn webgl_contexts_expose_their_canvas_as_a_read_only_prototype_attribute() {
     let mut vm = new_storage_html_test_vm("https://webgl-canvas-owner.test/");
     let result = vm.eval(r##"
@@ -715,8 +734,6 @@ fn context_constructors_are_illegal_while_getcontext_still_builds_instances() {
     'WebGL2RenderingContext',
     'CanvasRenderingContext2D',
     'OffscreenCanvasRenderingContext2D',
-    'WEBGL_debug_renderer_info',
-    'WEBGL_lose_context',
   ];
   return names.flatMap(name => [
     name,
@@ -735,8 +752,6 @@ fn context_constructors_are_illegal_while_getcontext_still_builds_instances() {
         "WebGL2RenderingContext",
         "CanvasRenderingContext2D",
         "OffscreenCanvasRenderingContext2D",
-        "WEBGL_debug_renderer_info",
-        "WEBGL_lose_context",
     ] {
         expected.push_str(&format!(
             "{name}\n\
@@ -760,7 +775,8 @@ fn context_constructors_are_illegal_while_getcontext_still_builds_instances() {
     Object.prototype.toString.call(gl),
     gl.getParameter(gl.VERSION).startsWith('WebGL 1.0'),
     Object.prototype.toString.call(rendererInfo),
-    rendererInfo instanceof WEBGL_debug_renderer_info,
+    !('WEBGL_debug_renderer_info' in window) && !('WEBGL_lose_context' in window) &&
+      rendererInfo.constructor === Object && loseContext.constructor === Object,
     rendererInfo.UNMASKED_VENDOR_WEBGL,
     Object.prototype.toString.call(loseContext),
     typeof loseContext.restoreContext,
@@ -1336,17 +1352,37 @@ fn canvas_text_metrics_uses_the_context_realm() {
               const local = childContext.measureText.call(localContext, 'Hello');
               const foreign = localContext.measureText.call(childContext, 'Hello');
               const getter = Object.getOwnPropertyDescriptor(TextMetrics.prototype, 'width').get;
-              return [
+              const childGetter = Object.getOwnPropertyDescriptor(child.TextMetrics.prototype, 'width').get;
+              const width = foreign.width;
+              const vertical = ['actualBoundingBoxAscent', 'actualBoundingBoxDescent'].map(name => [
+                Object.getOwnPropertyDescriptor(TextMetrics.prototype, name).get, foreign[name]
+              ]);
+              const checks = [
                 Object.getPrototypeOf(local) === TextMetrics.prototype,
                 Object.getPrototypeOf(foreign) === child.TextMetrics.prototype,
-                getter.call(foreign) === foreign.width,
-                foreign.width > 0
-              ].join('|');
+                getter.call(foreign) === width, width > 0,
+                Reflect.get(child.TextMetrics.prototype, 'width', local) === local.width
+              ];
+              try {
+                childGetter.call(Object.create(child.TextMetrics.prototype));
+                return 'accepted forged receiver';
+              } catch (error) {
+                checks.push(error instanceof child.TypeError && !(error instanceof TypeError));
+              }
+              child.TextMetrics = function () { throw Error('author constructor'); };
+              checks.push(childContext.measureText('Hello').width === width);
+              Object.setPrototypeOf(foreign, null);
+              frame.remove();
+              checks.push(getter.call(foreign) === width, childGetter.call(foreign) === width);
+              for (const [read, value] of vertical) {
+                checks.push(Number.isFinite(value), read.call(foreign) === value);
+              }
+              return checks.every(Boolean) ? 'ok' : checks.join('|');
             })()
             "#,
         )
         .expect("TextMetrics should use the canvas context's realm");
-    assert_eq!(result, "true|true|true|true");
+    assert_eq!(result, "ok");
 }
 
 #[cfg(feature = "devtools")]
@@ -6026,6 +6062,45 @@ fn create_image_data_resolves_the_source_overload_only_for_one_argument() {
 #[cfg(feature = "webgl")]
 #[test]
 #[ignore = "requires a working graphics driver"]
+fn native_webgl_color_spaces_match_the_srgb_pixel_pipeline() {
+    let mut vm = new_storage_html_test_vm("https://webgl-srgb.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const source = new OffscreenCanvas(1, 1).getContext("2d");
+    source.fillStyle = "red";
+    source.fillRect(0, 0, 1, 1);
+    for (const kind of ["webgl", "webgl2"]) {
+        const gl = new OffscreenCanvas(1, 1).getContext(kind);
+        gl.clearColor(0, 1, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawingBufferColorSpace = "display-p3";
+        const pixels = new Uint8Array(4);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        if (gl.drawingBufferColorSpace !== "srgb" || pixels.join() !== "0,255,0,255")
+            return kind + " drawing buffer";
+        gl.unpackColorSpace = "display-p3";
+        const texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source.canvas);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        if (gl.unpackColorSpace !== "srgb" || pixels.join() !== "255,0,0,255" || gl.getError())
+            return kind + " texture upload";
+    }
+    return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[cfg(feature = "webgl")]
+#[test]
+#[ignore = "requires a working graphics driver"]
 fn webgl_image_bitmap_upload_ignores_flip_and_premultiply_without_changing_unpack_state() {
     let mut vm = new_storage_page_task_executor_test_vm("https://webgl-bitmap.test/");
     vm.eval(
@@ -6167,31 +6242,33 @@ fn canvas_pattern_matrix_arguments_observe_dictionary_order_and_alias_validation
 }
 
 #[test]
-fn registered_text_metrics_keep_their_measured_width_and_bounds() {
+fn text_metrics_snapshot_getters_accept_detached_prototypes_and_reject_proxies() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        const ctx = document.createElement('canvas').getContext('2d');
-        const wide = ctx.measureText('Hello World');
-        const empty = ctx.measureText('');
-        globalThis.metricsView = new Proxy(wide, {});
-        globalThis.emptyView = new Proxy(empty, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["metricsView", "emptyView"]);
     let result = vm
         .eval(
-            r###"(() => {
-        const width = wide.width;
-        if (!(width > emptyView.width) || metricsView.width !== width) return 'width';
-        for (const key of ['actualBoundingBoxAscent','actualBoundingBoxDescent']) {
-            if (metricsView[key] !== wide[key] || emptyView[key] !== empty[key]) return key;
-        }
-        ctx.font = '48px serif';
-        if (metricsView.width !== width) return 'snapshot';
-        return 'ok';
-    })()"###,
+            r#"(() => {
+                const ctx = document.createElement('canvas').getContext('2d');
+                const wide = ctx.measureText('Hello World');
+                const empty = ctx.measureText('');
+                if (!(wide.width > empty.width)) return 'width';
+                const keys = ['width', 'actualBoundingBoxAscent', 'actualBoundingBoxDescent'];
+                const expected = keys.map(key => wide[key]);
+                ctx.font = '48px serif';
+                Object.setPrototypeOf(wide, null);
+                let traps = 0;
+                const proxy = new Proxy(wide, {
+                    get() { traps++; },
+                    getPrototypeOf() { traps++; }
+                });
+                for (const [i, key] of keys.entries()) {
+                    const getter = Object.getOwnPropertyDescriptor(TextMetrics.prototype, key).get;
+                    if (getter.call(wide) !== expected[i] || getter.call(empty) !== empty[key])
+                        return key;
+                    try { getter.call(proxy); return 'accepted proxy'; }
+                    catch (e) { if (!(e instanceof TypeError)) throw e; }
+                }
+                return traps === 0 ? 'ok' : 'ran a trap';
+            })()"#,
         )
         .unwrap();
     assert_eq!(result, "ok");
@@ -6231,33 +6308,17 @@ async fn lazy_image_intersection_includes_hidden_boxes_but_requires_a_box() {
 }
 
 #[test]
-fn native_canvas_compositing_uses_registered_proxy_state_without_public_getters() {
+fn canvas_compositing_uses_internal_state_without_public_getters() {
     let mut vm = new_storage_page_task_executor_test_vm("https://canvas-compositing.test/");
     vm.eval("globalThis.context=new OffscreenCanvas(4,4).getContext('2d');context.fillStyle='red';context.fillRect(0,0,4,4);").unwrap();
-    let ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "context");
-        let target =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "nativeContext");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(vm.eval(r#"(() => {
+        Object.setPrototypeOf(context, null);
         const prototype=OffscreenCanvasRenderingContext2D.prototype;
-        Object.getOwnPropertyDescriptor(prototype,'globalCompositeOperation').set.call(nativeContext,'copy');
-        Object.getOwnPropertyDescriptor(prototype,'globalAlpha').set.call(nativeContext,0);
+        Object.getOwnPropertyDescriptor(prototype,'globalCompositeOperation').set.call(context,'copy');
+        Object.getOwnPropertyDescriptor(prototype,'globalAlpha').set.call(context,0);
         Object.defineProperty(context,'globalCompositeOperation',{get(){throw Error('public operator getter');}});
-        prototype.strokeRect.call(nativeContext,0,0,2,2);
-        return Array.from(context.getImageData(3,3,1,1).data).join()==='0,0,0,0';
+        prototype.strokeRect.call(context,0,0,2,2);
+        return Array.from(prototype.getImageData.call(context, 3,3,1,1).data).join()==='0,0,0,0';
     })()"#).unwrap(),"true");
 }
 
@@ -6316,4 +6377,31 @@ async fn display_p3_bitmap_survives_a_canvas_round_trip() {
     )
     .await;
     assert_eq!(vm.eval("bitmapColor").unwrap(), "true");
+}
+
+#[test]
+fn webgl_extension_identity_follows_context_and_survives_reentrant_conversion() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://webgl-extension-identity.test/");
+    let result = vm.eval(r#"(() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        for (const type of ['webgl', 'webgl2']) {
+            const gl = child.document.createElement('canvas').getContext(type);
+            const other = document.createElement('canvas').getContext(type);
+            const get = other.getExtension;
+            let nested, conversions = 0;
+            const extension = get.call(gl, {toString() {
+                conversions++;
+                nested = gl.getExtension('WEBGL_LOSE_CONTEXT');
+                return 'webgl_lose_context';
+            }});
+            if (!extension || extension !== nested || extension !== gl.getExtension('WEBGL_lose_context') ||
+                conversions !== 1 || !(extension instanceof child.Object)) return type + '/identity';
+            if (extension === other.getExtension('WEBGL_lose_context')) return type + '/context';
+            try { gl.getExtension({toString() { throw 123; }}); return type + '/conversion'; }
+            catch(e) { if (e !== 123) throw e; }
+            if (gl.getExtension('not-an-extension') !== null) return type + '/null';
+        }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }

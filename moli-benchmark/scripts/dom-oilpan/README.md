@@ -31,6 +31,68 @@ For CPU profiles, rerun the first command with `--profile 20` and a
 different output directory. Use `report.py` on that directory to inspect
 the most frequently sampled frames. Collect timing results separately.
 
+### Canvas text metrics
+
+```sh
+uv run python scripts/dom-oilpan/run.py --groups text_metrics \
+  --moli baseline "$MOLI_BASELINE" --moli candidate "$MOLI_CANDIDATE" \
+  --chromium "$CHROME" --trials 16 --warmups 4 --samples 8 --out results/text-metrics
+```
+
+Run the same probes in a fresh page and in a dedicated worker with an
+`OffscreenCanvas`. Cases named `textMetricsWorker*` time the work inside
+the worker, excluding startup and message delivery. The page-only profiler
+skips worker and one-shot cases.
+
+Each getter case creates and verifies 128 snapshots before timing 524,288
+reads. Cases cover direct width, a saved getter, ascent and descent controls,
+and, on the page, a getter borrowed across a same-origin iframe. The runner
+records setup and warmup times separately. Compare the 128 entries in
+`preparation.values` between builds of the same renderer. The timed loops
+verify sums within each engine because fonts can differ. The `Measure`
+cases include 32,768 calls to `measureText` and read each result. The `Cold`
+cases measure the first context, snapshot and read. Individual phases can
+fall below the browser clock resolution.
+
+### Web IDL receiver signatures
+
+Run the same operations on the page and in a dedicated worker, alternating
+the build order across trials.
+
+```sh
+uv run python scripts/dom-oilpan/run.py --groups signatures \
+  --moli baseline "$MOLI_BASELINE" --moli candidate "$MOLI_CANDIDATE" \
+  --trials 16 --warmups 4 --samples 8 --out results/signatures
+```
+
+Each probe creates its receivers before the timer starts. For each of
+`webgl` and `webgl2`, the probes time `isContextLost()` (`Call`), `bindBuffer()`
+(`Bind`), `getError()` (`Error`), a saved prototype method called with
+`isContextLost.call(gl)` (`Borrow`), `getParameter()` for `MAX_TEXTURE_SIZE`
+(`Param`), and `blendColor()` (`Blend`). The saved methods come from the
+receiver's own WebGL version. For example, `webgl2BindWorker` runs in a
+dedicated worker. The runner skips unavailable WebGL versions in Chromium.
+Explicitly selecting an unsupported case reports an error.
+
+The WebGL 2 color probes measure `drawingBufferColorSpace` on builds with
+and without the WebGL 1 binding. `webgl2ColorDefault` reads the initial
+`srgb` value, `webgl2ColorRead` reads a previously assigned `display-p3`,
+and `webgl2ColorWrite` alternates between the two. Append `Worker` to
+each name to run the same probe in a dedicated worker.
+
+`canvasAlpha` reads
+`globalAlpha` from an offscreen 2D context. `eventDispatch` dispatches one
+reusable event on a target with no listeners. `paramsIteration` creates a
+fresh key iterator for every four calls to `next()`, including the final
+call that reports completion.
+
+The other probes rotate through 128 receivers. Compare reads of `Event.type`,
+`CSSUnitValue.value` and `CountQueuingStrategy.highWaterMark`, a direct
+`DOMPoint.x` read and write, the getter from `DOMPointReadOnly` borrowed
+by a `DOMPoint`, and `URLSearchParams.has()`. Each loop does 262,144
+operations. Writes also check the final value of every point. Cases ending
+in `Worker` exclude startup and message delivery.
+
 ## Turn boundaries and detached trees
 
 ```sh

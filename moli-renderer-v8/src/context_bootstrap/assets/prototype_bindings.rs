@@ -133,10 +133,10 @@ struct AnimationTemplateAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = animation_pending_getter)]
     pending: (),
 
-    #[webapi(accessor_property, resolved_getter = animation_ready_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = animation_ready_getter)]
     ready: (),
 
-    #[webapi(accessor_property, resolved_getter = animation_finished_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = animation_finished_getter)]
     finished: (),
 
     #[webapi(
@@ -189,7 +189,7 @@ struct HtmlCanvasElementTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Worker, enumerable)]
+#[webapi(interface = web_api_interfaces::Worker, enumerable, signature)]
 struct WorkerTemplateMethodsDeclaration {
     #[webapi(
         method = "postMessage",
@@ -288,7 +288,7 @@ struct DataTransferItemListTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemFileEntry, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemFileEntry, signature, enumerable)]
 struct FileSystemFileEntryTemplateMethodsDeclaration {
     #[webapi(
         method = "file",
@@ -299,7 +299,7 @@ struct FileSystemFileEntryTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemDirectoryEntry, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemDirectoryEntry, enumerable, signature)]
 struct FileSystemDirectoryEntryTemplateMethodsDeclaration {
     #[webapi(
         method = "createReader",
@@ -310,7 +310,7 @@ struct FileSystemDirectoryEntryTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemDirectoryReader, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemDirectoryReader, enumerable, signature)]
 struct FileSystemDirectoryReaderTemplateMethodsDeclaration {
     #[webapi(
         method = "readEntries",
@@ -339,7 +339,7 @@ struct StorageBucketManagerTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::StorageBucket, enumerable)]
+#[webapi(interface = web_api_interfaces::StorageBucket, enumerable, signature)]
 struct StorageBucketTemplateAccessorsDeclaration {
     #[webapi(accessor_property, getter = storage_bucket_name_getter_callback)]
     name: (),
@@ -371,6 +371,7 @@ struct StorageBucketTemplateMethodsDeclaration {
     estimate: (),
 
     #[webapi(
+        returns_promise,
         method = "durability",
         length = 0,
         callback = storage_bucket_durability_callback
@@ -422,6 +423,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
     install_dom_rect_template_bindings(scope, template, spec.interface.name());
     install_time_ranges_template_bindings(scope, template, spec.interface.name());
     install_dom_rect_list_template_bindings(scope, template, spec.interface.name());
+    super::super::video_playback_quality::install(scope, template, spec.interface.name());
     install_dom_exception_template_bindings(scope, template, spec.interface.name());
     install_dom_implementation_template_bindings(scope, template, spec.interface.name());
     install_custom_element_registry_template_bindings(scope, template, spec.interface.name());
@@ -679,7 +681,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
             );
         }
         "DOMTokenList" => {
-            element::install_dom_token_list_prototype_bindings(scope, template);
+            element::install_dom_token_list_template_bindings(scope, template);
         }
         "Request" => {
             network_host::install_request_bindings(scope, template);

@@ -121,33 +121,19 @@ fn reporting_observer_filters_copy_reports_and_follow_registration_order() {
 }
 
 #[test]
-fn reporting_observer_registered_native_proxy_shares_state() {
+fn borrowed_reporting_observer_methods_use_the_original_queue() {
     let mut vm = new_storage_page_task_executor_test_vm("https://reporting.test/");
     vm.eval("globalThis.calls=0;globalThis.observer=new ReportingObserver(()=>calls++)")
         .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "observer");
-        let observer =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, observer, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "nativeProxy");
-        global.create_data_property(scope, key.into(), proxy.into());
-        Ok(())
-    })
-    .unwrap();
-    vm.eval("ReportingObserver.prototype.observe.call(nativeProxy)")
+    vm.eval("ReportingObserver.prototype.observe.call(observer)")
         .unwrap();
     report(&mut vm, "test", 7);
     assert_eq!(
-        vm.eval("ReportingObserver.prototype.takeRecords.call(nativeProxy)[0].body.value")
+        vm.eval("ReportingObserver.prototype.takeRecords.call(observer)[0].body.value")
             .unwrap(),
         "7"
     );
-    vm.eval("ReportingObserver.prototype.disconnect.call(nativeProxy)")
+    vm.eval("ReportingObserver.prototype.disconnect.call(observer)")
         .unwrap();
     drain_reporting_tasks(&mut vm);
     assert_eq!(vm.eval("calls").unwrap(), "0");
@@ -297,7 +283,7 @@ fn reporting_records_use_hidden_native_prototypes_and_immutable_json_snapshots()
 }
 
 #[test]
-fn registered_report_wrappers_share_native_fields_and_keep_snapshot_copies_independent() {
+fn borrowed_report_members_return_independent_snapshot_copies() {
     let mut vm = new_storage_page_task_executor_test_vm("https://reporting.test/");
     vm.eval("globalThis.observer = new ReportingObserver(() => {}); observer.observe()")
         .unwrap();
@@ -311,25 +297,18 @@ fn registered_report_wrappers_share_native_fields_and_keep_snapshot_copies_indep
         Ok(())
     })
     .unwrap();
-    vm.eval(
-        r#"
+    let result = vm.eval(r#"(() => {
         globalThis.record = observer.takeRecords()[0];
-        globalThis.wrappedRecord = new Proxy(record, {});
-        globalThis.wrappedBody = new Proxy(record.body, {});
-    "#,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["wrappedRecord", "wrappedBody"]);
-    let result = vm
-        .eval(
-            r#"(() => {
-        const copy = wrappedRecord.toJSON();
+        const recordProto = Object.getPrototypeOf(record);
+        const bodyValue = record.body;
+        const bodyValueProto = Object.getPrototypeOf(bodyValue);
+        const copy = recordProto.toJSON.call(record);
         copy.body.statusCode = 0;
-        const body = wrappedBody.toJSON();
+        const body = bodyValueProto.toJSON.call(bodyValue);
         body.statusCode = 1;
-        if (wrappedRecord.type !== "csp-violation" || wrappedRecord.body !== record.body ||
-            wrappedBody.statusCode !== 201 || wrappedRecord.toJSON().body.statusCode !== 201 ||
-            wrappedBody.toJSON().statusCode !== 201) return false;
+        if (Reflect.get(recordProto, 'type', record) !== "csp-violation" || Reflect.get(recordProto, 'body', record) !== record.body ||
+            Reflect.get(bodyValueProto, 'statusCode', bodyValue) !== 201 || recordProto.toJSON.call(record).body.statusCode !== 201 ||
+            bodyValueProto.toJSON.call(bodyValue).statusCode !== 201) return false;
         try { record.toJSON.call(new Proxy(record, {})); return false; }
         catch (error) { return error instanceof TypeError; }
     })()"#,

@@ -58,6 +58,10 @@ use moli_webapi::picture_in_picture;
 mod picture_in_picture_tests;
 #[cfg(test)]
 pub(crate) use picture_in_picture_tests::closed_window_for_test as closed_picture_in_picture_window_for_test;
+mod video_playback_quality;
+pub(crate) use video_playback_quality::{
+    get_video_playback_quality, new_snapshot as new_video_playback_quality,
+};
 pub(crate) mod web_mcp;
 pub(crate) use history_runtime::state::bind_isolated_window_history_owner;
 mod idle_detection;
@@ -137,14 +141,14 @@ mod navigation_traversal_execution;
 mod navigation_traversal_plan;
 mod navigation_window;
 pub(crate) use navigation_bootstrap::window_location_for_holder;
-pub(crate) use navigation_window::runtime_window_dispatch_scope;
+pub(crate) use navigation_window::{runtime_window_dispatch_scope, should_dispatch_hash_change};
 mod navigator_runtime;
 mod platform_object_worlds;
 mod session_history;
 mod shared_event_targets;
-pub(crate) use shared_event_targets::resolve_event_target;
 #[cfg(test)]
 pub(crate) use shared_event_targets::{bind_dispatch_target, bind_shared_target};
+pub(crate) use shared_event_targets::{resolve_event_target, shared_target_owner};
 pub(crate) mod world_wrappers;
 #[cfg(test)]
 pub(crate) use navigator_runtime::{
@@ -470,8 +474,8 @@ pub(crate) use self::media_queries::SimpleObjectEventListenerInspectorSnapshot;
 #[cfg(feature = "devtools")]
 pub(crate) use self::media_queries::simple_event_target_inspector_listener_snapshots;
 pub(crate) use self::media_queries::{
-    ResolvedSimpleEventTarget, dispatch_media_query_events, dispatch_simple_event_target_event,
-    dispatch_simple_event_target_event_collecting_errors,
+    ResolvedSimpleEventTarget, SimpleEventListenerRegistry, dispatch_media_query_events,
+    dispatch_simple_event_target_event, dispatch_simple_event_target_event_collecting_errors,
     dispatch_simple_event_target_event_with_ancestors,
     dispatch_simple_event_target_event_with_checkpoint, initialize_simple_event_target,
     install_simple_event_target_handlers, invoke_simple_event_target_phase,
@@ -693,8 +697,9 @@ pub(crate) fn build_lightweight_popup_window_navigator_object<'s>(
 
 fn find_constructor_spec(name: &str) -> Result<self::specs::ConstructorSpec> {
     constructor_specs()
-        .into_iter()
+        .iter()
         .find(|spec| spec.interface.name() == name)
+        .copied()
         .ok_or_else(|| anyhow!("missing context bootstrap constructor spec `{name}`"))
 }
 
@@ -728,13 +733,7 @@ pub(crate) fn install_worker_lazy_exposed_interfaces<'s>(
     realm_kind: exposed_interfaces::RealmKind,
     secure_context: bool,
 ) -> Result<()> {
-    exposed_interfaces::install_worker_exposed_interfaces(
-        scope,
-        global,
-        realm_kind,
-        secure_context,
-        constructor_specs(),
-    )
+    exposed_interfaces::install_worker_exposed_interfaces(scope, global, realm_kind, secure_context)
 }
 
 /// `[SecureContext] readonly attribute CacheStorage caches` comes from a
@@ -764,7 +763,7 @@ pub(crate) fn prepare_worker_event_target_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     realm_kind: exposed_interfaces::RealmKind,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
-    exposed_interfaces::prepare_worker_event_target_template(scope, realm_kind, constructor_specs())
+    exposed_interfaces::prepare_worker_event_target_template(scope, realm_kind)
 }
 
 pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s>(
@@ -898,7 +897,7 @@ pub(crate) fn install_worker_base64_runtime_state<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AbortSignal, enumerable)]
+#[webapi(interface = web_api_interfaces::AbortSignal, enumerable, signature)]
 struct WorkerAbortSignalTemplateDeclaration {
     #[webapi(
         static_method = "abort",
@@ -945,6 +944,7 @@ struct WorkerAbortSignalTemplateDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::AbortController,
+    signature,
     constructor_callback = crate::worker::abort::worker_abort_controller_constructor_callback,
     constructor_length = 0,
     enumerable)]

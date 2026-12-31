@@ -1,47 +1,24 @@
 use super::*;
 
 #[test]
-fn native_event_target_aliases_keep_dom_and_window_handle_identity() {
+fn borrowed_event_target_methods_keep_dom_and_window_handle_identity() {
     let mut vm = new_parsed_test_vm(
         "https://event-target-handle-identity.test/",
         "<!doctype html><iframe id=child></iframe><div id=host></div>",
     );
     vm.eval(
         r#"
-        globalThis.aliasTraps = 0;
+        let traps = 0;
         const frameWindow = document.querySelector('#child').contentWindow;
         const host = document.querySelector('#host');
         const root = host.attachShadow({mode: 'closed'});
         const inner = root.appendChild(document.createElement('span'));
-        globalThis.targets = [window, frameWindow, inner];
-        globalThis.aliases = targets.map(target => new Proxy(target, {
-            get() {aliasTraps++; throw Error('get trap');},
-            getPrototypeOf() {aliasTraps++; throw Error('prototype trap');},
-            getOwnPropertyDescriptor() {aliasTraps++; throw Error('descriptor trap');}
+        const targets = [window, frameWindow, inner];
+        const proxies = targets.map(target => new Proxy(target, {
+            get() {traps++; throw Error('get trap');},
+            getPrototypeOf() {traps++; throw Error('prototype trap');},
+            getOwnPropertyDescriptor() {traps++; throw Error('descriptor trap');}
         }));
-        true;
-    "#,
-    )
-    .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let aliases = global
-            .get(scope, crate::util::v8str(scope, "aliases").into())
-            .unwrap();
-        let aliases = v8::Local::<v8::Array>::try_from(aliases).unwrap();
-        for index in 0..aliases.length() {
-            let proxy = aliases.get_index(scope, index).unwrap();
-            moli_webapi_declare::register_web_api_proxy(
-                scope,
-                v8::Local::<v8::Proxy>::try_from(proxy).unwrap(),
-            )
-            .unwrap();
-        }
-        Ok(())
-    })
-    .unwrap();
-    vm.eval(
-        r#"
         const assert = (ok, label) => {if (!ok) throw Error(label);};
         const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} = EventTarget.prototype;
         targets.forEach((target, index) => {
@@ -51,11 +28,18 @@ fn native_event_target_aliases_keep_dom_and_window_handle_identity() {
                     'handle identity ' + index);
                 calls++;
             }
-            add.call(aliases[index], 'identity-probe', listener);
+            for (const [fn, args] of [[add, ['identity-probe', listener]],
+                                      [remove, ['identity-probe', listener]],
+                                      [dispatch, [new Event('identity-probe')]]]) {
+                let error;
+                try {fn.call(proxies[index], ...args);} catch (caught) {error = caught;}
+                assert(error instanceof TypeError, 'proxy receiver ' + index);
+            }
             add.call(target, 'identity-probe', listener);
-            dispatch.call(aliases[index], new Event('identity-probe'));
+            target.addEventListener('identity-probe', listener);
+            dispatch.call(target, new Event('identity-probe'));
             assert(calls === 1, 'shared native registry ' + index);
-            remove.call(aliases[index], 'identity-probe', listener);
+            remove.call(target, 'identity-probe', listener);
             dispatch.call(target, new Event('identity-probe'));
             assert(calls === 1, 'remove from native registry ' + index);
         });
@@ -65,12 +49,12 @@ fn native_event_target_aliases_keep_dom_and_window_handle_identity() {
                 event.composedPath()[0] === host);
         }};
         document.addEventListener('retarget-probe', object, {once: true});
-        dispatch.call(aliases[2], new Event('retarget-probe', {bubbles: true, composed: true}));
+        dispatch.call(inner, new Event('retarget-probe', {bubbles: true, composed: true}));
         assert(observed.length === 1 && observed[0], 'Shadow DOM and handleEvent identity');
-        assert(aliasTraps === 0, 'native identity resolution must not invoke traps');
+        assert(traps === 0, 'native identity resolution must not invoke traps');
     "#,
     )
-    .expect("native aliases should reuse handle identity without changing DOM retargeting");
+    .expect("borrowed dispatch should preserve handle identity and DOM retargeting");
 }
 
 #[test]
@@ -185,11 +169,6 @@ fn simple_event_target_ancestors_resolve_listener_and_dispatch_identities_separa
         globalThis.parentOwner = new EventTarget();
         globalThis.leafTarget = new EventTarget();
         globalThis.parentTarget = new EventTarget();
-        globalThis.aliasTraps = 0;
-        globalThis.leafAlias = new Proxy(leafOwner, {
-            get() {aliasTraps++; throw Error('get trap');},
-            getPrototypeOf() {aliasTraps++; throw Error('prototype trap');}
-        });
         globalThis.chainEvent = new Event('probe', {bubbles: true, cancelable: true});
         globalThis.facts = [];
         const observe = (label, receiver, current, phase, event) => facts.push([
@@ -211,6 +190,7 @@ fn simple_event_target_ancestors_resolve_listener_and_dispatch_identities_separa
         parentOwner.addEventListener('probe', object);
         leafTarget.addEventListener('probe', () => {throw Error('wrong listener registry');});
         parentTarget.addEventListener('probe', () => {throw Error('wrong ancestor registry');});
+        Object.setPrototypeOf(leafOwner, null);
         true;
     "#,
     )
@@ -227,18 +207,12 @@ fn simple_event_target_ancestors_resolve_listener_and_dispatch_identities_separa
         let parent = object("parentOwner");
         let leaf_target = object("leafTarget");
         let parent_target = object("parentTarget");
-        let alias = object("leafAlias");
         let event = object("chainEvent");
-        moli_webapi_declare::register_web_api_proxy(
-            scope,
-            v8::Local::<v8::Proxy>::try_from(alias).unwrap(),
-        )
-        .unwrap();
         crate::context_bootstrap::bind_dispatch_target(scope, leaf, leaf_target);
         crate::context_bootstrap::bind_dispatch_target(scope, parent, parent_target);
         let result = crate::context_bootstrap::dispatch_simple_event_target_event_with_ancestors(
             scope,
-            alias,
+            leaf,
             "probe",
             event,
             &[parent],
@@ -252,7 +226,7 @@ fn simple_event_target_ancestors_resolve_listener_and_dispatch_identities_separa
         r#"[["capture",true,true,true,true,true],["target",true,true,true,true,true],["object",true,true,true,true,true]]"#
     );
     assert_eq!(
-        vm.eval("String(chainEvent.target === leafTarget && chainEvent.currentTarget === null && chainEvent.eventPhase === 0 && chainEvent.composedPath().length === 0 && aliasTraps === 0)").unwrap(),
+        vm.eval("String(chainEvent.target === leafTarget && chainEvent.currentTarget === null && chainEvent.eventPhase === 0 && chainEvent.composedPath().length === 0)").unwrap(),
         "true"
     );
 }

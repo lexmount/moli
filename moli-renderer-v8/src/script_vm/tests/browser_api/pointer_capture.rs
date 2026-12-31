@@ -13,7 +13,6 @@ async fn pointer_capture_arguments_use_native_receiver_and_webidl_conversion() {
         if (!document.body) document.documentElement.appendChild(document.createElement('body'));
         const frame = document.body.appendChild(document.createElement('iframe'));
         frame.id = 'child'; frame.srcdoc = '<head></head><body></body>'; void frame.contentWindow;
-        globalThis.nativeCaptureReceiver = document.implementation.createHTMLDocument('').createElement('select');
         'ready'
     "#,
     )
@@ -29,18 +28,6 @@ async fn pointer_capture_arguments_use_native_receiver_and_webidl_conversion() {
     vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
         .await
         .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
-        let global = scope.get_current_context().global(scope);
-        let key = v8::String::new(scope, "nativeCaptureReceiver").unwrap();
-        let value = global.get(scope, key.into()).unwrap();
-        assert!(value.is_proxy(), "fixture must exercise a native Proxy");
-        let object = v8::Local::<v8::Object>::try_from(value).unwrap();
-        assert!(crate::web_api_interfaces::Element::is_instance(
-            scope, object
-        ));
-        Ok(())
-    })
-    .unwrap();
     let source = format!(
         "{}; globalThis.__captureResults = __pointerCaptureProbe([globalThis, document.getElementById('child').contentWindow]); __captureResults.complete",
         include_str!("pointer_capture.js"),

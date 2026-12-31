@@ -58,7 +58,7 @@ macro_rules! components {
             }
 
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+            #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
             struct $prototype {
                 $(#[webapi(accessor_property, getter = $getter, setter = $setter)] $name: (),)+
             }
@@ -120,7 +120,7 @@ struct TransformValueDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSTransformComponent, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSTransformComponent, enumerable, signature)]
 struct ComponentPrototype {
     #[webapi(name = "is2D", accessor_property, getter = is_2d_getter, setter = is_2d_setter)]
     is_2d: (),
@@ -131,7 +131,7 @@ struct ComponentPrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSTransformValue, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSTransformValue, enumerable, signature)]
 struct ValuePrototype {
     #[webapi(accessor_property, getter = length_getter)]
     length: (),

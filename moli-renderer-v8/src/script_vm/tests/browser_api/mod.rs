@@ -49,6 +49,7 @@ mod idle_callbacks;
 mod idle_detection;
 pub(super) mod images;
 mod input_event_init;
+mod interaction_event_init;
 mod joint_history_child_pushes;
 mod legacy_event_init;
 mod media;
@@ -120,6 +121,7 @@ mod webrtc;
 mod webrtc_events;
 mod window_legacy_objects;
 mod window_onerror;
+mod window_open_empty_url;
 mod worker_listener_invocation;
 mod worker_options;
 

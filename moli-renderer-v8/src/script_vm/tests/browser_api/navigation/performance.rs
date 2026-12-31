@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn event_counts_track_trusted_dispatch_before_listeners_even_before_first_read() {
+    fn click(vm: &mut StandaloneScriptVmHarness) {
+        for (kind, buttons) in [("mousedown", 1), ("mouseup", 0)] {
+            vm.dispatch_mouse_event_at_point(20.0, 20.0, kind, 0, Some(buttons), 0.0, 0.0)
+                .unwrap();
+        }
+    }
+
+    let mut vm = new_parsed_test_vm(
+        "https://event-counts.test/",
+        r#"<!doctype html><body><button style="position:absolute;left:0;top:0;width:160px;height:90px">click</button>"#,
+    );
+    publish_layout_for_test(&mut vm);
+    // No listeners, and neither Performance nor EventCounts has been requested.
+    click(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"
+            const button = document.querySelector('button');
+            const counts = performance.eventCounts;
+            button.dispatchEvent(new MouseEvent('click'));
+            button.click();
+            let last, during;
+            button.addEventListener('click', event => {
+                last = event;
+                during = counts.get('click');
+            }, {once: true});
+            ['mousedown', 'mouseup', 'click'].map(name => counts.get(name)).join()
+            "#,
+        )
+        .unwrap(),
+        "1,1,1"
+    );
+    click(&mut vm);
+    assert_eq!(
+        vm.eval("button.dispatchEvent(last); [during, last.isTrusted, counts.get('click')].join()")
+            .unwrap(),
+        "2,false,2"
+    );
+}
+
+#[test]
 fn invalid_mark_time_precedes_detail_serialization_and_failed_marks_stay_unbuffered() {
     let mut vm = new_parsed_test_vm(
         "https://mark-errors-before-buffering.test/base.html",
@@ -1002,8 +1044,8 @@ fn performance_root_slots_ignore_reflection_and_spoofing() {
                 fakeTimeOrigin: receiverError(() => timeOriginGetter.call(fakePerformance)),
                 fakeTiming: receiverError(() => timingGetter.call(fakePerformance)),
                 fakeNavigationType: receiverError(() => navigationTypeGetter.call(fakeNavigation)),
-                fakeEventCountsGet: String(eventCountsPrototype.get.call(fakeEventCounts, "click")),
-                fakeEventCountsValue: String(eventCountsPrototype.values.call(fakeEventCounts).next().value)
+                fakeEventCountsGet: receiverError(() => eventCountsPrototype.get.call(fakeEventCounts, "click")),
+                fakeEventCountsValue: receiverError(() => eventCountsPrototype.values.call(fakeEventCounts))
               });
             })()
             "#,
@@ -1012,7 +1054,7 @@ fn performance_root_slots_ignore_reflection_and_spoofing() {
 
     assert_eq!(
         result,
-        r#"{"initialPerformanceNames":[],"initialNavigationNames":[],"initialEventCountsNames":[],"timeOriginSpoofIgnored":true,"timingStable":true,"navigationStable":true,"eventCountsStable":true,"performanceDescriptorsStable":true,"entriesSpoofIgnored":1,"navigationType":0,"navigationRedirectCount":0,"navigationDescriptorsStable":true,"eventCountsClick":0,"eventCountsFirstValue":0,"eventCountsFirstEntry":"auxclick:0","jsonTimeOriginStable":true,"jsonNavigationType":0,"fakeTimeOrigin":"TypeError","fakeTiming":"TypeError","fakeNavigationType":"TypeError","fakeEventCountsGet":"0","fakeEventCountsValue":"0"}"#
+        r#"{"initialPerformanceNames":[],"initialNavigationNames":[],"initialEventCountsNames":[],"timeOriginSpoofIgnored":true,"timingStable":true,"navigationStable":true,"eventCountsStable":true,"performanceDescriptorsStable":true,"entriesSpoofIgnored":1,"navigationType":0,"navigationRedirectCount":0,"navigationDescriptorsStable":true,"eventCountsClick":0,"eventCountsFirstValue":0,"eventCountsFirstEntry":"auxclick:0","jsonTimeOriginStable":true,"jsonNavigationType":0,"fakeTimeOrigin":"TypeError","fakeTiming":"TypeError","fakeNavigationType":"TypeError","fakeEventCountsGet":"TypeError","fakeEventCountsValue":"TypeError"}"#
     );
 }
 
@@ -1096,7 +1138,11 @@ fn performance_and_event_counts_prototype_methods_are_declared_operations() {
                   iteratorDescriptor?.configurable
                 ].join(":"),
                 sizeDescriptor: accessorSummary(EventCounts.prototype, "size"),
-                sizeGetterFake: sizeDescriptor.get.call({ spoofed: true }),
+                sizeGetterFake: (() => {
+                  try { sizeDescriptor.get.call({ spoofed: true }); }
+                  catch (error) { return error instanceof TypeError; }
+                  return false;
+                })(),
                 performanceOwnMethods: Object.getOwnPropertyNames(performance)
                   .filter(name => name === "now" || name === "mark" || name === "getEntries")
                   .join(","),
@@ -1125,7 +1171,7 @@ fn performance_and_event_counts_prototype_methods_are_declared_operations() {
 
     assert_eq!(
         result,
-        r#"{"performanceDescriptors":["now:function:now:0:true:true:true","toJSON:function:toJSON:0:true:true:true","mark:function:mark:1:true:true:true","clearMarks:function:clearMarks:0:true:true:true","measure:function:measure:1:true:true:true","clearMeasures:function:clearMeasures:0:true:true:true","getEntries:function:getEntries:0:true:true:true","getEntriesByType:function:getEntriesByType:1:true:true:true","getEntriesByName:function:getEntriesByName:1:true:true:true"],"eventCountsDescriptors":["get:function:get:1:true:true:true","has:function:has:1:true:true:true","keys:function:keys:0:true:true:true","values:function:values:0:true:true:true","entries:function:entries:0:true:true:true","forEach:function:forEach:1:true:true:true"],"iteratorAlias":true,"iteratorDescriptor":"false:true:true","sizeDescriptor":"size:function:get size:0:true:true:true","sizeGetterFake":36,"performanceOwnMethods":"","eventCountsOwnMethods":"","eventCountsOwnSizeAfterSet":false,"nowNumber":true,"markCount":1,"measureDetail":true,"typeCount":1,"allCount":1,"eventCountsSize":36,"hasClick":true,"getClick":0,"firstKey":"auxclick","firstValue":0,"firstEntry":"auxclick:0","forEachSeen":"ctx:auxclick:0:true|ctx:click:0:true","jsonHasTimeOrigin":true}"#
+        r#"{"performanceDescriptors":["now:function:now:0:true:true:true","toJSON:function:toJSON:0:true:true:true","mark:function:mark:1:true:true:true","clearMarks:function:clearMarks:0:true:true:true","measure:function:measure:1:true:true:true","clearMeasures:function:clearMeasures:0:true:true:true","getEntries:function:getEntries:0:true:true:true","getEntriesByType:function:getEntriesByType:1:true:true:true","getEntriesByName:function:getEntriesByName:1:true:true:true"],"eventCountsDescriptors":["get:function:get:1:true:true:true","has:function:has:1:true:true:true","keys:function:keys:0:true:true:true","values:function:values:0:true:true:true","entries:function:entries:0:true:true:true","forEach:function:forEach:1:true:true:true"],"iteratorAlias":true,"iteratorDescriptor":"false:true:true","sizeDescriptor":"size:function:get size:0:true:true:true","sizeGetterFake":true,"performanceOwnMethods":"","eventCountsOwnMethods":"","eventCountsOwnSizeAfterSet":false,"nowNumber":true,"markCount":1,"measureDetail":true,"typeCount":1,"allCount":1,"eventCountsSize":36,"hasClick":true,"getClick":0,"firstKey":"auxclick","firstValue":0,"firstEntry":"auxclick:0","forEachSeen":"ctx:auxclick:0:true|ctx:click:0:true","jsonHasTimeOrigin":true}"#
     );
 }
 
@@ -1680,5 +1726,38 @@ fn legacy_timing_serializes_native_values_and_rejects_unrelated_receivers() {
             }
         })()
     "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn event_counts_check_receivers_before_converting_keys_or_invoking_callbacks() {
+    let mut vm = new_parsed_test_vm(
+        "https://event-counts-receivers.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm.eval(r#"(() => {
+        const other = document.querySelector('iframe').contentWindow;
+        const counts = other.performance.eventCounts;
+        const proto = EventCounts.prototype;
+        const size = Object.getOwnPropertyDescriptor(proto, 'size').get;
+        let calls = 0;
+        const key = {toString() { calls++; return 'click'; }};
+        for (const method of [size, proto.get, proto.has, proto.keys, proto.values, proto.entries, proto.forEach]) {
+          for (const receiver of [{}, Object.create(proto), new Proxy(counts, {})]) {
+            try {
+              method.call(receiver, method === proto.forEach ? () => { calls++; } : key);
+              return method.name + '/accepted';
+            } catch (e) {
+              if (!(e instanceof TypeError)) return method.name + '/' + e.name;
+            }
+          }
+        }
+        if (calls) return 'side effect';
+        Object.setPrototypeOf(counts, null);
+        if (!proto.has.call(counts, key) || calls !== 1 || proto.get.call(counts, 'click') !== 0) return 'key';
+        let n = 0;
+        proto.forEach.call(counts, (value, name, owner) => { if (owner === counts) n++; });
+        return n > 0 && n === size.call(counts) && n === [...proto.entries.call(counts)].length ? 'ok' : 'iteration';
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

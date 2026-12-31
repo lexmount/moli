@@ -15,7 +15,7 @@ use crate::{
         install_navigation_bootstrap_entry_for_holder, install_simple_window_event_handlers,
         install_storage_aliases_for_window,
         install_window_location_history_navigation_runtime_state, scoped_indexed_db_factory,
-        sync_document_location_runtime_state_from_window,
+        should_dispatch_hash_change, sync_document_location_runtime_state_from_window,
         sync_window_location_history_navigation_runtime_surface,
         sync_window_location_runtime_state, web_storage_area_key_for_storage_key,
     },
@@ -49,7 +49,7 @@ use anyhow::Result;
 use moli_fetch::{NetworkFetchResult, Request};
 use moli_storage_key::{MoliStorageKey, StoragePartitionRelation, site_for_url};
 use moli_url::origin_ascii_serialization;
-use moli_webapi::events::fallback::{PlainEventDeclaration, PlainPopStateEventDeclaration};
+use moli_webapi::events::fallback::{PlainPopStateEventDeclaration, new_plain_event};
 use moli_webapi_declare::{ObjectLiteralDeclaration, WebApiObject};
 use std::collections::{HashMap, HashSet};
 use url::Url;
@@ -687,7 +687,7 @@ impl PageScriptHost {
         opener: Option<v8::Local<'s, v8::Object>>,
         opener_child_handle: Option<DomHandle>,
         target_name: &str,
-        href: &str,
+        href: Option<&str>,
         creator_base_url: Url,
         creator_policy_container: DocumentPolicyContainer,
         update_existing_opener: bool,
@@ -705,17 +705,29 @@ impl PageScriptHost {
                     })
         {
             let window = self.lightweight_popup_window(scope, popup_id)?;
-            if update_existing_opener && let Some(opener) = opener {
+            // Empty URL reuse can rebind a live opener. A null opener records
+            // an explicit disowning, which survives reuse without navigation.
+            if update_existing_opener
+                && let Some(opener) = opener
+                && (href.is_some()
+                    || get_private_value(scope, window, LIGHTWEIGHT_POPUP_OPENER_SLOT)
+                        .is_none_or(|current| !current.is_null()))
+            {
                 set_private_value(scope, window, LIGHTWEIGHT_POPUP_OPENER_SLOT, opener.into());
+                let endpoint =
+                    lightweight_popup_initiator_endpoint(scope, Some(opener), opener_child_handle);
+                if let Some(record) = self.lightweight_popup_record_mut(popup_id) {
+                    record.opener = endpoint;
+                }
             }
-            if href.is_empty() {
+            let Some(href) = href else {
                 return Some(OpenedLightweightPopup {
                     window,
                     popup_id,
                     created_new_browsing_context: false,
                     document_response: None,
                 });
-            }
+            };
             let (document_response, receiver) = self.auxiliary_document_response_channel(href);
             if let Some(window) = self.reopen_lightweight_popup_window(
                 scope,
@@ -735,7 +747,7 @@ impl PageScriptHost {
                 });
             }
         }
-        let href = if href.is_empty() { "about:blank" } else { href };
+        let href = href.unwrap_or("about:blank");
         let (document_response, receiver) = self.auxiliary_document_response_channel(href);
         let (window, popup_id) = self.create_lightweight_popup_window(
             scope,
@@ -1655,7 +1667,9 @@ impl PageScriptHost {
                 crate::context_bootstrap::LocationNavigationKind::Reload
             );
         if allows_fragment_navigation
-            && urls_refer_to_same_document_except_fragment(current_url.as_ref(), &target_url)
+            && current_url
+                .as_ref()
+                .is_some_and(|current| moli_url::equal_ignoring_fragment(current, &target_url))
         {
             let previous_url = current_url.clone();
             let base_url = self
@@ -2339,10 +2353,7 @@ impl PageScriptHost {
             .values()
             .find_map(|pending| {
                 (pending.target.task().popup_id() == popup_id
-                    && urls_refer_to_same_document_except_fragment(
-                        Some(&pending.previous_url),
-                        target_url,
-                    ))
+                    && moli_url::equal_ignoring_fragment(&pending.previous_url, target_url))
                 .then(|| pending.previous_url.clone())
             })
     }
@@ -2534,8 +2545,7 @@ impl PageScriptHost {
                             task_resource_loader.clone(),
                             request
                                 .with_request_origin(request_origin)
-                                .with_request_mode(moli_fetch::RequestMode::Navigate)
-                                .with_top_level_navigation_cookie_context(),
+                                .into_top_level_navigation(),
                         )
                         .fetch_main_resource(&browser_context_runtime)
                         .await?;
@@ -4207,7 +4217,7 @@ impl PageScriptHost {
         if !self.lightweight_popup_committed_navigation_task_is_current(task) {
             return;
         }
-        if lightweight_popup_should_dispatch_hash_change(old_url, new_url) {
+        if should_dispatch_hash_change(old_url, new_url) {
             self.queue_lightweight_popup_hash_change_event(
                 popup_id,
                 old_url.to_owned(),
@@ -4782,31 +4792,6 @@ fn about_blank_url() -> Url {
     Url::parse("about:blank").expect("about:blank should parse")
 }
 
-fn urls_refer_to_same_document_except_fragment(current: Option<&Url>, target: &Url) -> bool {
-    let Some(current) = current else {
-        return false;
-    };
-    let mut current_without_fragment = current.clone();
-    current_without_fragment.set_fragment(None);
-    let mut target_without_fragment = target.clone();
-    target_without_fragment.set_fragment(None);
-    current_without_fragment == target_without_fragment
-}
-
-fn lightweight_popup_should_dispatch_hash_change(old_url: &str, new_url: &str) -> bool {
-    if old_url == new_url {
-        return false;
-    }
-    let Ok(old) = Url::parse(old_url) else {
-        return false;
-    };
-    let Ok(new) = Url::parse(new_url) else {
-        return false;
-    };
-    urls_refer_to_same_document_except_fragment(Some(&old), &new)
-        && old.fragment() != new.fragment()
-}
-
 fn sync_lightweight_popup_window_location<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
@@ -5093,7 +5078,6 @@ fn lightweight_popup_event<'s>(
     _window: v8::Local<'s, v8::Object>,
     event_type: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    PlainEventDeclaration::new(v8_string(scope, event_type)?)
-        .bind(scope)
-        .ok()
+    let event_type = v8_string(scope, event_type)?;
+    new_plain_event(scope, event_type).ok()
 }

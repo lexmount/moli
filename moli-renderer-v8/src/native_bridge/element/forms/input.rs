@@ -59,6 +59,7 @@ pub(in crate::native_bridge) use self::textarea::{
     textarea_text_length_getter_function, textarea_type_getter_function,
     textarea_wrap_getter_function, textarea_wrap_setter_function,
 };
+pub(in crate::native_bridge::element) use self::value::apply_input_step;
 pub(in crate::native_bridge) use self::value::{
     input_step_down_callback, input_step_up_callback, input_type_getter_function,
     input_type_setter_function, input_value_as_date_getter_function,

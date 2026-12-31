@@ -3,6 +3,44 @@ use super::*;
 use crate::types::SubresourceInterceptionClasses;
 
 #[tokio::test]
+async fn worker_iterators_hide_constructors_and_validate_borrowed_next() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        const owners = [new URLSearchParams(), new Headers(), new FormData(),
+                        self.fonts, navigator.gpu.wgslLanguageFeatures];
+        const cursors = owners.map(owner => owner.entries());
+        const ok = cursors.every((cursor, index) => {
+            const owner = owners[index];
+            const proto = Object.getPrototypeOf(cursor);
+            if (Object.hasOwn(proto, "constructor") ||
+                Object.getPrototypeOf(owner.keys()) !== proto) return false;
+            for (const bad of [Object.create(proto), new Proxy(cursor, {}),
+                               cursors[(index + 1) % cursors.length]]) {
+                try { proto.next.call(bad); return false; }
+                catch (e) { if (!(e instanceof TypeError)) return false; }
+            }
+            Object.setPrototypeOf(cursor, null);
+            if (index < 3) {
+                owner.append("a", "one");
+                if (proto.next.call(cursor).value[1] !== "one") return false;
+                owner.append("b", "two");
+                if (proto.next.call(cursor).value[1] !== "two") return false;
+                return proto.next.call(cursor).done;
+            }
+            return typeof proto.next.call(cursor).done === "boolean";
+        });
+        postMessage(ok);
+        close();
+        "#
+        .into(),
+        "https://worker-iterator.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    assert_eq!(expect_post_json(message), "true");
+}
+
+#[tokio::test]
 async fn worker_filelist_interface_object_is_available() {
     ensure_v8();
     let mut handle = spawn_worker(
@@ -104,7 +142,15 @@ async fn worker_file_and_filereader_surface_reads_file_asynchronously() {
             const reader = new FileReader();
             const events = [];
             reader.onloadstart = () => events.push("loadstart");
-            reader.addEventListener("progress", () => events.push("progress"));
+            reader.addEventListener("progress", event => {
+                const loaded = Object.getOwnPropertyDescriptor(ProgressEvent.prototype, "loaded").get;
+                if (!(event instanceof ProgressEvent) || event.target !== reader ||
+                    loaded.call(event) !== file.size || event.total !== file.size ||
+                    !event.lengthComputable || !event.isTrusted) events.push("wrong progress event");
+                Event.prototype.stopImmediatePropagation.call(event);
+                events.push("progress");
+            });
+            reader.addEventListener("progress", () => events.push("unexpected"));
             reader.onload = () => {
                 events.push(`load:${reader.result}`);
             };

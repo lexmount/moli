@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn computed_custom_function_arguments_preserve_css_tokens_and_scope() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-arguments.test/",
+        r#"<!doctype html>
+        <style>
+          @function --f(--width <length>, --next <length>: calc(var(--width) + 1px)) {
+            --width: 99px;
+            result: var(--next);
+          }
+          @function --list(--items) { result: var(--items); }
+          #target { --input: 12px; --width: 8px; }
+        </style>
+        <div id="target"></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.querySelector('#target');
+  target.style.setProperty('--typed', '--f(calc(var(--input) + 1px), red)');
+  target.style.setProperty('--escaped', String.raw`"--f(2px)" \2d\2d f(4px)`);
+  target.style.setProperty('--list', '--list({1, 2})--list(3)');
+  target.style.setProperty('--missing', '--f()');
+  const style = getComputedStyle(target);
+  return ['--typed', '--escaped', '--list', '--missing']
+    .map(name => style.getPropertyValue(name))
+    .join('|');
+})()
+"#,
+        )
+        .expect("custom function arguments should evaluate");
+
+    assert_eq!(result, r#"14px|"--f(2px)" 5px|1, 2/**/3|"#);
+}
+
+#[test]
 fn part_names_and_forwarding_changes_invalidate_elements_and_pseudos() {
     let mut vm = new_parsed_test_vm(
         "https://shadow-parts.test/",
@@ -34,6 +71,36 @@ fn part_names_and_forwarding_changes_invalidate_elements_and_pseudos() {
         result,
         r#"[["rgb(255, 0, 0)","rgb(0, 0, 255)"],["rgb(0, 0, 0)","rgb(0, 0, 0)"],["rgb(255, 0, 0)","rgb(0, 0, 255)"],["rgb(0, 0, 0)","rgb(0, 0, 0)"]]"#,
     );
+}
+
+#[test]
+fn sibling_count_computed_styles_stay_local_to_their_parent() {
+    let mut vm = new_parsed_test_vm(
+        "https://sibling-count-cache.test/",
+        r#"<!doctype html>
+        <style>.probe { z-index: sibling-count(); }</style>
+        <section><div class="probe"></div></section>
+        <section><div class="probe"></div><aside></aside></section>
+        <section><div class="probe"></div><aside></aside><aside></aside></section>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    // Resolve the document together so the elements share Stylo's rule cache.
+    vm.publish_layout().expect("resolve document styles");
+
+    let result = vm
+        .eval(
+            r#"(() => {
+              const probes = [...document.querySelectorAll('.probe')];
+              const read = () => probes.map(element => getComputedStyle(element).zIndex);
+              const initial = read();
+              probes[0].parentNode.append(document.createElement('aside'));
+              probes[2].parentNode.lastElementChild.remove();
+              return JSON.stringify([initial, read()]);
+            })()"#,
+        )
+        .expect("sibling-count computed styles should be readable");
+
+    assert_eq!(result, r#"[["1","2","3"],["2","2","2"]]"#);
 }
 
 #[test]
@@ -563,6 +630,94 @@ fn computed_font_variant_serializes_from_computed_longhands() {
 }
 
 #[test]
+fn computed_custom_functions_validate_required_arguments_and_result_types() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-signature.test/",
+        r#"<!doctype html>
+        <style>
+          @function --constant(--required, --optional: 12px) { result: var(--optional); }
+          @function --typed-keyword() returns <length> { result: revert-layer; }
+          @function --untyped-keyword() { result: revert-layer; }
+          @layer lower {
+            #target { --typed: earlier; --untyped: earlier; }
+          }
+          @layer higher {
+            #target {
+              --missing: --constant();
+              --provided: --constant(1px);
+              --empty-slot: --constant(, 12px);
+              --typed: --typed-keyword();
+              --untyped: --untyped-keyword();
+            }
+          }
+        </style>
+        <div id="target"></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"(() => {
+  const style = getComputedStyle(document.getElementById('target'));
+  return ['--missing', '--provided', '--empty-slot', '--typed', '--untyped']
+    .map(name => style.getPropertyValue(name).trim()).join('|');
+})()"#,
+        )
+        .expect("custom function arguments and result types should be validated");
+    assert_eq!(result, "|12px|12px||earlier");
+}
+
+#[test]
+fn computed_custom_functions_resolve_dependencies_in_the_callers_scope() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-arguments.test/",
+        r#"<!doctype html>
+        <style>
+          @function --read-alias() {
+            --caller-0-a: 0.8;
+            result: var(--caller-0-b);
+          }
+          @function --read-cycle() {
+            --caller-0-a: var(--caller-0-b, 0.6);
+            result: var(--caller-0-a);
+          }
+          @function --read-argument(--amount <number>: 0.7) {
+            result: var(--amount);
+          }
+          #alias {
+            --caller-0-a: 0.4;
+            --caller-0-b: var(--caller-0-a);
+            --value: --read-alias();
+          }
+          #cycle {
+            --caller-0-a: var(--caller-0-b);
+            --caller-0-b: var(--caller-0-a);
+            --value: --read-cycle();
+          }
+          #missing {
+            --value: --read-argument(var(--undefined));
+          }
+          div { opacity: var(--value); }
+        </style>
+        <div id="alias"></div>
+        <div id="cycle"></div>
+        <div id="missing"></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+['alias', 'cycle', 'missing'].map(id => {
+  const style = getComputedStyle(document.getElementById(id));
+  return style.getPropertyValue('--value') + ' ' + style.opacity;
+}).join('|')
+"#,
+        )
+        .expect("custom function arguments and caller bindings should compute");
+
+    assert_eq!(result, "0.4 0.4|0.6 0.6|0.7 0.7");
+}
+
+#[test]
 fn computed_ranges_zoom_and_decoration_follow_the_same_live_cascade() {
     let mut vm = new_parsed_test_vm(
         "https://css-cascade.test/",
@@ -734,6 +889,44 @@ fn computed_animation_and_transition_lists_follow_the_cascade_and_timeline() {
         )
         .unwrap();
     assert_eq!(result, "auto, 3s|-2s|7, infinite|0.4s|-0.25s;1s|2s|3|1s|2s");
+}
+
+#[test]
+fn computed_sign_resolves_relative_lengths_before_folding() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-relative-sign.test/",
+        r#"<!doctype html>
+           <div id="container" style="container-type: inline-size; width: 100px">
+             <div id="target" style="font-size: 16px"></div>
+           </div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const container = document.getElementById('container');
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const values = [];
+  function read(length) {
+    target.style.zIndex = `sign(${length})`;
+    values.push(computed.zIndex);
+  }
+  for (const length of ['1em', '-1em', '1cqw', '-1cqw']) read(length);
+  target.style.fontSize = '0px';
+  container.style.width = '0px';
+  for (const length of ['1em', '-1em', '1cqw', '-1cqw']) read(length);
+  target.style.fontSize = '12px';
+  container.style.width = '50px';
+  for (const length of ['1em', '-1em', '1cqw', '-1cqw']) read(length);
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("computed sign values should evaluate");
+
+    assert_eq!(result, "1|-1|1|-1|0|0|0|0|1|-1|1|-1");
 }
 
 #[test]
@@ -1257,6 +1450,49 @@ fn language_mutations_use_only_xml_and_supported_null_namespaces() {
 }
 
 #[test]
+fn filter_urls_round_trip_through_cssom_and_typed_om() {
+    let mut vm = new_parsed_test_vm("https://filter.test/css/page.html", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const source = document.createElement('div');
+  const target = document.body.appendChild(document.createElement('div'));
+  for (const prop of ['filter', 'backdrop-filter']) {
+    const input = 'url(filters.svg#mask) blur(4px) url(#local)';
+    const specified = 'url("filters.svg#mask") blur(4px) url("#local")';
+    const computed = 'url("https://filter.test/css/filters.svg#mask") blur(4px) url("#local")';
+    if (!CSS.supports(prop, input)) return prop + ' unsupported';
+    source.style.setProperty(prop, input);
+    const value = source.attributeStyleMap.get(prop);
+    if (value?.constructor !== CSSStyleValue || String(value) !== specified)
+      return prop + ' specified: ' + value;
+
+    target.attributeStyleMap.set(prop, value);
+    const copy = target.attributeStyleMap.getAll(prop);
+    if (copy.length !== 1 || String(copy[0]) !== specified)
+      return prop + ' copied: ' + copy;
+    const resolved = getComputedStyle(target).getPropertyValue(prop);
+    const typed = target.computedStyleMap().get(prop);
+    if (resolved !== computed || String(typed) !== computed)
+      return prop + ' computed: ' + resolved + ' / ' + typed;
+
+    target.attributeStyleMap.set(prop, CSSStyleValue.parse(prop, 'url(#only)'));
+    for (const invalid of ['url(bad url)', 'url(#only) none', 'url(#only) unknown()']) {
+      target.style.setProperty(prop, invalid);
+      if (CSS.supports(prop, invalid) || target.style.getPropertyValue(prop) !== 'url("#only")')
+        return prop + ' accepted ' + invalid;
+    }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("evaluate filter URL lists");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_generic_presentation_attributes_apply_to_every_svg_element() {
     let mut vm = new_parsed_test_vm(
         "https://svg-generic-presentation-attributes.test/",
@@ -1273,6 +1509,7 @@ fn svg_generic_presentation_attributes_apply_to_every_svg_element() {
     ['font-size-adjust', '0.5'],
     ['text-overflow', 'ellipsis'],
     ['white-space', 'pre'],
+    ['filter', 'url(#effect)'],
   ];
   const values = [];
 
@@ -1297,10 +1534,9 @@ fn svg_generic_presentation_attributes_apply_to_every_svg_element() {
         )
         .expect("generic SVG presentation attributes should evaluate");
 
-    assert_eq!(
-        result,
-        "none|clip|normal|0.5|ellipsis|pre|none|clip|normal|none|clip|normal|0.5|ellipsis|pre|none|clip|normal|none|clip|normal|0.5|ellipsis|pre|none|clip|normal"
-    );
+    let expected =
+        r##"none|clip|normal|none|0.5|ellipsis|pre|url("#effect")|none|clip|normal|none"##;
+    assert_eq!(result, [expected; 3].join("|"));
 }
 
 #[test]
@@ -2433,4 +2669,166 @@ fn computed_math_tracks_font_size_and_sibling_insertions() {
         )
         .unwrap();
     assert_eq!(result, "2|1|2|4");
+}
+
+#[test]
+fn computed_custom_functions_resolve_typed_attributes_in_each_scope() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-attributes.test/",
+        r#"<!doctype html>
+        <style>
+          @function --read(--size) returns <length> {
+            result: attr(data-size type(<length>), 13px);
+          }
+          @function --local() returns <length> {
+            --size: calc(3px + 4px);
+            result: attr(data-size type(*), 13px);
+          }
+          @function --echo(--length <length>) { result: var(--length); }
+          #target {
+            --size: 4px;
+            --argument: --echo(attr(data-size type(<length>), 13px));
+            --local: --local();
+            outline-offset: --read(9px);
+          }
+        </style>
+        <div id="target" data-size="var(--size)"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+  const target = document.getElementById('target');
+  const read = () => {
+    const style = getComputedStyle(target);
+    return [style.getPropertyValue('--argument'), style.getPropertyValue('--local'),
+            style.outlineOffset].join(' ');
+  };
+  const initial = read();
+  target.setAttribute('data-size', '15px');
+  const changed = read();
+  target.removeAttribute('data-size');
+  return [initial, changed, read()].join('|');
+})()"#,
+        )
+        .expect("typed attributes should resolve with caller, local and parameter bindings");
+    assert_eq!(result, "4px 7px 9px|15px 15px 15px|13px 13px 13px");
+}
+
+#[test]
+fn computed_custom_functions_detect_calls_inside_typed_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-attribute-cycles.test/",
+        r#"<!doctype html>
+        <style>
+          @function --read() { result: attr(data-call type(*)); }
+          @function --outer() { --inner: --read(); result: var(--inner); }
+          @function --value() { result: resolved; }
+          #target { --call: --outer(); --result: var(--call, fallback); }
+        </style>
+        <div id="target" data-call="--outer()"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+  const target = document.getElementById('target');
+  const read = () => getComputedStyle(target).getPropertyValue('--result');
+  const cyclic = read();
+  target.setAttribute('data-call', '--value()');
+  return [cyclic, read()].join('|');
+})()"#,
+        )
+        .expect(
+            "custom function references in typed attributes should participate in cycle detection",
+        );
+    assert_eq!(result, "fallback|resolved");
+}
+
+#[test]
+fn function_style_queries_follow_parameter_and_property_types_across_calls() {
+    let mut vm = new_parsed_test_vm(
+        "https://function-registration.test/",
+        r#"<!doctype html>
+        <style>
+          @property --count { syntax: "<integer>"; inherits: true; initial-value: 0; }
+          @property --ink { syntax: "<color>"; inherits: false; initial-value: black; }
+          @function --check-count() { result: if(style(--count: 7): yes; else: no); }
+          @function --check-ink() { result: if(style(--ink: #f00): red; else: other); }
+          @function --check() {
+            result: if(style(--c: red): red; style(--c: blue): blue; else: other);
+          }
+          @function --relay() { result: --check(); }
+          @function --outer(--c <color>) { result: --relay(); }
+          @function --override(--c <color>) { --c: #00f; result: --check(); }
+          @function --untyped() { --ink: red; result: --check-ink(); }
+          @function --local() { --c: #f00; result: --check(); }
+          @function --shadow(--c <color>) { result: --local(); }
+          @function --pass(--c) { result: var(--c); }
+          @function --argument(--c <color>) {
+            result: --pass(if(style(--c: red): yes; else: no));
+          }
+          #target {
+            --count: 7;
+            --ink: red;
+            --inherited: --check-count();
+            --own: --check-ink();
+            --nested: --outer(#f00);
+            --overridden: --override(#000);
+            --local-ink: --untyped();
+            --local-c: --shadow(blue);
+            --argument-value: --argument(#f00);
+          }
+        </style>
+        <div id="target"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+  const style = getComputedStyle(document.getElementById("target"));
+  return ["--inherited", "--own", "--nested", "--overridden", "--local-ink",
+          "--local-c", "--argument-value"]
+    .map(name => style.getPropertyValue(name).trim()).join("|");
+})()"#,
+        )
+        .expect("style queries should use the closest binding's type");
+    assert_eq!(result, "yes|red|red|blue|other|other|yes");
+}
+
+#[test]
+fn cssom_preserves_unresolved_math_while_recomputing_its_operands() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-math-serialization.test/",
+        r#"<!doctype html>
+           <style>#target { orphans: pow(2, sign(1em - 18px)); }</style>
+           <div id="target" style="font-size: 20px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const rule = document.styleSheets[0].cssRules[0];
+  const values = [rule.cssText, getComputedStyle(target).orphans];
+  target.style.fontSize = '18px';
+  values.push(rule.style.orphans, getComputedStyle(target).orphans);
+  target.style.widows = 'calc(pow(2, sibling-index()))';
+  values.push(target.style.widows, getComputedStyle(target).widows);
+  target.before(document.createElement('b'));
+  values.push(target.style.widows, getComputedStyle(target).widows);
+  target.style.opacity = 'min(1, pow(2, sibling-index()))';
+  target.style.rotate = 'atan2(1em, 2px)';
+  values.push(target.style.opacity, target.style.rotate);
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("CSSOM should serialize the specified expression independently of its result");
+    assert_eq!(
+        result,
+        concat!(
+            "#target { orphans: calc(pow(2, sign(1em - 18px))); }|2|",
+            "calc(pow(2, sign(1em - 18px)))|1|",
+            "calc(pow(2, sibling-index()))|2|calc(pow(2, sibling-index()))|4|",
+            "min(1, pow(2, sibling-index()))|calc(atan2(1em, 2px))"
+        )
+    );
 }

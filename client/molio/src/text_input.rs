@@ -8,13 +8,7 @@ use moli_core::{
 use crate::address::{utf8_range, utf16_range};
 use crate::viewport_edit_sequence::ViewportEditSequence;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum EditCommand {
-    Cut,
-    Copy,
-    Paste,
-    SelectAll,
-}
+pub use crate::edit_command::EditCommand;
 
 /// Synchronous state for the platform input client. Versions refer to the
 /// renderer's edit position, not the most recent raster frame.

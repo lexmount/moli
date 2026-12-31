@@ -161,18 +161,36 @@ impl<'s> WindowTarget<'s> {
             .child_browsing_context_window_proxy_for_accessing_context(scope, handle)
     }
 
+    fn named_handle(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        name: &str,
+        reader: Option<v8::Local<'s, v8::Context>>,
+    ) -> Option<DomHandle> {
+        if self.closed || name.is_empty() {
+            return None;
+        }
+        self.sync_children(scope);
+        let host = unsafe { &*self.host };
+        let reader = reader
+            .filter(|context| {
+                crate::util::context_host_ptr_from_context_slot(*context) == Some(self.host)
+            })
+            .and_then(|context| host.window_execution_context_identity_for_access_check(context))
+            .filter(|identity| host.window_execution_context_identity_is_current(*identity))
+            .and_then(|identity| identity.dispatch_scope().child_window());
+        host.child_browsing_context_named_child_handle(self.child, name, reader)
+    }
+
     fn named(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         name: &str,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        if self.closed || name.is_empty() {
-            return None;
-        }
-        self.sync_children(scope);
-        let host = unsafe { &mut *self.host };
-        let handle = host.child_browsing_context_named_child_handle(self.child, name)?;
-        host.child_browsing_context_window_proxy_for_accessing_context(scope, handle)
+        let reader = cross_origin_accessing_context(scope);
+        let handle = self.named_handle(scope, name, Some(reader))?;
+        unsafe { &mut *self.host }
+            .child_browsing_context_window_proxy_for_accessing_context(scope, handle)
     }
 }
 
@@ -345,7 +363,9 @@ pub(super) fn child_window_cross_origin_named_query<'s>(
         .and_then(WindowMembers::cross_origin_property)
         .is_some()
         || is_fallback_key(scope, key)
-        || name.and_then(|name| target.named(scope, &name)).is_some()
+        // The sibling compatibility lookup applies to reads and descriptors,
+        // not to the cross-origin property set queried by `in`.
+        || name.and_then(|name| target.named_handle(scope, &name, None)).is_some()
     {
         rv.set_int32(v8::PropertyAttribute::DONT_ENUM.as_u32() as i32);
         return v8::Intercepted::kYes;

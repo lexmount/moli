@@ -404,26 +404,10 @@ impl NativeModuleGraphFetchRequest {
         })
     }
 
-    pub(crate) fn fetch_source_callback_with_load<F>(
-        &self,
-        loader: &ResourceRequestClient,
-        load: crate::network::loads::ResourceLoadLease,
-        request_origin: moli_url::WebOrigin,
-        callback: F,
-    ) -> anyhow::Result<()>
-    where
-        F: FnOnce(
-                std::result::Result<ModuleGraphFetchedSource, String>,
-                Option<SharedNavigationResponseResult>,
-            ) + Send
-            + 'static,
-    {
-        self.fetch_source_callback_inner(loader, load, request_origin, callback)
-    }
-
     pub(crate) fn fetch_source_for_document<F>(
         &self,
         loader: &crate::network::context::DocumentResourceLoader,
+        service_worker: Option<crate::network::ResourceServiceWorkerContext>,
         callback: F,
     ) -> anyhow::Result<()>
     where
@@ -445,15 +429,17 @@ impl NativeModuleGraphFetchRequest {
             &request_client,
             load,
             loader.fetch_context().request_origin(),
+            service_worker,
             callback,
         )
     }
 
-    fn fetch_source_callback_inner<F>(
+    fn fetch_source_callback_with_load<F>(
         &self,
         loader: &ResourceRequestClient,
         load: crate::network::loads::ResourceLoadLease,
         request_origin: moli_url::WebOrigin,
+        service_worker: Option<crate::network::ResourceServiceWorkerContext>,
         callback: F,
     ) -> anyhow::Result<()>
     where
@@ -471,9 +457,9 @@ impl NativeModuleGraphFetchRequest {
         let credentials_mode = request.credentials_mode;
         let csp_context = self.csp_context.clone();
         let web_security_disabled = loader.web_security_disabled();
-        let completion = move |response: anyhow::Result<moli_fetch::Response>| {
+        let completion = move |outcome: crate::network::ResourceLoadOutcome| {
             let mut network_result: Option<SharedNavigationResponseResult> = None;
-            let result = response
+            let result = outcome.response
                 .map_err(|error| {
                     ModuleLoadError::new(
                         ModuleLoadStage::Fetch,
@@ -524,22 +510,32 @@ impl NativeModuleGraphFetchRequest {
                             .message()
                             .to_owned());
                     }
+                    let is_wasm = matches!(kind, ModuleKind::JavaScript | ModuleKind::WebAssembly)
+                        && crate::planning::response_has_webassembly_module_mime(&response);
                     let response_referrer_policy =
                         crate::referrer_policy::response_referrer_policy_from_headers(
                             &response.headers,
                         );
                     let (head, body_bytes) = response.into_byte_parts();
-                    crate::network_host::validate_cors_response_chain(
-                        &request_origin,
-                        &head,
-                        credentials_mode,
-                        web_security_disabled,
-                    ).map_err(|error| ModuleLoadError::new(ModuleLoadStage::Fetch, error).message().to_owned())?;
-                    let response_is_eligible = crate::network_host::network_response_filter(
-                        &request_origin,
-                        &head,
-                        request_mode,
-                    web_security_disabled,).is_none();
+                    let response_is_eligible = match outcome.source {
+                        crate::network::ResourceResponseSource::Network => {
+                            crate::network_host::validate_cors_response_chain(
+                                &request_origin,
+                                &head,
+                                credentials_mode,
+                                web_security_disabled,
+                            ).map_err(|error| error.to_string())?;
+                            crate::network_host::network_response_filter(
+                                &request_origin,
+                                &head,
+                                request_mode,
+                                web_security_disabled,
+                            ).is_none()
+                        }
+                        crate::network::ResourceResponseSource::ServiceWorker(filter) => {
+                            filter.is_none_or(|filter| filter.is_readable())
+                        }
+                    };
                     if !crate::subresource_integrity::response_matches_subresource_integrity_metadata(
                         &body_bytes,
                         integrity.as_deref(),
@@ -554,21 +550,13 @@ impl NativeModuleGraphFetchRequest {
                         .message()
                         .to_owned());
                     }
-                    Ok(match kind {
-                        ModuleKind::WebAssembly => ModuleGraphFetchedSource::new(
-                            head.final_url,
-                            ModuleSource::binary(body_bytes),
-                        )
-                        .with_response_referrer_policy(response_referrer_policy),
-                        ModuleKind::JavaScript
-                        | ModuleKind::Json
-                        | ModuleKind::Css
-                        | ModuleKind::Text => ModuleGraphFetchedSource::new(
-                            head.final_url,
-                            ModuleSource::text(moli_encoding::decode_utf8(&body_bytes)),
-                        )
-                        .with_response_referrer_policy(response_referrer_policy),
-                    })
+                    let source = if is_wasm {
+                        ModuleSource::binary(body_bytes)
+                    } else {
+                        ModuleSource::text(moli_encoding::decode_utf8(&body_bytes))
+                    };
+                    Ok(ModuleGraphFetchedSource::new(head.final_url, source)
+                        .with_response_referrer_policy(response_referrer_policy))
                 });
             if network_result.is_none()
                 && let Err(error) = &result
@@ -582,6 +570,7 @@ impl NativeModuleGraphFetchRequest {
             crate::types::SubresourceResourceType::Script,
             self.request_initiator_type,
             load,
+            service_worker,
             completion,
         )
     }
@@ -1390,6 +1379,7 @@ impl<O: NativeModuleTreeDocumentOwnerAdapter> module_tree::ModuleScriptTreeHost
                         "failed to resolve module specifier `{specifier}` from `{base_url}`: {error}"
                     ),
                 )
+                .with_error_constructor(module_tree::ModuleErrorConstructorKind::TypeError)
             })?;
         let attributes = local_attributes(attributes);
         let local_key = ModuleMapKey::from_url_and_attributes(&resolved_url, &attributes).map_err(
@@ -2680,6 +2670,7 @@ where
                         request.base_url()
                     ),
                 )
+                .with_error_constructor(ScriptErrorConstructorKind::TypeError)
             })?,
     };
     let integrity = owner.resolve_module_integrity(&source_url);
@@ -3704,6 +3695,44 @@ import "./c.mjs";
     }
 
     #[test]
+    fn static_bare_specifier_resolve_failure_is_a_type_error() {
+        let mut vm = new_test_vm("https://app.example.test/page");
+        let root_url = url("https://app.example.test/root.mjs");
+        let job = parser_owned_external_module_script_graph_job(
+            &mut vm,
+            &root_url,
+            &url("https://app.example.test/page"),
+            &ScriptFetchMetadata::default(),
+        );
+
+        let root_fetch = expect_single_fetch(
+            advance_module_script_graph(&mut vm, job)
+                .expect("external parser graph should request root"),
+            "bare-specifier root",
+        );
+        let error = match root_fetch.finish_source_for_test(
+            &mut vm,
+            Ok(ModuleSource::text(
+                r#"import "unmapped-bare-specifier";"#.to_owned(),
+            )),
+        ) {
+            Ok(_) => panic!("an unmapped bare specifier should fail during graph resolution"),
+            Err(error) => error,
+        };
+
+        assert_eq!(error.stage(), ModuleLoadStage::Resolve);
+        assert_eq!(
+            error.error_constructor(),
+            Some(ScriptErrorConstructorKind::TypeError)
+        );
+        assert!(
+            error.message().contains("unmapped-bare-specifier"),
+            "{}",
+            error.message()
+        );
+    }
+
+    #[test]
     fn static_import_with_invalid_attribute_key_fails_before_dependency_fetch() {
         let mut vm = new_test_vm("https://app.example.test/page");
         let root_url = url("https://app.example.test/root.mjs");
@@ -3810,6 +3839,10 @@ import "./c.mjs";
 
         assert!(!job.has_chromium_tree_for_test());
         assert_eq!(error.stage(), ModuleLoadStage::Resolve);
+        assert_eq!(
+            error.error_constructor(),
+            Some(ScriptErrorConstructorKind::TypeError)
+        );
         assert!(
             error.message().contains(
                 "module type `unsupported` is not a valid module type for module `https://example.test/app/dep.txt`"
@@ -4329,6 +4362,7 @@ import "./c.mjs";
             loader,
             load,
             moli_url::WebOrigin::from_url(request.initiator_url_for_test()),
+            None,
             move |result, network_result| {
                 let _ = tx.send((result, network_result));
             },

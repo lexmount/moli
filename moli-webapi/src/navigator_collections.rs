@@ -82,7 +82,7 @@ struct CollectionState<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MimeTypeArray, enumerable)]
+#[webapi(interface = web_api_interfaces::MimeTypeArray, signature, enumerable)]
 struct MimeTypeArrayPrototypeDeclaration {
     #[webapi(accessor_property, getter = collection_length_getter)]
     length: (),
@@ -101,7 +101,7 @@ struct MimeTypeArrayPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PluginArray, enumerable)]
+#[webapi(interface = web_api_interfaces::PluginArray, signature, enumerable)]
 struct PluginArrayPrototypeDeclaration {
     #[webapi(accessor_property, getter = collection_length_getter)]
     length: (),
@@ -123,7 +123,7 @@ struct PluginArrayPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Plugin, enumerable)]
+#[webapi(interface = web_api_interfaces::Plugin, signature, enumerable)]
 struct PluginPrototypeDeclaration {
     #[webapi(accessor_property, getter = collection_length_getter)]
     length: (),

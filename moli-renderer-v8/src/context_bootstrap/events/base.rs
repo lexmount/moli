@@ -52,12 +52,12 @@ fn event_core_attribute_getter<'s>(
     key: &'static str,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, receiver).is_none() {
+    let Some(state) = moli_webapi::events::state::EventState::for_accessor(scope, receiver) else {
         throw_type_error(scope, "Illegal invocation");
         return;
-    }
+    };
 
-    if let Some(value) = super::wrappers::event_attribute_in_wrapper(scope, receiver, key) {
+    if let Some(value) = super::wrappers::event_attribute_in_wrapper(scope, state, key) {
         rv.set(value);
     }
 }
@@ -88,10 +88,10 @@ define_event_core_attribute_getter!(event_src_element_getter_function, "srcEleme
 pub(in crate::context_bootstrap) use moli_webapi::events::event_constructor_callback;
 
 pub(crate) use moli_webapi::events::state::{
-    EVENT_BACKING_SLOT, EVENT_COMPOSED_PATH_SLOT, clear_event_composed_path,
-    define_event_is_trusted_accessor, define_event_property, event_backing, event_initialized,
-    event_internal_bool_flag, event_is_dispatching, event_time_stamp, event_trusted,
-    mark_event_trusted, set_event_initialized, set_event_internal_flag, set_event_trusted,
+    EVENT_COMPOSED_PATH_SLOT, clear_event_composed_path, define_event_is_trusted_accessor,
+    define_event_property, event_backing, event_internal_bool_flag, event_is_dispatching,
+    event_time_stamp, event_trusted, mark_event_trusted, set_event_initialized,
+    set_event_internal_flag, set_event_trusted,
 };
 
 pub(crate) fn initialize_event_object_with_type<'s>(

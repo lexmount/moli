@@ -2236,32 +2236,29 @@ fn intersection_observer_margins_follow_css_token_syntax() {
 }
 
 #[test]
-fn registered_stream_controllers_enqueue_and_close_the_original_queues() {
+fn borrowed_stream_controllers_enqueue_and_close_the_original_queues() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(r###"
+    let result = vm.eval(r#"(() => {
         let chunks, byteControl, transformControl;
         const chunkStream = new ReadableStream({start(c){chunks = c}}, {highWaterMark:2});
         const byteStream = new ReadableStream({type:'bytes',start(c){byteControl = c}}, {highWaterMark:5});
         const transform = new TransformStream({start(c){transformControl=c}}, undefined, {highWaterMark:2});
-        globalThis.chunkView = new Proxy(chunks, {});
-        globalThis.bytesView = new Proxy(byteControl, {});
-        globalThis.transformView = new Proxy(transformControl, {});
-    "###).unwrap();
-    register_test_web_api_proxies(&mut vm, &["chunkView", "bytesView", "transformView"]);
-    let result = vm.eval(r###"(() => {
-        if (chunkView.desiredSize !== 2 || bytesView.desiredSize !== 5) return 'initial';
-        chunkView.enqueue('a');
-        bytesView.enqueue(Uint8Array.of(7,8));
+        const chunksProto = Object.getPrototypeOf(chunks);
+        const byteControlProto = Object.getPrototypeOf(byteControl);
+        const transformControlProto = Object.getPrototypeOf(transformControl);
+        if (Reflect.get(chunksProto, 'desiredSize', chunks) !== 2 || Reflect.get(byteControlProto, 'desiredSize', byteControl) !== 5) return 'initial';
+        chunksProto.enqueue.call(chunks, 'a');
+        byteControlProto.enqueue.call(byteControl, Uint8Array.of(7,8));
         if (chunks.desiredSize !== 1 || byteControl.desiredSize !== 3) return 'queued';
-        if (bytesView.byobRequest !== null) return 'request';
+        if (Reflect.get(byteControlProto, 'byobRequest', byteControl) !== null) return 'request';
         const before = transformControl.desiredSize;
-        transformView.enqueue('chunk');
+        transformControlProto.enqueue.call(transformControl, 'chunk');
         if (transformControl.desiredSize !== before - 1) return 'transform';
-        chunkView.close();
+        chunksProto.close.call(chunks);
         try { chunks.enqueue('b'); return 'closed'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
-        bytesView.error('stop');
+        byteControlProto.error.call(byteControl, 'stop');
         if (byteControl.desiredSize !== null) return 'error';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

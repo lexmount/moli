@@ -36,6 +36,8 @@ impl ContextBootstrapAssets {
             TemplateBuildProfile::Window,
         )?;
 
+        moli_webapi_declare::enable_web_api_signatures_for(scope, window_signature_owner);
+
         let global_template_start = timing_enabled.then(std::time::Instant::now);
         let window_id = registry
             .id_by_name("Window")
@@ -109,4 +111,196 @@ impl ContextBootstrapAssets {
     ) -> v8::Local<'s, v8::ObjectTemplate> {
         v8::Local::new(scope, &self.cross_origin_window_global_template)
     }
+}
+
+// These node interfaces use the same native V8 template for live and
+// detached wrappers, including clones. Keep aliases, their ancestors and
+// the private named/indexed wrapper templates on full receiver resolution.
+fn window_node_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor) -> bool {
+    use crate::web_api_interfaces as api;
+    matches!(
+        owner.name(),
+        api::HTMLAnchorElement::NAME
+            | api::HTMLAreaElement::NAME
+            | api::HTMLBRElement::NAME
+            | api::HTMLBaseElement::NAME
+            | api::HTMLDataElement::NAME
+            | api::HTMLDataListElement::NAME
+            | api::HTMLDetailsElement::NAME
+            | api::HTMLDialogElement::NAME
+            | api::HTMLEmbedElement::NAME
+            | api::HTMLFieldSetElement::NAME
+            | api::HTMLFontElement::NAME
+            | api::HTMLFrameElement::NAME
+            | api::HTMLFrameSetElement::NAME
+            | api::HTMLHRElement::NAME
+            | api::HTMLHtmlElement::NAME
+            | api::HTMLIFrameElement::NAME
+            | api::HTMLInputElement::NAME
+            | api::HTMLLIElement::NAME
+            | api::HTMLLabelElement::NAME
+            | api::HTMLLegendElement::NAME
+            | api::HTMLLinkElement::NAME
+            | api::HTMLMapElement::NAME
+            | api::HTMLMarqueeElement::NAME
+            | api::HTMLMetaElement::NAME
+            | api::HTMLMeterElement::NAME
+            | api::HTMLModElement::NAME
+            | api::HTMLOListElement::NAME
+            | api::HTMLObjectElement::NAME
+            | api::HTMLOptGroupElement::NAME
+            | api::HTMLOptionElement::NAME
+            | api::HTMLOutputElement::NAME
+            | api::HTMLParamElement::NAME
+            | api::HTMLPreElement::NAME
+            | api::HTMLProgressElement::NAME
+            | api::HTMLQuoteElement::NAME
+            | api::HTMLScriptElement::NAME
+            | api::HTMLSlotElement::NAME
+            | api::HTMLSourceElement::NAME
+            | api::HTMLStyleElement::NAME
+            | api::HTMLTableCellElement::NAME
+            | api::HTMLTableColElement::NAME
+            | api::HTMLTableElement::NAME
+            | api::HTMLTableRowElement::NAME
+            | api::HTMLTableSectionElement::NAME
+            | api::HTMLTemplateElement::NAME
+            | api::HTMLTextAreaElement::NAME
+            | api::HTMLTimeElement::NAME
+            | api::HTMLTitleElement::NAME
+            | api::HTMLTrackElement::NAME
+            | api::HTMLUListElement::NAME
+            | api::MathMLAnchorElement::NAME
+            | api::MathMLElement::NAME
+            | api::ProcessingInstruction::NAME
+            | api::SVGAElement::NAME
+            | api::SVGScriptElement::NAME
+            | api::SVGStyleElement::NAME
+    )
+}
+
+// A signature rejects valid native proxies and generic wrappers before the
+// callback can unwrap them. Opt in only owners with template-backed factories
+// across all Window realms, including factories for inherited receivers.
+// For example, CSSUnitValue has native aliases, so CSSNumericValue must also
+// keep resolving receivers. WebGPU allocates its exposed types from one table.
+fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor) -> bool {
+    if window_node_signature_owner(owner) {
+        return true;
+    }
+
+    use crate::web_api_interfaces as api;
+    matches!(
+        owner.name(),
+        api::AnimationTimeline::NAME
+            | api::AudioData::NAME
+            | api::AudioWorkletNode::NAME
+            | api::CSSHSL::NAME
+            | api::CSSHWB::NAME
+            | api::CSSLCH::NAME
+            | api::CSSLab::NAME
+            | api::CSSMathClamp::NAME
+            | api::CSSMathInvert::NAME
+            | api::CSSMathMax::NAME
+            | api::CSSMathMin::NAME
+            | api::CSSMathNegate::NAME
+            | api::CSSMathProduct::NAME
+            | api::CSSMathSum::NAME
+            | api::CSSMathValue::NAME
+            | api::CSSMatrixComponent::NAME
+            | api::CSSNumericArray::NAME
+            | api::CSSOKLCH::NAME
+            | api::CSSOKLab::NAME
+            | api::CSSPerspective::NAME
+            | api::CSSRGB::NAME
+            | api::CSSRotate::NAME
+            | api::CSSScale::NAME
+            | api::CSSSkew::NAME
+            | api::CSSSkewX::NAME
+            | api::CSSSkewY::NAME
+            | api::CSSTransformComponent::NAME
+            | api::CSSTransformValue::NAME
+            | api::CSSTranslate::NAME
+            | api::CSSUnparsedValue::NAME
+            | api::CSSVariableReferenceValue::NAME
+            | api::CanvasGradient::NAME
+            | api::CanvasPattern::NAME
+            | api::ChapterInformation::NAME
+            | api::CloseWatcher::NAME
+            | api::CrashReportContext::NAME
+            | api::Crypto::NAME
+            | api::CryptoKey::NAME
+            | api::CustomEvent::NAME
+            | api::DOMParser::NAME
+            | api::DOMPoint::NAME
+            | api::DOMPointReadOnly::NAME
+            | api::DOMTokenList::NAME
+            | api::DynamicsCompressorNode::NAME
+            | api::ElementInternals::NAME
+            | api::EncodedAudioChunk::NAME
+            | api::EventCounts::NAME
+            | api::EventSource::NAME
+            | api::External::NAME
+            | api::FileSystemDirectoryEntry::NAME
+            | api::FileSystemDirectoryHandle::NAME
+            | api::FileSystemDirectoryReader::NAME
+            | api::FileSystemEntry::NAME
+            | api::FileSystemFileEntry::NAME
+            | api::FileSystemHandle::NAME
+            | api::FileSystemWritableFileStream::NAME
+            | api::FontFaceSetLoadEvent::NAME
+            | api::Geolocation::NAME
+            | api::History::NAME
+            | api::IDBFactory::NAME
+            | api::IDBKeyRange::NAME
+            | api::IDBVersionChangeEvent::NAME
+            | api::IdleDetector::NAME
+            | api::ImageCapture::NAME
+            | api::MediaMetadata::NAME
+            | api::MessageChannel::NAME
+            | api::MimeTypeArray::NAME
+            | api::NavigationDestination::NAME
+            | api::NavigatorUAData::NAME
+            | api::OffscreenCanvas::NAME
+            | api::OpaqueRange::NAME
+            | api::Path2D::NAME
+            | api::PaymentRequest::NAME
+            | api::PermissionStatus::NAME
+            | api::PermissionsPolicyViolationReportBody::NAME
+            | api::Plugin::NAME
+            | api::PluginArray::NAME
+            | api::SVGAnimatedAngle::NAME
+            | api::SVGAnimatedBoolean::NAME
+            | api::SVGAnimatedInteger::NAME
+            | api::SVGAnimatedLength::NAME
+            | api::SVGAnimatedLengthList::NAME
+            | api::SVGAnimatedNumberList::NAME
+            | api::SVGAnimatedPreserveAspectRatio::NAME
+            | api::SVGAnimatedTransformList::NAME
+            | api::SVGNumber::NAME
+            | api::SVGPreserveAspectRatio::NAME
+            | api::SecurityPolicyViolationEvent::NAME
+            | api::StorageBucket::NAME
+            | api::StylePropertyMap::NAME
+            | api::TaskPriorityChangeEvent::NAME
+            | api::TextDecoderStream::NAME
+            | api::TextEncoderStream::NAME
+            | api::TrustedTypePolicy::NAME
+            | api::VTTRegion::NAME
+            | api::Viewport::NAME
+            | api::VisualViewport::NAME
+            | api::WebGL2RenderingContext::NAME
+            | api::WebGLActiveInfo::NAME
+            | api::WebGLContextEvent::NAME
+            | api::WebGLRenderingContext::NAME
+            | api::WebGLShaderPrecisionFormat::NAME
+            | api::WebSocketError::NAME
+            | api::WebSocketStream::NAME
+            | api::Worker::NAME
+            | api::XMLSerializer::NAME
+            | api::XPathEvaluator::NAME
+            | api::XPathExpression::NAME
+    ) || moli_webapi::webgpu::INTERFACES
+        .iter()
+        .any(|api| api.name() == owner.name())
 }

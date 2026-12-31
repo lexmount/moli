@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { on, once } from 'node:events';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
+
+const cdpTimeout = 20_000;
 
 export async function runBrowser(binary, serve, run, layout = '--layout') {
     const host = '127.0.0.1';
@@ -26,7 +28,10 @@ export async function runBrowser(binary, serve, run, layout = '--layout') {
     function call(method, params = {}, sessionId) {
         const id = ++sequence;
         return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('CDP timeout ' + method)), 20000);
+            const timer = setTimeout(() => {
+                ws.removeEventListener('message', receive);
+                reject(new Error('CDP timeout ' + method));
+            }, cdpTimeout);
             const receive = ({ data }) => {
                 const message = JSON.parse(data);
                 if (message.id !== id) return;
@@ -61,21 +66,44 @@ export async function runBrowser(binary, serve, run, layout = '--layout') {
             assert(!exceptionDetails, JSON.stringify(exceptionDetails));
             return result.value;
         };
+        await call('Page.enable', {}, sessionId);
+        await call('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId);
         const navigate = async (url) => {
-            const result = await call('Page.navigate', { url }, sessionId);
-            assert(!result.errorText, result.errorText);
-            for (let i = 0; i < 100; ++i) {
-                if (
-                    await evaluate(
-                        'document.readyState === "complete" && location.href.startsWith(' +
-                            JSON.stringify(url) +
-                            ')',
-                    )
-                )
-                    return;
-                await delay(20);
+            // Subscribe before navigating so a fast load cannot race the command response.
+            const messages = on(ws, 'message', {
+                signal: AbortSignal.timeout(cdpTimeout),
+                close: ['close'],
+            });
+            try {
+                const { frameId, loaderId, errorText } = await call(
+                    'Page.navigate',
+                    { url },
+                    sessionId,
+                );
+                assert(!errorText, errorText);
+                assert(loaderId, 'Expected a new document');
+                for await (const [{ data }] of messages) {
+                    const event = JSON.parse(data);
+                    if (
+                        event.sessionId === sessionId &&
+                        event.method === 'Page.lifecycleEvent' &&
+                        event.params.frameId === frameId &&
+                        event.params.loaderId === loaderId &&
+                        event.params.name === 'load'
+                    ) {
+                        assert.deepEqual(await evaluate('[location.href, document.readyState]'), [
+                            new URL(url).href,
+                            'complete',
+                        ]);
+                        return;
+                    }
+                }
+                throw new Error('CDP connection closed');
+            } catch (cause) {
+                throw new Error('Navigation failed for ' + url, { cause });
+            } finally {
+                await messages.return();
             }
-            throw Error('navigation did not complete');
         };
         await run({
             origin,

@@ -14,7 +14,7 @@ struct FileListObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileList)]
+#[webapi(interface = web_api_interfaces::FileList, signature)]
 struct FileListPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = file_list_length_getter_callback, enumerable)]
     length: (),
@@ -196,7 +196,7 @@ fn file_list_length_from_target<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileList, enumerable)]
+#[webapi(interface = web_api_interfaces::FileList, enumerable, signature)]
 struct FileListTemplateMethodsDeclaration {
     #[webapi(method, length = 1, resolved_callback = file_list_item_callback)]
     item: (),

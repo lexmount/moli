@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLHtmlElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLHtmlElement, enumerable, signature)]
 pub(super) struct HtmlHtmlElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -145,6 +145,8 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLVideoElement, enumerable)]
 pub(super) struct HtmlVideoElementPrototypeDeclaration {
+    #[webapi(method, length = 0, callback = crate::context_bootstrap::get_video_playback_quality)]
+    get_video_playback_quality: (),
     #[webapi(
         accessor_property = "onenterpictureinpicture",
         enumerable,

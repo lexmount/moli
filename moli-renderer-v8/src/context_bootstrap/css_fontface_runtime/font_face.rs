@@ -27,7 +27,7 @@ struct FontFaceObjectDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FontFace)]
+#[webapi(interface = web_api_interfaces::FontFace, signature)]
 struct FontFacePrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,

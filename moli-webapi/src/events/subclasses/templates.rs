@@ -26,7 +26,7 @@ fn install_declaration<'s, D: WebApiFunctionTemplateDeclaration>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CloseEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::CloseEvent, enumerable, signature)]
 struct CloseEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "wasClean", resolved_getter = close_event_was_clean_getter_function)]
     was_clean: (),
@@ -84,14 +84,17 @@ struct HashChangeEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CustomEvent, enumerable)]
-struct CustomEventTemplateMethodsDeclaration {
+#[webapi(interface = web_api_interfaces::CustomEvent, enumerable, signature)]
+struct CustomEventTemplateDeclaration {
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "detail"))]
+    detail: (),
+
     #[webapi(method = "initCustomEvent", length = 1, callback = custom_event_init_callback)]
     init_custom_event: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SecurityPolicyViolationEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::SecurityPolicyViolationEvent, enumerable, signature)]
 struct SecurityPolicyViolationEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "documentURI", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "documentURI"))]
     document_uri: (),
@@ -131,7 +134,7 @@ struct SecurityPolicyViolationEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ErrorEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::ErrorEvent, enumerable, signature)]
 struct ErrorEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "message"))]
     message: (),
@@ -228,7 +231,7 @@ pub fn template_declaration(interface: &str) -> Option<EventTemplateDeclaration>
         "BeforeUnloadEvent" => {
             EventTemplateDeclaration::new::<BeforeUnloadEventTemplateAccessorsDeclaration>()
         }
-        "CustomEvent" => EventTemplateDeclaration::new::<CustomEventTemplateMethodsDeclaration>(),
+        "CustomEvent" => EventTemplateDeclaration::new::<CustomEventTemplateDeclaration>(),
         "CommandEvent" => {
             EventTemplateDeclaration::new::<CommandEventTemplateAccessorsDeclaration>()
         }
@@ -244,7 +247,7 @@ pub fn template_declaration(interface: &str) -> Option<EventTemplateDeclaration>
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MessageEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::MessageEvent, enumerable, signature)]
 struct MessageEventTemplateMethodsDeclaration {
     #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "data"))]
     data: (),

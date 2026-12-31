@@ -23,7 +23,7 @@ use crate::{native_bridge::CanvasImageSize, web_api_interfaces, webidl};
 struct CanvasPattern {}
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CanvasPattern, enumerable)]
+#[webapi(interface = web_api_interfaces::CanvasPattern, enumerable, signature)]
 struct PatternMethods {
     #[webapi(method = "setTransform", length = 0, callback = set_transform)]
     set_transform: (),

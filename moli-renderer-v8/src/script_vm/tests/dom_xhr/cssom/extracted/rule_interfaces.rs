@@ -206,6 +206,18 @@ fn css_supported_at_rule_public_getters_use_attached_native_rules() {
     );
 }
 #[test]
+fn css_mixins_bind_parameters_on_the_applying_element_without_exposing_them() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-mixin-parameters.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("css_mixin_parameters.js")).unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn cssom_rule_mutation_refreshes_computed_style_without_generation_bump() {
     let mut vm = new_storage_test_vm("https://cssom-rule-source-revision.test/");
     let document = vm.document_handle_for_test();
@@ -544,6 +556,19 @@ fn css_rule_list_serialization_uses_rule_owned_pdb_block() {
             })
     );
 }
+
+#[test]
+fn css_private_declarations_follow_lexical_scope_and_element_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-private-scopes.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("css_private_scopes.js")).unwrap(),
+        "ok"
+    );
+}
+
 #[cfg(feature = "devtools")]
 #[test]
 fn css_rule_mixed_style_serialization_uses_rule_owned_pdb_segment() {

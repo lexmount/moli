@@ -1,8 +1,7 @@
 use crate::interfaces as web_api_interfaces;
 use crate::webgl_values as interfaces;
 use moli_v8_util::{
-    callback_data_index_value, callback_data_item, get_private_value, set_private_value,
-    throw_type_error, v8_string, v8str,
+    CachedPrivateSlot, get_private_value, set_private_value, throw_type_error, v8_string, v8str,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiValue};
 use moli_webidl as webidl;
@@ -69,19 +68,18 @@ const WEBGL_INVALID_ENUM: u32 = 0x0500;
 const WEBGL_INVALID_VALUE: u32 = 0x0501;
 const WEBGL_INVALID_OPERATION: u32 = 0x0502;
 const WEBGL_MAX_VIEWPORT_DIMS: [i32; 2] = [8192, 8192];
-const WEBGL2_DRAWING_BUFFER_COLOR_SPACE_SLOT: &str = "__moliWebGl2DrawingBufferColorSpace";
-const WEBGL2_UNPACK_COLOR_SPACE_SLOT: &str = "__moliWebGl2UnpackColorSpace";
-const WEBGL2_COLOR_SPACE_SLOTS: &[&str] = &[
-    WEBGL2_DRAWING_BUFFER_COLOR_SPACE_SLOT,
-    WEBGL2_UNPACK_COLOR_SPACE_SLOT,
-];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, strum::EnumString)]
+#[strum(ascii_case_insensitive)]
 enum WebGlExtension {
     #[strum(serialize = "WEBGL_debug_renderer_info")]
     DebugRendererInfo,
     #[strum(serialize = "WEBGL_lose_context")]
     LoseContext,
+    #[strum(serialize = "EXT_color_buffer_float")]
+    ColorBufferFloat,
+    #[strum(serialize = "EXT_color_buffer_half_float")]
+    ColorBufferHalfFloat,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -424,15 +422,6 @@ struct WebGlFramebufferHandleDeclaration {}
 )]
 struct WebGlRenderbufferHandleDeclaration {}
 
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::WebGL2RenderingContext, require_prototype)]
-struct WebGl2ContextObjectDeclaration {
-    #[webapi(slot = WEBGL2_DRAWING_BUFFER_COLOR_SPACE_SLOT)]
-    drawing_buffer_color_space: String,
-    #[webapi(slot = WEBGL2_UNPACK_COLOR_SPACE_SLOT)]
-    unpack_color_space: String,
-}
-
 pub const WEBGL_CONSTANTS: &[(&str, u32)] = &[
     ("VIEWPORT", WEBGL_VIEWPORT),
     ("SCISSOR_BOX", WEBGL_SCISSOR_BOX),
@@ -626,15 +615,35 @@ where
     values.to_v8_value(scope)
 }
 
-pub fn webgl_get_supported_extensions_callback<'s>(
+// Standalone callers of the public callback can still pass either version.
+// Prototype members select their concrete implementation at installation.
+macro_rules! webgl_query {
+    ($raw:ident, $one:ident, $two:ident) => {
+        pub fn $raw<'s>(
+            scope: &mut v8::PinScope<'s, '_>,
+            args: v8::FunctionCallbackArguments<'s>,
+            rv: v8::ReturnValue<'s, v8::Value>,
+        ) {
+            if web_api_interfaces::WebGL2RenderingContext::is_instance(scope, args.this()) {
+                $two(scope, args, rv)
+            } else {
+                $one(scope, args, rv)
+            }
+        }
+    };
+}
+
+webgl_query!(
+    webgl_get_supported_extensions_callback,
+    webgl1_get_supported_extensions_callback,
+    webgl2_get_supported_extensions_callback
+);
+
+fn webgl1_get_supported_extensions_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if is_webgl2_context(scope, args.this()) {
-        webgl2_get_supported_extensions_callback(scope, args, rv);
-        return;
-    }
     let value = webgl_array_value(scope, WEBGL_SUPPORTED_EXTENSIONS)
         .unwrap_or_else(|| v8::Array::new(scope, 0).into());
     rv.set(value);
@@ -653,45 +662,106 @@ pub fn webgl2_get_supported_extensions_callback<'s>(
 pub fn webgl_get_extension_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if is_webgl2_context(scope, args.this()) {
-        webgl2_get_extension_callback(scope, args, rv);
-        return;
-    }
-    let Some(parsed) = webidl::parse_args::<WebGlGetExtensionArgs>(scope, &args) else {
-        rv.set_undefined();
-        return;
+    let Some(instance) = moli_webapi_declare::WebApiInstance::from_object(scope, args.this())
+    else {
+        return throw_type_error(scope, "Illegal invocation");
     };
-    let value = match parsed.name.parse::<WebGlExtension>() {
-        Ok(WebGlExtension::DebugRendererInfo) => build_webgl_debug_renderer_info_object(scope),
-        Ok(WebGlExtension::LoseContext) => build_webgl_lose_context_object(scope),
-        Err(_) => None,
+    if instance.implements(
+        scope,
+        web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR,
+    ) {
+        webgl2_get_extension(scope, instance, args, rv);
+    } else if instance.implements(scope, web_api_interfaces::WebGLRenderingContext::DESCRIPTOR) {
+        webgl1_get_extension(scope, instance, args, rv);
+    } else {
+        throw_type_error(scope, "Illegal invocation");
     }
-    .map(Into::into)
-    .unwrap_or_else(|| v8::null(scope).into());
-    rv.set(value);
 }
 
 pub fn webgl2_get_extension_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(instance) =
+        web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR.resolve_instance(scope, args.this())
+    else {
+        return throw_type_error(scope, "Illegal invocation");
+    };
+    webgl2_get_extension(scope, instance, args, rv);
+}
+
+fn webgl1_get_extension<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(parsed) = webidl::parse_args::<WebGlGetExtensionArgs>(scope, &args) else {
+        return;
+    };
+    match parsed.name.parse::<WebGlExtension>() {
+        Ok(ext @ (WebGlExtension::DebugRendererInfo | WebGlExtension::LoseContext)) => {
+            ext.get(scope, instance.target(), rv);
+        }
+        _ => rv.set_null(),
+    }
+}
+
+fn webgl2_get_extension<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<WebGl2GetExtensionArgs>(scope, &args) else {
-        rv.set_undefined();
         return;
     };
-    let value = match parsed.name.as_str() {
-        "WEBGL_lose_context" => build_webgl_lose_context_object(scope),
-        "EXT_color_buffer_float" | "EXT_color_buffer_half_float" => {
-            build_webgl_extension_object(scope, &parsed.name)
-        }
-        _ => None,
+    match parsed.name.parse::<WebGlExtension>() {
+        Ok(WebGlExtension::DebugRendererInfo) | Err(_) => rv.set_null(),
+        Ok(ext) => ext.get(scope, instance.target(), rv),
     }
-    .map(Into::into)
-    .unwrap_or_else(|| v8::null(scope).into());
-    rv.set(value);
+}
+
+impl WebGlExtension {
+    fn get<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Object>,
+        mut rv: v8::ReturnValue<'_, v8::Value>,
+    ) {
+        // Web IDL conversion has already run and can itself have enabled the extension.
+        let slot = match self {
+            Self::LoseContext => "__moliWebGLLoseContext",
+            Self::DebugRendererInfo => "__moliWebGLDebugRendererInfo",
+            Self::ColorBufferFloat => "__moliWebGLColorBufferFloat",
+            Self::ColorBufferHalfFloat => "__moliWebGLColorBufferHalfFloat",
+        };
+        if let Some(extension) = get_private_value(scope, context, slot) {
+            rv.set(extension);
+            return;
+        }
+        let Some(realm) = context.get_creation_context(scope) else {
+            return rv.set_null();
+        };
+        let scope = &mut v8::ContextScope::new(scope, realm);
+        let object = match self {
+            Self::LoseContext => build_webgl_lose_context_object(scope),
+            Self::DebugRendererInfo => build_webgl_debug_renderer_info_object(scope),
+            Self::ColorBufferFloat => build_webgl_extension_object(scope, "EXT_color_buffer_float"),
+            Self::ColorBufferHalfFloat => {
+                build_webgl_extension_object(scope, "EXT_color_buffer_half_float")
+            }
+        };
+        if let Some(extension) = object {
+            set_private_value(scope, context, slot, extension.into());
+            rv.set(extension.into());
+        } else {
+            rv.set_null();
+        }
+    }
 }
 
 fn build_webgl_extension_object<'s>(
@@ -711,15 +781,17 @@ fn build_webgl_extension_object<'s>(
         .map(|_| object)
 }
 
-pub fn webgl_get_parameter_callback<'s>(
+webgl_query!(
+    webgl_get_parameter_callback,
+    webgl1_get_parameter_callback,
+    webgl2_get_parameter_callback
+);
+
+fn webgl1_get_parameter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if is_webgl2_context(scope, args.this()) {
-        webgl2_get_parameter_callback(scope, args, rv);
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<WebGlGetParameterArgs>(scope, &args) else {
         rv.set_undefined();
         return;
@@ -976,22 +1048,26 @@ pub fn webgl_get_attrib_location_callback(
     rv.set(v8::Integer::new(scope, 0).into());
 }
 
+struct WebGlError;
+impl CachedPrivateSlot for WebGlError {
+    const NAME: &'static str = WEBGL_ERROR_SLOT;
+}
+
 pub fn webgl_get_error_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(error) = get_private_value(scope, args.this(), WEBGL_ERROR_SLOT) else {
+    let context = args.this();
+    if let Some(key) = WebGlError::key(scope)
+        && let Some(error) = context.get_private(scope, key)
+        && !error.is_undefined()
+    {
+        rv.set(error);
+        let _ = context.set_private(scope, key, v8::Integer::new(scope, 0).into());
+    } else {
         throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    rv.set(error);
-    set_private_value(
-        scope,
-        args.this(),
-        WEBGL_ERROR_SLOT,
-        v8::Integer::new(scope, 0).into(),
-    );
+    }
 }
 
 fn set_webgl_error<'s>(
@@ -999,14 +1075,14 @@ fn set_webgl_error<'s>(
     context: v8::Local<'s, v8::Object>,
     error: u32,
 ) {
-    if get_private_value(scope, context, WEBGL_ERROR_SLOT)
-        .and_then(|value| value.uint32_value(scope))
-        == Some(0)
+    if let Some(key) = WebGlError::key(scope)
+        && let Some(value) = context.get_private(scope, key)
+        && !value.is_undefined()
+        && value.uint32_value(scope) == Some(0)
     {
-        set_private_value(
+        let _ = context.set_private(
             scope,
-            context,
-            WEBGL_ERROR_SLOT,
+            key,
             v8::Integer::new_from_unsigned(scope, error).into(),
         );
     }
@@ -1085,7 +1161,7 @@ fn webgl_clear_color_callback<'s>(
     set_webgl_array_state(scope, args.this(), WEBGL_CLEAR_COLOR_SLOT, values);
 }
 
-fn webgl_blend_color_callback<'s>(
+fn webgl_blend_color_callback<'s, const WEBGL2: bool>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
@@ -1094,7 +1170,7 @@ fn webgl_blend_color_callback<'s>(
         return;
     };
     let mut values = [parsed.red, parsed.green, parsed.blue, parsed.alpha];
-    if !is_webgl2_context(scope, args.this()) {
+    if !WEBGL2 {
         values = values.map(|value| value.clamp(0.0, 1.0));
     }
     set_webgl_array_state(scope, args.this(), WEBGL_BLEND_COLOR_SLOT, values);
@@ -1318,12 +1394,17 @@ impl Default for WebGlContextAttributes {
     }
 }
 
+// The context implementation currently has no lost state.
+const CONTEXT_LOST: bool = false;
+const LOST_VALUE: moli_webapi_declare::WebApiSnapshot =
+    moli_webapi_declare::WebApiSnapshot::Boolean(CONTEXT_LOST);
+
 pub fn webgl_is_context_lost_callback(
-    scope: &mut v8::PinScope<'_, '_>,
+    _scope: &mut v8::PinScope<'_, '_>,
     _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(v8::Boolean::new(scope, false).into());
+    rv.set_bool(CONTEXT_LOST);
 }
 
 pub fn webgl_get_shader_precision_format_callback(
@@ -1353,76 +1434,6 @@ pub fn webgl_lose_context_noop_callback(
     _args: v8::FunctionCallbackArguments<'_>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-}
-
-fn is_webgl2_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> bool {
-    web_api_interfaces::WebGL2RenderingContext::is_instance(scope, object)
-}
-
-fn webgl2_color_space_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(slot) = callback_data_item(
-        scope,
-        &args,
-        WEBGL2_COLOR_SPACE_SLOTS,
-        "WebGL2RenderingContext color-space slots",
-    ) else {
-        rv.set_undefined();
-        return;
-    };
-    let value = get_private_value(scope, args.this(), slot)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_else(|| "srgb".to_owned());
-    rv.set(
-        v8_string(scope, &value)
-            .unwrap_or_else(|| v8::String::empty(scope))
-            .into(),
-    );
-}
-
-fn webgl2_color_space_setter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(slot) = callback_data_item(
-        scope,
-        &args,
-        WEBGL2_COLOR_SPACE_SLOTS,
-        "WebGL2RenderingContext color-space slots",
-    ) else {
-        rv.set_undefined();
-        return;
-    };
-    let value = match webidl::convert::<webidl::DomString>(
-        scope,
-        args.get(0),
-        webidl::Context::member("WebGL2RenderingContext", "colorSpace"),
-    ) {
-        Ok(value) => value.0,
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            return;
-        }
-    };
-    if !matches!(value.as_str(), "srgb" | "display-p3") {
-        throw_type_error(
-            scope,
-            &format!("'{value}' is not a valid enum value of type PredefinedColorSpace."),
-        );
-        return;
-    }
-    if let Some(value) = v8_string(scope, &value) {
-        set_private_value(scope, args.this(), slot, value.into());
-    }
-    rv.set_undefined();
 }
 
 pub fn initialize_viewport<'s>(
@@ -1460,15 +1471,6 @@ pub fn initialize_viewport<'s>(
     }
 }
 
-#[derive(WebApiObject)]
-#[webapi(fragment)]
-struct WebGlDebugRendererInfoObjectDeclaration {
-    #[webapi(data_property = "UNMASKED_VENDOR_WEBGL")]
-    unmasked_vendor_webgl: f64,
-    #[webapi(data_property = "UNMASKED_RENDERER_WEBGL")]
-    unmasked_renderer_webgl: f64,
-}
-
 /// Chromium's context constructors are `[IllegalConstructor]`: only
 /// `getContext` creates a context, never the public constructor.
 pub fn build_webgl_context_object<'s>(
@@ -1483,8 +1485,8 @@ pub fn build_webgl_context_object<'s>(
 pub fn build_webgl2_context_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = WebGl2ContextObjectDeclaration::new("srgb".to_owned(), "srgb".to_owned())
-        .bind(scope)
+    let object = web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR
+        .new_instance(scope)
         .ok()?;
     init_webgl_context_object(scope, object);
     Some(object)
@@ -1494,12 +1496,9 @@ pub fn build_webgl_debug_renderer_info_object<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let interface = web_api_interfaces::WEBGLDebugRendererInfo::DESCRIPTOR;
     if let Ok(object) = interface.new_instance(scope) {
-        WebGlDebugRendererInfoObjectDeclaration::new(0x9245 as f64, 0x9246 as f64)
-            .initialize(scope, object)
-            .ok()?;
         return Some(object);
     }
-    // Workers expose the constants without the extension's public interface.
+    // Standalone hosts without the extension template still need both constants.
     let object = moli_webapi_declare::web_api_object(scope);
     interface.initialize(scope, object).ok()?;
     for (name, value) in [
@@ -1529,279 +1528,295 @@ pub fn build_webgl_lose_context_object<'s>(
         .ok()
 }
 
-fn is_webgl_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> bool {
-    web_api_interfaces::WebGLRenderingContext::is_instance(scope, receiver)
-        || web_api_interfaces::WebGL2RenderingContext::is_instance(scope, receiver)
+// WebGLRenderingContextBase is a mixin. Each including interface owns its
+// functions, receiver checks and version-specific operations.
+macro_rules! webgl_context_methods {
+    ($declaration:ident, $interface:ident, $webgl2:literal,
+     $extensions:ident, $extension:ident, $parameter:ident) => {
+        #[derive(WebApiFunctionTemplate)]
+        #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
+        struct $declaration {
+            #[webapi(method = "viewport", length = 4, callback = webgl_viewport_callback)]
+            viewport: (),
+
+            #[webapi(method = "scissor", length = 4, callback = webgl_scissor_callback)]
+            scissor: (),
+
+            #[webapi(method = "clearColor", length = 4, callback = webgl_clear_color_callback)]
+            clear_color: (),
+
+            #[webapi(method = "blendColor", length = 4, callback = webgl_blend_color_callback::<$webgl2>)]
+            blend_color: (),
+
+            #[webapi(method = "colorMask", length = 4, callback = webgl_color_mask_callback)]
+            color_mask: (),
+
+            #[webapi(method = "depthRange", length = 2, callback = webgl_depth_range_callback)]
+            depth_range: (),
+
+            // These operations share the existing no-raster compatibility behavior.
+            // Resource factories still return branded native WebGL handles.
+            #[webapi(method = "createTexture", length = 0, callback = webgl_create_texture_callback)]
+            create_texture: (),
+
+            #[webapi(method = "bindTexture", length = 2, callback = webgl_validate_args::<WebGlBindTextureArgs<'_>>)]
+            bind_texture: (),
+
+            #[webapi(method = "texParameteri", length = 3, callback = webgl_validate_args::<WebGlTexParameteriArgs>)]
+            tex_parameteri: (),
+
+            #[webapi(method = "texImage2D", length = 6, callback = texture_upload::tex_image_2d::<$webgl2>)]
+            tex_image_2d: (),
+
+            #[webapi(method = "clearDepth", length = 1, callback = webgl_validate_args::<WebGlClearDepthArgs>)]
+            clear_depth: (),
+
+            #[webapi(method = "clearStencil", length = 1, callback = webgl_validate_args::<WebGlClearStencilArgs>)]
+            clear_stencil: (),
+
+            #[webapi(method = "frontFace", length = 1, callback = webgl_validate_args::<WebGlFrontFaceArgs>)]
+            front_face: (),
+
+            #[webapi(method = "cullFace", length = 1, callback = webgl_validate_args::<WebGlCullFaceArgs>)]
+            cull_face: (),
+
+            #[webapi(method = "depthMask", length = 1, callback = webgl_validate_args::<WebGlDepthMaskArgs>)]
+            depth_mask: (),
+
+            #[webapi(method = "stencilMask", length = 1, callback = webgl_validate_args::<WebGlStencilMaskArgs>)]
+            stencil_mask: (),
+
+            #[webapi(method = "disable", length = 1, callback = webgl_validate_args::<WebGlDisableArgs>)]
+            disable: (),
+
+            #[webapi(method = "enable", length = 1, callback = webgl_noop_callback)]
+            enable: (),
+
+            #[webapi(method = "depthFunc", length = 1, callback = webgl_noop_callback)]
+            depth_func: (),
+
+            #[webapi(method = "clear", length = 1, callback = webgl_noop_callback)]
+            clear: (),
+
+            #[webapi(method = "createBuffer", length = 0, callback = webgl_create_buffer_callback)]
+            create_buffer: (),
+
+            #[webapi(method = "deleteBuffer", length = 1, callback = webgl_validate_args::<WebGlDeleteBufferArgs<'_>>)]
+            delete_buffer: (),
+
+            #[webapi(method = "bindBuffer", length = 2, callback = webgl_noop_callback)]
+            bind_buffer: (),
+
+            #[webapi(method = "bufferData", length = 3, callback = webgl_noop_callback)]
+            buffer_data: (),
+
+            #[webapi(method = "createProgram", length = 0, callback = webgl_create_program_callback)]
+            create_program: (),
+
+            #[webapi(method = "deleteProgram", length = 1, callback = webgl_noop_callback)]
+            delete_program: (),
+
+            #[webapi(method = "createShader", length = 1, callback = webgl_create_shader_callback)]
+            create_shader: (),
+
+            #[webapi(method = "shaderSource", length = 2, callback = webgl_noop_callback)]
+            shader_source: (),
+
+            #[webapi(method = "compileShader", length = 1, callback = webgl_noop_callback)]
+            compile_shader: (),
+
+            #[webapi(method = "deleteShader", length = 1, callback = webgl_noop_callback)]
+            delete_shader: (),
+
+            #[webapi(method = "attachShader", length = 2, callback = webgl_noop_callback)]
+            attach_shader: (),
+
+            #[webapi(method = "linkProgram", length = 1, callback = webgl_noop_callback)]
+            link_program: (),
+
+            #[webapi(method = "useProgram", length = 1, callback = webgl_noop_callback)]
+            use_program: (),
+
+            #[webapi(
+                method = "getAttribLocation",
+                length = 2,
+                callback = webgl_get_attrib_location_callback
+            )]
+            get_attrib_location: (),
+
+            #[webapi(
+                method = "getUniformLocation",
+                length = 2,
+                callback = webgl_uniform_location_callback
+            )]
+            get_uniform_location: (),
+
+            #[webapi(
+                method = "enableVertexAttribArray",
+                length = 1,
+                callback = webgl_noop_callback
+            )]
+            enable_vertex_attrib_array: (),
+
+            #[webapi(
+                method = "vertexAttribPointer",
+                length = 6,
+                callback = webgl_noop_callback
+            )]
+            vertex_attrib_pointer: (),
+
+            #[webapi(method = "uniform2f", length = 3, callback = webgl_noop_callback)]
+            uniform2f: (),
+
+            #[webapi(method = "uniform3f", length = 4, callback = webgl_validate_args::<WebGlUniform3fArgs<'_>>)]
+            uniform3f: (),
+
+            #[webapi(method = "uniform4f", length = 5, callback = webgl_validate_args::<WebGlUniform4fArgs<'_>>)]
+            uniform4f: (),
+
+            #[webapi(method = "uniform1f", length = 2, callback = webgl_noop_callback)]
+            uniform1f: (),
+
+            #[webapi(method = "uniform2fv", length = 2, callback = webgl_noop_callback)]
+            uniform2fv: (),
+
+            #[webapi(method = "drawArrays", length = 3, callback = webgl_noop_callback)]
+            draw_arrays: (),
+
+            #[webapi(method = "drawElements", length = 4, callback = webgl_validate_args::<WebGlDrawElementsArgs>)]
+            draw_elements: (),
+
+            #[webapi(method = "getError", length = 0, callback = webgl_get_error_callback)]
+            get_error: (),
+
+            #[webapi(method = "getShaderParameter", length = 2, callback = webgl_boolean_callback)]
+            get_shader_parameter: (),
+
+            #[webapi(
+                method = "getProgramParameter",
+                length = 2,
+                callback = webgl_get_program_parameter_callback
+            )]
+            get_program_parameter: (),
+
+            #[webapi(method = "getActiveAttrib", length = 2, callback = webgl_get_active_info::<WebGlGetActiveAttribArgs<'_>>)]
+            get_active_attrib: (),
+
+            #[webapi(method = "getActiveUniform", length = 2, callback = webgl_get_active_info::<WebGlGetActiveUniformArgs<'_>>)]
+            get_active_uniform: (),
+
+            #[webapi(
+                method = "getShaderInfoLog",
+                length = 1,
+                callback = webgl_get_shader_info_log_callback
+            )]
+            get_shader_info_log: (),
+
+            #[webapi(
+                method = "getProgramInfoLog",
+                length = 1,
+                callback = webgl_get_shader_info_log_callback
+            )]
+            get_program_info_log: (),
+
+            #[webapi(
+                method = "getSupportedExtensions",
+                length = 0,
+                callback = $extensions
+            )]
+            get_supported_extensions: (),
+
+            #[webapi(method = "getExtension", length = 1, resolved_callback = $extension)]
+            get_extension: (),
+
+            #[webapi(method = "getParameter", length = 1, callback = $parameter)]
+            get_parameter: (),
+
+            #[webapi(
+                method = "getContextAttributes",
+                length = 0,
+                callback = webgl_get_context_attributes_callback
+            )]
+            get_context_attributes: (),
+
+            #[webapi(method = "isContextLost", length = 0, snapshot = LOST_VALUE)]
+            is_context_lost: (),
+
+            #[webapi(
+                method = "getShaderPrecisionFormat",
+                length = 2,
+                callback = webgl_get_shader_precision_format_callback
+            )]
+            get_shader_precision_format: (),
+
+            #[webapi(method = "readPixels", length = 7, callback = webgl_noop_callback)]
+            read_pixels: (),
+
+            #[webapi(
+                method = "createFramebuffer",
+                length = 0,
+                callback = webgl_create_framebuffer_callback
+            )]
+            create_framebuffer: (),
+
+            #[webapi(method = "bindFramebuffer", length = 2, callback = webgl_noop_callback)]
+            bind_framebuffer: (),
+
+            #[webapi(
+                method = "createRenderbuffer",
+                length = 0,
+                callback = webgl_create_renderbuffer_callback
+            )]
+            create_renderbuffer: (),
+
+            #[webapi(method = "bindRenderbuffer", length = 2, callback = webgl_noop_callback)]
+            bind_renderbuffer: (),
+
+            #[webapi(method = "renderbufferStorage", length = 4, callback = webgl_noop_callback)]
+            renderbuffer_storage: (),
+
+            #[webapi(
+                method = "framebufferRenderbuffer",
+                length = 4,
+                callback = webgl_noop_callback
+            )]
+            framebuffer_renderbuffer: (),
+
+            #[webapi(
+                method = "checkFramebufferStatus",
+                length = 1,
+                callback = webgl_check_framebuffer_status_callback
+            )]
+            check_framebuffer_status: (),
+
+            #[webapi(method = "deleteRenderbuffer", length = 1, callback = webgl_noop_callback)]
+            delete_renderbuffer: (),
+
+            #[webapi(method = "deleteFramebuffer", length = 1, callback = webgl_noop_callback)]
+            delete_framebuffer: (),
+        }
+    };
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebGLRenderingContext, enumerable, receiver = is_webgl_context)]
-struct WebGlRenderingContextTemplateMethodsDeclaration {
-    #[webapi(method = "viewport", length = 4, callback = webgl_viewport_callback)]
-    viewport: (),
-
-    #[webapi(method = "scissor", length = 4, callback = webgl_scissor_callback)]
-    scissor: (),
-
-    #[webapi(method = "clearColor", length = 4, callback = webgl_clear_color_callback)]
-    clear_color: (),
-
-    #[webapi(method = "blendColor", length = 4, callback = webgl_blend_color_callback)]
-    blend_color: (),
-
-    #[webapi(method = "colorMask", length = 4, callback = webgl_color_mask_callback)]
-    color_mask: (),
-
-    #[webapi(method = "depthRange", length = 2, callback = webgl_depth_range_callback)]
-    depth_range: (),
-
-    // These operations share the existing no-raster compatibility behavior.
-    // Resource factories still return branded native WebGL handles.
-    #[webapi(method = "createTexture", length = 0, callback = webgl_create_texture_callback)]
-    create_texture: (),
-
-    #[webapi(method = "bindTexture", length = 2, callback = webgl_validate_args::<WebGlBindTextureArgs<'_>>)]
-    bind_texture: (),
-
-    #[webapi(method = "texParameteri", length = 3, callback = webgl_validate_args::<WebGlTexParameteriArgs>)]
-    tex_parameteri: (),
-
-    #[webapi(method = "texImage2D", length = 6, callback = texture_upload::tex_image_2d)]
-    tex_image_2d: (),
-
-    #[webapi(method = "clearDepth", length = 1, callback = webgl_validate_args::<WebGlClearDepthArgs>)]
-    clear_depth: (),
-
-    #[webapi(method = "clearStencil", length = 1, callback = webgl_validate_args::<WebGlClearStencilArgs>)]
-    clear_stencil: (),
-
-    #[webapi(method = "frontFace", length = 1, callback = webgl_validate_args::<WebGlFrontFaceArgs>)]
-    front_face: (),
-
-    #[webapi(method = "cullFace", length = 1, callback = webgl_validate_args::<WebGlCullFaceArgs>)]
-    cull_face: (),
-
-    #[webapi(method = "depthMask", length = 1, callback = webgl_validate_args::<WebGlDepthMaskArgs>)]
-    depth_mask: (),
-
-    #[webapi(method = "stencilMask", length = 1, callback = webgl_validate_args::<WebGlStencilMaskArgs>)]
-    stencil_mask: (),
-
-    #[webapi(method = "disable", length = 1, callback = webgl_validate_args::<WebGlDisableArgs>)]
-    disable: (),
-
-    #[webapi(method = "enable", length = 1, callback = webgl_noop_callback)]
-    enable: (),
-
-    #[webapi(method = "depthFunc", length = 1, callback = webgl_noop_callback)]
-    depth_func: (),
-
-    #[webapi(method = "clear", length = 1, callback = webgl_noop_callback)]
-    clear: (),
-
-    #[webapi(method = "createBuffer", length = 0, callback = webgl_create_buffer_callback)]
-    create_buffer: (),
-
-    #[webapi(method = "deleteBuffer", length = 1, callback = webgl_validate_args::<WebGlDeleteBufferArgs<'_>>)]
-    delete_buffer: (),
-
-    #[webapi(method = "bindBuffer", length = 2, callback = webgl_noop_callback)]
-    bind_buffer: (),
-
-    #[webapi(method = "bufferData", length = 3, callback = webgl_noop_callback)]
-    buffer_data: (),
-
-    #[webapi(method = "createProgram", length = 0, callback = webgl_create_program_callback)]
-    create_program: (),
-
-    #[webapi(method = "deleteProgram", length = 1, callback = webgl_noop_callback)]
-    delete_program: (),
-
-    #[webapi(method = "createShader", length = 1, callback = webgl_create_shader_callback)]
-    create_shader: (),
-
-    #[webapi(method = "shaderSource", length = 2, callback = webgl_noop_callback)]
-    shader_source: (),
-
-    #[webapi(method = "compileShader", length = 1, callback = webgl_noop_callback)]
-    compile_shader: (),
-
-    #[webapi(method = "deleteShader", length = 1, callback = webgl_noop_callback)]
-    delete_shader: (),
-
-    #[webapi(method = "attachShader", length = 2, callback = webgl_noop_callback)]
-    attach_shader: (),
-
-    #[webapi(method = "linkProgram", length = 1, callback = webgl_noop_callback)]
-    link_program: (),
-
-    #[webapi(method = "useProgram", length = 1, callback = webgl_noop_callback)]
-    use_program: (),
-
-    #[webapi(
-        method = "getAttribLocation",
-        length = 2,
-        callback = webgl_get_attrib_location_callback
-    )]
-    get_attrib_location: (),
-
-    #[webapi(
-        method = "getUniformLocation",
-        length = 2,
-        callback = webgl_uniform_location_callback
-    )]
-    get_uniform_location: (),
-
-    #[webapi(
-        method = "enableVertexAttribArray",
-        length = 1,
-        callback = webgl_noop_callback
-    )]
-    enable_vertex_attrib_array: (),
-
-    #[webapi(
-        method = "vertexAttribPointer",
-        length = 6,
-        callback = webgl_noop_callback
-    )]
-    vertex_attrib_pointer: (),
-
-    #[webapi(method = "uniform2f", length = 3, callback = webgl_noop_callback)]
-    uniform2f: (),
-
-    #[webapi(method = "uniform3f", length = 4, callback = webgl_validate_args::<WebGlUniform3fArgs<'_>>)]
-    uniform3f: (),
-
-    #[webapi(method = "uniform4f", length = 5, callback = webgl_validate_args::<WebGlUniform4fArgs<'_>>)]
-    uniform4f: (),
-
-    #[webapi(method = "uniform1f", length = 2, callback = webgl_noop_callback)]
-    uniform1f: (),
-
-    #[webapi(method = "uniform2fv", length = 2, callback = webgl_noop_callback)]
-    uniform2fv: (),
-
-    #[webapi(method = "drawArrays", length = 3, callback = webgl_noop_callback)]
-    draw_arrays: (),
-
-    #[webapi(method = "drawElements", length = 4, callback = webgl_validate_args::<WebGlDrawElementsArgs>)]
-    draw_elements: (),
-
-    #[webapi(method = "getError", length = 0, callback = webgl_get_error_callback)]
-    get_error: (),
-
-    #[webapi(method = "getShaderParameter", length = 2, callback = webgl_boolean_callback)]
-    get_shader_parameter: (),
-
-    #[webapi(
-        method = "getProgramParameter",
-        length = 2,
-        callback = webgl_get_program_parameter_callback
-    )]
-    get_program_parameter: (),
-
-    #[webapi(method = "getActiveAttrib", length = 2, callback = webgl_get_active_info::<WebGlGetActiveAttribArgs<'_>>)]
-    get_active_attrib: (),
-
-    #[webapi(method = "getActiveUniform", length = 2, callback = webgl_get_active_info::<WebGlGetActiveUniformArgs<'_>>)]
-    get_active_uniform: (),
-
-    #[webapi(
-        method = "getShaderInfoLog",
-        length = 1,
-        callback = webgl_get_shader_info_log_callback
-    )]
-    get_shader_info_log: (),
-
-    #[webapi(
-        method = "getProgramInfoLog",
-        length = 1,
-        callback = webgl_get_shader_info_log_callback
-    )]
-    get_program_info_log: (),
-
-    #[webapi(
-        method = "getSupportedExtensions",
-        length = 0,
-        callback = webgl_get_supported_extensions_callback
-    )]
-    get_supported_extensions: (),
-
-    #[webapi(method = "getExtension", length = 1, callback = webgl_get_extension_callback)]
-    get_extension: (),
-
-    #[webapi(method = "getParameter", length = 1, callback = webgl_get_parameter_callback)]
-    get_parameter: (),
-
-    #[webapi(
-        method = "getContextAttributes",
-        length = 0,
-        callback = webgl_get_context_attributes_callback
-    )]
-    get_context_attributes: (),
-
-    #[webapi(method = "isContextLost", length = 0, callback = webgl_is_context_lost_callback)]
-    is_context_lost: (),
-
-    #[webapi(
-        method = "getShaderPrecisionFormat",
-        length = 2,
-        callback = webgl_get_shader_precision_format_callback
-    )]
-    get_shader_precision_format: (),
-
-    #[webapi(method = "readPixels", length = 7, callback = webgl_noop_callback)]
-    read_pixels: (),
-
-    #[webapi(
-        method = "createFramebuffer",
-        length = 0,
-        callback = webgl_create_framebuffer_callback
-    )]
-    create_framebuffer: (),
-
-    #[webapi(method = "bindFramebuffer", length = 2, callback = webgl_noop_callback)]
-    bind_framebuffer: (),
-
-    #[webapi(
-        method = "createRenderbuffer",
-        length = 0,
-        callback = webgl_create_renderbuffer_callback
-    )]
-    create_renderbuffer: (),
-
-    #[webapi(method = "bindRenderbuffer", length = 2, callback = webgl_noop_callback)]
-    bind_renderbuffer: (),
-
-    #[webapi(method = "renderbufferStorage", length = 4, callback = webgl_noop_callback)]
-    renderbuffer_storage: (),
-
-    #[webapi(
-        method = "framebufferRenderbuffer",
-        length = 4,
-        callback = webgl_noop_callback
-    )]
-    framebuffer_renderbuffer: (),
-
-    #[webapi(
-        method = "checkFramebufferStatus",
-        length = 1,
-        callback = webgl_check_framebuffer_status_callback
-    )]
-    check_framebuffer_status: (),
-
-    #[webapi(method = "deleteRenderbuffer", length = 1, callback = webgl_noop_callback)]
-    delete_renderbuffer: (),
-
-    #[webapi(method = "deleteFramebuffer", length = 1, callback = webgl_noop_callback)]
-    delete_framebuffer: (),
-}
+webgl_context_methods!(
+    WebGlMethods,
+    WebGLRenderingContext,
+    false,
+    webgl1_get_supported_extensions_callback,
+    webgl1_get_extension,
+    webgl1_get_parameter_callback
+);
+webgl_context_methods!(
+    WebGl2Methods,
+    WebGL2RenderingContext,
+    true,
+    webgl2_get_supported_extensions_callback,
+    webgl2_get_extension,
+    webgl2_get_parameter_callback
+);
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebGL2RenderingContext, enumerable)]
+#[webapi(interface = web_api_interfaces::WebGL2RenderingContext, enumerable, signature)]
 struct WebGl2RenderingContextTemplateDeclaration {
     #[webapi(method = "texImage3D", length = 10, callback = texture_upload::tex_image_3d)]
     tex_image_3d: (),
@@ -1816,42 +1831,11 @@ struct WebGl2RenderingContextTemplateDeclaration {
     delete_vertex_array: (),
 
     #[webapi(
-        method = "getSupportedExtensions",
-        length = 0,
-        callback = webgl2_get_supported_extensions_callback
-    )]
-    get_supported_extensions: (),
-
-    #[webapi(method = "getExtension", length = 1, callback = webgl2_get_extension_callback)]
-    get_extension: (),
-
-    #[webapi(method = "getParameter", length = 1, callback = webgl2_get_parameter_callback)]
-    get_parameter: (),
-
-    #[webapi(
         method = "getInternalformatParameter",
         length = 3,
         callback = webgl2_get_internalformat_parameter_callback
     )]
     get_internalformat_parameter: (),
-
-    #[webapi(
-        accessor_property,
-        enumerable,
-        getter = webgl2_color_space_getter_callback,
-        setter = webgl2_color_space_setter_callback,
-        data = callback_data_index_value(scope, 0)
-    )]
-    drawing_buffer_color_space: (),
-
-    #[webapi(
-        accessor_property,
-        enumerable,
-        getter = webgl2_color_space_getter_callback,
-        setter = webgl2_color_space_setter_callback,
-        data = callback_data_index_value(scope, 1)
-    )]
-    unpack_color_space: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -1873,15 +1857,11 @@ pub fn install_template_bindings<'s>(
     match name {
         "WebGLRenderingContext" => {
             let proto = template.prototype_template(scope);
-            WebGlRenderingContextTemplateMethodsDeclaration::initialize_prototype_template(
-                scope, proto,
-            );
+            WebGlMethods::initialize_prototype_template(scope, proto);
         }
         "WebGL2RenderingContext" => {
             let proto = template.prototype_template(scope);
-            WebGlRenderingContextTemplateMethodsDeclaration::initialize_prototype_template(
-                scope, proto,
-            );
+            WebGl2Methods::initialize_prototype_template(scope, proto);
             WebGl2RenderingContextTemplateDeclaration::initialize_prototype_template(scope, proto);
         }
         "WEBGL_lose_context" => {
@@ -1897,7 +1877,7 @@ mod tests {
     use super::WebGlExtension;
 
     #[test]
-    fn webgl_extension_names_are_case_sensitive() {
+    fn webgl_extension_names_ignore_ascii_case() {
         assert_eq!(
             "WEBGL_debug_renderer_info".parse::<WebGlExtension>(),
             Ok(WebGlExtension::DebugRendererInfo)
@@ -1906,7 +1886,10 @@ mod tests {
             "WEBGL_lose_context".parse::<WebGlExtension>(),
             Ok(WebGlExtension::LoseContext)
         );
-        assert!("webgl_lose_context".parse::<WebGlExtension>().is_err());
+        assert_eq!(
+            "webgl_lose_context".parse::<WebGlExtension>(),
+            Ok(WebGlExtension::LoseContext)
+        );
         assert!("WEBGL_debug_shaders".parse::<WebGlExtension>().is_err());
     }
 }

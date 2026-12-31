@@ -543,28 +543,22 @@ fn location_components_child_getters_preserve_committed_urls() {
 }
 
 #[test]
-fn registered_url_edits_preserve_the_original_search_params_object() {
+fn borrowed_url_edits_preserve_the_original_search_params_object() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const address = new URL('https://one.test/path?q=1');
         const params = address.searchParams;
-        void (globalThis.addressView = new Proxy(address, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["addressView"]);
-    let result = vm.eval(r###"(() => {
-        if (addressView.hostname !== 'one.test' || addressView.origin !== address.origin ||
-            addressView.searchParams !== params) return 'read';
-        addressView.pathname = '/second path';
-        addressView.hash = 'part';
-        if (String(addressView) !== 'https://one.test/second%20path?q=1#part' || address.href !== addressView.toJSON()) return 'edit';
-        addressView.href = 'https://two.test/?q=2';
-        if (params.get('q') !== '2' || address.host !== 'two.test' || addressView.searchParams !== params) return 'href';
-        try { addressView.href = 'not an absolute url'; return 'invalid'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        const proto = Object.getPrototypeOf(address);
+        if (Reflect.get(proto, 'hostname', address) !== 'one.test' || Reflect.get(proto, 'origin', address) !== address.origin ||
+            Reflect.get(proto, 'searchParams', address) !== params) return 'read';
+        Reflect.set(proto, 'pathname', '/second path', address);
+        Reflect.set(proto, 'hash', 'part', address);
+        if (String(address) !== 'https://one.test/second%20path?q=1#part' || address.href !== proto.toJSON.call(address)) return 'edit';
+        Reflect.set(proto, 'href', 'https://two.test/?q=2', address);
+        if (params.get('q') !== '2' || address.host !== 'two.test' || Reflect.get(proto, 'searchParams', address) !== params) return 'href';
+        try { Reflect.set(proto, 'href', 'not an absolute url', address); return 'invalid'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
         if (address.href !== 'https://two.test/?q=2') return 'partial';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

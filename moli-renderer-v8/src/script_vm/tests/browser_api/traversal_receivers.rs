@@ -22,9 +22,9 @@ fn traversal_receivers_preserve_native_state_across_realms_and_document_types() 
 }
 
 #[test]
-fn traversal_receivers_accept_registered_native_proxies_without_author_traps() {
+fn borrowed_traversal_members_preserve_cursor_state_and_reject_proxies() {
     let mut vm = new_parsed_test_vm(
-        "https://traversal-native-proxies.test/",
+        "https://traversal-borrowed.test/",
         "<!doctype html><iframe id=child></iframe>",
     );
     vm.eval(
@@ -59,16 +59,15 @@ fn traversal_receivers_accept_registered_native_proxies_without_author_traps() {
         for index in 0..records.length() {
             let value = records.get_index(scope, index).unwrap();
             let record = v8::Local::<v8::Object>::try_from(value).unwrap();
-            let key = v8::String::new(scope, "proxy").unwrap();
+            let key = v8::String::new(scope, "target").unwrap();
             let value = record.get(scope, key.into()).unwrap();
-            let proxy = v8::Local::<v8::Proxy>::try_from(value).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+            let target = v8::Local::<v8::Object>::try_from(value).unwrap();
             assert_eq!(
-                crate::web_api_interfaces::NodeIterator::is_instance(scope, proxy.into()),
+                crate::web_api_interfaces::NodeIterator::is_instance(scope, target),
                 index % 2 == 0,
             );
             assert_eq!(
-                crate::web_api_interfaces::TreeWalker::is_instance(scope, proxy.into()),
+                crate::web_api_interfaces::TreeWalker::is_instance(scope, target),
                 index % 2 == 1,
             );
         }
@@ -79,10 +78,11 @@ fn traversal_receivers_accept_registered_native_proxies_without_author_traps() {
         vm.eval(
             r#"(() => {
               for (const record of nativeTraversalRecords) {
-                const {kind, root, a, b, proxy, revoke, callee} = record;
+                const {kind, root, a, b, target, proxy, revoke, callee} = record;
                 const prototype = callee[kind].prototype;
-                const get = name => Object.getOwnPropertyDescriptor(prototype, name).get.call(proxy);
-                const invoke = name => prototype[name].call(proxy);
+                Object.setPrototypeOf(target, null);
+                const get = name => Object.getOwnPropertyDescriptor(prototype, name).get.call(target);
+                const invoke = name => prototype[name].call(target);
                 const fails = body => {
                   try { body(); return false; }
                   catch (error) { return Object.getPrototypeOf(error) === callee.TypeError.prototype; }
@@ -101,22 +101,22 @@ fn traversal_receivers_accept_registered_native_proxies_without_author_traps() {
                   if (invoke('nextSibling') !== b || invoke('previousSibling') !== a) return false;
                   if (invoke('parentNode') !== root || invoke('lastChild') !== b) return false;
                   if (invoke('previousNode') !== a || invoke('nextNode') !== b) return false;
-                  if (set.call(proxy, a) !== undefined || get('currentNode') !== a) return false;
-                  if (!fails(() => set.call(new Proxy(proxy, {}), root))) return false;
+                  if (set.call(target, a) !== undefined || get('currentNode') !== a) return false;
+                  if (!fails(() => set.call(proxy, root))) return false;
                   members = ['root', 'whatToShow', 'filter', 'currentNode'];
                 }
                 for (const name of members) {
                   const getter = Object.getOwnPropertyDescriptor(prototype, name).get;
-                  if (!fails(() => getter.call(new Proxy(proxy, {})))) return false;
+                  if (!fails(() => getter.call(proxy))) return false;
                 }
                 for (const name of Object.getOwnPropertyNames(prototype)) {
                   if (name === 'constructor' || members.includes(name)) continue;
-                  if (!fails(() => prototype[name].call(new Proxy(proxy, {})))) return false;
+                  if (!fails(() => prototype[name].call(proxy))) return false;
                 }
                 const opposite = callee[kind === 'NodeIterator' ? 'TreeWalker' : 'NodeIterator'].prototype;
                 for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(opposite))) {
                   if (name === 'constructor') continue;
-                  for (const receiver of [record.target, proxy]) {
+                  for (const receiver of [target, proxy]) {
                     if (descriptor.get && !fails(() => descriptor.get.call(receiver))) return false;
                     if (descriptor.set && !fails(() => descriptor.set.call(receiver, root))) return false;
                     if (typeof descriptor.value === 'function' && !fails(() => descriptor.value.call(receiver))) return false;

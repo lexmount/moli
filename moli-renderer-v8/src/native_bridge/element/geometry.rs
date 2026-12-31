@@ -62,5 +62,5 @@ pub(crate) use scroll::{
 #[cfg(feature = "devtools")]
 pub(crate) use scroll_into_view::scroll_node_into_view_at_center;
 pub(crate) use scroll_into_view::{
-    scroll_node_into_view_at_start, scroll_node_into_view_if_needed,
+    scroll_document_to_start, scroll_node_into_view_at_start, scroll_node_into_view_if_needed,
 };

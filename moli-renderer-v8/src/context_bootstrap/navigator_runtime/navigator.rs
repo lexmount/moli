@@ -250,7 +250,7 @@ struct WorkerNavigatorObjectDeclaration<'scope> {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WorkerNavigator, enumerable)]
+#[webapi(interface = web_api_interfaces::WorkerNavigator, enumerable, signature)]
 struct WorkerNavigatorRuntimeDataPrototypeDeclaration {
     #[webapi(accessor_property, getter = navigator_runtime_data_getter_callback, data = callback_data_index_value(scope, 0))]
     user_agent: (),
@@ -289,7 +289,7 @@ struct WorkerNavigatorRuntimeDataPrototypeDeclaration {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PermissionStatus, enumerable)]
+#[webapi(interface = web_api_interfaces::PermissionStatus, signature, enumerable)]
 struct PermissionStatusPrototypeDeclaration {
     #[webapi(accessor_property, getter = permission_status_name_getter_callback)]
     name: (),

@@ -98,28 +98,22 @@ async fn removed_iframe_keeps_its_realm_clock() {
 }
 
 #[test]
-fn registered_performance_clocks_share_their_origin_and_json_subobjects() {
+fn borrowed_performance_clocks_share_their_origin_and_json_subobjects() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.api = performance;
-        void (globalThis.clockView = new Proxy(api, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["clockView"]);
-    let result = vm.eval(r###"(() => {
-        if (clockView.timeOrigin !== api.timeOrigin || !Number.isFinite(clockView.timeOrigin)) return 'origin';
+    let result = vm.eval(r#"(() => {
+        const api = performance;
+        const proto = Object.getPrototypeOf(api);
+        if (Reflect.get(proto, 'timeOrigin', api) !== api.timeOrigin || !Number.isFinite(Reflect.get(proto, 'timeOrigin', api))) return 'origin';
         const before = api.now();
-        const now = clockView.now();
+        const now = proto.now.call(api);
         if (!Number.isFinite(now) || now < before || now > api.now()) return 'now';
-        const snapshot = clockView.toJSON();
+        const snapshot = proto.toJSON.call(api);
         if (snapshot.timeOrigin !== api.timeOrigin) return 'json';
         if (snapshot.timing !== api.timing || snapshot.navigation !== api.navigation) return 'objects';
         const get = Object.getOwnPropertyDescriptor(Performance.prototype, 'timeOrigin').get;
         try { get.call({}); return 'receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -317,29 +311,23 @@ fn record_failed_script_resource(vm: &mut ScriptVm, document_url: &Url, resource
 }
 
 #[test]
-fn registered_legacy_performance_objects_preserve_native_timing_fields() {
+fn borrowed_legacy_performance_objects_preserve_native_timing_fields() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.timing = performance.timing;
-        globalThis.nav = performance.navigation;
-        globalThis.timingView = new Proxy(timing, {});
-        void (globalThis.navView = new Proxy(nav, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["timingView", "navView"]);
-    let result = vm.eval(r###"(() => {
+    let result = vm.eval(r#"(() => {
+        const timing = performance.timing;
+        const nav = performance.navigation;
+        const timingProto = Object.getPrototypeOf(timing);
+        const navProto = Object.getPrototypeOf(nav);
         const expected = timing.toJSON();
-        if (timingView.navigationStart !== timing.navigationStart || timingView.fetchStart !== timing.fetchStart) return 'clock';
-        if (navView.type !== nav.type || navView.redirectCount !== nav.redirectCount) return 'navigation';
+        if (Reflect.get(timingProto, 'navigationStart', timing) !== timing.navigationStart || Reflect.get(timingProto, 'fetchStart', timing) !== timing.fetchStart) return 'clock';
+        if (Reflect.get(navProto, 'type', nav) !== nav.type || Reflect.get(navProto, 'redirectCount', nav) !== nav.redirectCount) return 'navigation';
         Object.defineProperty(timing, 'navigationStart', {value: -42});
-        if (JSON.stringify(timingView.toJSON()) !== JSON.stringify(expected)) return 'timing';
-        if (JSON.stringify(navView.toJSON()) !== JSON.stringify(nav.toJSON())) return 'json';
-        try { PerformanceTiming.prototype.toJSON.call(navView); return 'brand'; }
+        if (JSON.stringify(timingProto.toJSON.call(timing)) !== JSON.stringify(expected)) return 'timing';
+        if (JSON.stringify(navProto.toJSON.call(nav)) !== JSON.stringify(nav.toJSON())) return 'json';
+        try { PerformanceTiming.prototype.toJSON.call(nav); return 'brand'; }
         catch (e) { if (!(e instanceof TypeError)) throw e; }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -367,34 +355,25 @@ fn resource_timing_ignores_non_http_resources() {
 }
 
 #[test]
-fn registered_resource_timing_controls_clear_only_the_original_resource_entries() {
+fn borrowed_resource_timing_controls_clear_only_the_original_resource_entries() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     let url = Url::parse("https://bindings.test/").unwrap();
     record_failed_script_resource(&mut vm, &url, 1);
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         performance.mark('keep');
-        void (globalThis.view = new Proxy(performance, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm
-        .eval(
-            r###"(() => {
+        const proto = Object.getPrototypeOf(performance);
         const handler = () => {};
-        view.onresourcetimingbufferfull = handler;
+        Reflect.set(proto, 'onresourcetimingbufferfull', handler, performance);
         if (performance.onresourcetimingbufferfull !== handler) return 'handler';
         performance.onresourcetimingbufferfull = null;
-        if (view.onresourcetimingbufferfull !== null) return 'clear handler';
+        if (Reflect.get(proto, 'onresourcetimingbufferfull', performance) !== null) return 'clear handler';
         if (performance.getEntriesByType('resource').length !== 1) return 'fixture';
-        view.setResourceTimingBufferSize(1);
-        view.clearResourceTimings();
+        proto.setResourceTimingBufferSize.call(performance, 1);
+        proto.clearResourceTimings.call(performance);
         if (performance.getEntriesByType('resource').length) return 'resources';
         if (performance.getEntriesByName('keep').length !== 1) return 'mark';
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }

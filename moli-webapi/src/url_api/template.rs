@@ -8,6 +8,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, v8};
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::URL,
+    signature,
     constructor_callback = url_constructor_callback,
     constructor_length = 1,
     enumerable

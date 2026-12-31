@@ -5,7 +5,7 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 use crate::interfaces as web_api_interfaces;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::External, enumerable)]
+#[webapi(interface = web_api_interfaces::External, signature, enumerable)]
 struct ExternalPrototypeDeclaration {
     #[webapi(method = "AddSearchProvider", length = 0, callback = external_noop)]
     add_search_provider: (),

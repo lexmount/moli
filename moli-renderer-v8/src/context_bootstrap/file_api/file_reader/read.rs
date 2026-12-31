@@ -135,9 +135,9 @@ pub(in crate::context_bootstrap) fn file_reader_abort_callback<'s>(
     set_file_reader_ready_state(scope, reader, 2.0);
     set_file_reader_result(scope, reader, v8::null(scope).into());
     set_file_reader_pending_result(scope, reader, v8::null(scope).into());
-    dispatch_file_reader_event(scope, reader, "abort", 0.0, 0.0);
+    dispatch_file_reader_event(scope, reader, "abort", 0.0, None);
     if file_reader_ready_state(scope, reader) != 1.0 {
-        dispatch_file_reader_event(scope, reader, "loadend", 0.0, 0.0);
+        dispatch_file_reader_event(scope, reader, "loadend", 0.0, None);
     }
     rv.set_undefined();
 }

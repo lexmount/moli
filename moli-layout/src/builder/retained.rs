@@ -629,16 +629,20 @@ where
     let multiple = groups.len() > 1;
     let mut covered = HashSet::new();
     let mut edits = Vec::with_capacity(groups.len());
-    for (mut common, damage) in groups {
-        // Prefer a boundary that can absorb changes in content size.
-        common.sort_by_key(|&id| {
-            layouts
-                .get(id)
-                .is_some_and(|b| b.needs_block_constraints(&world.boxes[id]))
-        });
+    for (common, damage) in groups {
+        // Try boundaries that absorb changes in content size first. Preserve
+        // path order within each group and stop at the first usable boundary.
+        let candidates = |constrained| {
+            common.iter().copied().filter(move |&id| {
+                layouts
+                    .get(id)
+                    .is_some_and(|b| b.needs_block_constraints(&world.boxes[id]))
+                    == constrained
+            })
+        };
         let mut rejection = None;
         let mut selected = None;
-        for root in common {
+        for root in candidates(false).chain(candidates(true)) {
             match prepare_relayout_candidate(
                 source,
                 styles,

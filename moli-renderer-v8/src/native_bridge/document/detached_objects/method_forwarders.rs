@@ -1,6 +1,5 @@
 use super::*;
 use crate::detached_event_target::dispatch_detached_focus_event;
-use crate::dom_parser::map_live_value_to_foreign;
 use crate::native_bridge::document::{
     DocumentCreateElementArgs, DocumentCreateElementNsArgs, create_detached_element_for_document,
 };
@@ -44,140 +43,6 @@ macro_rules! detached_bridge_method_forwarder {
     };
 }
 
-pub(in crate::native_bridge::document) fn detached_move_before_method_callback<'a>(
-    scope: &mut v8::PinScope<'a, '_>,
-    args: v8::FunctionCallbackArguments<'a>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let _ = detached_method_forward(scope, args, "__detachedMoveBefore");
-}
-detached_bridge_method_forwarder!(
-    detached_has_child_nodes_method_callback,
-    "__detachedHasChildNodes"
-);
-pub(in crate::native_bridge::document) fn detached_get_root_node_method_callback<'a>(
-    scope: &mut v8::PinScope<'a, '_>,
-    args: v8::FunctionCallbackArguments<'a>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let mut root = args.this();
-    loop {
-        if let Some(delegate) = detached_live_delegate_object(scope, root)
-            && let Some(value) = call_object_method(scope, delegate, "getRootNode", &[])
-        {
-            rv.set(map_live_value_to_foreign(scope, value));
-            return;
-        }
-        let Some(parent) = detached_parent_node_object(scope, root) else {
-            break;
-        };
-        root = parent;
-    }
-    rv.set(root.into());
-}
-
-const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
-const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
-
-fn namespace_prefix_arg(
-    scope: &mut v8::PinScope<'_, '_>,
-    value: v8::Local<'_, v8::Value>,
-) -> Option<String> {
-    if value.is_null_or_undefined() {
-        return None;
-    }
-    value.to_string(scope).and_then(|value| {
-        let prefix = value.to_rust_string_lossy(scope);
-        (!prefix.is_empty()).then_some(prefix)
-    })
-}
-
-fn detached_namespace_attr_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    element: v8::Local<'s, v8::Object>,
-    local_name: &str,
-) -> Option<String> {
-    let namespace = v8_string(scope, XMLNS_NS)?;
-    let local_name = v8_string(scope, local_name)?;
-    let value = call_object_method(
-        scope,
-        element,
-        "getAttributeNS",
-        &[namespace.into(), local_name.into()],
-    )?;
-    if value.is_null_or_undefined() {
-        return None;
-    }
-    value.to_string(scope).and_then(|value| {
-        let namespace = value.to_rust_string_lossy(scope);
-        (!namespace.is_empty()).then_some(namespace)
-    })
-}
-
-fn detached_locate_namespace<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    start: v8::Local<'s, v8::Object>,
-    prefix: Option<&str>,
-) -> Option<String> {
-    let mut element = match detached_node_type(scope, start)? {
-        1 => start,
-        9 => detached_document_element_object(scope, start)?,
-        10 | 11 => return None,
-        _ => {
-            let mut current = start;
-            loop {
-                let parent = detached_parent_node_object(scope, current)?;
-                match detached_node_type(scope, parent)? {
-                    1 => break parent,
-                    9 | 11 => return None,
-                    _ => current = parent,
-                }
-            }
-        }
-    };
-
-    if let Some(prefix) = prefix {
-        if prefix == "xml" {
-            return Some(XML_NS.to_owned());
-        }
-        if prefix == "xmlns" {
-            return Some(XMLNS_NS.to_owned());
-        }
-    }
-
-    loop {
-        let element_prefix =
-            detached_element_prefix(scope, element).filter(|prefix| !prefix.is_empty());
-        let element_namespace = detached_element_namespace_uri(scope, element).unwrap_or_default();
-        if !element_namespace.is_empty() && element_prefix.as_deref() == prefix {
-            return Some(element_namespace);
-        }
-        if let Some(local_name) = prefix.or(Some("xmlns"))
-            && let Some(namespace) = detached_namespace_attr_value(scope, element, local_name)
-        {
-            return Some(namespace);
-        }
-        let parent = detached_parent_node_object(scope, element)?;
-        if detached_node_type(scope, parent) != Some(1) {
-            return None;
-        }
-        element = parent;
-    }
-}
-
-pub(in crate::native_bridge::document) fn detached_lookup_namespace_uri_method_callback<'a>(
-    scope: &mut v8::PinScope<'a, '_>,
-    args: v8::FunctionCallbackArguments<'a>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let prefix = namespace_prefix_arg(scope, args.get(0));
-    match detached_locate_namespace(scope, args.this(), prefix.as_deref())
-        .and_then(|namespace| v8_string(scope, &namespace))
-    {
-        Some(namespace) => rv.set(namespace.into()),
-        None => rv.set_null(),
-    }
-}
 pub(in crate::native_bridge) fn detached_clone_node_method_callback<'a>(
     scope: &mut v8::PinScope<'a, '_>,
     args: v8::FunctionCallbackArguments<'a>,
@@ -196,26 +61,6 @@ pub(in crate::native_bridge) fn detached_clone_node_method_callback<'a>(
         Some(value) => rv.set(value),
         None => rv.set_undefined(),
     }
-}
-detached_bridge_method_forwarder!(detached_append_method_callback, "__detachedAppend");
-detached_bridge_method_forwarder!(detached_prepend_method_callback, "__detachedPrepend");
-detached_bridge_method_forwarder!(
-    detached_replace_children_method_callback,
-    "__detachedReplaceChildren"
-);
-detached_bridge_method_forwarder!(detached_before_method_callback, "__detachedBefore");
-detached_bridge_method_forwarder!(detached_after_method_callback, "__detachedAfter");
-detached_bridge_method_forwarder!(
-    detached_replace_with_method_callback,
-    "__detachedReplaceWith"
-);
-pub(in crate::native_bridge::document) fn detached_normalize_method_callback<'a>(
-    scope: &mut v8::PinScope<'a, '_>,
-    args: v8::FunctionCallbackArguments<'a>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let this = args.this();
-    normalize_detached_node(scope, this);
 }
 detached_bridge_method_forwarder!(
     detached_get_attribute_method_callback,
@@ -589,85 +434,6 @@ pub(in crate::native_bridge) fn detached_click_method_callback<'s>(
     }
     if let Some(file_chooser) = outcome.pending_file_chooser {
         unsafe { &mut *runtime_ptr }.record_pending_file_chooser_activation(file_chooser);
-    }
-}
-
-pub(in crate::native_bridge::document) fn detached_remove_method_callback<'a>(
-    scope: &mut v8::PinScope<'a, '_>,
-    args: v8::FunctionCallbackArguments<'a>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let this = args.this();
-    let Some(parent) = call_global_bridge_method(scope, "__detachedParentNode", &[this.into()])
-        .ok()
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    let _ = call_global_bridge_method(
-        scope,
-        "__detachedRemoveChild",
-        &[parent.into(), this.into()],
-    );
-}
-
-fn normalize_detached_node<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8::Object>) {
-    if let Some(delegate) = detached_live_delegate_object(scope, node) {
-        let _ = call_object_method(scope, delegate, "normalize", &[]);
-        return;
-    }
-
-    let children = detached_child_node_objects(scope, node);
-    if children.is_empty() {
-        return;
-    }
-
-    let mut changed = false;
-    let mut next_children = Vec::with_capacity(children.len());
-    let mut index = 0;
-    while index < children.len() {
-        let child = children[index];
-        if detached_state_kind(scope, child).as_deref() == Some("text") {
-            let first_data = detached_character_data_value(scope, child);
-            let mut merged_data = first_data.clone();
-            let mut end = index + 1;
-            while end < children.len()
-                && detached_state_kind(scope, children[end]).as_deref() == Some("text")
-            {
-                merged_data.push_str(&detached_character_data_value(scope, children[end]));
-                detached_detach_from_parent(scope, children[end]);
-                changed = true;
-                end += 1;
-            }
-
-            if merged_data.is_empty() {
-                detached_detach_from_parent(scope, child);
-                changed = true;
-            } else {
-                if merged_data != first_data {
-                    set_detached_character_data_value(scope, child, &merged_data);
-                    changed = true;
-                }
-                next_children.push(v8::Global::new(scope, child));
-            }
-
-            index = end;
-            continue;
-        }
-
-        normalize_detached_node(scope, child);
-        next_children.push(v8::Global::new(scope, child));
-        index += 1;
-    }
-
-    if changed {
-        let next_children = next_children
-            .iter()
-            .map(|child| v8::Local::new(scope, child))
-            .collect::<Vec<_>>();
-        let children = build_object_array(scope, &next_children);
-        detached_update_existing_children_projection(scope, node, children);
-        detached_record_tree_mutation(scope, node);
     }
 }
 

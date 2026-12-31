@@ -1574,9 +1574,7 @@ mod tests {
         let request_url = url("https://app.test/submit");
         let request = Request::new("POST", request_url.as_str(), None, Vec::new())
             .unwrap()
-            .with_request_origin(moli_url::WebOrigin::Opaque)
-            .with_request_mode(crate::RequestMode::Navigate)
-            .with_top_level_navigation_cookie_context();
+            .into_top_level_navigation();
 
         let headers = outgoing_request_headers_for_url(&config, &request, &request_url, None);
         assert_eq!(header_value(&headers, "origin").as_deref(), Some("null"));

@@ -45,44 +45,6 @@ pub(super) fn reset_canvas_context_state<'s>(
     super::state::reset_canvas_state(scope, context);
 }
 
-macro_rules! canvas_rect_declaration {
-    ($name:ident, $interface:path) => {
-        #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = $interface, enumerable)]
-        struct $name {
-            #[webapi(method = "fillRect", length = 4, resolved_callback = canvas_context_fill_rect_callback)]
-            fill_rect: (),
-            #[webapi(method = "clearRect", length = 4, resolved_callback = canvas_context_clear_rect_callback)]
-            clear_rect: (),
-        }
-    };
-}
-
-canvas_rect_declaration!(
-    CanvasRectDeclaration,
-    web_api_interfaces::CanvasRenderingContext2D
-);
-canvas_rect_declaration!(
-    OffscreenCanvasRectDeclaration,
-    web_api_interfaces::OffscreenCanvasRenderingContext2D
-);
-
-pub(crate) fn install_canvas_rect_bindings<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    interface: &str,
-) {
-    match interface {
-        "CanvasRenderingContext2D" => {
-            CanvasRectDeclaration::initialize_prototype_template(scope, prototype);
-        }
-        "OffscreenCanvasRenderingContext2D" => {
-            OffscreenCanvasRectDeclaration::initialize_prototype_template(scope, prototype);
-        }
-        _ => unreachable!("only Canvas 2D contexts have rectangle bindings"),
-    }
-}
-
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasRenderingContext2D.createLinearGradient")]
 struct CanvasContextLinearGradientArgs {
@@ -746,15 +708,15 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
     let paint = context_paint(scope, context, StyleSlot::Fill, transform);
     // Axis-aligned rectangles with whole-pixel edges have uniform coverage.
     // Fractional edges and non-axis-aligned shapes still need antialiasing.
-    if let Some(pattern) = &paint.pattern
-        && let [_, 0.0, 0.0, _, _, _] = transform.coefficients
+    if let [_, 0.0, 0.0, _, _, _] = transform.coefficients
+        && paint.can_fill_rows()
     {
         let bounds = kurbo::Affine::new(transform.coefficients).transform_rect_bbox(
             kurbo::Rect::from_origin_size((parsed.x, parsed.y), (parsed.width, parsed.height))
                 .abs(),
         );
         if bounds.is_finite() && bounds == bounds.round() {
-            let alpha = clamp_unit_f32(paint.ink.alpha);
+            let rgba = paint.ink.components().map(clamp_unit_f32);
             with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
                 let surface = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
                 composite_canvas_region(
@@ -763,7 +725,11 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
                     surface.intersect(bounds),
                     paint.operation,
                     |x, y, dst| {
-                        pattern.composite_row(dst, x, y, paint.operation, |_| alpha);
+                        if let Some(pattern) = &paint.pattern {
+                            pattern.composite_row(dst, x, y, paint.operation, |_| rgba[3]);
+                        } else {
+                            dst.fill(rgba);
+                        }
                     },
                 );
             });
@@ -782,7 +748,7 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
     rasterize_canvas_fragment(scope, canvas, fragment, paint);
 }
 
-fn canvas_context_clear_rect_callback<'s>(
+pub(crate) fn canvas_context_clear_rect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1513,6 +1479,19 @@ struct CanvasPaint {
     ink: PaintColor,
     pattern: Option<moli_canvas::PatternSampler>,
     operation: CompositeOperation,
+}
+
+impl CanvasPaint {
+    // An opaque source-over fill replaces the whole destination pixel. Keep
+    // sub-byte colors on the rasterizer's own color quantization path.
+    fn can_fill_rows(&self) -> bool {
+        self.pattern.is_some()
+            || (self.operation == CompositeOperation::SourceOver
+                && self.ink.alpha == 1.0
+                && [self.ink.red, self.ink.green, self.ink.blue]
+                    .into_iter()
+                    .all(|c| (c * 255.0).fract() == 0.0))
+    }
 }
 
 fn context_paint<'s>(
@@ -2268,7 +2247,7 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     let relevant_context = canvas_context_relevant_context(scope, instance.target())
         .unwrap_or_else(|| scope.get_current_context());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
-    let Ok(metrics) = declaration.bind(target_scope) else {
+    let Ok(metrics) = declaration.bind_for_canvas(target_scope) else {
         return;
     };
     rv.set(metrics.into());

@@ -1,6 +1,49 @@
 use super::*;
 
 #[test]
+fn iframe_sandbox_is_a_live_same_object_token_list_in_its_own_realm() {
+    let mut vm = new_storage_html_test_vm("https://iframe-token-list.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+    const parsed = new DOMParser().parseFromString('<iframe></iframe>', 'text/html');
+    const {get, set} = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'sandbox');
+    for (const [frame, realm] of [
+        [document.createElement('iframe'), window],
+        [parsed.querySelector('iframe'), window],
+        [child.document.createElement('iframe'), child],
+    ]) {
+        const list = get.call(frame);
+        if (list !== frame.sandbox || !(list instanceof realm.DOMTokenList) ||
+            list.length !== 0 || frame.hasAttribute('sandbox')) return 'identity';
+        frame.sandbox = 'allow-scripts  allow-modals allow-scripts';
+        if (list.length !== 2 || list[0] !== 'allow-scripts' ||
+            list.value !== 'allow-scripts  allow-modals allow-scripts') return 'value';
+        list.remove('allow-modals');
+        list.add('unknown');
+        if (frame.getAttribute('sandbox') !== 'allow-scripts unknown' ||
+            list.supports('unknown') || !list.supports('ALLOW-SCRIPTS') ||
+            !list.supports('allow-same-origin') || list.supports('allow-ſcripts')) return 'tokens';
+        frame.removeAttribute('sandbox');
+        if (frame.sandbox !== list || list.value !== '') return 'remove';
+        let forwarded;
+        Object.defineProperty(frame, 'sandbox', {value:{set value(v) {forwarded=v;}}});
+        set.call(frame, 42);
+        if (forwarded !== 42) return 'PutForwards';
+    }
+    try { get.call(document.body); return 'brand'; }
+    catch(e) { if (!(e instanceof TypeError)) throw e; }
+    return 'ok';
+})()
+"#,
+        )
+        .expect("the sandbox token list should reflect its iframe");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_rel_members_require_their_declaring_interface_before_conversion() {
     let mut vm = new_storage_html_test_vm("https://rel-receivers.test/");
     let result = vm.eval(r#"
@@ -244,5 +287,36 @@ fn ordered_token_lists_preserve_non_separators_and_atomic_updates() {
             return 'ok';
         })()
     "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn token_lists_use_the_intrinsic_indexed_template_across_documents() {
+    let mut vm = new_storage_html_test_vm("https://token-template.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+            const parentProto = DOMTokenList.prototype;
+            const get = Object.getOwnPropertyDescriptor(parentProto, 'length').get;
+            const childProto = child.DOMTokenList.prototype;
+            const parsed = new child.DOMParser().parseFromString('<link rel="a b">', 'text/html');
+            child.DOMTokenList = class Replacement {};
+            for (const [node, key] of [[parsed.querySelector('link'), 'relList'],
+                [child.document.createElement('div'), 'classList'],
+                [child.document.implementation.createHTMLDocument('').createElement('output'), 'htmlFor']]) {
+                const list = node[key];
+                if (Object.getPrototypeOf(list) !== childProto || node[key] !== list) return 'realm';
+                list.value = 'a b';
+                if (get.call(list) !== 2 || list[1] !== 'b' ||
+                    !Object.hasOwn(list, '1') || Reflect.deleteProperty(list, '0')) return 'index';
+                Object.setPrototypeOf(list, null);
+                parentProto.add.call(list, 'c');
+                if (list[2] !== 'c' || get.call(list) !== 3) return 'borrow';
+                try { get.call(new Proxy(list, {})); return 'proxy'; }
+                catch (error) { if (!(error instanceof TypeError)) throw error; }
+            }
+            return 'ok';
+        })()
+    "#).expect("DOMTokenList indexed wrappers");
     assert_eq!(result, "ok");
 }

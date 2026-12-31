@@ -114,7 +114,7 @@ struct AudioDataObject<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AudioData, enumerable)]
+#[webapi(interface = web_api_interfaces::AudioData, enumerable, signature)]
 struct AudioDataPrototype {
     #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, FORMAT))]
     format: (),

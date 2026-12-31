@@ -929,33 +929,27 @@ fn font_face_set_bindings_share_event_target_and_validate_native_receivers() {
     );
 }
 #[test]
-fn registered_font_sets_share_membership_readiness_and_handlers() {
+fn borrowed_font_sets_share_membership_readiness_and_handlers() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const fonts = document.fonts;
         const face = new FontFace('Manual', 'local(Manual)');
-        globalThis.fontsView = new Proxy(fonts, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["fontsView"]);
-    let result = vm.eval(r###"(() => {
+        const proto = Object.getPrototypeOf(fonts);
         const initial = fonts.size;
-        if (fontsView.ready !== fonts.ready || fontsView.status !== fonts.status) return 'ready';
-        fontsView.add(face);
-        if (!fonts.has(face) || !fontsView.has(face) || fontsView.size !== initial + 1) return 'add';
-        if (!Array.from(fontsView.values()).includes(face) ||
-            !Array.from(fontsView.entries()).some(([k, v]) => k === face && v === face)) return 'iteration';
+        if (Reflect.get(proto, 'ready', fonts) !== fonts.ready || Reflect.get(proto, 'status', fonts) !== fonts.status) return 'ready';
+        proto.add.call(fonts, face);
+        if (!fonts.has(face) || !proto.has.call(fonts, face) || Reflect.get(proto, 'size', fonts) !== initial + 1) return 'add';
+        if (!Array.from(proto.values.call(fonts)).includes(face) ||
+            !Array.from(proto.entries.call(fonts)).some(([k, v]) => k === face && v === face)) return 'iteration';
         const handler = () => {};
-        fontsView.onloading = handler;
+        Reflect.set(proto, 'onloading', handler, fonts);
         if (fonts.onloading !== handler) return 'handler';
-        if (!fontsView.delete(face) || fonts.has(face)) return 'delete';
+        if (!proto.delete.call(fonts, face) || fonts.has(face)) return 'delete';
         fonts.add(face);
-        fontsView.clear();
+        proto.clear.call(fonts);
         if (fonts.has(face) || fonts.size !== initial) return 'clear';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

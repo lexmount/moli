@@ -59,6 +59,7 @@ struct ElementInternalsDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::ElementInternals,
+    signature,
     enumerable,
     prototype_to_string_tag = "ElementInternals"
 )]
@@ -70,7 +71,7 @@ struct ElementInternalsCorePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ElementInternals, enumerable)]
+#[webapi(interface = web_api_interfaces::ElementInternals, signature, enumerable)]
 struct ElementInternalsAccessibilityPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -439,7 +440,7 @@ struct ElementInternalsAccessibilityPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ElementInternals, enumerable)]
+#[webapi(interface = web_api_interfaces::ElementInternals, signature, enumerable)]
 struct ElementInternalsFormPrototypeDeclaration {
     #[webapi(method, length = 1, callback = element_internals_set_form_value_callback)]
     set_form_value: (),

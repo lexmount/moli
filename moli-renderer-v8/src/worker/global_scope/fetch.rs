@@ -3,7 +3,9 @@ mod native_load;
 use std::sync::atomic::AtomicU64;
 
 use crate::network::interception_output::ResourceInterceptionContext;
-use crate::network_host::{FetchArgumentError, combined_headers_entries, convert_fetch_arguments};
+use crate::network_host::{
+    FetchArgumentError, FetchInput, combined_headers_entries, convert_fetch_arguments,
+};
 use crate::service_worker_runtime::ServiceWorkerFetchRequestMetadata;
 use crate::types::{
     ScriptNetworkOutputItem, SubresourcePolicyContext, WebSocketLifecycleEvent,
@@ -605,172 +607,35 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
     base_url: &Url,
 ) -> Result<ResolvedWorkerFetchInput<'s>, FetchArgumentError> {
-    if args.length() < 1 {
-        return Err(
-            webidl::WebIdlError::missing_required(webidl::Context::argument("fetch", 1)).into(),
-        );
-    }
-    let args = webidl::try_parse_args::<crate::network_host::FetchArgs>(scope, args)?;
-    let inherit_body = !args.init.body_is_present();
-    let (url, inherited, source) = args.input.materialize_for_fetch(scope, inherit_body)?;
-    let mut request_like = None;
-    let mut consumes_request_body = false;
-    let signal;
-    let (
-        url_input,
-        method,
-        body,
-        headers,
-        request_mode,
-        credentials_mode,
-        redirect_mode,
-        priority,
-        metadata,
-    ) = if let Some(inherited) = inherited {
-        let req_obj = source.expect("request input source");
-        request_like = Some(req_obj);
-        let init = parse_fetch_init(scope, args.init)?;
-        if inherited.body_unusable && !init.body_present {
-            return Err(crate::network_host::request_body_already_used_error().into());
-        }
-        signal = init.signal.unwrap_or(inherited.signal);
-        consumes_request_body = !init.body_present && inherited.body.is_some();
-        let method = if init.method_present {
-            init.method.clone()
-        } else {
-            inherited.method.clone()
-        };
-        let body = if init.body_present {
-            init.body.clone()
-        } else {
-            inherited.body.clone()
-        };
-        let mut headers = if init.headers_present {
-            init.headers.clone()
-        } else {
-            inherited.headers.clone()
-        };
-        if init.body_present && !init.headers_present {
-            append_default_body_content_type(&mut headers, init.body_content_type.as_deref());
-        }
-        let inherited_credentials = request_object_credentials_mode(scope, req_obj)?;
-        let request_mode = init
-            .request_mode
-            .or_else(|| moli_fetch::RequestMode::from_str(&inherited.mode).ok())
-            .unwrap_or(moli_fetch::RequestMode::Cors);
-        validate_worker_no_cors_method(request_mode, &method)?;
-        crate::network_host::validate_request_method_body(&method, body.as_ref())?;
-        let headers = if request_mode == moli_fetch::RequestMode::NoCors {
-            filter_headers_for_guard(&headers, HeadersGuard::RequestNoCors)
-        } else {
-            filter_headers_for_guard(&headers, HeadersGuard::Request)
-        };
-        let credentials_mode = init
-            .credentials_mode
-            .or(inherited_credentials)
-            .unwrap_or(RequestCredentialsMode::SameOrigin);
-        let redirect_mode = init
-            .redirect_mode
-            .or_else(|| crate::network_host::parse_request_redirect_mode_label(&inherited.redirect))
-            .unwrap_or(RequestRedirectMode::Follow);
-        let priority = init.priority.or_else(|| {
-            (inherited.priority != moli_fetch::FetchPriorityHint::Auto)
-                .then_some(inherited.priority)
-        });
-        let metadata = ServiceWorkerFetchRequestMetadata {
-            cache: init.cache.unwrap_or(inherited.cache),
-            referrer: init.referrer.unwrap_or(inherited.referrer),
-            referrer_policy: init.referrer_policy.unwrap_or(inherited.referrer_policy),
-            integrity: init.integrity.unwrap_or(inherited.integrity),
-            keepalive: init.keepalive.unwrap_or(inherited.keepalive),
-            use_cors_preflight: false,
-        };
-        // Validate the merged signal without rereading the legacy input getter.
-        if let Some(signal) = signal.as_ref() {
-            let signal = v8::Local::new(scope, signal);
-            webidl::convert::<crate::abort_signal_route::ResolvedAbortSignal>(
-                scope,
-                signal.into(),
-                webidl::Context::member("Request", "signal"),
-            )?;
-        }
-        (
-            url,
-            method,
-            body,
-            headers,
-            request_mode,
-            credentials_mode,
-            redirect_mode,
-            priority,
-            metadata,
-        )
-    } else {
-        let init = parse_fetch_init(scope, args.init)?;
-        signal = init.signal.flatten();
-        let request_mode = init.request_mode.unwrap_or(moli_fetch::RequestMode::Cors);
-        validate_worker_no_cors_method(request_mode, &init.method)?;
-        crate::network_host::validate_request_method_body(&init.method, init.body.as_ref())?;
-        let headers = if request_mode == moli_fetch::RequestMode::NoCors {
-            filter_headers_for_guard(&init.headers, HeadersGuard::RequestNoCors)
-        } else {
-            filter_headers_for_guard(&init.headers, HeadersGuard::Request)
-        };
-        let credentials_mode = init
-            .credentials_mode
-            .unwrap_or(RequestCredentialsMode::SameOrigin);
-        let redirect_mode = init.redirect_mode.unwrap_or(RequestRedirectMode::Follow);
-        let metadata = ServiceWorkerFetchRequestMetadata {
-            cache: init.cache.unwrap_or_else(|| "default".to_owned()),
-            referrer: init.referrer.unwrap_or_else(|| "about:client".to_owned()),
-            referrer_policy: init.referrer_policy.unwrap_or_default(),
-            integrity: init.integrity.unwrap_or_default(),
-            keepalive: init.keepalive.unwrap_or(false),
-            use_cors_preflight: false,
-        };
-        (
-            url,
-            init.method,
-            init.body,
-            headers,
-            request_mode,
-            credentials_mode,
-            redirect_mode,
-            init.priority,
-            metadata,
-        )
-    };
-    let resolved_url = resolve_context_url(base_url, url_input.as_str(), None)?;
-    url_input.validate_credentials(&resolved_url)?;
-    let signal = signal.as_ref().map(|signal| v8::Local::new(scope, signal));
-    if consumes_request_body && let Some(request_like) = request_like {
-        crate::network_host::mark_request_input_body_used_for_fetch(scope, request_like);
-    }
+    let input = FetchInput::convert(scope, args)?.resolve(
+        scope,
+        base_url,
+        Some("DedicatedWorkerGlobalScope"),
+    )?;
+    let (resolved_url, request) = input.into_request(scope);
+    let cache = request.cache_label().to_owned();
     Ok(ResolvedWorkerFetchInput {
         resolved_url,
-        method,
-        body,
-        headers,
-        request_mode,
-        credentials_mode,
-        redirect_mode,
-        priority,
-        metadata,
-        signal,
+        method: request.method,
+        body: request.body,
+        headers: request.headers,
+        request_mode: request.mode,
+        credentials_mode: request.credentials,
+        redirect_mode: request.redirect,
+        priority: request.priority,
+        metadata: ServiceWorkerFetchRequestMetadata {
+            cache,
+            referrer: request.referrer,
+            referrer_policy: request.referrer_policy,
+            integrity: request.integrity,
+            keepalive: request.keepalive,
+            use_cors_preflight: false,
+        },
+        signal: request
+            .signal
+            .as_ref()
+            .map(|signal| v8::Local::new(scope, signal)),
     })
-}
-
-pub(in crate::worker) fn validate_worker_no_cors_method(
-    request_mode: RequestMode,
-    method: &str,
-) -> Result<(), FetchArgumentError> {
-    if request_mode == RequestMode::NoCors && !moli_fetch::is_cors_safelisted_method(method) {
-        return Err(FetchArgumentError::UnsupportedNoCorsMethod {
-            method: method.to_owned(),
-            interface: Some("DedicatedWorkerGlobalScope"),
-        });
-    }
-    Ok(())
 }
 
 pub(in crate::worker) fn worker_fetch_callback<'s>(

@@ -1043,6 +1043,17 @@ fn data_transfer_declared_slots_ignore_prototype_spoofing() {
   const fakeEntry = Object.create(FileSystemEntry.prototype);
   const entryNameGetter = Object.getOwnPropertyDescriptor(FileSystemEntry.prototype, 'name').get;
   const entryPathGetter = Object.getOwnPropertyDescriptor(FileSystemEntry.prototype, 'fullPath').get;
+  const original = Object.getPrototypeOf(entry);
+  Object.setPrototypeOf(entry, null);
+  for (const name of ['filesystem', 'fullPath', 'isDirectory', 'isFile', 'name']) {
+    const get = Object.getOwnPropertyDescriptor(FileSystemEntry.prototype, name).get;
+    if (get.call(entry) === undefined) throw new Error(name + ' lost its slot');
+    for (const receiver of [{}, fakeEntry, new Proxy(entry, {})]) {
+      try { get.call(receiver); throw new Error(name + ' accepted a fake receiver'); }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+    }
+  }
+  Object.setPrototypeOf(entry, original);
   const descriptors = {
     dataTransfer: [
       accessorDescriptor(DataTransfer.prototype, 'files'),
@@ -1110,8 +1121,8 @@ fn data_transfer_declared_slots_ignore_prototype_spoofing() {
       receiverError(() => fakeItem.kind),
       receiverError(() => fakeItem.type),
       receiverError(() => fakeItem.getAsFile()),
-      entryNameGetter.call(fakeEntry),
-      entryPathGetter.call(fakeEntry)
+      receiverError(() => entryNameGetter.call(fakeEntry)),
+      receiverError(() => entryPathGetter.call(fakeEntry))
     ].map(value => value === null ? 'null' : String(value)).join('|')
   });
 })()
@@ -1121,7 +1132,7 @@ fn data_transfer_declared_slots_ignore_prototype_spoofing() {
 
     assert_eq!(
         result,
-        r#"{"ownNamesBefore":{"dataTransfer":[],"itemList":[],"item":[],"entry":[]},"descriptors":{"dataTransfer":["files:function:get files:0:undefined:none:none:true:true","items:function:get items:0:undefined:none:none:true:true","types:function:get types:0:undefined:none:none:true:true","dropEffect:function:get dropEffect:0:function:set dropEffect:1:true:true","effectAllowed:function:get effectAllowed:0:function:set effectAllowed:1:true:true"],"itemList":["length:function:get length:0:undefined:none:none:true:true"],"item":["kind:function:get kind:0:undefined:none:none:true:true","type:function:get type:0:undefined:none:none:true:true"],"entry":["filesystem:function:get filesystem:0:undefined:none:none:true:true","fullPath:function:get fullPath:0:undefined:none:none:true:true","isDirectory:function:get isDirectory:0:undefined:none:none:true:true","isFile:function:get isFile:0:undefined:none:none:true:true","name:function:get name:0:undefined:none:none:true:true"]},"real":"alpha|text/plain,Files|none|none|2|file|text/plain|note.txt|note.txt|/note.txt|true|false","fake":"TypeError|TypeError|TypeError|TypeError|TypeError|TypeError|TypeError|TypeError||"}"#
+        r#"{"ownNamesBefore":{"dataTransfer":[],"itemList":[],"item":[],"entry":[]},"descriptors":{"dataTransfer":["files:function:get files:0:undefined:none:none:true:true","items:function:get items:0:undefined:none:none:true:true","types:function:get types:0:undefined:none:none:true:true","dropEffect:function:get dropEffect:0:function:set dropEffect:1:true:true","effectAllowed:function:get effectAllowed:0:function:set effectAllowed:1:true:true"],"itemList":["length:function:get length:0:undefined:none:none:true:true"],"item":["kind:function:get kind:0:undefined:none:none:true:true","type:function:get type:0:undefined:none:none:true:true"],"entry":["filesystem:function:get filesystem:0:undefined:none:none:true:true","fullPath:function:get fullPath:0:undefined:none:none:true:true","isDirectory:function:get isDirectory:0:undefined:none:none:true:true","isFile:function:get isFile:0:undefined:none:none:true:true","name:function:get name:0:undefined:none:none:true:true"]},"real":"alpha|text/plain,Files|none|none|2|file|text/plain|note.txt|note.txt|/note.txt|true|false","fake":"TypeError|TypeError|TypeError|TypeError|TypeError|TypeError|TypeError|TypeError|TypeError|TypeError"}"#
     );
 }
 
@@ -1148,6 +1159,8 @@ fn data_transfer_directory_entries_use_private_slots_for_reflection_and_spoofing
     const item = event.dataTransfer.items[0];
     const types = event.dataTransfer.types;
     const entry = item.webkitGetAsEntry();
+    const readName = Object.getOwnPropertyDescriptor(FileSystemEntry.prototype, 'name').get;
+    if (readName.call(entry) !== 'docs') throw new Error('directory receiver');
     const reader = entry.createReader();
 
     const ownNamesBefore = {
@@ -1171,7 +1184,21 @@ fn data_transfer_directory_entries_use_private_slots_for_reflection_and_spoofing
     reader.__lmFileSystemDirectoryReaderEntries = [];
     reader.__lmFileSystemDirectoryReaderOffset = 0;
 
-    const reader2 = entry.createReader();
+    const create = FileSystemDirectoryEntry.prototype.createReader;
+    const read = FileSystemDirectoryReader.prototype.readEntries;
+    for (const [method, target] of [[create, entry], [read, reader]]) {
+      for (const invalid of [Object.create(target), new Proxy(target, {})]) {
+        try { method.call(invalid, () => {}); }
+        catch (error) { if (error instanceof TypeError) continue; throw error; }
+        throw new Error('accepted invalid ' + method.name + ' receiver');
+      }
+    }
+    const original = Object.getPrototypeOf(entry);
+    Object.setPrototypeOf(entry, null);
+    const reader2 = create.call(entry);
+    Object.setPrototypeOf(entry, original);
+    Object.setPrototypeOf(reader2, null);
+    read.call(reader2, () => {});
 
     window.__directoryDropReport = JSON.stringify({
       ownNamesBefore,

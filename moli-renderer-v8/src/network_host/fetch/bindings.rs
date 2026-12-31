@@ -7,9 +7,8 @@ use self::paths::{
     reject_csp_fetch, reject_offline_fetch, reject_url_policy_fetch, resolve_local_fetch,
     spawn_network_fetch,
 };
-use self::request::prepare_window_fetch_request;
+use self::request::{WindowFetch, WindowFetchError, prepare_window_fetch_request};
 use self::service_worker::dispatch_service_worker_fetch;
-use super::input::{ParsedWindowFetchInput, parse_window_fetch_input};
 use super::promise::{make_rejected_promise, make_rejected_promise_with_value};
 use super::*;
 use crate::native_bridge::abort::abort_error_value;
@@ -107,37 +106,17 @@ pub(crate) fn window_fetch_callback<'s>(
         unsafe { &*host_ptr },
     );
 
-    if args.length() < 1 {
-        // This validation precedes ScriptState::ForRelevantRealm in Blink's
-        // generated binding. The rejection therefore belongs to the current
-        // function realm, even when a different same-origin Window is used as
-        // `this`. Argument conversion and the native Fetch implementation run
-        // only after this pre-IDL boundary.
-        rv.set(
-            make_rejected_promise(
-                scope,
-                &crate::webidl::WebIdlError::missing_required(crate::webidl::Context::argument(
-                    "fetch", 1,
-                ))
-                .to_string(),
-            )
-            .into(),
-        );
-        return;
-    }
-
     // Generated Blink bindings convert RequestInfo and RequestInit while the
     // caller's realm is still current. Besides choosing the right realm for
     // conversion failures, this permits getters to run; the frozen receiver
     // is revalidated only after all such author code has completed.
-    let mut parsed =
-        match convert_fetch_arguments(scope, |scope| parse_window_fetch_input(scope, &args)) {
-            Ok(parsed) => parsed,
-            Err(exception) => {
-                rv.set(make_rejected_promise_with_value(scope, exception).into());
-                return;
-            }
-        };
+    let input = match convert_fetch_arguments(scope, |scope| FetchInput::convert(scope, &args)) {
+        Ok(parsed) => parsed,
+        Err(exception) => {
+            rv.set(make_rejected_promise_with_value(scope, exception).into());
+            return;
+        }
+    };
 
     let Some(binding) = receiver.resolve_live_binding(unsafe { &*host_ptr }) else {
         // This also catches the subtle generation race where a RequestInit
@@ -152,26 +131,30 @@ pub(crate) fn window_fetch_callback<'s>(
         );
         return;
     };
-    if let Some(request_body_owner) = parsed.request_body_owner.take() {
-        let request_body_owner = v8::Local::new(scope, request_body_owner);
-        mark_request_input_body_used_for_fetch(scope, request_body_owner);
-    }
     let fetch_context = crate::native_bridge::WindowFetchContext::from_realm(binding);
-    let relevant_context = {
+    // RequestInit failures reject in the binding function's realm. URL and
+    // environment failures belong to the receiver, as does a successful fetch.
+    let error = {
         let context = fetch_context.script_realm().context(scope);
-        v8::Global::new(scope, context)
+        let scope = &mut v8::ContextScope::new(scope, context);
+        match prepare_window_fetch_request(scope, input, fetch_context, unsafe { &*host_ptr }) {
+            Ok(fetch) => return window_fetch_callback_in_relevant_realm(scope, fetch, rv),
+            Err(WindowFetchError::Receiver(error)) => {
+                rv.set(make_rejected_promise(scope, &error.to_string()).into());
+                return;
+            }
+            Err(WindowFetchError::Argument(error)) => error,
+        }
     };
-    let relevant_context = v8::Local::new(scope, &relevant_context);
-    let scope = &mut v8::ContextScope::new(scope, relevant_context);
-    let signal = parsed.signal.take();
-    window_fetch_callback_in_relevant_realm(scope, parsed, signal, fetch_context, rv);
+    rv.set(make_rejected_promise(scope, &error.to_string()).into());
 }
 
 fn window_fetch_callback_in_relevant_realm<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    parsed: ParsedWindowFetchInput,
-    signal: Option<v8::Global<v8::Object>>,
-    fetch_context: crate::native_bridge::WindowFetchContext,
+    WindowFetch {
+        request: prepared,
+        signal,
+    }: WindowFetch,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
@@ -181,13 +164,6 @@ fn window_fetch_callback_in_relevant_realm<'s>(
 
     let host = unsafe { &mut *host_ptr };
     let signal = signal.as_ref().map(|signal| v8::Local::new(scope, signal));
-    let prepared = match prepare_window_fetch_request(scope, parsed, fetch_context, host) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            rv.set(make_rejected_promise(scope, &error.to_string()).into());
-            return;
-        }
-    };
     host.break_on_dom_debugger_xhr_or_fetch_network_request(prepared.resolved_url.as_str());
     if let Some(signal) = signal
         && host.abort_signal_aborted(scope, signal)

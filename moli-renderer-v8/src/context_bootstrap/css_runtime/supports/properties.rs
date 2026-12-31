@@ -38,6 +38,58 @@ mod tests {
     use super::css_supports_property_value;
 
     #[test]
+    fn css_supports_preserves_multiline_value_tokens() {
+        for (property, value) in [
+            ("color", "rgb(\n0 128 0\n)"),
+            ("color", "var(--color,\nred)"),
+            ("content", "\"a\\\nb\""),
+            ("width", "calc(1px +\n2px)"),
+            ("font-variation-settings", "\"wght\"\n600"),
+            ("--tokens", "a\nb"),
+            ("--tokens", "\n"),
+            ("--tokens", " \t\r\n\x0c "),
+        ] {
+            assert!(
+                css_supports_property_value(property, value),
+                "{property}: {value:?}"
+            );
+            assert!(super::super::css_supports_condition_text(&format!(
+                "({property}: {value})"
+            )));
+        }
+        assert!(!css_supports_property_value("content", "\"a\nb\""));
+        assert!(!css_supports_property_value("color", "\n"));
+        assert!(!css_supports_property_value("color", "/**/"));
+        assert!(!css_supports_property_value("--tokens", ""));
+    }
+
+    #[test]
+    fn css_supports_preserves_literal_names_and_value_fragment_boundaries() {
+        for property in [" color", "color ", "co\\6cor", "color/**/", "--"] {
+            assert!(!css_supports_property_value(property, "initial"));
+        }
+        for (property, value) in [
+            ("color", "red; color: blue"),
+            ("color", "red !important"),
+            ("color", "red !impor\\74 ant"),
+            ("font-optical-sizing", "initial !important"),
+            ("timeline-trigger", "initial !important"),
+            ("--tokens", "value !important"),
+            ("--tokens", "a;b"),
+        ] {
+            assert!(!css_supports_property_value(property, value));
+        }
+        assert!(css_supports_property_value("COLOR", "red"));
+        assert!(css_supports_property_value("content", "\"!important\""));
+        assert!(super::super::css_supports_condition_text(
+            "(color: red !important)"
+        ));
+        assert!(!super::super::css_supports_condition_text(
+            "(timeline-trigger: initial !important)"
+        ));
+    }
+
+    #[test]
     fn css_supports_matches_chromium_for_former_gecko_property_gates() {
         for property in crate::chromium_property_surface::FORMER_GECKO_GATED_SUPPORTED_PROPERTIES {
             assert!(

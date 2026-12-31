@@ -125,6 +125,16 @@ fn child_window_exposes_browser_surface_aliases() {
     );
 }
 #[test]
+fn current_script_stays_with_the_execution_document_after_adoption() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://current-script-adoption.test/");
+    let source = format!(
+        "(() => {{const checks = {}; return JSON.stringify([checks.length, checks.filter(row => !row.passed)]);}})()",
+        include_str!("../document_current_script_adoption.js")
+    );
+    assert_eq!(vm.eval(&source).unwrap(), "[27,[]]");
+}
+
+#[test]
 fn current_script_is_null_while_script_remains_in_shadow_tree() {
     let mut vm = new_storage_test_vm("https://shadow-current-script.test/");
     vm.exec(
@@ -1287,9 +1297,10 @@ fn webgl_extension_and_parameter_methods_parse_webidl_arguments() {
   };
 
   return JSON.stringify({
-    extensionObject: debugInfo instanceof WEBGL_debug_renderer_info,
-    vendorConstantOwn: descriptor(debugInfo, 'UNMASKED_VENDOR_WEBGL'),
-    rendererConstantOwn: descriptor(debugInfo, 'UNMASKED_RENDERER_WEBGL'),
+    extensionObject: Object.prototype.toString.call(debugInfo) === '[object WEBGL_debug_renderer_info]',
+    ownConstants: Object.getOwnPropertyNames(debugInfo).filter(key => key.startsWith('UNMASKED_')),
+    vendorConstant: descriptor(Object.getPrototypeOf(debugInfo), 'UNMASKED_VENDOR_WEBGL'),
+    rendererConstant: descriptor(Object.getPrototypeOf(debugInfo), 'UNMASKED_RENDERER_WEBGL'),
     extensionMissing: probe(() => gl.getExtension()),
     extensionSymbol: probe(() => gl.getExtension(Symbol('extension'))),
     extensionNull: probe(() => gl.getExtension(null)),
@@ -1317,7 +1328,7 @@ fn webgl_extension_and_parameter_methods_parse_webidl_arguments() {
     assert_eq!(
         actual,
         serde_json::json!({
-            "extensionObject": true, "vendorConstantOwn": "37445:false", "rendererConstantOwn": "37446:false",
+            "extensionObject": true, "ownConstants": [], "vendorConstant": "37445:true", "rendererConstant": "37446:true",
             "extensionMissing": "TypeError", "extensionSymbol": "TypeError", "extensionNull": "null",
             "extensionThrow": "RangeError", "parameterMissing": "TypeError", "parameterSymbol": "TypeError",
             "parameterNegative": "null", "parameterWrap": "null"
@@ -2080,33 +2091,24 @@ fn dom_rect_list_has_readonly_indexed_semantics_and_rejects_structured_clone() {
 }
 
 #[test]
-fn registered_rect_lists_retain_the_original_geometry_snapshot() {
+fn borrowed_rect_lists_retain_the_original_geometry_snapshot() {
     let mut vm = new_rendered_test_vm(
         "https://rectangles.test/",
         "<!doctype html><body><div id=box>box</div>",
     );
-    vm.eval(
-        r###"
-        globalThis.box = document.getElementById('box');
-        globalThis.rects = box.getClientRects();
-        globalThis.rectangle = rects.item(0);
-        void (globalThis.view = new Proxy(rects, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        if (!rectangle || view.length !== 1 || view.item(0) !== rectangle) return 'identity';
+    let result = vm.eval(r#"(() => {
+        const box = document.getElementById('box');
+        const rects = box.getClientRects();
+        const rectangle = rects.item(0);
+        const proto = Object.getPrototypeOf(rects);
+        if (!rectangle || Reflect.get(proto, 'length', rects) !== 1 || proto.item.call(rects, 0) !== rectangle) return 'identity';
         box.remove();
         let conversions = 0;
         const wrapped = { valueOf() { conversions++; return 2 ** 32; } };
-        if (view.item(wrapped) !== rectangle || conversions !== 1) return 'snapshot';
-        if (view.item(-1) !== null || view.item(1) !== null) return 'bounds';
+        if (proto.item.call(rects, wrapped) !== rectangle || conversions !== 1) return 'snapshot';
+        if (proto.item.call(rects, -1) !== null || proto.item.call(rects, 1) !== null) return 'bounds';
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }

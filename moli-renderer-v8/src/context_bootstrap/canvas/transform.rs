@@ -1,42 +1,9 @@
 //! Transform access to the canvas drawing state.
 
-use crate::web_api_interfaces;
 use moli_geometry::DomMatrixComponents;
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
+use moli_webapi_declare::WebApiInstance;
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CanvasRenderingContext2D, enumerable)]
-struct CanvasTransformPrototypeDeclaration {
-    #[webapi(method = "getTransform", length = 0, resolved_callback = get_transform_callback)]
-    get_transform: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::OffscreenCanvasRenderingContext2D, enumerable)]
-struct OffscreenCanvasTransformPrototypeDeclaration {
-    #[webapi(method = "getTransform", length = 0, resolved_callback = get_transform_callback)]
-    get_transform: (),
-}
-
-pub(crate) fn install_canvas_transform_bindings<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    interface: &str,
-) {
-    match interface {
-        "CanvasRenderingContext2D" => {
-            CanvasTransformPrototypeDeclaration::initialize_prototype_template(scope, prototype);
-        }
-        "OffscreenCanvasRenderingContext2D" => {
-            OffscreenCanvasTransformPrototypeDeclaration::initialize_prototype_template(
-                scope, prototype,
-            );
-        }
-        _ => unreachable!("only 2D canvas contexts have transform bindings"),
-    }
-}
-
-fn get_transform_callback<'s>(
+pub(crate) fn canvas_context_get_transform_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
     _args: v8::FunctionCallbackArguments<'s>,

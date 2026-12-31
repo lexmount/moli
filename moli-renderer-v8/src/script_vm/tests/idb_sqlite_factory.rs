@@ -584,7 +584,7 @@ async fn idb_sqlite_popup_close_retires_its_connection_and_preserves_the_opener(
 }
 
 #[tokio::test]
-async fn registered_stores_and_indexes_read_keys_in_the_active_transaction() {
+async fn borrowed_stores_and_indexes_read_keys_in_the_active_transaction() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
@@ -609,12 +609,11 @@ async fn registered_stores_and_indexes_read_keys_in_the_active_transaction() {
         globalThis.store = tx.objectStore('items');
         globalThis.idx = store.index('tag');
         globalThis.pending = store.get(8);
-        globalThis.storeView = new Proxy(store, {});
-        globalThis.indexView = new Proxy(idx, {});
+        const storeProto = Object.getPrototypeOf(store);
+        const idxProto = Object.getPrototypeOf(idx);
     "#,
     )
     .unwrap();
-    register_test_web_api_proxies(&mut page, &["storeView", "indexView"]);
     let result = run(
         &mut page,
         &loader,
@@ -622,13 +621,13 @@ async fn registered_stores_and_indexes_read_keys_in_the_active_transaction() {
         const done = complete(tx);
         await result(pending);
         const rows = await Promise.all([
-            result(storeView.get(9)), result(storeView.getKey(8)), result(storeView.count(8)),
-            result(indexView.get('b')), result(indexView.getKey('b')), result(indexView.count('b'))
+            result(storeProto.get.call(store, 9)), result(storeProto.getKey.call(store, 8)), result(storeProto.count.call(store, 8)),
+            result(idxProto.get.call(idx, 'b')), result(idxProto.getKey.call(idx, 'b')), result(idxProto.count.call(idx, 'b'))
         ]);
         if (rows[0].code !== 6 || rows[1] !== 8 || rows[2] !== 1) return 'primary';
         if (rows[3].code !== 3 || rows[4] !== 8 || rows[5] !== 2) return 'index';
         await done;
-        try { indexView.get('b'); return 'active'; }
+        try { idxProto.get.call(idx, 'b'); return 'active'; }
         catch (e) { if (e.name !== 'TransactionInactiveError') throw e; }
         db.close();
         return true;

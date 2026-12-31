@@ -8,6 +8,7 @@ use super::*;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::ExtendableEvent,
+    signature,
     constructor_callback = extendable_event_constructor_callback,
     constructor_length = 1
 )]
@@ -141,7 +142,15 @@ pub(super) fn install_service_worker_extendable_event_constructors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
+    let (event_template, _) =
+        crate::context_bootstrap::IntrinsicInterface::constructor_template(scope, "Event")?;
     let extendable_template = ExtendableEventTemplateDeclaration::build(scope);
+    extendable_template.inherit(event_template);
+    moli_webapi_declare::register_plain_receiver(
+        scope,
+        web_api_interfaces::ExtendableEvent::DESCRIPTOR,
+        None,
+    );
     let extendable_ctor = extendable_template
         .get_function(scope)
         .ok_or_else(|| anyhow!("failed to build ExtendableEvent constructor"))?;
@@ -164,6 +173,7 @@ pub(super) fn install_service_worker_extendable_event_constructors<'s>(
         .map_err(|error| anyhow!("failed to initialize ExtendableEvent global: {error}"))?;
 
     let message_template = ExtendableMessageEventTemplateDeclaration::build(scope);
+    message_template.inherit(extendable_template);
     let message_ctor = message_template
         .get_function(scope)
         .ok_or_else(|| anyhow!("failed to build ExtendableMessageEvent constructor"))?;
@@ -202,5 +212,5 @@ pub(super) fn install_service_worker_extendable_event_constructors<'s>(
             .ok_or_else(|| anyhow!("failed to inherit WindowClient prototype"))?;
     }
 
-    Ok(())
+    install_service_worker_fetch_event_constructor(scope, global, extendable_template)
 }

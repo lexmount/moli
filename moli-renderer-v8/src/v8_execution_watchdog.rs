@@ -18,10 +18,9 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
-// Behavior tests use the production budget: native work such as CoreText's
-// first font scan can exceed a shorter test-only deadline. Runaway-script
-// tests select a short timeout explicitly with override_timeout_for_test.
-pub(crate) const SCRIPT_TURN_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(8);
+// Scripts, window timers and lifecycle dispatch share this wall-clock budget.
+// Runaway-script tests select a short timeout with override_timeout_for_test.
+const EXECUTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 // A native TryCatch may consume a termination before the outer V8 entry
 // returns. Keep the owner responsible for stopping that entry until it exits.
@@ -303,10 +302,9 @@ impl V8ExecutionWatchdog {
     pub(crate) fn with_budget<'s, 'i, T>(
         scope: &mut v8::PinScope<'s, 'i>,
         kind: V8ExecutionWatchdogKind,
-        timeout: Duration,
         dispatch: impl FnOnce(&mut v8::PinScope<'s, 'i>) -> T,
     ) -> Result<T, Duration> {
-        let watchdog = Self::arm(kind, scope.thread_safe_handle(), timeout);
+        let watchdog = Self::arm(kind, scope.thread_safe_handle(), EXECUTION_TIMEOUT);
         let timeout = watchdog.timeout;
         let (result, cleanup) = watchdog.with_callback_dispatch_budget(scope, dispatch);
         match watchdog.disarm() {
@@ -329,12 +327,7 @@ impl V8ExecutionWatchdog {
         scope: &mut v8::PinScope<'s, 'i>,
         dispatch: impl FnOnce(&mut v8::PinScope<'s, 'i>) -> T,
     ) -> Result<T, Duration> {
-        Self::with_budget(
-            scope,
-            V8ExecutionWatchdogKind::ScriptTurn,
-            SCRIPT_TURN_WATCHDOG_TIMEOUT,
-            dispatch,
-        )
+        Self::with_budget(scope, V8ExecutionWatchdogKind::ScriptTurn, dispatch)
     }
 
     #[cfg(test)]
@@ -342,7 +335,7 @@ impl V8ExecutionWatchdog {
         Self::arm(
             V8ExecutionWatchdogKind::LifecycleEvent,
             scope.thread_safe_handle(),
-            SCRIPT_TURN_WATCHDOG_TIMEOUT,
+            EXECUTION_TIMEOUT,
         )
     }
 
@@ -353,13 +346,8 @@ impl V8ExecutionWatchdog {
         phase: &str,
         run: impl FnOnce(&mut v8::PinScope<'s, 'i>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
-        Self::with_budget(
-            scope,
-            V8ExecutionWatchdogKind::LifecycleEvent,
-            SCRIPT_TURN_WATCHDOG_TIMEOUT,
-            run,
-        )
-        .map_err(|timeout| anyhow::anyhow!("{phase} exceeded {timeout:?} and was terminated"))?
+        Self::with_budget(scope, V8ExecutionWatchdogKind::LifecycleEvent, run)
+            .map_err(|timeout| anyhow::anyhow!("{phase} exceeded {timeout:?} and was terminated"))?
     }
 
     #[cfg(test)]
@@ -479,7 +467,7 @@ mod tests {
 
     #[test]
     fn timeout_override_is_kind_scoped_and_restored() {
-        let fallback = Duration::from_secs(8);
+        let fallback = EXECUTION_TIMEOUT;
         assert_eq!(
             v8_execution_watchdog_timeout(V8ExecutionWatchdogKind::ScriptTurn, fallback),
             fallback

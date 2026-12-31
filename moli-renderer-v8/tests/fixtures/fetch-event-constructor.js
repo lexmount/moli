@@ -25,8 +25,19 @@ async function runFetchEventConstructorChecks() {
     const descriptor = Object.getOwnPropertyDescriptor(C.prototype, name);
     assert(descriptor && typeof descriptor.get === 'function' && descriptor.set === undefined && descriptor.enumerable && descriptor.configurable, 'readonly descriptor ' + name);
     assert(!Object.hasOwn(event, name), 'state is not an own public data property ' + name);
-    assert(thrown(() => descriptor.get.call({})) instanceof TypeError, 'receiver brand ' + name);
-    assert(thrown(() => descriptor.get.call(Object.create(C.prototype))) instanceof TypeError, 'forged receiver ' + name);
+    if (name === 'preloadResponse' || name === 'handled') {
+      assert(descriptor.get.call(event) === event[name], 'borrowed getter preserves Promise identity ' + name);
+      for (const receiver of [{}, Object.create(C.prototype)]) {
+        const promise = descriptor.get.call(receiver);
+        assert(promise instanceof P, 'invalid receiver returns a Promise ' + name);
+        let rejection;
+        try { await promise; } catch (error) { rejection = error; }
+        assert(rejection instanceof TypeError, 'invalid receiver rejects with TypeError ' + name);
+      }
+    } else {
+      assert(thrown(() => descriptor.get.call({})) instanceof TypeError, 'receiver brand ' + name);
+      assert(thrown(() => descriptor.get.call(Object.create(C.prototype))) instanceof TypeError, 'forged receiver ' + name);
+    }
     assert(Reflect.set(event, name, null) === false, 'readonly assignment ' + name);
   }
   assert(C.prototype.respondWith.length === 1, 'respondWith arity');

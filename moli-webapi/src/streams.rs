@@ -102,7 +102,7 @@ type StreamConstructor =
     for<'s, 'i> fn(&mut v8::PinScope<'s, 'i, ()>) -> v8::Local<'s, v8::FunctionTemplate>;
 
 impl StreamInterfaceSpec {
-    pub fn has_constructor(&self) -> bool {
+    pub const fn has_constructor(&self) -> bool {
         self.constructor.is_some()
     }
 }
@@ -259,7 +259,7 @@ struct ReadableStreamConstructorDeclaration {
     from: (),
 }
 
-pub fn interface_specs() -> &'static [StreamInterfaceSpec] {
+pub const fn interface_specs() -> &'static [StreamInterfaceSpec] {
     STREAM_INTERFACE_SPECS
 }
 
@@ -283,7 +283,7 @@ pub fn build_constructor_template<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReadableStream, enumerable)]
+#[webapi(interface = web_api_interfaces::ReadableStream, enumerable, signature)]
 struct ReadableStreamPrototypeDeclaration {
     #[webapi(method, length = 0, resolved_callback = readable_stream_get_reader_callback)]
     get_reader: (),
@@ -304,7 +304,7 @@ struct ReadableStreamPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WritableStream, enumerable)]
+#[webapi(interface = web_api_interfaces::WritableStream, enumerable, signature)]
 struct WritableStreamPrototypeDeclaration {
     #[webapi(method, length = 0, resolved_callback = writable_stream_get_writer_callback)]
     get_writer: (),
@@ -317,7 +317,7 @@ struct WritableStreamPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReadableStreamDefaultReader, enumerable)]
+#[webapi(interface = web_api_interfaces::ReadableStreamDefaultReader, enumerable, signature)]
 struct ReadableStreamDefaultReaderPrototypeDeclaration {
     #[webapi(returns_promise, method, length = 0, resolved_callback = readable_stream_reader_read_callback)]
     read: (),
@@ -330,7 +330,7 @@ struct ReadableStreamDefaultReaderPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReadableStreamBYOBReader, enumerable)]
+#[webapi(interface = web_api_interfaces::ReadableStreamBYOBReader, enumerable, signature)]
 struct ReadableStreamByobReaderPrototypeDeclaration {
     #[webapi(returns_promise, method, length = 1, resolved_callback = readable_stream_byob_reader_read_callback)]
     read: (),
@@ -343,7 +343,7 @@ struct ReadableStreamByobReaderPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReadableStreamBYOBRequest, enumerable)]
+#[webapi(interface = web_api_interfaces::ReadableStreamBYOBRequest, enumerable, signature)]
 struct ReadableStreamByobRequestPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = readable_stream_byob_request_view_getter)]
     view: (),
@@ -358,7 +358,7 @@ struct ReadableStreamByobRequestPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WritableStreamDefaultWriter, enumerable)]
+#[webapi(interface = web_api_interfaces::WritableStreamDefaultWriter, enumerable, signature)]
 struct WritableStreamDefaultWriterPrototypeDeclaration {
     #[webapi(returns_promise, method, length = 0, resolved_callback = writable_stream_writer_write_callback)]
     write: (),

@@ -17,7 +17,7 @@ fn event_field_getters_are_shared_within_a_realm_without_capturing_instances() {
     for (const name of Object.keys(event)) getters.add(own(event, name).get);
     if (event.type !== String(i) || event.detail.value !== i) throw new Error('captured instance');
   }
-  const type = own(Event.prototype, 'type'), detail = own(first, 'detail');
+  const type = own(Event.prototype, 'type'), detail = own(CustomEvent.prototype, 'detail');
   const childType = own(other.Event.prototype, 'type');
   let illegal = false;
   try { childType.get.call({}); }
@@ -39,7 +39,7 @@ fn event_field_getters_are_shared_within_a_realm_without_capturing_instances() {
       type.get.call(first) === first.type && type.get.call(new Event('base')) === 'base',
     realm: type.get instanceof Function && childType.get instanceof other.Function &&
       childType.get !== type.get && !(childType.get instanceof Function),
-    borrowed: type.get.call(child) === 'child' && detail.get.call(child) === child.detail,
+    borrowed: !own(first, 'detail') && !own(child, 'detail') && type.get.call(child) === 'child' && detail.get.call(child) === child.detail,
     descriptor: [type.get.name, type.get.length, type.set === undefined, type.enumerable, type.configurable],
     trusted: own(first, 'isTrusted').configurable === false && first.isTrusted === false,
     optional: withoutError.error === undefined && nullError.error === null && withError.error === first &&

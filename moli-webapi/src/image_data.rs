@@ -30,7 +30,7 @@ struct ImageDataObjectDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ImageData)]
+#[webapi(interface = web_api_interfaces::ImageData, signature)]
 struct ImageDataPrototypeDeclaration {
     #[webapi(
         accessor_property,

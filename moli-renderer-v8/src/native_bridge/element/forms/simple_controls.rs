@@ -1,3 +1,4 @@
+use super::super::reflection::ElementReflectionInterface;
 use super::*;
 use crate::dom::native::DomStringValue;
 use crate::native_bridge::document::{
@@ -8,7 +9,8 @@ use crate::native_bridge::element::{html_element_getter_receiver, html_element_s
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
 use crate::util::v8_string_from_utf16_units;
 use moli_dom::forms::{
-    MeterElementValues, ProgressElementValues, meter_element_values, progress_element_values,
+    InputStepDirection, MeterElementValues, ProgressElementValues, meter_element_values,
+    progress_element_values,
 };
 
 fn button_getter_receiver<'s>(
@@ -930,34 +932,19 @@ fn element_reflection_handle_for_owner(
         .or_else(|| (reference.runtime_ptr == owner_runtime_ptr).then_some(reference.handle))
 }
 
-fn set_button_element_reflection<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    source: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
-    property: &'static str,
-    attribute: &'static str,
-) {
-    let Some((runtime_ptr, owner)) = button_setter_receiver(scope, source, property) else {
-        return;
-    };
-    set_element_reference(
-        scope,
-        (runtime_ptr, owner),
-        value,
-        "HTMLButtonElement",
-        property,
-        attribute,
-    );
-}
-
 fn set_element_reference<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    (runtime_ptr, owner): (*mut PageScriptHost, DomHandle),
-    value: v8::Local<'s, v8::Value>,
+    args: v8::FunctionCallbackArguments<'s>,
     interface: &'static str,
     property: &'static str,
     attribute: &'static str,
 ) {
+    let Ok((runtime_ptr, owner)) =
+        node_runtime_and_handle_from_object_or_detached(scope, args.this())
+    else {
+        return;
+    };
+    let value = args.get(0);
     if value.is_null_or_undefined() {
         custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
             let _ = unsafe { &mut *runtime_ptr }
@@ -1041,13 +1028,9 @@ pub(in crate::native_bridge) fn interest_for_element_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok(owner) = node_runtime_and_handle_from_object_or_detached(scope, args.this()) else {
-        return;
-    };
     set_element_reference(
         scope,
-        owner,
-        args.get(0),
+        args,
         "InterestInvokerElement",
         "interestForElement",
         "interestfor",
@@ -1055,39 +1038,41 @@ pub(in crate::native_bridge) fn interest_for_element_setter_function<'s>(
     rv.set_undefined();
 }
 
-pub(in crate::native_bridge) fn button_popover_target_element_getter_function<'s>(
+pub(in crate::native_bridge) fn popover_target_element_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let source = args.this();
-    let Some((runtime_ptr, source_handle)) =
-        button_getter_receiver(scope, source, "popoverTargetElement")
+    let Ok((runtime_ptr, source_handle)) =
+        node_runtime_and_handle_from_object_or_detached(scope, source)
     else {
         rv.set_null();
         return;
     };
-    let runtime = unsafe { &mut *runtime_ptr };
+    let runtime = unsafe { &*runtime_ptr };
     let target = reflected_element_attribute_handle(runtime, source_handle, "popovertarget");
     set_wrapped_reflected_element_or_null(scope, &mut rv, runtime_ptr, source, target);
 }
 
-pub(in crate::native_bridge) fn button_popover_target_element_setter_function<'s>(
+pub(in crate::native_bridge) fn popover_target_element_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_button_element_reflection(
-        scope,
-        args.this(),
-        args.get(0),
-        "popoverTargetElement",
-        "popovertarget",
-    );
+    if let Some(interface) = ElementReflectionInterface::from_callback_data(scope, args.data()) {
+        set_element_reference(
+            scope,
+            args,
+            interface.name(),
+            "popoverTargetElement",
+            "popovertarget",
+        );
+    }
     rv.set_undefined();
 }
 
-pub(in crate::native_bridge) fn button_popover_target_action_getter_function<'s>(
+pub(in crate::native_bridge) fn popover_target_action_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
@@ -1106,17 +1091,21 @@ pub(in crate::native_bridge) fn button_popover_target_action_getter_function<'s>
     rv.set(action.into());
 }
 
-pub(in crate::native_bridge) fn button_popover_target_action_setter_function<'s>(
+pub(in crate::native_bridge) fn popover_target_action_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_attribute_property_on_object_or_detached(
-        scope,
-        args.this(),
-        "popovertargetaction",
-        args.get(0),
-    );
+    if let Some(interface) = ElementReflectionInterface::from_callback_data(scope, args.data()) {
+        set_dom_string_attribute_property_on_object(
+            scope,
+            args.this(),
+            "popovertargetaction",
+            args.get(0),
+            interface.name(),
+            "popoverTargetAction",
+        );
+    }
     rv.set_undefined();
 }
 
@@ -1152,6 +1141,16 @@ pub(in crate::native_bridge::element) fn is_dialog_command(command: &str) -> boo
     matches!(command, "close" | "request-close" | "show-modal")
 }
 
+pub(in crate::native_bridge::element) fn number_step_direction(
+    command: &str,
+) -> Option<InputStepDirection> {
+    match command {
+        "step-up" => Some(InputStepDirection::Up),
+        "step-down" => Some(InputStepDirection::Down),
+        _ => None,
+    }
+}
+
 pub(in crate::native_bridge::element) fn normalized_button_command(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -1163,7 +1162,10 @@ pub(in crate::native_bridge::element) fn normalized_button_command(
         return value;
     }
     value.make_ascii_lowercase();
-    if popover_command_action(&value).is_some() || is_dialog_command(&value) {
+    if popover_command_action(&value).is_some()
+        || is_dialog_command(&value)
+        || number_step_direction(&value).is_some()
+    {
         return value;
     }
     String::new()
@@ -1206,10 +1208,10 @@ pub(in crate::native_bridge) fn button_command_for_element_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_button_element_reflection(
+    set_element_reference(
         scope,
-        args.this(),
-        args.get(0),
+        args,
+        "HTMLButtonElement",
         "commandForElement",
         "commandfor",
     );

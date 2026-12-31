@@ -500,10 +500,8 @@ fn invoke_listener_phase<'s>(
                 } else {
                     value.is_false()
                 };
-                if cancel
-                    && crate::context_bootstrap::event_bool_attribute(scope, event, "cancelable")
-                {
-                    crate::context_bootstrap::set_event_default_prevented(scope, event);
+                if cancel && state.boolean(scope, "cancelable") {
+                    crate::context_bootstrap::set_event_default_prevented(scope, state);
                 }
             }
             if let (
@@ -964,10 +962,17 @@ fn normalize_public_event_record<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     state: EventState<'s>,
     default_target: v8::Local<'s, v8::Value>,
+    event_type: &str,
 ) {
+    // Event Timing counts each eligible dispatch before any listener runs.
+    // Public dispatchEvent() has already cleared trust, including on redispatch.
+    let trusted = state.trusted(scope);
+    if trusted {
+        crate::context_bootstrap::increment_performance_event_count(scope, state.event, event_type);
+    }
     let target = state.get(scope, "target");
     if target.is_none_or(|value| value.is_null_or_undefined()) {
-        if crate::context_bootstrap::event_trusted(scope, state.event)
+        if trusted
             && crate::context_bootstrap::event_is_mouse_event(scope, state.event)
             && let Ok(target) = v8::Local::<v8::Object>::try_from(default_target)
         {

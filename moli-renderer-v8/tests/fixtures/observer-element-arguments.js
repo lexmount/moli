@@ -15,13 +15,13 @@
   document.body.appendChild(frame);
   const other = frame.contentWindow;
   const detached = document.implementation.createHTMLDocument('');
+  const selectTarget = detached.createElement('select');
+  const bareSelect = Object.setPrototypeOf(detached.createElement('select'), null);
   const element = document.createElement('div');
   const foreign = other.document.createElement('div');
-  const nativeProxy = detached.createElement('select');
-  globalThis.__observerNativeElement = nativeProxy;
   let propertyReads = 0;
   const poison = () => { propertyReads++; throw new Error('public node property read'); };
-  for (const target of [element, foreign, nativeProxy]) {
+  for (const target of [element, foreign, selectTarget]) {
     Object.defineProperty(target, 'nodeType', {get: poison, configurable: true});
   }
   const text = document.createTextNode('text');
@@ -36,7 +36,8 @@
     ['element with poisoned nodeType', element],
     ['cross-realm element with poisoned nodeType', foreign],
     ['windowless div', detached.createElement('div')],
-    ['windowless select with poisoned nodeType', nativeProxy],
+    ['windowless select with poisoned nodeType', selectTarget],
+    ['windowless select without a prototype', bareSelect],
     ['SVG element', document.createElementNS('http://www.w3.org/2000/svg', 'svg')],
   ];
   const invalid = [
@@ -47,7 +48,7 @@
     ['interface prototype', Element.prototype], ['spoofed Text', text],
     ['Document', document], ['DocumentFragment', document.createDocumentFragment()],
     ['author Proxy', authorProxy], ['revoked Proxy', revoked.proxy],
-    ['author Proxy around native select', new Proxy(nativeProxy, {get: poison})],
+    ['author Proxy around bare select', new Proxy(bareSelect, {get: poison})],
   ];
   for (const [realmName, realm] of [['main', window], ['child', other]]) {
     for (const api of ['ResizeObserver', 'IntersectionObserver']) {
@@ -114,7 +115,7 @@
       assert(caught === sentinel, 'valid Element must reach options and propagate its exception');
     });
   }
-  for (const target of [element, foreign, nativeProxy]) delete target.nodeType;
+  for (const target of [element, foreign, selectTarget]) delete target.nodeType;
   frame.remove();
   globalThis.__observerElementResults = rows;
   return JSON.stringify({total: rows.length, failures: rows.filter(row => !row.passed)});

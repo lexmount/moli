@@ -1,35 +1,26 @@
 use super::*;
 
 #[test]
-fn registered_audio_parameters_share_automation_intervals_and_cancellation() {
+fn audio_param_members_preserve_automation_intervals_and_cancellation() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const ctx = new OfflineAudioContext(2, 128, 48000);
         const parameter = ctx.createGain().gain;
-        globalThis.parameterView = new Proxy(parameter, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["parameterView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        if (parameterView.defaultValue !== 1 || parameterView.minValue !== parameter.minValue ||
-            parameterView.maxValue !== parameter.maxValue) return 'limits';
-        parameterView.automationRate = 'k-rate';
-        parameterView.value = 0.25;
+        const proto = Object.getPrototypeOf(parameter);
+        if (Reflect.get(proto, 'defaultValue', parameter) !== 1 || Reflect.get(proto, 'minValue', parameter) !== parameter.minValue ||
+            Reflect.get(proto, 'maxValue', parameter) !== parameter.maxValue) return 'limits';
+        Reflect.set(proto, 'automationRate', 'k-rate', parameter);
+        Reflect.set(proto, 'value', 0.25, parameter);
         if (parameter.automationRate !== 'k-rate' || parameter.value !== 0.25) return 'attributes';
-        parameterView.setValueCurveAtTime(new Float32Array([1, 2]), 1, 2);
+        proto.setValueCurveAtTime.call(parameter, new Float32Array([1, 2]), 1, 2);
         try { parameter.setValueAtTime(0, 2); return 'overlap'; }
         catch (e) { if (e.name !== 'NotSupportedError') throw e; }
-        parameterView.cancelScheduledValues(1);
+        proto.cancelScheduledValues.call(parameter, 1);
         if (parameter.setValueAtTime(1, 2).linearRampToValueAtTime(2, 3) !== parameter)
             return 'chain';
-        parameterView.cancelAndHoldAtTime(2.5);
+        proto.cancelAndHoldAtTime.call(parameter, 2.5);
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }

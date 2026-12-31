@@ -28,7 +28,7 @@ const ACTUAL_IDLE_STATE: crate::protocol_types::EmulatedIdleOverride =
     };
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IdleDetector)]
+#[webapi(interface = web_api_interfaces::IdleDetector, signature)]
 struct IdleDetectorPrototypeDeclaration {
     #[webapi(
         accessor_property = "onchange",

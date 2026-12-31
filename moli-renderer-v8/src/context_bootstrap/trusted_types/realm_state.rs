@@ -167,13 +167,27 @@ fn ensure_trusted_types_state(scope: &mut v8::PinScope<'_, '_>) -> Result<()> {
     result
 }
 
+// The policy constructor is lazy and lives outside the interface registry.
+// Share the template across realms, keeping each realm's constructor local.
+struct PolicyTemplate(v8::Global<v8::FunctionTemplate>);
+
+pub(super) fn policy_template<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::FunctionTemplate> {
+    if let Some(template) = scope.get_slot::<PolicyTemplate>() {
+        return v8::Local::new(scope, &template.0);
+    }
+    let template = TrustedTypePolicyInterfaceDeclaration::build(scope);
+    let cached = PolicyTemplate(v8::Global::new(scope, template));
+    scope.set_slot(cached);
+    template
+}
+
 fn build_and_cache_trusted_types_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
-    // Register the intrinsic prototype before any policy object is bound.
-    // The public global remains independently replaceable by author script.
-    let policy_constructor = TrustedTypePolicyInterfaceDeclaration::build(scope)
+    let policy_constructor = policy_template(scope)
         .get_function(scope)
         .ok_or_else(|| anyhow!("failed to build TrustedTypePolicy interface"))?;
     set_private_value(
@@ -181,16 +195,6 @@ fn build_and_cache_trusted_types_state<'s>(
         global,
         TRUSTED_TYPE_POLICY_CONSTRUCTOR_SLOT,
         policy_constructor.into(),
-    );
-    let policy_prototype = policy_constructor
-        .get(scope, v8str(scope, "prototype").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .ok_or_else(|| anyhow!("missing intrinsic TrustedTypePolicy prototype"))?;
-    set_private_value(
-        scope,
-        global,
-        TRUSTED_TYPE_POLICY_PROTOTYPE_SLOT,
-        policy_prototype.into(),
     );
     let factory = TrustedTypesFactoryDeclaration::default()
         .bind(scope)

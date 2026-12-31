@@ -311,7 +311,7 @@ where
 
     /// Answers a batch while letting the renderer specialize queries such as
     /// shadow-tree offsetParent visibility before their default is computed.
-    /// Source lookup belongs to this operation, never to the retained tree.
+    /// Batched fragment outputs are temporary, even when principal IDs are indexed.
     pub fn answer_queries_with(
         &self,
         batch: &LayoutQueryBatch<N>,
@@ -330,7 +330,7 @@ where
         };
         if local_sources().take(4).count() == 4 {
             outputs.extend(local_sources().map(|source| (source, None)));
-            self.source_outputs(&mut outputs);
+            self.geometry_outputs(&mut outputs);
         }
         let answers = batch
             .queries

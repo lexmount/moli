@@ -13,7 +13,7 @@ use moli_webapi::geometry::DomMatrix2DInit;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Path2D, enumerable)]
+#[webapi(interface = web_api_interfaces::Path2D, enumerable, signature)]
 struct Path2dMethods {
     #[webapi(method = "addPath", length = 1, resolved_callback = add_path_callback)]
     add_path: (),

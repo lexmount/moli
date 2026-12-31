@@ -123,7 +123,7 @@ struct OfflineAudioCompletePayloadDeclaration<'scope> {
 struct AudioContextTemplateDeclaration {
     #[webapi(accessor_property, resolved_getter = moli_webapi::web_audio::context::base_latency_getter)]
     base_latency: (),
-    #[webapi(method = "close", length = 0, resolved_callback = audio_context_close_callback)]
+    #[webapi(returns_promise, method = "close", length = 0, resolved_callback = audio_context_close_callback)]
     close: (),
     #[webapi(method = "createMediaElementSource", length = 1, resolved_callback = moli_webapi::web_audio::media_element_source::create)]
     create_media_element_source: (),
@@ -132,6 +132,7 @@ struct AudioContextTemplateDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::AudioWorkletNode,
+    signature,
     constructor_callback = audio_worklet_node_constructor_callback,
     constructor_length = 2,
     enumerable

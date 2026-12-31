@@ -66,9 +66,6 @@ pub enum RawDocumentFetchPolicy {
     /// Read the body only for statuses below the threshold. Otherwise return
     /// response metadata with an empty body and cancel the download.
     MaterializeBelowStatus(u16),
-    /// Read successful downloads of the listed MIME types. Other responses
-    /// retain only headers so the caller can report status or format errors.
-    MaterializeSuccessfulTypes(&'static [&'static str]),
     /// Require a renderable Page, rejecting raw responses from their headers.
     RequirePage,
 }
@@ -86,24 +83,11 @@ impl fmt::Display for RawDocumentPageRequired {
 impl std::error::Error for RawDocumentPageRequired {}
 
 impl RawDocumentFetchPolicy {
-    fn should_materialize_body(self, response: &StreamingRawResponse) -> Result<bool> {
+    fn should_materialize_body(self, status: u16) -> Result<bool> {
         match self {
             Self::Materialize => Ok(true),
             Self::MetadataOnly => Ok(false),
-            Self::MaterializeBelowStatus(threshold) => Ok(response.status < threshold),
-            Self::MaterializeSuccessfulTypes(types) => {
-                if !(200..300).contains(&response.status) {
-                    return Ok(false);
-                }
-                let mime = moli_web_mime::response_document_content_type(&response.headers);
-                let essence = match mime.as_deref() {
-                    None | Some("application/octet-stream") => {
-                        moli_web_mime::selected_file_mime_type(response.final_url.path())
-                    }
-                    Some(essence) => essence,
-                };
-                Ok(types.contains(&essence))
-            }
+            Self::MaterializeBelowStatus(threshold) => Ok(status < threshold),
             Self::RequirePage => Err(anyhow::Error::new(RawDocumentPageRequired)),
         }
     }
@@ -286,9 +270,6 @@ impl Browser {
             .subscribe_diagnostics()
     }
 
-    // Browser's public page-loading API starts a new navigation without a caller
-    // Document. An HTTP request supplied here enters browser semantics with that
-    // opaque initiator; renderer subresources must already carry their environment.
     // The embedder chose this URL, so it may open a file when the browser grants it.
     fn initial_navigation_request(&self, request: Request) -> Request {
         let request = if request.url.scheme() == "file"
@@ -304,12 +285,7 @@ impl Browser {
         } else {
             request
         };
-        let request = request.with_request_mode(moli_fetch::RequestMode::Navigate);
-        if request.request_origin().is_none() {
-            request.with_request_origin(moli_url::WebOrigin::Opaque)
-        } else {
-            request
-        }
+        request.into_top_level_navigation()
     }
 
     /// Returns a client for subresource requests in this browser's network session.
@@ -747,7 +723,7 @@ impl Browser {
             let response = resource.fetch_result.response();
             if response_headers_indicate_raw_document(&response.headers) {
                 let response = resource.fetch_result.into_response();
-                if !raw_document_policy.should_materialize_body(&response)? {
+                if !raw_document_policy.should_materialize_body(response.status)? {
                     let raw_response = RawResponse::from_head_and_body(response.head(), Vec::new());
                     return Ok(FetchedDocument::Raw(Box::new(RawDocument::from_response(
                         raw_response,

@@ -16,83 +16,32 @@ fn speech_synthesis_events_preserve_payloads_and_webidl_conversion_order() {
 }
 
 #[test]
-fn speech_synthesis_events_accept_registered_proxies_without_author_traps() {
+fn speech_synthesis_event_getters_use_internal_payloads_and_reject_proxies() {
     let mut vm = new_storage_page_task_executor_test_vm("https://speech-synthesis-proxies.test/");
-    vm.eval(
-        r#"
-        document.body.innerHTML = '<iframe></iframe>';
-        globalThis.childWindow = document.querySelector('iframe').contentWindow;
-        globalThis.utterance = new childWindow.SpeechSynthesisUtterance('native');
-        "#,
-    )
-    .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "utterance");
-        let utterance = global.get(scope, key.into()).unwrap();
-        let utterance = v8::Local::<v8::Object>::try_from(utterance).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, utterance, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert!(
-            crate::web_api_interfaces::SpeechSynthesisUtterance::is_instance(scope, proxy.into())
-        );
-        let key = crate::util::v8str(scope, "nativeUtterance");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
-    vm.eval(
-        r#"
-        globalThis.speechEvent = new childWindow.SpeechSynthesisEvent('speech', {
-            utterance: nativeUtterance, charIndex: -1, charLength: 4294967297,
-            elapsedTime: 1 / 3, name: '\ud800'
-        });
-        globalThis.speechError = new childWindow.SpeechSynthesisErrorEvent('speech', {
-            utterance: nativeUtterance, charIndex: -1, charLength: 4294967297,
-            elapsedTime: 1 / 3, name: '\ud800', error: 'not-allowed'
-        });
-        "#,
-    )
-    .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for (name, proxy_name) in [
-            ("speechEvent", "speechEventProxy"),
-            ("speechError", "speechErrorProxy"),
-        ] {
-            let key = crate::util::v8str(scope, name);
-            let event = global.get(scope, key.into()).unwrap();
-            let event = v8::Local::<v8::Object>::try_from(event).unwrap();
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, event, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            assert!(crate::web_api_interfaces::Event::is_instance(
-                scope,
-                proxy.into()
-            ));
-            let key = crate::util::v8str(scope, proxy_name);
-            assert_eq!(
-                global.create_data_property(scope, key.into(), proxy.into()),
-                Some(true)
-            );
-        }
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
+            document.body.innerHTML = '<iframe></iframe>';
+            const childWindow = document.querySelector('iframe').contentWindow;
+            const utterance = new childWindow.SpeechSynthesisUtterance('native');
+            Object.setPrototypeOf(utterance, null);
+            const speechEvent = new childWindow.SpeechSynthesisEvent('speech', {
+                utterance, charIndex: -1, charLength: 4294967297,
+                elapsedTime: 1 / 3, name: '\ud800'
+            });
+            const speechError = new childWindow.SpeechSynthesisErrorEvent('speech', {
+                utterance, charIndex: -1, charLength: 4294967297,
+                elapsedTime: 1 / 3, name: '\ud800', error: 'not-allowed'
+            });
+            Object.setPrototypeOf(speechEvent, null);
+            Object.setPrototypeOf(speechError, null);
             for (const realm of [window, childWindow]) {
                 for (const [name, nativeEvent] of [
-                    ['SpeechSynthesisEvent', speechEventProxy],
-                    ['SpeechSynthesisErrorEvent', speechErrorProxy],
+                    ['SpeechSynthesisEvent', speechEvent],
+                    ['SpeechSynthesisErrorEvent', speechError],
                 ]) {
                     const expected = {
-                        utterance: nativeUtterance, charIndex: 4294967295, charLength: 1,
+                        utterance, charIndex: 4294967295, charLength: 1,
                         elapsedTime: Math.fround(1 / 3), name: '\ud800', error: 'not-allowed'
                     };
                     let traps = 0;
@@ -110,13 +59,13 @@ fn speech_synthesis_events_accept_registered_proxies_without_author_traps() {
                             if (!error || Object.getPrototypeOf(error) !== realm.TypeError.prototype || traps !== 0) throw Error('invalid receiver: ' + member);
                         }
                     }
-                    const event = new realm[name]('speech', {utterance: nativeUtterance, error: 'network'});
-                    if (event.utterance !== nativeUtterance || event.utterance === utterance) throw Error('native utterance identity');
-                    const authorUtterance = new Proxy(nativeUtterance, {
+                    const event = new realm[name]('speech', {utterance, error: 'network'});
+                    if (event.utterance !== utterance || event.utterance !== event.utterance) throw Error('native utterance identity');
+                    const authorUtterance = new Proxy(utterance, {
                         get() {traps++; throw 43;}, getPrototypeOf() {traps++; throw 43;}
                     });
-                    const revokedUtterance = Proxy.revocable(nativeUtterance, {}); revokedUtterance.revoke();
-                    for (const value of [authorUtterance, revokedUtterance.proxy, Object.create(nativeUtterance)]) {
+                    const revokedUtterance = Proxy.revocable(utterance, {}); revokedUtterance.revoke();
+                    for (const value of [authorUtterance, revokedUtterance.proxy, Object.create(utterance)]) {
                         let error, errorReads = 0;
                         try {new realm[name]('speech', {utterance: value, get error() {errorReads++; return 'network';}});} catch (caught) {error = caught;}
                         if (!error || Object.getPrototypeOf(error) !== realm.TypeError.prototype || traps !== 0 || errorReads !== 0) throw Error('invalid utterance');

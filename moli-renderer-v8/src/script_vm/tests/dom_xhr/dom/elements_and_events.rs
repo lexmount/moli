@@ -1,28 +1,20 @@
 use super::*;
 
 #[test]
-fn related_target_accessors_preserve_distinct_brands_on_registered_events() {
+fn related_target_accessors_preserve_distinct_brands_on_events() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.peer = document.createElement('div');
-        globalThis.focusRecord = new FocusEvent('focusout', {relatedTarget: peer});
-        globalThis.mouseRecord = new PointerEvent('pointerout', {relatedTarget: peer});
-        globalThis.focusView = new Proxy(focusRecord, {});
-        void (globalThis.mouseView = new Proxy(mouseRecord, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["focusView", "mouseView"]);
-    let result = vm.eval(r###"(() => {
-        for (const [type, own, foreign] of [[FocusEvent, focusView, mouseView], [MouseEvent, mouseView, focusView]]) {
+    let result = vm.eval(r#"(() => {
+        const peer = document.createElement('div');
+        const focusRecord = new FocusEvent('focusout', {relatedTarget: peer});
+        const mouseRecord = new PointerEvent('pointerout', {relatedTarget: peer});
+        for (const [type, own, foreign] of [[FocusEvent, focusRecord, mouseRecord], [MouseEvent, mouseRecord, focusRecord]]) {
             const get = Object.getOwnPropertyDescriptor(type.prototype, 'relatedTarget').get;
             if (get.call(own) !== peer || get.call(new type('x')) !== null) return type.name;
             try { get.call(foreign); return 'receiver'; }
             catch (e) { if (!(e instanceof TypeError)) throw e; }
         }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

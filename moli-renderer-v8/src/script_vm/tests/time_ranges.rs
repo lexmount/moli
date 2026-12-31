@@ -29,21 +29,11 @@ fn time_ranges_nonempty_native_snapshots_preserve_endpoints_and_uint32_conversio
             global.create_data_property(scope, key.into(), ranges.into()),
             Some(true)
         );
-        // The endpoint backing array is inaccessible to author code. Register a
-        // native Proxy to exercise the shared identity path independently.
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, ranges, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "nativeRangesProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
         Ok(())
     })
     .unwrap();
     assert_eq!(vm.eval(r#"(() => {
-      const snapshots = [nativeRanges, nativeRangesProxy];
+      const ranges = nativeRanges;
       const realms = [globalThis, document.getElementById('child').contentWindow];
       const starts = [-3.5, 0, 0.25, 4], ends = [-1, 0, 1.75, Infinity];
       const equal = (a, b) => {if (!Object.is(a, b)) throw Error(`expected ${b}, got ${a}`);};
@@ -51,7 +41,7 @@ fn time_ranges_nonempty_native_snapshots_preserve_endpoints_and_uint32_conversio
         let caught; try {run();} catch(e) {caught = e;}
         if (!caught || caught.name !== name || !(caught instanceof (name === 'TypeError' ? realm.TypeError : realm.DOMException))) throw Error('wrong exception');
       };
-      for (const realm of realms) for (const ranges of snapshots) {
+      for (const realm of realms) {
         const p = realm.TimeRanges.prototype;
         equal(Object.getOwnPropertyDescriptor(p, 'length').get.call(ranges), 4);
         for (let i = 0; i < 4; i++) {equal(p.start.call(ranges, i), starts[i]); equal(p.end.call(ranges, i), ends[i]);}
@@ -75,37 +65,31 @@ fn time_ranges_nonempty_native_snapshots_preserve_endpoints_and_uint32_conversio
 }
 
 #[test]
-fn time_range_endpoint_conversion_can_reenter_a_registered_snapshot() {
+fn time_range_endpoint_conversion_can_reenter_a_snapshot() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.ranges = document.createElement('video').seekable;
-        void (globalThis.view = new Proxy(ranges, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
     let result = vm
         .eval(
-            r###"(() => {
+            r#"(() => {
+        const ranges = document.createElement('video').seekable;
+        const proto = Object.getPrototypeOf(ranges);
         const sentinel = {};
         for (const key of ['start', 'end']) {
             let calls = 0;
             const index = {valueOf() {
                 calls++;
-                if (view.length !== 0) throw new Error('length');
+                if (Reflect.get(proto, 'length', ranges) !== 0) throw new Error('length');
                 try { ranges[key](0); } catch (e) {
                     if (e.name === 'IndexSizeError') throw sentinel;
                 }
                 return 0;
             }};
-            try { view[key](index); return 'conversion'; }
+            try { proto[key].call(ranges, index); return 'conversion'; }
             catch (e) { if (e !== sentinel || calls !== 1) throw e; }
-            try { view[key](0); return 'bounds'; }
+            try { proto[key].call(ranges, 0); return 'bounds'; }
             catch (e) { if (e.name !== 'IndexSizeError') throw e; }
         }
         return 'ok';
-    })()"###,
+    })()"#,
         )
         .unwrap();
     assert_eq!(result, "ok");

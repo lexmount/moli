@@ -54,7 +54,9 @@ impl<'vm> ChildHostLoadOwner<'vm> {
     ) -> Result<ChildHostLoadRunOutcome> {
         let task = target.task();
         let context_host = self.vm._context_host.clone();
-        let outcome = self.vm.with_default_context_scope({
+        // Queued loads start on an empty JS stack. Each listener's microtasks
+        // precede the next phase, which revalidates the document owner.
+        let outcome = self.vm.with_native_callback_scope({
             let context_host = context_host.clone();
             move |scope, host_ptr| {
                 let mut host = context_host.borrow_mut();

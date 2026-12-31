@@ -208,12 +208,23 @@ impl PageScriptHost {
         &self,
         parent: Option<DomHandle>,
         key: &str,
+        reader: Option<DomHandle>,
     ) -> Option<DomHandle> {
-        let handle = self.child_browsing_context_named_object_handle(parent, key)?;
         // Deduplicate before filtering by origin: a cross-origin first match
         // must not expose a later same-origin child with the same target name.
-        self.child_browsing_context_child_is_same_origin(parent, handle)
-            .then_some(handle)
+        let handle = self.child_browsing_context_named_object_handle(parent, key)?;
+        if self.child_browsing_context_child_is_same_origin(parent, handle) {
+            return Some(handle);
+        }
+
+        // Chromium also resolves an embedder-provided name for a same-origin
+        // sibling. Do not expose a name chosen by the child via window.name.
+        let reader = reader?;
+        (reader != handle
+            && self.child_browsing_context_parent_handle(reader) == parent
+            && self.dom_host().get_attribute(handle, "name").as_deref() == Some(key)
+            && self.child_browsing_context_child_is_same_origin(Some(reader), handle))
+        .then_some(handle)
     }
 
     pub(crate) fn child_browsing_context_child_is_same_origin(

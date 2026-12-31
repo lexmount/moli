@@ -94,39 +94,32 @@ fn svg_embedded_elements_have_empty_bounds_until_both_dimensions_are_positive() 
 }
 
 #[test]
-fn svg_matrix_operations_read_updated_components_through_registered_wrappers() {
+fn svg_matrix_operations_read_updated_components_with_borrowed_methods() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        globalThis.baseMatrix = svg.createSVGTransform().matrix;
-        globalThis.offset = svg.createSVGTransform().matrix.translate(2, 3);
+        const baseMatrix = svg.createSVGTransform().matrix;
+        const offset = svg.createSVGTransform().matrix.translate(2, 3);
         baseMatrix.a = 4;
         baseMatrix.d = 5;
-        globalThis.matrixView = new Proxy(baseMatrix, {});
-        void (globalThis.offsetView = new Proxy(offset, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["matrixView", "offsetView"]);
-    let result = vm.eval(r###"(() => {
-        const product = matrixView.multiply(offsetView);
+        const proto = Object.getPrototypeOf(baseMatrix);
+        const product = proto.multiply.call(baseMatrix, offset);
         if (product.e !== 8 || product.f !== 15) return 'order';
-        if (matrixView.inverse().a !== 0.25 || matrixView.flipY().d !== -5) return 'inverse';
+        if (proto.inverse.call(baseMatrix).a !== 0.25 || proto.flipY.call(baseMatrix).d !== -5) return 'inverse';
         baseMatrix.a = 2;
-        if (matrixView.scaleNonUniform(3, 4).a !== 6 || matrixView.translate(4, 0).e !== 8) return 'updated';
+        if (proto.scaleNonUniform.call(baseMatrix, 3, 4).a !== 6 || proto.translate.call(baseMatrix, 4, 0).e !== 8) return 'updated';
         if (baseMatrix.e !== 0 || baseMatrix.d !== 5 || offset.e !== 2) return 'source';
-        try { matrixView.rotateFromVector(0, 1); return 'vector'; }
+        try { proto.rotateFromVector.call(baseMatrix, 0, 1); return 'vector'; }
         catch (e) { if (e.name !== 'InvalidAccessError') throw e; }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
 #[test]
-fn wrapped_transform_lists_keep_a_single_native_item_array() {
+fn borrowed_transform_list_methods_keep_a_single_native_item_array() {
     let mut vm = new_storage_html_test_vm(
-        "https://wrapped-transform-lists-keep-a-single-native-item-array.test/",
+        "https://borrowed-transform-list-methods-keep-a-single-native-item-array.test/",
     );
     vm.eval(
         r#"
@@ -137,44 +130,24 @@ globalThis.nativeItem = transformOwner.transform.baseVal;
 "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let target = global
-            .get(scope, crate::util::v8str(scope, "nativeItem").into())
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            .unwrap();
-        let handler = v8::Object::new(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(
-                scope,
-                crate::util::v8str(scope, "wrapped").into(),
-                proxy.into()
-            ),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     let result = vm
         .eval(
             r#"
         (() => {
-          if (wrapped.length !== 1 || wrapped.getItem(0) !== nativeItem.getItem(0)) return false;
+          const proto = Object.getPrototypeOf(nativeItem);
+          if (Reflect.get(proto, 'length', nativeItem) !== 1 || proto.getItem.call(nativeItem, 0) !== nativeItem.getItem(0)) return false;
           const next = svgRoot.createSVGTransform();
           next.setScale(2, 3);
-          if (wrapped.appendItem(next) !== next || nativeItem.length !== 2 ||
+          if (proto.appendItem.call(nativeItem, next) !== next || nativeItem.length !== 2 ||
               nativeItem.getItem(1) !== next) return false;
           const before = transformOwner.getAttribute('transform');
           next.setTranslate(7, 9);
           if (transformOwner.getAttribute('transform') === before) return false;
-          if (wrapped.removeItem(1) !== next || nativeItem.length !== 1) return false;
+          if (proto.removeItem.call(nativeItem, 1) !== next || nativeItem.length !== 1) return false;
           const after = transformOwner.getAttribute('transform');
           next.setTranslate(4, 5);
           if (transformOwner.getAttribute('transform') !== after) return false;
-          wrapped.clear();
+          proto.clear.call(nativeItem);
           return nativeItem.numberOfItems === 0;
         })()
     "#,
@@ -1168,9 +1141,9 @@ fn svg_transform_operations_update_the_same_matrix_object() {
 }
 
 #[test]
-fn wrapped_transform_mutations_reflect_on_the_original_owner() {
+fn borrowed_transform_mutations_reflect_on_the_original_owner() {
     let mut vm = new_storage_html_test_vm(
-        "https://wrapped-transform-mutations-reflect-on-the-original-owner.test/",
+        "https://borrowed-transform-mutations-reflect-on-the-original-owner.test/",
     );
     vm.eval(
         r#"
@@ -1180,35 +1153,15 @@ globalThis.nativeItem = transformOwner.transform.baseVal.getItem(0);
 "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let target = global
-            .get(scope, crate::util::v8str(scope, "nativeItem").into())
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            .unwrap();
-        let handler = v8::Object::new(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(
-                scope,
-                crate::util::v8str(scope, "wrapped").into(),
-                proxy.into()
-            ),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     let result = vm
         .eval(
             r#"
         (() => {
-          wrapped.setTranslate(12, 14);
+          const proto = Object.getPrototypeOf(nativeItem);
+          proto.setTranslate.call(nativeItem, 12, 14);
           const copy = transformOwner.cloneNode(false);
           const result = copy.transform.baseVal.getItem(0);
-          return wrapped.matrix === nativeItem.matrix && result.matrix.e === 12 &&
+          return Reflect.get(proto, 'matrix', nativeItem) === nativeItem.matrix && result.matrix.e === 12 &&
             result.matrix.f === 14;
         })()
     "#,
@@ -2060,9 +2013,9 @@ fn svg_string_lists_reflect_conditional_processing_attributes() {
 }
 
 #[test]
-fn registered_svg_angle_wrappers_retain_the_marker_and_its_units() {
+fn borrowed_svg_angle_members_retain_the_marker_and_its_units() {
     let mut vm = new_storage_html_test_vm(
-        "https://registered-svg-angle-wrappers-retain-the-marker-and-its-units.test/",
+        "https://borrowed-svg-angle-members-retain-the-marker-and-its-units.test/",
     );
     vm.eval(
         r#"
@@ -2072,42 +2025,22 @@ globalThis.nativeItem = marker.orientAngle.baseVal;
 "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let target = global
-            .get(scope, crate::util::v8str(scope, "nativeItem").into())
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            .unwrap();
-        let handler = v8::Object::new(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(
-                scope,
-                crate::util::v8str(scope, "wrapped").into(),
-                proxy.into()
-            ),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     let result = vm
         .eval(
             r#"
         (() => {
-          if (wrapped.value !== 45 || wrapped.valueAsString !== "45deg") return false;
-          wrapped.valueInSpecifiedUnits = 90;
+          const proto = Object.getPrototypeOf(nativeItem);
+          if (Reflect.get(proto, 'value', nativeItem) !== 45 || Reflect.get(proto, 'valueAsString', nativeItem) !== "45deg") return false;
+          Reflect.set(proto, 'valueInSpecifiedUnits', 90, nativeItem);
           if (nativeItem.value !== 90 || marker.getAttribute("orient") !== "90deg") return false;
-          wrapped.newValueSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_DEG, 180);
-          wrapped.convertToSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD);
+          proto.newValueSpecifiedUnits.call(nativeItem, SVGAngle.SVG_ANGLETYPE_DEG, 180);
+          proto.convertToSpecifiedUnits.call(nativeItem, SVGAngle.SVG_ANGLETYPE_RAD);
           if (nativeItem.unitType !== SVGAngle.SVG_ANGLETYPE_RAD ||
               Math.abs(nativeItem.valueInSpecifiedUnits - Math.PI) > 0.00001) return false;
           marker.setAttribute("orient", "30deg");
-          if (wrapped.value !== 30) return false;
+          if (Reflect.get(proto, 'value', nativeItem) !== 30) return false;
           const copy = document.createElementNS("http://www.w3.org/2000/svg", "marker");
-          copy.setOrientToAngle(wrapped);
+          copy.setOrientToAngle(nativeItem);
           return copy.orientAngle.baseVal.value === 30 && marker.orientAngle.baseVal === nativeItem;
         })()
     "#,
@@ -2798,6 +2731,35 @@ fn svg_svg_element_value_factories_create_typed_objects() {
 }
 
 #[test]
+fn borrowed_svg_fit_to_view_box_getters_use_the_element_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-fit-to-view-box-realm.test/",
+        "<!doctype html><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector("iframe").contentWindow;
+  const svg = child.document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [member, iface] of [
+    ["viewBox", "SVGAnimatedRect"],
+    ["preserveAspectRatio", "SVGAnimatedPreserveAspectRatio"],
+  ]) {
+    const get = Object.getOwnPropertyDescriptor(SVGSVGElement.prototype, member).get;
+    const value = get.call(svg);
+    if (Object.getPrototypeOf(value) !== child[iface].prototype ||
+        value !== svg[member]) return member;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("borrowed viewBox accessors should evaluate");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_fit_to_view_box_attributes_are_live_and_reflected() {
     let mut vm = new_parsed_test_vm(
         "https://svg-fit-to-view-box.test/",
@@ -3452,9 +3414,9 @@ fn svg_animated_numbers_reflect_filter_and_stop_content_attributes() {
 }
 
 #[test]
-fn svg_length_wrappers_share_the_native_value_and_units() {
+fn borrowed_svg_length_members_share_the_value_and_units() {
     let mut vm = new_storage_html_test_vm(
-        "https://svg-length-wrappers-share-the-native-value-and-units.test/",
+        "https://borrowed-svg-length-members-share-the-value-and-units.test/",
     );
     vm.eval(
         r#"
@@ -3464,37 +3426,17 @@ globalThis.nativeItem = rectForLength.width.baseVal;
 "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let target = global
-            .get(scope, crate::util::v8str(scope, "nativeItem").into())
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            .unwrap();
-        let handler = v8::Object::new(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(
-                scope,
-                crate::util::v8str(scope, "wrapped").into(),
-                proxy.into()
-            ),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     let result = vm.eval(r#"
         (() => {
-          if (wrapped.value !== 12 || wrapped.valueAsString !== '12px') return false;
-          wrapped.newValueSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_IN, 1);
-          if (nativeItem.value !== 96 || wrapped.unitType !== SVGLength.SVG_LENGTHTYPE_IN) return false;
-          wrapped.convertToSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PX);
-          wrapped.valueInSpecifiedUnits = 25;
+          const proto = Object.getPrototypeOf(nativeItem);
+          if (Reflect.get(proto, 'value', nativeItem) !== 12 || Reflect.get(proto, 'valueAsString', nativeItem) !== '12px') return false;
+          proto.newValueSpecifiedUnits.call(nativeItem, SVGLength.SVG_LENGTHTYPE_IN, 1);
+          if (nativeItem.value !== 96 || Reflect.get(proto, 'unitType', nativeItem) !== SVGLength.SVG_LENGTHTYPE_IN) return false;
+          proto.convertToSpecifiedUnits.call(nativeItem, SVGLength.SVG_LENGTHTYPE_PX);
+          Reflect.set(proto, 'valueInSpecifiedUnits', 25, nativeItem);
           if (rectForLength.getAttribute('width') !== '25px') return false;
           rectForLength.setAttribute('width', '42px');
-          if (wrapped.value !== 42) return false;
+          if (Reflect.get(proto, 'value', nativeItem) !== 42) return false;
           try { rectForLength.width.animVal.value = 2; } catch (e) {
             return e.name === 'NoModificationAllowedError';
           }
@@ -3769,8 +3711,8 @@ fn svg_filter_enumerations_reflect_native_attributes_with_webidl_receiver_order(
 }
 
 #[test]
-fn svg_filter_enumerations_accept_registered_native_proxies_for_values_and_elements() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-enum-proxies.test/");
+fn svg_filter_enumerations_keep_reflected_values_when_the_prototype_is_removed() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-enum-borrowed.test/");
     vm.eval(
         r#"
         document.body.innerHTML = '<iframe></iframe>';
@@ -3792,33 +3734,6 @@ fn svg_filter_enumerations_accept_registered_native_proxies_for_values_and_eleme
         "#,
     )
     .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for tag in [
-            "feComposite",
-            "feGaussianBlur",
-            "feConvolveMatrix",
-            "feMorphology",
-            "feDisplacementMap",
-        ] {
-            for suffix in ["", "Value"] {
-                let name = format!("{tag}{suffix}");
-                let key = crate::util::v8_string(scope, &name).unwrap();
-                let object = global.get(scope, key.into()).unwrap();
-                let object = v8::Local::<v8::Object>::try_from(object).unwrap();
-                let handler = crate::util::new_null_prototype_object(scope);
-                let proxy = v8::Proxy::new(scope, object, handler).unwrap();
-                moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-                let key = crate::util::v8_string(scope, &format!("{name}Proxy")).unwrap();
-                assert_eq!(
-                    global.create_data_property(scope, key.into(), proxy.into()),
-                    Some(true)
-                );
-            }
-        }
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
@@ -3829,22 +3744,22 @@ fn svg_filter_enumerations_accept_registered_native_proxies_for_values_and_eleme
                 for (const [tag, iface, property, keyword, expected] of definitions) {
                     const element = globalThis[tag];
                     const value = globalThis[tag + 'Value'];
-                    const nativeValue = globalThis[tag + 'ValueProxy'];
+                    Object.setPrototypeOf(value, null);
                     const getter = Object.getOwnPropertyDescriptor(realm[iface].prototype, property).get;
-                    if (getter.call(globalThis[tag + 'Proxy']) !== value ||
-                        base.get.call(nativeValue) !== expected || anim.get.call(nativeValue) !== expected) {
-                        throw Error('registered proxy lost identity or reflected value');
+                    if (getter.call(element) !== value ||
+                        base.get.call(value) !== expected || anim.get.call(value) !== expected) {
+                        throw Error('lost identity or reflected value');
                     }
                     let conversions = 0;
-                    base.set.call(nativeValue, {valueOf() {conversions++; return expected + 65536;}});
+                    base.set.call(value, {valueOf() {conversions++; return expected + 65536;}});
                     if (conversions !== 1 || element.getAttribute(property) !== keyword ||
-                        value.baseVal !== expected || value.animVal !== expected) throw Error('native proxy writeback');
+                        base.get.call(value) !== expected || anim.get.call(value) !== expected) throw Error('borrowed setter writeback');
                     let traps = 0;
-                    const author = new Proxy(nativeValue, {
+                    const author = new Proxy(value, {
                         get() {traps++; throw 42;}, getPrototypeOf() {traps++; throw 42;}
                     });
-                    const revoked = Proxy.revocable(nativeValue, {}); revoked.revoke();
-                    for (const receiver of [author, revoked.proxy, Object.create(nativeValue)]) {
+                    const revoked = Proxy.revocable(value, {}); revoked.revoke();
+                    for (const receiver of [author, revoked.proxy, Object.create(value)]) {
                         for (const fn of [base.get, anim.get, base.set]) {
                             let error;
                             try {fn.call(receiver, {valueOf() {conversions++; return expected;}});}

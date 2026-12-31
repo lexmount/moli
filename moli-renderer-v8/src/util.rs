@@ -61,16 +61,6 @@ pub(crate) enum ContextHostLifecycle {
     Destroyed,
 }
 
-/// Marks a V8 Context whose native Document host has been retired.
-///
-/// Navigation can keep the stable WindowProxy while replacing its Context and
-/// `PageScriptHost`; final Page close also parks that proxy on a host-free
-/// facade. In both cases retained functions and wrappers can outlive the Rust
-/// host, so every raw-pointer entry point must fail closed before inspecting
-/// embedder data.
-#[derive(Debug)]
-struct DisconnectedPageContext;
-
 /// Marks a real Document realm whose browsing-context execution authority has
 /// ended while its ordinary JS and DOM objects remain usable if author code
 /// still retains them.
@@ -552,9 +542,7 @@ pub(super) fn context_host_ptr_from_global_bridge(
     }
     // A Worker or an unbound Context has no Window host. Do not probe its
     // global, including when cleanup has an exception pending.
-    context
-        .get_slot::<crate::common_runtime::CommonRuntimeBinding>()?
-        .window_host_ptr()
+    crate::common_runtime::CommonRuntimeBinding::installed(context)?.window_host_ptr()
 }
 
 pub(super) fn install_context_host_pointer_slot(
@@ -654,14 +642,13 @@ pub(crate) fn retain_context_v8_handle_state_for_safe_release<T: 'static>(
 }
 
 pub(crate) fn page_context_is_disconnected(context: v8::Local<'_, v8::Context>) -> bool {
-    context.get_slot::<DisconnectedPageContext>().is_some()
-        || context
-            .get_slot::<ContextHostPointerSlot>()
-            .is_some_and(|slot| match slot.host_lifecycle.get() {
-                ContextHostLifecycle::Active => false,
-                ContextHostLifecycle::Detached => slot.retained_realm_owner.borrow().is_none(),
-                ContextHostLifecycle::Destroyed => true,
-            })
+    context
+        .get_slot::<ContextHostPointerSlot>()
+        .is_some_and(|slot| match slot.host_lifecycle.get() {
+            ContextHostLifecycle::Active => false,
+            ContextHostLifecycle::Detached => slot.retained_realm_owner.borrow().is_none(),
+            ContextHostLifecycle::Destroyed => true,
+        })
 }
 
 pub(crate) fn page_context_is_detached_document(context: v8::Local<'_, v8::Context>) -> bool {

@@ -155,7 +155,7 @@ pub fn progress_event_total_function_getter<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ProgressEvent)]
+#[webapi(interface = web_api_interfaces::ProgressEvent, signature)]
 struct ProgressEventPrototypeDeclaration {
     #[webapi(
         accessor_property = "lengthComputable",
@@ -182,6 +182,8 @@ pub fn install_progress_event_template_bindings<'s>(
     }
 }
 
+// This fallback exposes own data properties, including in Service Workers
+// without ProgressEvent. It has no private slots for the prototype getters.
 #[derive(WebApiObject)]
 #[webapi(
     interface = web_api_interfaces::ProgressEvent, prototype = "Object",
@@ -199,22 +201,22 @@ struct FileReaderEventFallbackDeclaration<'scope, 'event> {
     length_computable: bool,
 }
 
-pub fn new_file_reader_progress_event<'s>(
+pub fn file_reader_event_fallback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     reader: v8::Local<'s, v8::Object>,
     event_type: &str,
     loaded: f64,
-    total: f64,
-) -> v8::Local<'s, v8::Object> {
+    total: Option<f64>,
+) -> Option<v8::Local<'s, v8::Object>> {
     FileReaderEventFallbackDeclaration {
         r#type: event_type,
         target: reader,
         bubbles: false,
         cancelable: false,
         loaded,
-        total,
-        length_computable: true,
+        total: total.unwrap_or_default(),
+        length_computable: total.is_some(),
     }
     .bind(scope)
-    .expect("FileReader event fallback declaration should bind")
+    .ok()
 }

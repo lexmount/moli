@@ -1,7 +1,7 @@
 mod support;
 
 use moli_v8_test_util::ensure_v8;
-use moli_v8_util::{global_constructor_prototype, set_private_value, v8str};
+use moli_v8_util::{global_constructor_prototype, v8str};
 use moli_webapi::{
     events::{
         self, EventRuntime, audio, device, ice_error_event, kind::EventSubclassKind, speech, state,
@@ -31,7 +31,7 @@ fn initialize_wrapper<'s>(
     backing: v8::Local<'s, v8::Object>,
     interface: &'static str,
 ) -> Option<()> {
-    set_private_value(scope, wrapper, state::EVENT_BACKING_SLOT, backing.into());
+    state::attach_event_backing(scope, wrapper, backing)?;
     state::define_event_is_trusted_accessor(scope, wrapper);
     // Minimal value projection. DOM targets and isolated-world wrappers are
     // exercised by the Renderer tests, rather than implemented by this fixture.
@@ -853,7 +853,17 @@ fn value_subclass_constructors_keep_payloads_flags_and_own_property_shapes() {
             } else assert(e[property] === expected, Ctor.name + '.' + property);
         }
         const custom = new CustomEvent('c', {detail: details});
-        assert(Object.hasOwn(custom, 'detail') && !Object.hasOwn(custom, 'initCustomEvent'));
+        const detail = Object.getOwnPropertyDescriptor(CustomEvent.prototype, 'detail');
+        assert(!Object.hasOwn(custom, 'detail') && !Object.hasOwn(custom, 'initCustomEvent'));
+        assert(detail.enumerable && detail.configurable && detail.set === undefined);
+        assert(detail.get.call(custom) === details);
+        Object.setPrototypeOf(custom, null);
+        assert(detail.get.call(custom) === details);
+        for (const value of [new Event('c'), Object.create(custom), new Proxy(custom, {})]) {
+            let error;
+            try {detail.get.call(value);} catch (e) {error = e;}
+            assert(error instanceof TypeError);
+        }
         const toggle = new ToggleEvent('t', {newState: 'open'});
         const d = Object.getOwnPropertyDescriptor(ToggleEvent.prototype, 'newState');
         assert(!Object.hasOwn(toggle, 'newState') && d.enumerable && d.configurable);

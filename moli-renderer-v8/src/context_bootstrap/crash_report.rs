@@ -38,7 +38,7 @@ struct CrashReportContext {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CrashReportContext, enumerable)]
+#[webapi(interface = web_api_interfaces::CrashReportContext, signature, enumerable)]
 pub(super) struct CrashReportPrototype {
     #[webapi(method, length = 1, returns_promise, resolved_callback = initialize)]
     initialize: (),

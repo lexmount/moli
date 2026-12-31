@@ -9,9 +9,10 @@
     const blob = new foreign.Blob(['contents'], {type: 'text/plain'});
     const file = new foreign.File(['contents'], 'file.txt', {lastModified: 123});
     const transfer = new foreign.DataTransfer(); transfer.items.add(file);
+    const files = transfer.files;
     for (const [name, target, properties] of [
       ['Blob', blob, ['size', 'type']], ['File', file, ['name', 'lastModified']],
-      ['FileList', transfer.files, ['length']],
+      ['FileList', files, ['length']],
     ]) {
       for (const property of properties) {
         const getter = Object.getOwnPropertyDescriptor(callee[name].prototype, property).get;
@@ -28,16 +29,15 @@
           });
         }
       }
-      if (globalThis.__fileNativeValues) {
-        const {target: original, proxy} = __fileNativeValues[name];
-        for (const property of properties) {
-          const getter = Object.getOwnPropertyDescriptor(callee[name].prototype, property).get;
-          check(name + '/' + property + '/native-proxy', () => getter.call(proxy) === original[property]);
-        }
-      }
+      const expected = properties.map(property => target[property]);
+      Object.setPrototypeOf(target, null);
+      properties.forEach((property, i) => {
+        const getter = Object.getOwnPropertyDescriptor(callee[name].prototype, property).get;
+        check(name + '/' + property + '/bare', () => getter.call(target) === expected[i]);
+      });
     }
     for (const [fn, target] of [
-      [callee.Blob.prototype.slice, blob], [callee.FileList.prototype.item, transfer.files],
+      [callee.Blob.prototype.slice, blob], [callee.FileList.prototype.item, files],
     ]) {
       let conversions = 0;
       const value = {valueOf() {conversions++; throw 42;}};
@@ -58,15 +58,11 @@
         return true;
       });
     }
-    if (globalThis.__fileNativeValues) {
-      const {target, proxy} = __fileNativeValues.Blob;
-      promises.push(callee.Blob.prototype.text.call(proxy).then(value => {
-        if (value !== 'contents') failures.push('native-proxy/text-content');
-      }, error => failures.push('native-proxy/text-error/' + error)));
-      check('native-proxy/slice', () => callee.Blob.prototype.slice.call(proxy, 1, 3).size === 2);
-      const files = __fileNativeValues.FileList;
-      check('native-proxy/item', () => callee.FileList.prototype.item.call(files.proxy, 0) === files.target.item(0));
-    }
+    promises.push(callee.Blob.prototype.text.call(blob).then(value => {
+      if (value !== 'contents') failures.push('bare/text-content');
+    }, error => failures.push('bare/text-error/' + error)));
+    check('bare/slice', () => callee.Blob.prototype.slice.call(blob, 1, 3).size === 2);
+    check('bare/item', () => callee.FileList.prototype.item.call(files, 0) === file);
   }
   globalThis.__fileValueResults = {complete: false, failures};
   Promise.all(promises).then(() => {__fileValueResults.complete = true;});

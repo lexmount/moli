@@ -15,12 +15,13 @@ use crate::{
     network_fetch_result::{NetworkObservationRecorder, NetworkRequestObserver},
 };
 
-/// Plain HTTP exchanges and browser Fetch requests have different security
-/// contracts. A browser request always carries its environment's origin.
+/// A browser navigation without a client uses an opaque Fetch origin, but
+/// has no initiator for SameSite. A sandboxed client has an actual opaque origin.
 #[derive(Debug, Clone)]
 enum RequestContext {
     Http,
-    Browser(WebOrigin),
+    BrowserInitiated,
+    Client(WebOrigin),
 }
 
 /// Referrer selection is independent from the cookie initiator and frame scope.
@@ -1178,6 +1179,37 @@ impl Request {
         self
     }
 
+    /// Enter the browser's page-loading API without replacing a captured client.
+    pub fn into_top_level_navigation(mut self) -> Self {
+        if matches!(self.context, RequestContext::Http) {
+            self.context = RequestContext::BrowserInitiated;
+        }
+        self.with_request_mode(RequestMode::Navigate)
+            .with_subframe_context(false)
+            .with_top_level_navigation_cookie_context()
+    }
+
+    /// Build a main-frame request from navigation inputs. A captured origin
+    /// takes precedence over the URL supplied by URL-only callers.
+    pub fn new_navigation(
+        method: &str,
+        url: Url,
+        body: Option<bytes::Bytes>,
+        headers: impl Into<crate::RequestHeaders>,
+        initiator_url: Option<&Url>,
+        initiator_origin: Option<WebOrigin>,
+    ) -> Self {
+        let mut request =
+            Self::new_http_with_url(method, url, body, headers).into_top_level_navigation();
+        if let Some(url) = initiator_url {
+            request = request.with_initiator_url(url);
+        }
+        if let Some(origin) = initiator_origin.or_else(|| initiator_url.map(WebOrigin::from_url)) {
+            request = request.with_request_origin(origin);
+        }
+        request
+    }
+
     /// Constructs a browser Fetch request with an explicit environment origin.
     /// URL resolution and referrer/cookie context are supplied independently.
     pub fn new_browser_bytes(
@@ -1203,7 +1235,7 @@ impl Request {
     /// Explicitly enters browser Fetch semantics. Setting an initiator/referrer
     /// URL alone never supplies a browser origin.
     pub fn with_request_origin(mut self, origin: WebOrigin) -> Self {
-        self.context = RequestContext::Browser(origin);
+        self.context = RequestContext::Client(origin);
         self
     }
 
@@ -1304,7 +1336,8 @@ impl Request {
     pub fn request_origin(&self) -> Option<&WebOrigin> {
         match &self.context {
             RequestContext::Http => None,
-            RequestContext::Browser(origin) => Some(origin),
+            RequestContext::BrowserInitiated => Some(&WebOrigin::Opaque),
+            RequestContext::Client(origin) => Some(origin),
         }
     }
 
@@ -1680,16 +1713,19 @@ impl Request {
     pub fn network_cookie_context(&self) -> NetworkCookieRequestContext {
         let mut context = self.cookie_context.clone();
         context.set_request_method(&self.method);
-        if let Some(WebOrigin::Tuple(origin)) = self.request_origin() {
-            let origin_url =
-                Url::parse(origin.ascii_serialization()).expect("a tuple origin is a valid URL");
-            if context
-                .initiator_url
-                .as_ref()
-                .is_none_or(|url| !same_origin(url, &origin_url))
-            {
-                context = context.with_cookie_initiator_origin(&self.url, &origin_url);
-            }
+        let origin = match &self.context {
+            RequestContext::Http | RequestContext::BrowserInitiated => return context,
+            RequestContext::Client(WebOrigin::Opaque) => return context.with_opaque_initiator(),
+            RequestContext::Client(WebOrigin::Tuple(origin)) => origin,
+        };
+        let origin_url =
+            Url::parse(origin.ascii_serialization()).expect("a tuple origin is a valid URL");
+        if context
+            .initiator_url
+            .as_ref()
+            .is_none_or(|url| !same_origin(url, &origin_url))
+        {
+            context = context.with_cookie_initiator_origin(&self.url, &origin_url);
         }
         context
     }
@@ -1754,9 +1790,9 @@ impl Request {
     }
 
     pub fn with_top_level_navigation_cookie_context(mut self) -> Self {
-        let browser_context = self.cookie_context.browser_context;
-        self.cookie_context = NetworkCookieRequestContext::top_level_navigation(&self.method);
-        self.cookie_context.browser_context = browser_context;
+        self.cookie_context.set_request_method(&self.method);
+        self.cookie_context
+            .set_top_level_navigation_request_type(&self.url);
         self
     }
 

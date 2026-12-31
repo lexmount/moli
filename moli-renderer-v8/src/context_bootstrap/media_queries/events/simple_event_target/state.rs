@@ -13,18 +13,46 @@ impl CachedPrivateSlot for Listeners {
 // A call-local view, not an event-type array snapshot. Listener arrays can be
 // replaced by removals or reentrant callbacks while the registry stays shared.
 #[derive(Clone, Copy)]
-pub(super) struct SimpleEventListenerRegistry<'s>(
+pub(crate) struct SimpleEventListenerRegistry<'s>(
     pub(super) v8::Local<'s, v8::Object>,
     pub(super) v8::Local<'s, v8::Object>,
 );
 
 impl<'s> SimpleEventListenerRegistry<'s> {
-    pub(super) fn from_owner(
+    pub(crate) fn from_owner(
         scope: &mut v8::PinScope<'s, '_>,
         owner: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
         // Read only the owner's own state; prototypes cannot supply a registry.
         Listeners::get_object(scope, owner).map(|registry| Self(registry, owner))
+    }
+
+    pub(crate) fn has_listeners_for(
+        scope: &mut v8::PinScope<'s, '_>,
+        target: v8::Local<'s, v8::Object>,
+        event_type: &str,
+    ) -> bool {
+        let Some(registry) = simple_object_event_listener_registry(scope, target) else {
+            return false;
+        };
+        super::listeners::simple_object_event_listener_array(scope, registry, event_type, false)
+            .is_some_and(|listeners| listeners.length() != 0)
+    }
+
+    pub(crate) fn add_event_listener(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        args: &v8::FunctionCallbackArguments<'s>,
+    ) {
+        simple_object_event_target_add_listener_for_target(scope, args, self.1, self);
+    }
+
+    pub(crate) fn remove_event_listener(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        args: &v8::FunctionCallbackArguments<'s>,
+    ) {
+        simple_object_event_target_remove_listener_in_registry(scope, args, self);
     }
 }
 
@@ -40,27 +68,6 @@ impl<'s> ResolvedSimpleEventTarget<'s> {
     ) -> Option<Self> {
         let registry = SimpleEventListenerRegistry::from_owner(scope, identity.listener_owner)?;
         Some(Self { identity, registry })
-    }
-
-    pub(crate) fn add_event_listener(
-        self,
-        scope: &mut v8::PinScope<'s, '_>,
-        args: &v8::FunctionCallbackArguments<'s>,
-    ) {
-        simple_object_event_target_add_listener_for_target(
-            scope,
-            args,
-            self.identity.listener_owner,
-            self.registry,
-        );
-    }
-
-    pub(crate) fn remove_event_listener(
-        self,
-        scope: &mut v8::PinScope<'s, '_>,
-        args: &v8::FunctionCallbackArguments<'s>,
-    ) {
-        simple_object_event_target_remove_listener_in_registry(scope, args, self.registry);
     }
 
     pub(crate) fn dispatch_event(

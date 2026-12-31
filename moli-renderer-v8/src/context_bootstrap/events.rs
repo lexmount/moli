@@ -102,9 +102,9 @@ pub(crate) fn construct_original_text_input_event<'s>(
 }
 
 pub(crate) use base::{
-    clear_event_composed_path, define_event_property, event_backing, event_initialized,
-    event_internal_bool_flag, event_is_dispatching, initialize_event_object, mark_event_trusted,
-    set_event_internal_flag, set_event_trusted,
+    clear_event_composed_path, define_event_property, event_backing, event_internal_bool_flag,
+    event_is_dispatching, initialize_event_object, mark_event_trusted, set_event_internal_flag,
+    set_event_trusted,
 };
 
 pub(crate) fn event_is_error_event<'s>(
@@ -264,7 +264,8 @@ pub(super) fn event_related_target_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = wrappers::event_attribute_in_wrapper(scope, instance.target(), "relatedTarget")
+    let state = moli_webapi::events::state::EventState::new(scope, instance.target());
+    let value = wrappers::event_attribute_in_wrapper(scope, state, "relatedTarget")
         .unwrap_or_else(|| v8::null(scope).into());
     rv.set(value);
 }

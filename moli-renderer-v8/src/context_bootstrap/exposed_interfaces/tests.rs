@@ -162,7 +162,7 @@ fn insecure_window_filter_rejects_a_failed_member_deletion() {
     let scope = &mut scope.init();
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
-    let specs = vec![ConstructorSpec {
+    let specs = &[ConstructorSpec {
         interface: web_api_interfaces::StorageManager::DESCRIPTOR,
         kind: ConstructorKind::StorageManager,
     }];
@@ -787,8 +787,7 @@ fn worker_realm_lazy_properties_follow_chromium_exposure_sets() {
     }
 }
 
-#[test]
-fn worker_css_namespace_exposes_only_typed_om_factories() {
+fn in_each_worker(check: impl Fn(&mut v8::PinScope<'_, '_>, super::RealmKind)) {
     crate::ensure_v8_for_test();
     for (realm, secure) in [
         (super::RealmKind::DedicatedWorker, false),
@@ -806,7 +805,125 @@ fn worker_css_namespace_exposes_only_typed_om_factories() {
         )
         .expect("worker interfaces");
         super::initialize_realm_interface_registry(scope, realm).expect("worker intrinsics");
+        check(scope, realm);
+    }
+}
 
+#[test]
+fn worker_factories_preserve_indexed_lists_and_plain_file_reader_events() {
+    in_each_worker(|scope, realm| {
+        let value = v8str(scope, "records");
+        let values = v8::Array::new_with_elements(scope, &[value.into()]);
+        let list = moli_webapi::dom_string_list::new_dom_string_list(scope, values);
+        assert!(
+            list.get_index(scope, 0)
+                .unwrap()
+                .strict_equals(value.into())
+        );
+        let reader = v8::Object::new(scope);
+        let event = moli_webapi::events::progress::file_reader_event_fallback(
+            scope,
+            reader,
+            "progress",
+            2.0,
+            Some(3.0),
+        )
+        .unwrap();
+        let registry =
+            super::template_registry::ExposedInterfaceTemplateRegistry::current(scope).unwrap();
+        let id = registry.id_by_name("DOMStringList").unwrap();
+        assert!(
+            registry
+                .ready_template(scope, id)
+                .unwrap()
+                .has_instance(list.into()),
+            "{realm:?}"
+        );
+
+        let global = scope.get_current_context().global(scope);
+        global
+            .set(scope, v8str(scope, "fallback").into(), event.into())
+            .unwrap();
+        let source = v8str(
+            scope,
+            r#"(() => {
+            if (Object.getPrototypeOf(fallback) !== Object.prototype ||
+                Object.prototype.toString.call(fallback) !== '[object Object]' ||
+                !Object.hasOwn(fallback, 'loaded') || fallback.loaded !== 2) return false;
+            Event.prototype.preventDefault.call(fallback);
+            if (Event.prototype.composedPath.call(fallback).length !== 0) return false;
+            if (typeof ProgressEvent === 'undefined') return true;
+            const {get} = Object.getOwnPropertyDescriptor(ProgressEvent.prototype, 'loaded');
+            if (get.call(new ProgressEvent('progress', {loaded: 4})) !== 4) return false;
+            try { get.call(fallback); } catch (e) { return e instanceof TypeError; }
+            return false;
+        })()"#,
+        );
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        assert!(
+            crate::script_execution::execute_compiled_script(scope, script)
+                .unwrap()
+                .is_true(),
+            "{realm:?}"
+        );
+    });
+}
+
+#[test]
+fn worker_webgl_members_check_their_own_interface() {
+    if crate::context_bootstrap::canvas::native_webgl_enabled() {
+        return;
+    }
+    in_each_worker(|scope, realm| {
+        use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
+        let (first, second) = if realm == super::RealmKind::SharedWorker {
+            let second = build_webgl2_context_object(scope).unwrap();
+            (build_webgl_context_object(scope).unwrap(), second)
+        } else {
+            (
+                build_webgl_context_object(scope).unwrap(),
+                build_webgl2_context_object(scope).unwrap(),
+            )
+        };
+        let registry =
+            super::template_registry::ExposedInterfaceTemplateRegistry::current(scope).unwrap();
+        let contexts = [
+            web_api_interfaces::WebGLRenderingContext::DESCRIPTOR,
+            web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR,
+        ];
+        for context in contexts {
+            let id = registry.id_by_name(context.name()).unwrap();
+            let template = registry.ready_template(scope, id).unwrap();
+            assert!(
+                moli_webapi_declare::__private::prototype_signature(
+                    scope,
+                    context,
+                    template.prototype_template(scope)
+                )
+                .is_some(),
+                "{realm:?} {}",
+                context.name()
+            );
+        }
+        let global = scope.get_current_context().global(scope);
+        for (name, object) in [("gl", first), ("gl2", second)] {
+            global
+                .set(scope, v8str(scope, name).into(), object.into())
+                .unwrap();
+        }
+        let script = v8str(
+            scope,
+            include_str!("../../../tests/fixtures/webgl-receivers.js"),
+        );
+        let script = v8::Script::compile(scope, script, None).unwrap();
+        let result = crate::script_execution::execute_compiled_script(scope, script).unwrap();
+        assert_eq!(result.to_rust_string_lossy(scope), "ok", "{realm:?}");
+    });
+}
+
+#[test]
+fn worker_css_namespace_exposes_only_typed_om_factories() {
+    in_each_worker(|scope, realm| {
         let source = v8str(
             scope,
             r#"(() => {
@@ -826,6 +943,32 @@ fn worker_css_namespace_exposes_only_typed_om_factories() {
               if (!(px(3) instanceof CSSUnitValue) || px(3) === px(3) ||
                   px(3).add(px(4)).value !== 7 || kHz(2).to('Hz').value !== 2000)
                 return 'numeric factories';
+              class Unit extends CSSUnitValue {}
+              const unit = new Unit(3, 'px');
+              const {get, set} = Object.getOwnPropertyDescriptor(CSSUnitValue.prototype, 'value');
+              Object.setPrototypeOf(unit, null);
+              set.call(unit, 4);
+              if (get.call(unit) !== 4 || CSSNumericValue.prototype.add.call(unit, px(2)).value !== 6 ||
+                  CSSStyleValue.prototype.toString.call(unit) !== '4px')
+                return 'borrowed numeric members';
+              let converted = false;
+              for (const fake of [Object.create(CSSUnitValue.prototype), new Proxy(unit, {})]) {
+                try {
+                  set.call(fake, {valueOf() { converted = true; return 0; }});
+                  return 'accepted invalid unit';
+                } catch (error) {
+                  if (!(error instanceof TypeError) || converted) return 'receiver check order';
+                }
+              }
+              const sum = new CSSMathSum(px(2), CSS.percent(4));
+              const move = new CSSTranslate(px(1), px(2));
+              move.x = px(3);
+              const transforms = new CSSTransformValue([move]);
+              const tokens = new CSSUnparsedValue(['a']);
+              if (sum.operator !== 'sum' || sum.values.length !== 2 || sum.values[0].value !== 2 ||
+                  transforms.length !== 1 || transforms[0].x.value !== 3 ||
+                  tokens.length !== 1 || tokens[0] !== 'a')
+                return 'indexed values';
               return 'ok';
             })()"#,
         );
@@ -833,7 +976,7 @@ fn worker_css_namespace_exposes_only_typed_om_factories() {
         let result = crate::script_execution::execute_compiled_script(scope, script)
             .expect("worker CSS evaluation");
         assert_eq!(result.to_rust_string_lossy(scope), "ok", "{realm:?}");
-    }
+    });
 }
 
 #[test]

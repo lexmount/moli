@@ -21,6 +21,51 @@ fn check(script: &str, expected: &str) {
 }
 
 #[test]
+fn canvas_2d_members_check_their_own_interface_before_converting_arguments() {
+    let mut vm = new_storage_html_test_vm("https://canvas-2d-receivers.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const on = child.CanvasRenderingContext2D.prototype;
+  const off = child.OffscreenCanvasRenderingContext2D.prototype;
+  for (const [canvas, own, other] of [
+    [document.createElement('canvas'), on, off],
+    [new OffscreenCanvas(2, 2), off, on],
+  ]) {
+    const ctx = canvas.getContext('2d');
+    Object.setPrototypeOf(ctx, null);
+    const alpha = Object.getOwnPropertyDescriptor(own, 'globalAlpha');
+    alpha.set.call(ctx, 0.25);
+    own.beginPath.call(ctx);
+    if (alpha.get.call(ctx) !== 0.25 ||
+        Object.getOwnPropertyDescriptor(own, 'canvas').get.call(ctx) !== canvas) return 'own interface';
+
+    Object.setPrototypeOf(ctx, other);
+    let conversions = 0;
+    const arg = {[Symbol.toPrimitive]() { ++conversions; return 1; }};
+    for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(other))) {
+      if (name === 'constructor' || !Object.hasOwn(own, name)) continue;
+      for (const fn of [descriptor.value, descriptor.get, descriptor.set]) {
+        if (typeof fn !== 'function') continue;
+        let error;
+        try { Reflect.apply(fn, ctx, Array(fn.length).fill(arg)); }
+        catch (caught) { error = caught; }
+        if (!(error instanceof child.TypeError) || conversions !== 0) return other.constructor.name + '.' + fn.name;
+      }
+    }
+    if (alpha.get.call(ctx) !== 0.25) return 'changed state';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn clip_converts_fill_rules_and_rejects_bad_path_arguments_in_order() {
     let mut vm = new_storage_html_test_vm("https://canvas-clip-overloads.test/");
     let result = vm.eval(r##"
@@ -61,6 +106,39 @@ fn canvas_line_width_and_miter_limit_ignore_nonpositive_or_nonfinite_values() {
       return JSON.stringify([ctx.lineWidth,ctx.miterLimit]);
     "#,
         "[8,7]",
+    );
+}
+
+#[test]
+fn solid_rectangles_overwrite_only_fully_covered_pixels() {
+    check(
+        r#"
+        const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join();
+        ctx.fillRect(0, 0, 6, 4);
+        ctx.beginPath();
+        ctx.rect(4, 3, 1, 1);
+        ctx.setTransform(-2, 0, 0, 1, 3, 1);
+        ctx.fillStyle = '#1248af';
+        ctx.fillRect(2, 2, -2, -2);
+        ctx.resetTransform();
+        if (pixel(0, 1) !== '18,72,175,255' || pixel(2, 2) !== pixel(0, 1)) return 'fill';
+        if (pixel(3, 2) !== '0,0,0,255' || pixel(1, 3) !== pixel(3, 2)) return 'bounds';
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+        if (pixel(4, 3) !== '255,255,255,255' || pixel(0, 1) !== '18,72,175,255') return 'path';
+        ctx.fillRect(5.5, 0, 1, 1);
+        ctx.globalAlpha = 0.5;
+        ctx.fillRect(5, 1, 1, 1);
+        for (const y of [0, 1]) {
+            const [r, g, b, a] = ctx.getImageData(5, y, 1, 1).data;
+            if (r < 127 || r > 128 || g !== r || b !== r || a !== 255) return 'coverage';
+        }
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'copy';
+        ctx.fillRect(0, 0, 1, 1);
+        return pixel(0, 0) === '255,255,255,255' && pixel(1, 1) === '0,0,0,0' ? 'ok' : 'copy';
+        "#,
+        "ok",
     );
 }
 
@@ -495,32 +573,23 @@ fn clear_rect_generated_bindings_validate_native_receivers_before_all_conversion
 }
 
 #[test]
-fn registered_canvas_exports_follow_the_original_bitmap() {
+fn borrowed_canvas_exports_follow_the_original_bitmap() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.source = document.createElement('canvas');
+    let result = vm.eval(r#"(() => {
+        const source = document.createElement('canvas');
         source.width = 2;
         source.height = 2;
         source.getContext('2d').fillRect(0, 0, 1, 1);
-        void (globalThis.view = new Proxy(source, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm
-        .eval(
-            r###"(() => {
+        const proto = Object.getPrototypeOf(source);
         const url = source.toDataURL();
-        if (!url.startsWith('data:image/png') || view.toDataURL() !== url) return 'bitmap';
+        if (!url.startsWith('data:image/png') || proto.toDataURL.call(source) !== url) return 'bitmap';
         const sentinel = {};
-        try { view.toBlob(() => {}, {toString() { throw sentinel; }}); return 'coercion'; }
+        try { proto.toBlob.call(source, () => {}, {toString() { throw sentinel; }}); return 'coercion'; }
         catch (e) { if (e !== sentinel) throw e; }
         source.width = 0;
-        if (view.toDataURL() !== 'data:,') return 'resize';
+        if (proto.toDataURL.call(source) !== 'data:,') return 'resize';
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }

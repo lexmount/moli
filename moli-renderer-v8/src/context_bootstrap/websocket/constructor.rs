@@ -311,6 +311,24 @@ fn initialize_websocket_object<'s>(
         .expect("WebSocket declaration should initialize");
 }
 
+fn initialize_websocket_stream<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    stream: v8::Local<'s, v8::Object>,
+    url: &str,
+) -> Option<()> {
+    let opened = v8::PromiseResolver::new(scope)?;
+    let closed = v8::PromiseResolver::new(scope)?;
+    WebSocketStreamObjectDeclaration::new(
+        v8_string(scope, url).unwrap_or_else(|| v8::String::empty(scope)),
+        opened.get_promise(scope),
+        opened,
+        closed.get_promise(scope),
+        closed,
+    )
+    .initialize(scope, stream)
+    .ok()
+}
+
 fn websocket_stream_constructor_callback_inner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -346,6 +364,17 @@ fn websocket_stream_constructor_callback_inner<'s>(
         );
         return;
     };
+    // Web IDL conversion has already run. An already aborted signal
+    // prevents the connection algorithm from assigning a URL.
+    let signal = options.signal;
+    let stream = args.this();
+    if signal.is_some_and(|signal| host.abort_signal_aborted(scope, signal)) {
+        if initialize_websocket_stream(scope, stream, "").is_some() {
+            reject_websocket_stream_abort(scope, stream);
+            rv.set(stream.into());
+        }
+        return;
+    }
     let url = match normalize_websocket_stream_url(&environment.base_url, &parsed.url) {
         Ok(url) => url,
         Err(message) => {
@@ -376,28 +405,8 @@ fn websocket_stream_constructor_callback_inner<'s>(
             return;
         }
     };
-    let signal = options.signal;
-    let Some(opened_resolver) = v8::PromiseResolver::new(scope) else {
+    if initialize_websocket_stream(scope, stream, url.as_str()).is_none() {
         rv.set_undefined();
-        return;
-    };
-    let Some(closed_resolver) = v8::PromiseResolver::new(scope) else {
-        rv.set_undefined();
-        return;
-    };
-    let stream = args.this();
-    WebSocketStreamObjectDeclaration::new(
-        v8_string(scope, url.as_str()).unwrap_or_else(|| v8::String::empty(scope)),
-        opened_resolver.get_promise(scope),
-        opened_resolver,
-        closed_resolver.get_promise(scope),
-        closed_resolver,
-    )
-    .initialize(scope, stream)
-    .expect("WebSocketStream object declaration should initialize");
-    if signal.is_some_and(|signal| host.abort_signal_aborted(scope, signal)) {
-        reject_websocket_stream_abort(scope, stream);
-        rv.set(stream.into());
         return;
     }
     let socket_id = host.register_websocket_for_document(

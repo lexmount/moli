@@ -34,7 +34,7 @@ struct FileMetadataDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::File)]
+#[webapi(interface = web_api_interfaces::File, signature)]
 struct FilePrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = file_name_attribute_getter_callback, enumerable)]
     name: (),

@@ -216,7 +216,7 @@ fn navigator_geolocation_is_same_object_and_rejects_insecure_requests_asynchrono
     );
 }
 #[test]
-fn registered_positions_and_coordinates_preserve_nulls_and_json() {
+fn borrowed_positions_and_coordinates_preserve_nulls_and_json() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     let context = &vm.current_main_world().unwrap().context as *const _;
     vm.with_context_scope_by_ptr_and_checkpoint_for_test(context, |scope, _| {
@@ -242,24 +242,18 @@ fn registered_positions_and_coordinates_preserve_nulls_and_json() {
         Ok(())
     })
     .unwrap();
-    vm.eval(
-        r###"
-
-        globalThis.view = new Proxy(sample, {});
-        void (globalThis.coordsView = new Proxy(sample.coords, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view", "coordsView"]);
-    let result = vm.eval(r###"(() => {
-        if (view.coords !== sample.coords || view.timestamp !== 1234) return 'position';
-        if (coordsView.latitude !== 10.5 || coordsView.longitude !== -1.25) return 'location';
-        if (coordsView.altitude !== null || coordsView.altitudeAccuracy !== null) return 'nullable';
-        const result = view.toJSON();
+    let result = vm.eval(r#"(() => {
+        const sampleProto = Object.getPrototypeOf(sample);
+        const coords = sample.coords;
+        const coordsProto = Object.getPrototypeOf(coords);
+        if (Reflect.get(sampleProto, 'coords', sample) !== sample.coords || Reflect.get(sampleProto, 'timestamp', sample) !== 1234) return 'position';
+        if (Reflect.get(coordsProto, 'latitude', coords) !== 10.5 || Reflect.get(coordsProto, 'longitude', coords) !== -1.25) return 'location';
+        if (Reflect.get(coordsProto, 'altitude', coords) !== null || Reflect.get(coordsProto, 'altitudeAccuracy', coords) !== null) return 'nullable';
+        const result = sampleProto.toJSON.call(sample);
         if (result.coords.speed !== 3 || result.coords.heading !== 90 || result.timestamp !== 1234) return 'json';
-        if (JSON.stringify(result.coords) !== JSON.stringify(coordsView.toJSON())) return 'coords';
+        if (JSON.stringify(result.coords) !== JSON.stringify(coordsProto.toJSON.call(coords))) return 'coords';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -300,7 +294,7 @@ fn navigator_geolocation_zero_timeout_reports_timeout_in_secure_context() {
     );
 }
 #[test]
-fn registered_position_errors_retain_code_and_message() {
+fn borrowed_position_errors_retain_code_and_message() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     let context = &vm.current_main_world().unwrap().context as *const _;
     vm.with_context_scope_by_ptr_and_checkpoint_for_test(context, |scope, _| {
@@ -314,24 +308,17 @@ fn registered_position_errors_retain_code_and_message() {
         Ok(())
     })
     .unwrap();
-    vm.eval(
-        r###"
-
-        void (globalThis.view = new Proxy(sample, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm.eval(r###"(() => {
-        if (view.code !== view.TIMEOUT || view.message !== 'expired') return 'timeout';
+    let result = vm.eval(r#"(() => {
+        const proto = Object.getPrototypeOf(sample);
+        if (Reflect.get(proto, 'code', sample) !== Reflect.get(proto, 'TIMEOUT', sample) || Reflect.get(proto, 'message', sample) !== 'expired') return 'timeout';
         for (const field of ['code', 'message']) {
             const get = Object.getOwnPropertyDescriptor(GeolocationPositionError.prototype, field).get;
-            if (get.call(view) !== get.call(sample)) return field;
+            if (get.call(sample) !== sample[field]) return field;
             try { get.call(Object.create(sample)); return 'prototype'; }
             catch (e) { if (!(e instanceof TypeError)) throw e; }
         }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

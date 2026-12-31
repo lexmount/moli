@@ -60,7 +60,7 @@ struct PerformanceObserverRuntimeStateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Performance, enumerable)]
+#[webapi(interface = web_api_interfaces::Performance, enumerable, signature)]
 struct PerformancePrototypeMethodsDeclaration {
     #[webapi(method, length = 0, resolved_callback = performance_now_callback)]
     now: (),
@@ -91,7 +91,7 @@ struct PerformancePrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Performance, enumerable)]
+#[webapi(interface = web_api_interfaces::Performance, enumerable, signature)]
 struct PerformancePrototypeCommonAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = performance_time_origin_getter)]
     time_origin: (),
@@ -694,13 +694,27 @@ const PERFORMANCE_ATTRIBUTE_SLOTS: &[&str] = &[
     PERFORMANCE_EVENT_COUNTS_SLOT,
 ];
 
-pub(crate) fn increment_performance_event_count(
-    scope: &mut v8::PinScope<'_, '_>,
+pub(crate) fn increment_performance_event_count<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Object>,
     event_type: &str,
 ) {
     let Some(index) = event_counts_tracked_index(event_type) else {
         return;
     };
+    // Event Timing uses the event's relevant global, even for dispatch into a frame.
+    let Some(context) = event.get_creation_context(scope) else {
+        return;
+    };
+    if context == scope.get_current_context() {
+        increment_tracked_event_count(scope, index);
+    } else {
+        let scope = &mut v8::ContextScope::new(scope, context);
+        increment_tracked_event_count(scope, index);
+    }
+}
+
+fn increment_tracked_event_count(scope: &mut v8::PinScope<'_, '_>, index: usize) {
     let Some(performance) = window_performance_value(scope) else {
         super::window_state::increment_pending_event_count(scope, index);
         return;

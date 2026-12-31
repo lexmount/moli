@@ -40,7 +40,7 @@ struct TextPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ProcessingInstruction, enumerable)]
+#[webapi(interface = web_api_interfaces::ProcessingInstruction, enumerable, signature)]
 struct ProcessingInstructionPrototypeDeclaration {
     #[webapi(accessor_property, getter = processing_instruction_target_getter_callback)]
     target: (),

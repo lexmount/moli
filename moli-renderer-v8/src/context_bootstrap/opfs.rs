@@ -412,7 +412,7 @@ struct FileSystemFileHandleObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemHandle, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemHandle, enumerable, signature)]
 struct FileSystemHandlePrototypeDeclaration {
     #[webapi(accessor_property, getter = file_system_handle_kind_getter_callback)]
     kind: (),
@@ -431,17 +431,17 @@ struct FileSystemHandlePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemDirectoryHandle, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemDirectoryHandle, enumerable, signature)]
 struct FileSystemDirectoryHandlePrototypeDeclaration {
-    #[webapi(method, length = 1, callback = file_system_directory_get_file_handle_callback)]
+    #[webapi(returns_promise, method, length = 1, callback = file_system_directory_get_file_handle_callback)]
     get_file_handle: (),
-    #[webapi(method, length = 1, callback = file_system_directory_get_directory_handle_callback)]
+    #[webapi(returns_promise, method, length = 1, callback = file_system_directory_get_directory_handle_callback)]
     get_directory_handle: (),
-    #[webapi(method, length = 1, callback = file_system_directory_remove_entry_callback)]
+    #[webapi(returns_promise, method, length = 1, callback = file_system_directory_remove_entry_callback)]
     remove_entry: (),
-    #[webapi(method, length = 1, callback = file_system_directory_resolve_callback)]
+    #[webapi(returns_promise, method, length = 1, callback = file_system_directory_resolve_callback)]
     resolve: (),
-    #[webapi(method, length = 1, callback = file_system_directory_move_callback)]
+    #[webapi(returns_promise, method, length = 1, callback = file_system_directory_move_callback)]
     move_: (),
     #[webapi(method, length = 0, callback = file_system_directory_entries_callback)]
     entries: (),
@@ -456,11 +456,11 @@ struct FileSystemDirectoryHandlePrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::FileSystemFileHandle, enumerable)]
 struct FileSystemFileHandlePrototypeDeclaration {
-    #[webapi(method, length = 0, callback = file_system_file_create_writable_callback)]
+    #[webapi(returns_promise, method, length = 0, callback = file_system_file_create_writable_callback)]
     create_writable: (),
-    #[webapi(method, length = 0, callback = file_system_file_get_file_callback)]
+    #[webapi(returns_promise, method, length = 0, callback = file_system_file_get_file_callback)]
     get_file: (),
-    #[webapi(method, length = 1, callback = file_system_file_move_callback)]
+    #[webapi(returns_promise, method, length = 1, callback = file_system_file_move_callback)]
     move_: (),
 }
 
@@ -468,6 +468,7 @@ struct FileSystemFileHandlePrototypeDeclaration {
 #[webapi(interface = web_api_interfaces::FileSystemFileHandle, enumerable)]
 struct FileSystemFileHandleSyncPrototypeDeclaration {
     #[webapi(
+        returns_promise,
         method,
         length = 0,
         callback = file_system_file_create_sync_access_handle_callback
@@ -483,15 +484,15 @@ struct FileSystemWritableFileStreamObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemWritableFileStream, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemWritableFileStream, enumerable, signature)]
 struct FileSystemWritableFileStreamPrototypeDeclaration {
     #[webapi(accessor_property, getter = file_system_writable_mode_getter_callback)]
     mode: (),
-    #[webapi(method, length = 1, callback = file_system_writable_write_callback)]
+    #[webapi(returns_promise, method, length = 1, callback = file_system_writable_write_callback)]
     write: (),
-    #[webapi(method, length = 1, callback = file_system_writable_seek_callback)]
+    #[webapi(returns_promise, method, length = 1, callback = file_system_writable_seek_callback)]
     seek: (),
-    #[webapi(method, length = 1, callback = file_system_writable_truncate_callback)]
+    #[webapi(returns_promise, method, length = 1, callback = file_system_writable_truncate_callback)]
     truncate: (),
 }
 
@@ -519,7 +520,7 @@ struct FileSystemSyncAccessHandleObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemSyncAccessHandle, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemSyncAccessHandle, enumerable, signature)]
 struct FileSystemSyncAccessHandlePrototypeDeclaration {
     #[webapi(accessor_property, getter = file_system_sync_access_mode_getter_callback)]
     mode: (),
@@ -557,6 +558,7 @@ struct FileSystemDirectoryIteratorObjectDeclaration {
 )]
 struct FileSystemDirectoryIteratorPrototypeDeclaration {
     #[webapi(
+        returns_promise,
         method,
         length = 0,
         callback = file_system_directory_iterator_next_callback
@@ -1828,11 +1830,6 @@ fn file_system_directory_iterator_next_callback<'s>(
         return;
     };
     rv.set(resolver.get_promise(scope).into());
-    if !web_api_interfaces::FileSystemDirectoryHandleAsyncIterator::is_instance(scope, args.this())
-    {
-        reject_type_error(scope, resolver, "Illegal invocation");
-        return;
-    }
     let Some(iterator_id) = directory_iterator_id(scope, args.this()) else {
         reject_type_error(scope, resolver, "Directory iterator state is unavailable.");
         return;
@@ -2727,10 +2724,6 @@ fn enqueue_file_system_writable_chunk<'s>(
     chunk: v8::Local<'s, v8::Value>,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !writable_stream_is_branded(scope, stream) {
-        set_rejected_type_error(scope, rv, "Illegal invocation");
-        return;
-    }
     if writable_stream_locked(scope, stream) {
         set_rejected_type_error(scope, rv, "WritableStream is locked");
         return;
@@ -3774,10 +3767,8 @@ fn name_argument<'s>(
         reject_type_error(scope, resolver, "A file system entry name is required.");
         return None;
     }
-    let Some(value) = args.get(index).to_string(scope) else {
-        reject_type_error(scope, resolver, "The file system entry name is invalid.");
-        return None;
-    };
+    // The Promise adapter rejects with the original exception from user code.
+    let value = args.get(index).to_string(scope)?;
     let name = value.to_rust_string_lossy(scope);
     if let Err(error) = OpfsPath::root().child(&name) {
         reject_opfs_error(scope, resolver, error);
@@ -3796,7 +3787,7 @@ fn boolean_option<'s>(
     if args.length() <= index || args.get(index).is_null_or_undefined() {
         return Some(false);
     }
-    let Some(options) = args.get(index).to_object(scope) else {
+    let Ok(options) = v8::Local::<v8::Object>::try_from(args.get(index)) else {
         reject_type_error(
             scope,
             resolver,
@@ -3804,14 +3795,7 @@ fn boolean_option<'s>(
         );
         return None;
     };
-    let Some(value) = options.get(scope, v8str(scope, property).into()) else {
-        reject_type_error(
-            scope,
-            resolver,
-            "Failed to read file system handle options.",
-        );
-        return None;
-    };
+    let value = options.get(scope, v8str(scope, property).into())?;
     Some(value.boolean_value(scope))
 }
 

@@ -19,6 +19,92 @@ fn finish_receiver_checks(vm: &mut crate::runtime::PageVmTaskExecutorTestHarness
 }
 
 #[test]
+fn window_signatures_are_limited_to_native_template_hierarchies() {
+    use crate::context_bootstrap::IntrinsicInterface;
+    use crate::web_api_interfaces as api;
+
+    let mut vm = new_storage_html_test_vm("https://window-signatures.test/");
+    vm.with_default_context_scope(|scope, _| {
+        for (owner, signed) in [
+            (api::DOMPointReadOnly::DESCRIPTOR, true),
+            (api::DOMPoint::DESCRIPTOR, true),
+            (api::DOMTokenList::DESCRIPTOR, true),
+            (api::CSSRGB::DESCRIPTOR, true),
+            (api::EventCounts::DESCRIPTOR, true),
+            (api::WebGLRenderingContext::DESCRIPTOR, true),
+            (api::WebGL2RenderingContext::DESCRIPTOR, true),
+            (api::GPUDevice::DESCRIPTOR, true),
+            (api::History::DESCRIPTOR, true),
+            (api::FileSystemDirectoryEntry::DESCRIPTOR, true),
+            (api::FileSystemDirectoryReader::DESCRIPTOR, true),
+            (api::FileSystemEntry::DESCRIPTOR, true),
+            (api::PluginArray::DESCRIPTOR, true),
+            (api::DOMParser::DESCRIPTOR, true),
+            (api::SVGAnimatedLength::DESCRIPTOR, true),
+            (api::VTTRegion::DESCRIPTOR, true),
+            (api::CSSUnitValue::DESCRIPTOR, false),
+            (api::Navigator::DESCRIPTOR, false),
+            (api::IDBOpenDBRequest::DESCRIPTOR, false),
+            (api::CSSNumericValue::DESCRIPTOR, false),
+            (api::EventTarget::DESCRIPTOR, false),
+            (api::Event::DESCRIPTOR, false),
+            (api::TextMetrics::DESCRIPTOR, false),
+            (api::HTMLInputElement::DESCRIPTOR, true),
+            (api::HTMLTextAreaElement::DESCRIPTOR, true),
+            (api::HTMLAnchorElement::DESCRIPTOR, true),
+            (api::HTMLElement::DESCRIPTOR, false),
+            (api::HTMLButtonElement::DESCRIPTOR, false),
+            (api::HTMLFormElement::DESCRIPTOR, false),
+            (api::HTMLSelectElement::DESCRIPTOR, false),
+        ] {
+            let (template, _) = IntrinsicInterface::constructor_template(scope, owner.name())?;
+            let prototype = template.prototype_template(scope);
+            assert_eq!(
+                moli_webapi_declare::__private::prototype_signature(scope, owner, prototype)
+                    .is_some(),
+                signed,
+                "{}",
+                owner.name()
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn window_signatures_accept_cross_realm_factories_before_and_after_prototype_changes() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check, getters} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const rect = other.document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        getters(realm, 'SVGAnimatedLength', rect.x, ['baseVal', 'animVal']);
+        getters(realm, 'PluginArray', other.navigator.plugins, ['length']);
+        getters(realm, 'History', other.history, ['length']);
+        const parser = new other.DOMParser();
+        const parse = realm.DOMParser.prototype.parseFromString;
+        check(realm, parser, parse);
+        Object.setPrototypeOf(parser, null);
+        const doc = parse.call(parser, '<i>outside</i>', 'text/html');
+        assert(doc.body.textContent === 'outside', 'parse with a detached prototype');
+
+        const region = new other.VTTRegion();
+        const width = Object.getOwnPropertyDescriptor(realm.VTTRegion.prototype, 'width');
+        check(realm, region, width.set);
+        Object.setPrototypeOf(region, null);
+        width.set.call(region, 42);
+        assert(width.get.call(region) === 42, 're-read the native region');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn webrtc_declarations_validate_foreign_receivers_before_converting_arguments() {
     let mut vm = receiver_test_vm();
     vm.eval(r#"(() => {
@@ -219,4 +305,38 @@ fn shared_value_and_event_declarations_keep_native_brands_across_realms() {
       }
     })()"#).unwrap();
     finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_node_signatures_accept_detached_controls_and_check_before_conversion() {
+    let mut vm = new_storage_html_test_vm("https://node-signature.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const other = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const parsed = new other.DOMParser().parseFromString('<body><input>', 'text/html');
+        const inert = other.document.implementation.createHTMLDocument('');
+        const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        const control = parsed.querySelector('input');
+        for (const input of [control, inert.createElement('input'), inert.importNode(control),
+                            control.cloneNode(), document.createElement('input')]) {
+            value.set.call(input, 'ok');
+            if (value.get.call(input) !== 'ok') return 'read';
+            document.adoptNode(input);
+            Object.setPrototypeOf(input, null);
+            if (value.get.call(input) !== 'ok') return 'adopted';
+        }
+        let effects = 0;
+        const proxy = new Proxy(control, {get(){ effects++; }});
+        for (const target of [proxy, Object.create(control), inert.createElement('textarea')]) {
+            let error;
+            try { value.set.call(target, {toString(){ effects++; return 'changed'; }}); }
+            catch (e) { error = e; }
+            if (!(error instanceof TypeError) || effects) return 'receiver';
+        }
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }

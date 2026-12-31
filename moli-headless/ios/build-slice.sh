@@ -29,6 +29,7 @@ objects=$(mktemp -d "$work/native-$platform.XXXXXXXX")
 trap 'rm -rf "$objects"' EXIT
 "$lld" -dylib -arch arm64 -platform_version "$os" "$IPHONEOS_DEPLOYMENT_TARGET" "$(xcrun --sdk "$sdk" --show-sdk-version)" \
     -force_load "$input" -undefined dynamic_lookup --lto-O3 --threads=3 \
+    -mllvm -import-instr-limit=28 \
     -object_path_lto "$objects" -o "$objects/link.dylib"
 
 # Retain the native members too. Darwin archives can have duplicate member

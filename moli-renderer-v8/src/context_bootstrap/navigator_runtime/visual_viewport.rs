@@ -10,7 +10,7 @@ use moli_webapi::window_values::{
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::VisualViewport)]
+#[webapi(interface = web_api_interfaces::VisualViewport, signature)]
 struct VisualViewportPrototypeDeclaration {
     #[webapi(
         accessor_property = "onresize",

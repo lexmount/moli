@@ -13,7 +13,10 @@ use crate::{
         FrameDocumentLoadDeliveryTask, FrameDocumentNavigationLoadBinding, FrameDocumentOwner,
         FrameDocumentTaskOwner, FrameRealmId,
     },
-    native_bridge::document::DETACHED_STATE_SLOT,
+    native_bridge::{
+        PendingWindowMessageEndpoint, document::DETACHED_STATE_SLOT,
+        element::scroll_to_url_fragment_or_top,
+    },
     util::{context_host_ptr_from_global_bridge, get_private_object, v8_string, v8str},
 };
 
@@ -769,7 +772,48 @@ impl PageScriptHost {
             owner = ?action.owner(),
             "applied document-owned child complete transition"
         );
+        self.apply_child_document_initial_scroll(scope, child_handle);
         self.publish_child_document_readiness(scope, child_handle, DocumentReadyState::Complete)
+    }
+
+    // At this transition the parser and load blockers have finished, and the
+    // child window's load handlers have not yet had a chance to scroll.
+    fn apply_child_document_initial_scroll(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        child: DomHandle,
+    ) {
+        let Some(document) = self.child_browsing_context_document_handle(child) else {
+            return;
+        };
+        let Some(entry) = self.child_browsing_contexts.get(&child) else {
+            return;
+        };
+        let automatic = entry.automatic_scroll_restoration();
+        if !automatic && entry.performance_navigation_type() == "traverse" {
+            return;
+        }
+        // A live anchor is visible to load handlers. Without one, the
+        // viewport can already be restored before dispatching load.
+        if automatic
+            && let Some(offset) = entry.document_scroll_offset()
+            && self.dom_host().document_target_element(document).is_none()
+        {
+            let (x, y) = offset.coordinates();
+            self.scroll_window_endpoint_to(
+                scope,
+                PendingWindowMessageEndpoint::ChildWindow(child),
+                x,
+                y,
+            );
+            return;
+        }
+        let url = self.document_url_for_handle(document);
+        if url.fragment().is_some()
+            && let Err(error) = scroll_to_url_fragment_or_top(scope, self, document, &url)
+        {
+            tracing::warn!(%error, "failed to scroll a newly loaded child document");
+        }
     }
 
     fn publish_child_document_readiness(
@@ -839,6 +883,11 @@ impl PageScriptHost {
         let execution_context_owner = crate::native_bridge::WindowExecutionContextOwner::Frame(
             action.owner().local_window_id,
         );
+        // Save against the outgoing entry before the pending cursor takes over.
+        let (x, y) = crate::context_bootstrap::window_scroll_position(scope, window);
+        if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
+            entry.save_outgoing_scroll(x, y);
+        }
         dispatch_beforeunload_for_runtime_owner(scope, window);
         dispatch_pagehide_for_runtime_owner(scope, window);
         let finished = self

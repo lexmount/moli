@@ -4,6 +4,29 @@ mod compilation;
 mod popup;
 
 #[test]
+fn listener_names_preserve_latin1_and_unpaired_utf16_code_units() {
+    let mut vm = new_storage_test_vm("https://listener-names.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const target = new EventTarget();
+          const names = ['tick', 'caf\xe9', 'x\0y', '\ud800', '\udc00', '\ufffd', '字'];
+          const seen = [];
+          const handler = e => seen.push(names.indexOf(e.type));
+          for (const name of names) target.addEventListener(name, handler);
+          for (const name of names) target.dispatchEvent(new Event(name));
+          for (const i of [1, 3]) target.removeEventListener({toString: () => names[i]}, handler);
+          for (const name of names) target.dispatchEvent(new Event(name));
+          return seen.join();
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "0,1,2,3,4,5,6,0,2,4,5,6");
+}
+
+#[test]
 fn native_mouse_event_coordinate_accessors() {
     let mut vm = new_storage_test_vm("https://event-accessors.test/");
     let result = vm
@@ -470,6 +493,18 @@ fn window_event_handler_accessors_keep_realm_local_identity_and_descriptors() {
     const keys = Object.getOwnPropertyNames(win);
     if (!(keys.indexOf("onabort") < keys.indexOf("onclick") &&
           keys.indexOf("onclick") < keys.indexOf("onwheel"))) return "handler order";
+    for (const [owner, name] of [
+      [win.Document, "onvisibilitychange"],
+      [win.HTMLElement, "oncontentvisibilityautostatechange"],
+      [win.SVGElement, "onclick"],
+      [win.ShadowRoot, "onslotchange"],
+    ]) {
+      const {get, set} = Object.getOwnPropertyDescriptor(owner.prototype, name);
+      if (get.name !== "get " + name || set.name !== "set " + name ||
+          get.length !== 0 || set.length !== 1 ||
+          Object.getPrototypeOf(get) !== win.Function.prototype ||
+          Object.getPrototypeOf(set) !== win.Function.prototype) return name + ": prototype";
+    }
   }
   for (const name of ["onclick", "ondevicemotion", "ondeviceorientation",
                       "ondeviceorientationabsolute", "onpointerrawupdate"]) {

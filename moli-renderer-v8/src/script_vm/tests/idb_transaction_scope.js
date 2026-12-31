@@ -37,6 +37,7 @@ globalThis.runIdbTransactionScopeProbe = async function (kind) {
     });
     const report = {
       admittedName: tx.objectStore("kept").name,
+      repeatedHandle: tx.objectStore("kept") === store,
       emptyName: tx.objectStore("").name === "",
       surrogateName: tx.objectStore("\ud800").name.charCodeAt(0),
       outside: capture(() => tx.objectStore("outside")),

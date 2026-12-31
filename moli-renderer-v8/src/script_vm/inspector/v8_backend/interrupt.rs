@@ -108,9 +108,8 @@ pub(super) unsafe extern "C" fn dispatch_inspector_interrupt(
 // Page and outlives this marker, including between scripts in the same turn.
 struct InspectorPageCloseTermination;
 
-pub(crate) fn page_close_termination_active(scope: &v8::PinScope<'_, '_>) -> bool {
-    scope
-        .get_current_context()
+pub(crate) fn page_close_termination_active(context: v8::Local<'_, v8::Context>) -> bool {
+    context
         .get_slot::<super::PageExecutionStop>()
         .is_some_and(|stop| stop.0.get())
 }

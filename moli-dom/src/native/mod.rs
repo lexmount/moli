@@ -39,9 +39,9 @@ pub use host::{
     html_auto_directionality_root,
 };
 pub use host::{
-    HostElementSnapshot, LabelAssociation, ShadowRootBindingSnapshot, ShadowRootInclusion,
-    ShadowRootInit, ShadowRootKind, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy,
-    SvgUseInstance,
+    FragmentTarget, HostElementSnapshot, LabelAssociation, ShadowRootBindingSnapshot,
+    ShadowRootInclusion, ShadowRootInit, ShadowRootKind, ShadowRootMarkupProfile,
+    ShadowRootRegistryAttributePolicy, SvgUseInstance,
 };
 pub use html_serialization::{
     HtmlEmbeddedDocument, HtmlEmbeddedDocumentProvider, HtmlInsertionPoint, HtmlSerializationError,
@@ -2036,6 +2036,7 @@ mod tests {
         let document = host.document_node_id();
         let parent_select = host.create_element("select");
         let child_select = host.create_element("select");
+        assert_eq!(host.dom().select_option_count(child_select), 0);
         assert!(host.append_child(document, parent_select));
         assert!(host.append_child(parent_select, child_select));
 
@@ -2092,6 +2093,18 @@ mod tests {
         assert!(host.append_child(foreign_selectedcontent, foreign_wrapper_option));
 
         assert!(host.select_option_elements(parent_select).is_empty());
+        assert_eq!(host.dom().select_options(div).next(), None);
+        assert_eq!(
+            host.dom().select_options(child_select).nth(1),
+            Some(div_option)
+        );
+        assert_eq!(
+            host.dom().select_options(child_select).nth(3),
+            Some(foreign_wrapper_option)
+        );
+        assert_eq!(host.dom().select_options(child_select).nth(4), None);
+        assert_eq!(host.dom().select_option_count(parent_select), 0);
+        assert_eq!(host.dom().select_option_count(child_select), 4);
         assert_eq!(
             host.select_option_elements(child_select),
             vec![

@@ -41,7 +41,9 @@ use std::{
 };
 use taffy::CoreStyle;
 
-use crate::layout_tree::{CssSizing, CssSizingBox, LayoutScrollbarControls, PublishedSvgLayouts};
+use crate::layout_tree::{
+    CssSizing, CssSizingBox, LayoutScrollbarControls, PrincipalBoxIndex, PublishedSvgLayouts,
+};
 use crate::overflow::{LayoutResults, offset_rect};
 use crate::stacking::{PaintOrderEvent, build_paint_order};
 use crate::style::ResolvedLayoutTransform;
@@ -189,6 +191,10 @@ where
         );
         tracing::info!(target: "moli_cpu_profile", stage = "layout_viewports",
             scoped = pending.is_some(), projected_boxes = projection.boxes.len(), svg_updates,
+            principal_index_bytes = pending.as_ref().map_or_else(
+                || projection.principal_boxes.allocation_size(),
+                |patch| patch.principal_index_bytes,
+            ),
             frame_updates = pending.as_ref().map_or(embedded_viewports.len(), |p| p.geometry.resized_frames.len()));
     }
     let content_size = projection.document_content_size();
@@ -744,6 +750,7 @@ where
     staged: bool,
     staging_cut: usize,
     boxes: Vec<FrozenLayoutBox<N>>,
+    principal_boxes: PrincipalBoxIndex,
     image_sources: Vec<N>,
     split_inline_boxes: HashMap<N, Vec<LayoutOutputBoxId>>,
     pub(crate) fragments: Vec<LayoutFragment>,
@@ -790,6 +797,7 @@ where
             staged,
             staging_cut: 0,
             boxes: Vec::with_capacity(count),
+            principal_boxes: PrincipalBoxIndex::default(),
             image_sources: Vec::new(),
             split_inline_boxes: HashMap::new(),
             fragments: Vec::new(),
@@ -900,6 +908,9 @@ where
                 svg_root(world.boxes.id_at(index));
             }
         }
+        // Staged projections build only individual records. Their IDs become
+        // dense and indexable when the retained prefix is joined at commit.
+        self.principal_boxes = PrincipalBoxIndex::new(&self.boxes, world.source_mapping.len());
         self.viewport_scroll = self.boxes[world.boxes.index_of(world.root)]
             .scroll_extent
             .applied_offset;
@@ -1960,6 +1971,7 @@ where
             embedded_frames,
         );
         tree.split_inline_boxes = split_inline_boxes;
+        tree.principal_boxes = self.principal_boxes;
         tree.image_sources = self.image_sources;
         tree.scrollbar_controls = self.scrollbar_controls;
         if self.staged

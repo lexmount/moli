@@ -15,48 +15,23 @@ fn insert_adjacent_element_converts_interfaces_before_dom_validation() {
 }
 
 #[test]
-fn insert_adjacent_element_preserves_registered_native_alias_identity() {
+fn insert_adjacent_element_preserves_argument_identity_without_a_public_prototype() {
     let mut vm = new_parsed_test_vm(
         "https://adjacent-element-alias.test/",
         "<!doctype html><body><iframe id=child></iframe></body>",
     );
     vm.eval("globalThis.adjacentOwner=document.getElementById('child').contentWindow;globalThis.adjacentRoot=adjacentOwner.document.createElement('div');globalThis.adjacentNode=adjacentOwner.document.createElement('span');adjacentOwner.document.body.appendChild(adjacentRoot)").unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for (name, alias) in [
-            ("adjacentRoot", "adjacentRootAlias"),
-            ("adjacentNode", "adjacentNodeAlias"),
-        ] {
-            let key = crate::util::v8str(scope, name);
-            let target =
-                v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            assert!(crate::web_api_interfaces::Element::is_instance(
-                scope,
-                proxy.into()
-            ));
-            let key = crate::util::v8str(scope, alias);
-            assert_eq!(
-                global.create_data_property(scope, key.into(), proxy.into()),
-                Some(true)
-            );
-        }
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
+      Object.setPrototypeOf(adjacentRoot, null);
       for (const realm of [window, adjacentOwner]) {
         const method = realm.Element.prototype.insertAdjacentElement;
-        if (method.call(adjacentRootAlias, 'beforeend', adjacentNodeAlias) !== adjacentNodeAlias ||
+        if (method.call(adjacentRoot, 'beforeend', adjacentNode) !== adjacentNode ||
             adjacentNode.parentNode !== adjacentRoot) return false;
         adjacentNode.remove();
-        if (method.call(adjacentRootAlias, 'afterbegin', adjacentNode) !== adjacentNode ||
-            adjacentRoot.firstChild !== adjacentNode) return false;
+        if (method.call(adjacentRoot, 'afterbegin', adjacentNode) !== adjacentNode ||
+            Reflect.get(Node.prototype, 'firstChild', adjacentRoot) !== adjacentNode) return false;
         adjacentNode.remove();
       }
       return true;

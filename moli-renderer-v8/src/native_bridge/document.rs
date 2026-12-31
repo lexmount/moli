@@ -10,7 +10,7 @@ use super::super::{
     document_runtime::DomHandle,
     util::{
         call_global_bridge_method, context_host_ptr_from_global_bridge, get_private_value,
-        global_bridge_object, set_private_value, throw_type_error, v8_string, v8str,
+        set_private_value, throw_type_error, v8_string, v8str,
     },
 };
 use super::element::{canonical_dir_value, set_reflected_attribute};
@@ -55,6 +55,14 @@ pub(crate) const DETACHED_NATIVE_HANDLE_SLOT: &str = "__moliDetachedNativeHandle
 pub(crate) const DETACHED_NATIVE_NODE_LIST_HANDLES_SLOT: &str =
     "__moliDetachedNativeNodeListHandles";
 const DOCUMENT_ASSOCIATED_WINDOW_SLOT: &str = "__moliDocumentAssociatedWindow";
+
+// Live nodes also probe this slot on every handle lookup. Cache only the
+// isolate's key so rebinding and clearing are visible on the next lookup.
+pub(super) struct DetachedLiveDelegate;
+
+impl moli_v8_util::CachedPrivateSlot for DetachedLiveDelegate {
+    const NAME: &'static str = DETACHED_LIVE_DELEGATE_SLOT;
+}
 
 pub(crate) fn node_document_design_mode_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -165,21 +173,13 @@ pub(in crate::native_bridge) use detached_install::{
     detached_form_owner_object, detached_label_control_object, detached_shadow_root_for_host,
     set_detached_text_replacement_value,
 };
-use detached_install::{
-    install_detached_character_data_instance_properties,
-    install_detached_document_instance_properties,
-    install_detached_document_type_instance_properties,
-    install_detached_element_instance_properties, install_detached_node_core_instance_properties,
-    install_detached_processing_instruction_instance_properties,
-};
 pub(in crate::native_bridge::document) use detached_objects::*;
 pub(crate) use detached_objects::{
     build_detached_cdata_section_object,
     build_detached_document_object_from_dom_host_with_content_type, build_inert_document,
     detached_node_is_connected, detached_record_native_tree_mutations, is_valid_pi_target,
-    preserve_detached_element_bridge_for_custom_prototype, read_detached_native_attribute,
-    read_detached_native_attribute_names, read_detached_native_attribute_snapshot,
-    read_detached_native_has_attribute,
+    read_detached_native_attribute, read_detached_native_attribute_names,
+    read_detached_native_attribute_snapshot, read_detached_native_has_attribute,
     remove_detached_native_attribute_ns_appending_to_current_reaction_queue,
     write_detached_native_attribute_appending_to_current_reaction_queue,
     write_detached_native_attribute_ns_appending_to_current_reaction_queue,

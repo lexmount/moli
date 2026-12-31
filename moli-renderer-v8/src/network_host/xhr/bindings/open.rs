@@ -18,10 +18,11 @@ struct XhrOpenArgs {
 
 pub(super) fn xhr_open_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let Some(parsed) = webidl::parse_args::<XhrOpenArgs>(scope, &args) else {
         return;
     };

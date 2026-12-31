@@ -80,7 +80,7 @@ fn document_svg_root_tracks_native_document_root_across_realms_and_mutations() {
 }
 
 #[test]
-fn document_svg_root_uses_registered_document_proxy_identity() {
+fn svg_document_root_preserves_identity_across_realms() {
     let mut vm = new_storage_page_task_executor_test_vm("https://document-svg-root-proxy.test/");
     vm.eval(
         r#"
@@ -91,43 +91,28 @@ fn document_svg_root_uses_registered_document_proxy_identity() {
         "#,
     )
     .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "svgDocument");
-        let document = global.get(scope, key.into()).unwrap();
-        let document = v8::Local::<v8::Object>::try_from(document).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, document, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "nativeProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
             const original = svgDocument.documentElement;
+            Object.setPrototypeOf(svgDocument, null);
             for (const realm of [window, childWindow]) {
                 const get = Object.getOwnPropertyDescriptor(realm.Document.prototype, 'rootElement').get;
-                if (get.call(nativeProxy) !== original) throw Error('native root identity');
+                if (get.call(svgDocument) !== original) throw Error('native root identity');
                 let traps = 0;
-                const author = new Proxy(nativeProxy, {
+                const author = new Proxy(svgDocument, {
                     get() {traps++; throw 1;}, getPrototypeOf() {traps++; throw 2;}
                 });
-                const revoked = Proxy.revocable(nativeProxy, {}); revoked.revoke();
-                for (const receiver of [author, revoked.proxy, Object.create(nativeProxy)]) {
+                const revoked = Proxy.revocable(svgDocument, {}); revoked.revoke();
+                for (const receiver of [author, revoked.proxy, Object.create(svgDocument)]) {
                     let error;
                     try {get.call(receiver);} catch (caught) {error = caught;}
                     if (!error || Object.getPrototypeOf(error) !== realm.TypeError.prototype ||
                         traps !== 0) throw Error('author proxy root');
                 }
                 original.remove();
-                if (get.call(nativeProxy) !== null) throw Error('removed root');
-                svgDocument.appendChild(original);
+                if (get.call(svgDocument) !== null) throw Error('removed root');
+                Node.prototype.appendChild.call(svgDocument, original);
             }
             return true;
             })()"#,

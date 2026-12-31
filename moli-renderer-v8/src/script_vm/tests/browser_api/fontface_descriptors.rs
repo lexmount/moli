@@ -43,25 +43,19 @@ fn font_face_descriptors_parse_css_and_convert_dictionaries_in_main_and_child_re
 }
 
 #[test]
-fn registered_font_face_descriptor_changes_reach_the_original_face() {
+fn borrowed_font_face_descriptor_changes_reach_the_original_face() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const face = new FontFace('OriginalFace', 'local("Example")');
         const loaded = face.loaded;
-        globalThis.faceView = new Proxy(face, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["faceView"]);
-    let result = vm.eval(r###"(() => {
-        if (faceView.status !== 'unloaded' || faceView.loaded !== loaded || faceView.family !== face.family) return 'initial';
-        faceView.weight = '600';
+        const proto = Object.getPrototypeOf(face);
+        if (Reflect.get(proto, 'status', face) !== 'unloaded' || Reflect.get(proto, 'loaded', face) !== loaded || Reflect.get(proto, 'family', face) !== face.family) return 'initial';
+        Reflect.set(proto, 'weight', '600', face);
         face.family = 'ReplacementFace';
-        if (face.weight !== '600' || faceView.family !== face.family) return 'edit';
-        try { faceView.weight = 'bad-value'; return 'accepted'; } catch (e) { if (e.name !== 'SyntaxError') throw e; }
-        if (faceView.weight !== '600' || faceView.loaded !== loaded) return 'rollback';
+        if (face.weight !== '600' || Reflect.get(proto, 'family', face) !== face.family) return 'edit';
+        try { Reflect.set(proto, 'weight', 'bad-value', face); return 'accepted'; } catch (e) { if (e.name !== 'SyntaxError') throw e; }
+        if (Reflect.get(proto, 'weight', face) !== '600' || Reflect.get(proto, 'loaded', face) !== loaded) return 'rollback';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

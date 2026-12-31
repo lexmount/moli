@@ -1,6 +1,6 @@
 //! CSSOM box, range, element-metric, and source-provenance projections.
 
-use std::{collections::HashMap, fmt::Debug, hash::Hash, ops::Range, sync::atomic::Ordering};
+use std::{collections::HashMap, fmt::Debug, hash::Hash, ops::Range};
 
 use crate::LayoutPosition;
 
@@ -21,7 +21,9 @@ use super::{
 
 #[cfg(test)]
 thread_local! {
-    static SOURCE_OUTPUT_BOX_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static SOURCE_OUTPUT_BOX_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PROXY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OBJECT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,9 +40,40 @@ where
     /// Derives box provenance within this storage tree. Use `source_view` for
     /// Document queries so the returned IDs are paired with their actual owner.
     ///
-    /// Ordinary sources need only the box's provenance. Split inline geometry
-    /// also follows the recorded construction order for that source.
+    /// Includes scroll targets for boxless sources. Geometry queries use
+    /// only the CSS fragments and SVG objects they can project.
     pub fn source_output(&self, source: N) -> Option<LayoutNodeOutput> {
+        let mut output = self.geometry_output(source);
+        for &(proxy_source, box_id) in &self.scroll_proxy_links {
+            #[cfg(test)]
+            PROXY_VISITS.with(|count| count.set(count.get() + 1));
+            if proxy_source == source {
+                output
+                    .get_or_insert_default()
+                    .scroll_proxy_boxes
+                    .push(box_id);
+            }
+        }
+        output
+    }
+
+    /// CSSOM geometry never uses the scroll targets of a boxless source.
+    pub(super) fn geometry_output(&self, source: N) -> Option<LayoutNodeOutput> {
+        let mut output = self.css_output(source);
+        if !self.may_have_object_geometry(source) {
+            return output;
+        }
+        for (index, object) in self.object_geometry.iter().enumerate() {
+            #[cfg(test)]
+            OBJECT_VISITS.with(|count| count.set(count.get() + 1));
+            if object.source == source {
+                output.get_or_insert_default().object_geometry.push(index);
+            }
+        }
+        output
+    }
+
+    fn css_output(&self, source: N) -> Option<LayoutNodeOutput> {
         // Source-backed boxes are unique. Only split inline continuations
         // share geometry with a principal, and their group already includes
         // the principal and any promoted blocks in construction order.
@@ -49,34 +82,19 @@ where
             principal_box: principal.map(|layout_box| layout_box.id),
             ..Default::default()
         };
-        let mut found = principal.is_some();
         if let Some(boxes) = self.split_inline_boxes.get(&source) {
             for id in boxes {
                 self.extend_source_fragments(&self.boxes[id.index()], &mut output);
             }
-            found = true;
-        } else if let Some(layout_box) = principal {
-            self.extend_source_fragments(layout_box, &mut output);
+        } else {
+            self.extend_source_fragments(principal?, &mut output);
         }
-        for (proxy_source, box_id) in &self.scroll_proxy_links {
-            if *proxy_source == source {
-                output.scroll_proxy_boxes.push(*box_id);
-                found = true;
-            }
-        }
-        for (index, object) in self.object_geometry.iter().enumerate() {
-            if object.source == source {
-                output.object_geometry.push(index);
-                found = true;
-            }
-        }
-        found.then_some(output)
+        Some(output)
     }
 
-    /// Builds provenance only for this operation's requested sources. Absent
-    /// sources remain explicit None entries. Split inlines follow their
-    /// construction order in both the batched and direct queries.
-    pub(super) fn source_outputs(&self, outputs: &mut HashMap<N, Option<LayoutNodeOutput>>) {
+    /// Collects geometry for a batch of fragment queries. Missing sources
+    /// remain explicit None entries, including proxy-only sources.
+    pub(super) fn geometry_outputs(&self, outputs: &mut HashMap<N, Option<LayoutNodeOutput>>) {
         for (index, object) in self.object_geometry.iter().enumerate() {
             if let Some(output) = outputs.get_mut(&object.source) {
                 output.get_or_insert_default().object_geometry.push(index);
@@ -104,14 +122,6 @@ where
                 for id in boxes {
                     self.extend_source_fragments(&self.boxes[id.index()], output);
                 }
-            }
-        }
-        for (source, box_id) in &self.scroll_proxy_links {
-            if let Some(output) = outputs.get_mut(source) {
-                output
-                    .get_or_insert_default()
-                    .scroll_proxy_boxes
-                    .push(*box_id);
             }
         }
     }
@@ -154,23 +164,7 @@ where
     }
 
     pub(super) fn local_principal_box_for_source(&self, source: N) -> Option<&FrozenLayoutBox<N>> {
-        // CSSOM often queries siblings in order, with text and anonymous
-        // boxes in between. Limit the lookahead so a jump back to the root
-        // stays cheap. Each box is visited at most once on a miss.
-        const LOOKAHEAD: usize = 8;
-        let last = self.last_principal_index.load(Ordering::Relaxed);
-        let (prefix, suffix) = self.boxes.split_at(last.min(self.boxes.len()));
-        let (nearby, rest) = suffix.split_at(LOOKAHEAD.min(suffix.len()));
-        let hit = nearby.iter().chain(prefix).chain(rest).find(|layout_box| {
-            #[cfg(test)]
-            SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(count.get() + 1));
-            layout_box.principal_source == Some(source)
-        });
-        // A principal is unique. Concurrent reads can change the search
-        // order, never the result, so no publication barrier is needed.
-        self.last_principal_index
-            .store(hit.map_or(0, |b| b.id.index()), Ordering::Relaxed);
-        hit
+        self.principal_boxes.find(&self.boxes, source)
     }
 
     /// CSS pixel ranges for the actual scrollers in this screen projection.
@@ -363,7 +357,7 @@ where
         source: N,
         offset_parent_is_exposed: &mut impl FnMut(N) -> bool,
     ) -> Option<LayoutElementMetrics<N>> {
-        let output = self.source_output(source)?;
+        let output = self.css_output(source)?;
         let box_id = output.principal_box?;
         let geometry = self.box_geometry(box_id)?;
         let extent = self.scroll_extent(box_id)?;
@@ -493,7 +487,7 @@ where
         page_point: LayoutPoint,
     ) -> EventRelativePosition {
         let view = self.source_view(source);
-        let output = view.tree.source_output(source);
+        let output = view.tree.geometry_output(source);
         let offset = output
             .as_ref()
             .and_then(|output| {
@@ -589,8 +583,8 @@ where
 
     pub fn box_model_for_source(&self, source: N) -> Option<LayoutBoxModel> {
         let view = self.source_view(source);
-        let (tree, output) = view.output()?;
-        let mut model = tree.box_model_for_output(&output)?;
+        let output = view.tree.css_output(source)?;
+        let mut model = view.tree.box_model_for_output(&output)?;
         if !view.embeddings.is_empty() {
             let transform = view.viewport_space()?.local_to_viewport;
             model.content = transform.map_quad(model.content);
@@ -631,22 +625,23 @@ where
     }
 
     pub fn client_rects_for_source(&self, source: N) -> Vec<LayoutQuad> {
-        self.source_quads(source, Self::client_rects_for_output)
+        self.source_quads(source, Self::geometry_output, Self::client_rects_for_output)
     }
 
     fn source_quads(
         &self,
         source: N,
+        lookup: impl FnOnce(&Self, N) -> Option<LayoutNodeOutput>,
         project: impl FnOnce(&Self, &LayoutNodeOutput) -> Vec<LayoutQuad>,
     ) -> Vec<LayoutQuad> {
         let view = self.source_view(source);
-        let Some((tree, output)) = view.output() else {
+        let Some(output) = lookup(view.tree, source) else {
             return Vec::new();
         };
         let Some(space) = view.viewport_space() else {
             return Vec::new();
         };
-        let mut quads = project(tree, &output);
+        let mut quads = project(view.tree, &output);
         if space.local_to_viewport != LayoutTransform2D::IDENTITY {
             for quad in &mut quads {
                 *quad = space.local_to_viewport.map_quad(*quad);
@@ -701,7 +696,11 @@ where
     }
 
     pub fn content_quads_for_source(&self, source: N) -> Vec<LayoutQuad> {
-        self.source_quads(source, Self::content_quads_for_output)
+        self.source_quads(
+            source,
+            Self::geometry_output,
+            Self::content_quads_for_output,
+        )
     }
 
     pub(super) fn content_quads_for_output(&self, output: &LayoutNodeOutput) -> Vec<LayoutQuad> {
@@ -730,7 +729,7 @@ where
     }
 
     pub fn text_range_rects(&self, source: N, utf16_range: Range<usize>) -> Vec<LayoutQuad> {
-        self.source_quads(source, |tree, output| {
+        self.source_quads(source, Self::css_output, |tree, output| {
             tree.text_range_rects_for_output(output, utf16_range)
         })
     }
@@ -1199,6 +1198,7 @@ mod tests {
     use super::*;
     use crate::layout_tree::{
         FrozenCoordinateSpace, FrozenLayoutBox, LayoutFragment, LayoutScrollExtent, LayoutViewport,
+        PrincipalBoxIndex,
     };
 
     fn identity_space(owner: Option<LayoutOutputBoxId>) -> FrozenCoordinateSpace {
@@ -1494,6 +1494,40 @@ mod tests {
     }
 
     #[test]
+    fn rect_queries_skip_scroll_proxies_and_unrelated_svg_objects() {
+        let mut tree = inline_fragment_tree();
+        let css_rects = tree.client_rects_for_source(1);
+        let owner = tree.boxes[0].id;
+        tree.scroll_proxy_links.push((3, owner));
+        measure_svg_viewports(&mut tree, &[10]);
+        let first = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1., 2., 3., 4.));
+        let second = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(5., 6., 7., 8.));
+        tree.append_inline_svg_geometry(
+            0,
+            vec![crate::SvgLayoutUpdate {
+                root: 10,
+                objects: vec![(11, first), (11, second)],
+                result: Some(svg_layout_with_embedded_css(10)),
+            }],
+        )
+        .unwrap();
+
+        PROXY_VISITS.set(0);
+        OBJECT_VISITS.set(0);
+        assert_eq!(tree.client_rects_for_source(1), css_rects);
+        assert!(tree.client_rects_for_source(3).is_empty());
+        assert!(tree.box_model_for_source(11).is_none());
+        assert!(tree.text_range_rects(11, 0..1).is_empty());
+        assert_eq!(OBJECT_VISITS.get(), 0);
+        assert_eq!(tree.client_rects_for_source(11), [first, second]);
+        assert_eq!(OBJECT_VISITS.get(), 2);
+        assert_eq!(PROXY_VISITS.get(), 0);
+
+        assert_eq!(tree.source_output(3).unwrap().scroll_proxy_boxes, [owner]);
+        assert_eq!(PROXY_VISITS.get(), 1);
+    }
+
+    #[test]
     fn object_geometry_uses_owner_coordinates_and_batch_source_provenance() {
         let mut tree = inline_fragment_tree();
         tree.boxes[0].coordinate_space.local_to_viewport =
@@ -1521,7 +1555,7 @@ mod tests {
         assert_eq!(tree.client_rects_for_source(2), vec![expected]);
         assert_eq!(tree.content_quads_for_source(2), vec![expected]);
         let mut outputs = HashMap::from([(1, None), (2, None), (3, None)]);
-        tree.source_outputs(&mut outputs);
+        tree.geometry_outputs(&mut outputs);
         assert_eq!(
             tree.client_rects_for_output(outputs[&2].as_ref().unwrap()),
             vec![expected]
@@ -1611,12 +1645,12 @@ mod tests {
         assert_eq!(output.principal_box, Some(principal));
         assert_eq!(output.fragments, expected);
         let mut batch = HashMap::from([(1, None)]);
-        tree.source_outputs(&mut batch);
+        tree.geometry_outputs(&mut batch);
         assert_eq!(batch[&1].as_ref().unwrap().fragments, expected);
     }
 
     #[test]
-    fn principal_lookups_validate_locality_across_gaps_jumps_and_misses() {
+    fn principal_lookups_bound_local_probes_in_any_order_and_account_for_the_index() {
         let mut tree = inline_fragment_tree();
         for source in 2..=64 {
             for node in [None, Some(source)] {
@@ -1627,6 +1661,16 @@ mod tests {
             }
         }
 
+        let before = tree.retention_metrics();
+        tree.principal_boxes = PrincipalBoxIndex::new(&tree.boxes, 64);
+        let bytes = tree.principal_boxes.allocation_size();
+        assert!(bytes > 0);
+        let indexed = tree.retention_metrics();
+        assert_eq!(
+            indexed.estimated_geometry_bytes,
+            before.estimated_geometry_bytes + bytes
+        );
+
         SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(0));
         for source in 1..=64 {
             let item = tree.local_principal_box_for_source(source).unwrap();
@@ -1634,18 +1678,23 @@ mod tests {
         }
         assert!(SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get) <= 3 * 64);
 
-        for source in [21, 1, 1, 63, 42, 0, 64, 65, 3] {
-            let expected = tree
-                .boxes
-                .iter()
-                .find(|b| b.principal_source == Some(source));
+        for source in (1..=64)
+            .rev()
+            .chain([21, 1, 1, 63, 42, 0, 64, 65, 3])
+            .chain(65..=255)
+        {
             SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(0));
+            let expected = (1..=64)
+                .contains(&source)
+                .then(|| 2 * usize::from(source - 1));
             assert_eq!(
-                tree.local_principal_box_for_source(source).map(|b| b.id),
-                expected.map(|b| b.id)
+                tree.local_principal_box_for_source(source)
+                    .map(|b| b.id.index()),
+                expected
             );
-            assert!(SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get) <= tree.boxes.len());
+            assert!(SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get) <= 8);
         }
+        assert_eq!(tree.retention_metrics(), indexed);
     }
 
     #[test]
@@ -1660,8 +1709,12 @@ mod tests {
             layout_box.principal_source = Some(source);
             tree.boxes.push(layout_box);
         }
+        tree.principal_boxes = PrincipalBoxIndex::new(&tree.boxes, 64);
         // Include proxy-only and missing sources as well as repeated queries.
         tree.scroll_proxy_links.push((100, tree.boxes[0].id));
+        let mut proxies = HashMap::from([(100, None)]);
+        tree.geometry_outputs(&mut proxies);
+        assert!(proxies[&100].is_none());
         let queries = LayoutQueryBatch::new(
             (0..=128)
                 .flat_map(|source| {
@@ -1683,14 +1736,7 @@ mod tests {
             .iter()
             .map(|query| tree.answer_query(query))
             .collect::<Vec<_>>();
-        // Four queries per source. Each successive principal costs one
-        // extra visit past the previous hit. Missing and proxy-only
-        // sources visit all boxes exactly once per query.
-        let missing = 129 - tree.boxes.len();
-        assert_eq!(
-            SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get),
-            missing * 4 * tree.boxes.len() + 4 * tree.boxes.len() + (tree.boxes.len() - 1)
-        );
+        assert!(SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get) <= 8 * queries.queries.len());
         SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(0));
         // The metrics are pass diagnostics, copied unchanged by query batches.
         let metrics = crate::LayoutPassMetrics {

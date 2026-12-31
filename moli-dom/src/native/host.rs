@@ -35,6 +35,7 @@ mod svg_use;
 mod types;
 
 pub use adoption::{DomAdoptionTarget, DomAssociatedTreeEdgeKind};
+pub use document::FragmentTarget;
 pub use focus::DomFocusStateChange;
 pub use html_serialization::{
     ShadowRootInclusion, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy,

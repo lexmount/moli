@@ -136,12 +136,13 @@ pub fn fetch_event_attribute_getter<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::FetchEvent,
+    signature,
     readonly_prototype
 )]
 struct FetchEventValueTemplateDeclaration {
     #[webapi(accessor_property, enumerable, getter = fetch_event_attribute_getter, data = v8str(scope, REQUEST_SLOT))]
     request: (),
-    #[webapi(accessor_property, enumerable, getter = fetch_event_attribute_getter, data = v8str(scope, PRELOAD_RESPONSE_SLOT))]
+    #[webapi(accessor_property, enumerable, returns_promise, getter = fetch_event_attribute_getter, data = v8str(scope, PRELOAD_RESPONSE_SLOT))]
     preload_response: (),
     #[webapi(accessor_property, enumerable, getter = fetch_event_attribute_getter, data = v8str(scope, CLIENT_ID_SLOT))]
     client_id: (),
@@ -149,7 +150,7 @@ struct FetchEventValueTemplateDeclaration {
     resulting_client_id: (),
     #[webapi(accessor_property, enumerable, getter = fetch_event_attribute_getter, data = v8str(scope, REPLACES_CLIENT_ID_SLOT))]
     replaces_client_id: (),
-    #[webapi(accessor_property, enumerable, getter = fetch_event_attribute_getter, data = v8str(scope, HANDLED_SLOT))]
+    #[webapi(accessor_property, enumerable, returns_promise, getter = fetch_event_attribute_getter, data = v8str(scope, HANDLED_SLOT))]
     handled: (),
 }
 

@@ -27,6 +27,40 @@ pub struct RequestRedirectModeWebIdl(pub RequestRedirectMode);
 #[webidl(name = "RequestPriority", parse_with = parse_request_priority_webidl)]
 pub struct RequestPriorityWebIdl(pub FetchPriorityHint);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, webidl::WebIdlEnum)]
+#[webidl(name = "RequestCache", rename_all = "kebab-case")]
+pub enum RequestCacheWebIdl {
+    #[default]
+    Default,
+    NoStore,
+    Reload,
+    NoCache,
+    ForceCache,
+    OnlyIfCached,
+}
+
+#[derive(Clone, Copy, webidl::WebIdlEnum)]
+#[webidl(name = "ReferrerPolicy", rename_all = "kebab-case")]
+pub enum ReferrerPolicyWebIdl {
+    #[webidl(token = "")]
+    Empty,
+    NoReferrer,
+    NoReferrerWhenDowngrade,
+    SameOrigin,
+    Origin,
+    StrictOrigin,
+    OriginWhenCrossOrigin,
+    StrictOriginWhenCrossOrigin,
+    UnsafeUrl,
+}
+
+#[derive(Clone, Copy, webidl::WebIdlEnum)]
+#[webidl(name = "RequestDuplex")]
+pub enum RequestDuplexWebIdl {
+    #[webidl(token = "half")]
+    Half,
+}
+
 #[derive(webidl::WebIdlDictionary)]
 #[webidl(prefix = "RequestInit")]
 pub struct RequestInitMembers<'s> {
@@ -35,16 +69,21 @@ pub struct RequestInitMembers<'s> {
     pub body: Option<v8::Local<'s, v8::Value>>,
     #[webidl(with = request_init_signal_member)]
     pub signal: Option<Option<v8::Global<v8::Object>>>,
+    #[webidl(converter = "byte_string")]
     pub method: Option<String>,
-    pub cache: Option<String>,
+    #[webidl(converter = "enum")]
+    pub cache: Option<RequestCacheWebIdl>,
     #[webidl(converter = "enum")]
     pub mode: Option<RequestModeWebIdl>,
     #[webidl(converter = "enum")]
     pub redirect: Option<RequestRedirectModeWebIdl>,
+    #[webidl(converter = "usv_string")]
     pub referrer: Option<String>,
-    pub referrer_policy: Option<String>,
+    #[webidl(converter = "enum")]
+    pub referrer_policy: Option<ReferrerPolicyWebIdl>,
     pub integrity: Option<String>,
-    pub duplex: Option<String>,
+    #[webidl(converter = "enum")]
+    pub duplex: Option<RequestDuplexWebIdl>,
     #[webidl(with = request_init_headers_member)]
     pub headers: Option<Vec<(String, String)>>,
     #[webidl(name = "credentials", converter = "enum")]
@@ -52,6 +91,9 @@ pub struct RequestInitMembers<'s> {
     #[webidl(converter = "enum")]
     pub priority: Option<RequestPriorityWebIdl>,
     pub keepalive: Option<bool>,
+    // "any" preserves explicit null, which still makes the dictionary non-empty.
+    #[webidl(converter = "raw")]
+    pub window: Option<v8::Local<'s, v8::Value>>,
 }
 
 impl RequestInitMembers<'_> {
@@ -70,6 +112,7 @@ impl RequestInitMembers<'_> {
             || self.credentials_mode.is_some()
             || self.priority.is_some()
             || self.keepalive.is_some()
+            || self.window.is_some()
     }
 
     pub fn body_is_present(&self) -> bool {

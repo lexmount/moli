@@ -24,25 +24,19 @@ fn utf8_decoder_reprocesses_invalid_continuations_and_flushes_an_incomplete_tail
 }
 
 #[test]
-fn registered_text_decoder_shares_a_partially_consumed_utf8_sequence() {
+fn borrowed_text_decoder_shares_a_partially_consumed_utf8_sequence() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const decoder = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true});
-        globalThis.decoderView = new Proxy(decoder, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["decoderView"]);
-    let result = vm.eval(r###"(() => {
-        if (decoderView.encoding !== 'utf-8' || !decoderView.fatal || !decoderView.ignoreBOM) return 'options';
-        if (decoderView.decode(Uint8Array.of(226,130), {stream:true}) !== '') return 'prefix';
+        const proto = Object.getPrototypeOf(decoder);
+        if (Reflect.get(proto, 'encoding', decoder) !== 'utf-8' || !Reflect.get(proto, 'fatal', decoder) || !Reflect.get(proto, 'ignoreBOM', decoder)) return 'options';
+        if (proto.decode.call(decoder, Uint8Array.of(226,130), {stream:true}) !== '') return 'prefix';
         if (decoder.decode(Uint8Array.of(172)) !== '€') return 'sequence';
         decoder.decode(Uint8Array.of(194), {stream:true});
-        try { decoderView.decode(); return 'missing error'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
-        if (decoderView.decode(Uint8Array.of(65)) !== 'A') return 'reset';
+        try { proto.decode.call(decoder); return 'missing error'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        if (proto.decode.call(decoder, Uint8Array.of(65)) !== 'A') return 'reset';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -1927,6 +1921,29 @@ fn text_decoder_constructors_follow_encoding_label_whitespace_rules() {
 }
 
 #[test]
+fn text_decoder_preserves_legacy_sequences_across_empty_chunks() {
+    let mut vm = new_storage_test_vm("https://legacy-decoder-empty-chunks.test/");
+    vm.eval(include_str!(
+        "../../../../tests/fixtures/legacy-decoder-empty-chunks.js"
+    ))
+    .expect("legacy decoder contract should load");
+    vm.eval("runLegacyDecoderEmptyChunkContract().then(result => globalThis.__legacyDecoderEmptyChunkResults = result)")
+        .expect("legacy decoder contract should execute");
+    let facts: serde_json::Value = serde_json::from_str(
+        &vm.eval("JSON.stringify(__legacyDecoderEmptyChunkResults)")
+            .expect("legacy decoder results should serialize"),
+    )
+    .expect("legacy decoder results should be valid JSON");
+    let checks = facts["checks"].as_array().expect("legacy decoder checks");
+    let failures = checks
+        .iter()
+        .filter(|check| check["passed"] != true)
+        .collect::<Vec<_>>();
+    assert!(failures.is_empty(), "{failures:#?}");
+    assert_eq!(checks.len(), 54);
+}
+
+#[test]
 fn text_encoder_stream_preserves_utf16_chunk_boundaries() {
     let mut vm = new_storage_test_vm("https://text-encoder-boundaries.test/");
     vm.eval(include_str!(
@@ -2065,27 +2082,21 @@ fn decoder_stream_preserves_a_pending_legacy_byte_across_empty_offset_views() {
 }
 
 #[test]
-fn registered_writable_controller_exposes_the_original_signal_and_errors_the_writer() {
+fn borrowed_writable_controller_exposes_the_original_signal_and_errors_the_writer() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         let controller;
         const sink = new WritableStream({start(c){controller = c}});
         const writer = sink.getWriter();
         writer.closed.catch(() => {});
         writer.ready.catch(() => {});
-        globalThis.controllerView = new Proxy(controller, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["controllerView"]);
-    let result = vm.eval(r###"(() => {
-        if (controllerView.signal !== controller.signal || controllerView.signal.aborted) return 'signal';
+        const proto = Object.getPrototypeOf(controller);
+        if (Reflect.get(proto, 'signal', controller) !== controller.signal || Reflect.get(proto, 'signal', controller).aborted) return 'signal';
         if (writer.desiredSize !== 1) return 'initial';
-        controllerView.error(new Error('stop'));
+        proto.error.call(controller, new Error('stop'));
         writer.ready.catch(() => {});
         if (writer.desiredSize !== null || controller.signal.aborted) return 'error';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

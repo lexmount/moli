@@ -115,7 +115,7 @@ pub(super) struct HtmlImageElementPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLInputElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLInputElement, enumerable, signature)]
 pub(super) struct HtmlInputElementPrototypeMethodsDeclaration {
     #[webapi(method, length = 2, callback = crate::context_bootstrap::create_value_range_callback)]
     create_value_range: (),
@@ -134,7 +134,7 @@ pub(super) struct HtmlInputElementPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTextAreaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTextAreaElement, enumerable, signature)]
 pub(super) struct HtmlTextAreaElementPrototypeDeclaration {
     #[webapi(method, length = 2, callback = crate::context_bootstrap::create_value_range_callback)]
     create_value_range: (),

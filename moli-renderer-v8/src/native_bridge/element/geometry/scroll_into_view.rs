@@ -16,8 +16,14 @@ const CHILD_FRAME_DEPTH_LIMIT: usize = 16;
 struct ScrollIntoViewParams {
     horizontal: ScrollIntoViewAlignment,
     vertical: ScrollIntoViewAlignment,
-    center_if_fully_hidden: bool,
+    fragment_navigation: bool,
 }
+
+const NEAREST: ScrollIntoViewParams = ScrollIntoViewParams {
+    horizontal: ScrollIntoViewAlignment::Nearest,
+    vertical: ScrollIntoViewAlignment::Nearest,
+    fragment_navigation: false,
+};
 
 fn scroll_axis_to_expose(
     target_start: f64,
@@ -68,17 +74,7 @@ pub(crate) fn scroll_node_into_view_if_needed(
     handle: DomHandle,
     relative_rect: Option<DomScrollIntoViewRect>,
 ) -> Result<Option<bool>, moli_layout::LayoutError> {
-    scroll_node_into_view_with_params(
-        scope,
-        runtime_ptr,
-        handle,
-        relative_rect,
-        ScrollIntoViewParams {
-            horizontal: ScrollIntoViewAlignment::Nearest,
-            vertical: ScrollIntoViewAlignment::Nearest,
-            center_if_fully_hidden: true,
-        },
-    )
+    scroll_node_into_view_with_params(scope, runtime_ptr, handle, relative_rect, NEAREST)
 }
 
 pub(super) fn scroll_node_into_view(
@@ -97,7 +93,7 @@ pub(super) fn scroll_node_into_view(
         ScrollIntoViewParams {
             horizontal,
             vertical,
-            center_if_fully_hidden: false,
+            fragment_navigation: false,
         },
     )
 }
@@ -142,17 +138,45 @@ pub(crate) fn scroll_node_into_view_at_center(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> Result<Option<bool>, moli_layout::LayoutError> {
-    scroll_node_into_view_with_params(
+    scroll_node_into_view(
         scope,
         runtime_ptr,
         handle,
         None,
-        ScrollIntoViewParams {
-            horizontal: ScrollIntoViewAlignment::Center,
-            vertical: ScrollIntoViewAlignment::Center,
-            center_if_fully_hidden: false,
-        },
+        ScrollIntoViewAlignment::Center,
+        ScrollIntoViewAlignment::Center,
     )
+}
+
+const FRAGMENT_SCROLL: ScrollIntoViewParams = ScrollIntoViewParams {
+    horizontal: ScrollIntoViewAlignment::Nearest,
+    vertical: ScrollIntoViewAlignment::Start,
+    fragment_navigation: true,
+};
+
+/// The top of a document has no target element. Its viewport origin still
+/// needs to be exposed in same-origin ancestor scrollports.
+pub(crate) fn scroll_document_to_start(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+) -> Result<(), moli_layout::LayoutError> {
+    let runtime = unsafe { &mut *runtime_ptr };
+    if let Some(endpoint) = runtime.window_endpoint_for_document(document) {
+        runtime.scroll_window_endpoint_to(scope, endpoint, 0.0, 0.0);
+    }
+    if document == runtime.document_handle() {
+        return Ok(());
+    }
+    let origin = moli_layout::LayoutTransform2D::IDENTITY
+        .map_rect(moli_layout::LayoutRect::new(0.0, 0.0, 1.0, 1.0));
+    // The viewport was scrolled above. Only ancestor scrollports remain.
+    let geometry = moli_layout::LayoutScrollIntoViewGeometry {
+        target_rects: vec![origin],
+        scroll_containers: Vec::new(),
+    };
+    perform_bubbling_scroll_into_view(scope, runtime_ptr, document, geometry, FRAGMENT_SCROLL, 0)?;
+    Ok(())
 }
 
 pub(crate) fn scroll_node_into_view_at_start(
@@ -160,17 +184,7 @@ pub(crate) fn scroll_node_into_view_at_start(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> Result<Option<bool>, moli_layout::LayoutError> {
-    scroll_node_into_view_with_params(
-        scope,
-        runtime_ptr,
-        handle,
-        None,
-        ScrollIntoViewParams {
-            horizontal: ScrollIntoViewAlignment::Nearest,
-            vertical: ScrollIntoViewAlignment::Start,
-            center_if_fully_hidden: false,
-        },
-    )
+    scroll_node_into_view_with_params(scope, runtime_ptr, handle, None, FRAGMENT_SCROLL)
 }
 
 /// Blink's `PerformBubblingScrollIntoView` follows the same shape: scroll the
@@ -194,38 +208,20 @@ fn perform_bubbling_scroll_into_view(
         else {
             continue;
         };
-        let desired_x = if params.center_if_fully_hidden {
-            scroll_axis_to_expose(
-                f64::from(target_bounds.x),
-                f64::from(target_bounds.right()),
-                f64::from(metrics.scroll_offset.x),
-                f64::from(metrics.scrollport_size.width),
-            )
-        } else {
-            aligned_scroll_position(
-                f64::from(target_bounds.x),
-                f64::from(target_bounds.right()),
-                f64::from(metrics.scroll_offset.x),
-                f64::from(metrics.scrollport_size.width),
-                params.horizontal,
-            )
-        };
-        let desired_y = if params.center_if_fully_hidden {
-            scroll_axis_to_expose(
-                f64::from(target_bounds.y),
-                f64::from(target_bounds.bottom()),
-                f64::from(metrics.scroll_offset.y),
-                f64::from(metrics.scrollport_size.height),
-            )
-        } else {
-            aligned_scroll_position(
-                f64::from(target_bounds.y),
-                f64::from(target_bounds.bottom()),
-                f64::from(metrics.scroll_offset.y),
-                f64::from(metrics.scrollport_size.height),
-                params.vertical,
-            )
-        };
+        let desired_x = aligned_scroll_position(
+            f64::from(target_bounds.x),
+            f64::from(target_bounds.right()),
+            f64::from(metrics.scroll_offset.x),
+            f64::from(metrics.scrollport_size.width),
+            params.horizontal,
+        );
+        let desired_y = aligned_scroll_position(
+            f64::from(target_bounds.y),
+            f64::from(target_bounds.bottom()),
+            f64::from(metrics.scroll_offset.y),
+            f64::from(metrics.scrollport_size.height),
+            params.vertical,
+        );
         let target_x = desired_x.clamp(
             f64::from(metrics.minimum_scroll_offset.x),
             f64::from(metrics.maximum_scroll_offset.x),
@@ -291,6 +287,9 @@ fn perform_bubbling_scroll_into_view(
     let Some(frame) = runtime.child_browsing_context_host_for_document_handle(document) else {
         return Ok(changed);
     };
+    if params.fragment_navigation && !parent_shares_origin(runtime, frame) {
+        return Ok(changed);
+    }
     let Some(frame_content) = read_box_model(runtime, frame)?.map(|model| model.content) else {
         return Ok(changed);
     };
@@ -305,10 +304,10 @@ fn perform_bubbling_scroll_into_view(
         return Ok(changed);
     };
     parent_geometry.target_rects = parent_target_rects;
-    let parent_params = ScrollIntoViewParams {
-        horizontal: ScrollIntoViewAlignment::Nearest,
-        vertical: ScrollIntoViewAlignment::Nearest,
-        ..params
+    let parent_params = if params.fragment_navigation {
+        params
+    } else {
+        NEAREST
     };
     changed |= perform_bubbling_scroll_into_view(
         scope,
@@ -319,6 +318,15 @@ fn perform_bubbling_scroll_into_view(
         frame_depth + 1,
     )?;
     Ok(changed)
+}
+
+fn parent_shares_origin(runtime: &PageScriptHost, frame: DomHandle) -> bool {
+    let parent = runtime
+        .dom_host()
+        .owner_document_handle(frame)
+        .and_then(|document| runtime.child_browsing_context_host_for_document_handle(document));
+
+    runtime.child_browsing_context_child_is_same_origin(parent, frame)
 }
 
 /// Convert a rectangle carried by a child frame into the parent document's

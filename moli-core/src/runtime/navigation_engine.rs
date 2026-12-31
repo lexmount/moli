@@ -1231,33 +1231,21 @@ impl NavigationEngine {
         request_headers: moli_fetch::RequestHeaders,
         auth: Option<SubresourceAuthCredentials>,
     ) -> Result<NetworkFetchResult<NavigationResponse>> {
-        let mut request = Request::new_browser_bytes(
+        let mut request = Request::new_navigation(
             method,
-            raw_url,
+            Url::parse(raw_url).context("failed to build request")?,
             body,
             request_headers,
-            request_origin.unwrap_or_else(|| {
-                initiator_url.map_or(moli_url::WebOrigin::Opaque, moli_url::WebOrigin::from_url)
-            }),
+            initiator_url,
+            request_origin,
         )
-        .map(|request| {
-            let request = request
-                .with_request_mode(moli_fetch::RequestMode::Navigate)
-                .with_top_level_navigation_cookie_context();
-            let mut request = request.with_browser_navigation_kind(browser_navigation_kind);
-            if !infer_referrer_from_initiator {
-                request = request.without_inferred_referrer();
-            }
-            if let Some(metadata) = request_metadata {
-                request = request.with_subresource_request_metadata(metadata);
-            }
-            if let Some(initiator_url) = initiator_url {
-                request.with_initiator_url(initiator_url)
-            } else {
-                request
-            }
-        })
-        .context("failed to build request")?;
+        .with_browser_navigation_kind(browser_navigation_kind);
+        if !infer_referrer_from_initiator {
+            request = request.without_inferred_referrer();
+        }
+        if let Some(metadata) = request_metadata {
+            request = request.with_subresource_request_metadata(metadata);
+        }
         request.set_auth(auth.map(Into::into));
         self.fetch_config.bind_additional_cookie_scope(&request);
         let navigation_loader = self.navigation_resource_loader(
@@ -1327,34 +1315,22 @@ impl NavigationEngine {
         auth: Option<SubresourceAuthCredentials>,
         cancel_handle: FetchCancelHandle,
     ) -> Result<NavigationStreamingRawResponse> {
-        let mut request = Request::new_browser_bytes(
+        let mut request = Request::new_navigation(
             method,
-            raw_url,
+            Url::parse(raw_url).context("failed to build request")?,
             body,
             request_headers,
-            request_origin.unwrap_or_else(|| {
-                initiator_url.map_or(moli_url::WebOrigin::Opaque, moli_url::WebOrigin::from_url)
-            }),
+            initiator_url,
+            request_origin,
         )
-        .map(|request| {
-            let request = request
-                .with_body_text(body_text)
-                .with_request_mode(moli_fetch::RequestMode::Navigate)
-                .with_top_level_navigation_cookie_context();
-            let mut request = request.with_browser_navigation_kind(browser_navigation_kind);
-            if !infer_referrer_from_initiator {
-                request = request.without_inferred_referrer();
-            }
-            if let Some(metadata) = request_metadata {
-                request = request.with_subresource_request_metadata(metadata);
-            }
-            if let Some(initiator_url) = initiator_url {
-                request.with_initiator_url(initiator_url)
-            } else {
-                request
-            }
-        })
-        .context("failed to build request")?;
+        .with_body_text(body_text)
+        .with_browser_navigation_kind(browser_navigation_kind);
+        if !infer_referrer_from_initiator {
+            request = request.without_inferred_referrer();
+        }
+        if let Some(metadata) = request_metadata {
+            request = request.with_subresource_request_metadata(metadata);
+        }
         if request.url.scheme() == "file" {
             request = request.with_local_file_navigation_access(local_file_access);
         }

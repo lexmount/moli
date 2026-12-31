@@ -241,6 +241,34 @@
 //! receivers cannot supply a resolved instance.
 //! Resolve mutable host state after any argument conversions that can run JS.
 //!
+//! Put `signature` on an audited function template declaration to allow V8
+//! to check synchronous instance methods and accessors. This also requires
+//! [`enable_web_api_signatures`] or [`enable_web_api_signatures_for`] before
+//! installing the members on the exact registered prototype. The latter lets
+//! a host opt in by owning interface. Use either only if **all** valid
+//! receivers in the isolate use that template. V8 rejects other templates
+//! before entering Rust, including generic shells and native Proxies.
+//! Realm-specific members installed after template construction can use
+//! `#[webapi(fragment, receiver = [interfaces::Crypto], signature)]` when
+//! they have a single audited receiver. The realm still controls exposure.
+//! Install mixin members separately for each including interface. A member's
+//! signature checks the interface whose prototype exposes that member.
+//! A member can opt out with `signature = false`. Per-member receiver overrides,
+//! access policies, receiver access checks, Promise callbacks and exported
+//! callbacks retain their regular checks. A setter is evaluated separately.
+//! The signed adapter still checks the committed type field. Derived
+//! receivers also require the ordinary field ownership check to preserve their concrete identity.
+//! Ambiguous templates and isolate-local numbering disable new signatures.
+//! Registering another constructor cannot revoke a signature already installed.
+//! Hosts with independent templates for one interface must leave signatures disabled.
+//!
+//! A synchronous, read-only getter or zero-argument method on such a
+//! declaration can use `snapshot = VALUE` with a [`WebApiSnapshot`] constant.
+//! Use this only for immutable results that require no JS execution, argument
+//! conversion or access policy. Receiver checks still apply without a signature.
+//! The factory reserves field zero for the type ID and fills any snapshot
+//! fields before committing that ID. A missing field reads the private slot.
+//!
 //! Custom native predicates have signature
 //! `fn(&mut v8::PinScope, v8::Local<v8::Object>) -> bool`. Use them for checks
 //! that require a different native brand or additional native resource state.
@@ -325,6 +353,7 @@ mod interface;
 mod property;
 mod prototype;
 mod reflect;
+mod snapshot;
 mod value;
 
 pub mod __private;
@@ -364,8 +393,9 @@ macro_rules! web_api_constructor {
 }
 
 pub use brand::{
-    WebApiInstance, WebApiObjectTemplate, WebApiType, implements_interface,
-    initialize_web_api_object, register_web_api_constructor, register_web_api_interfaces,
+    WebApiInstance, WebApiObjectTemplate, WebApiType, enable_web_api_signatures,
+    enable_web_api_signatures_for, implements_interface, initialize_web_api_object,
+    register_plain_receiver, register_web_api_constructor, register_web_api_interfaces,
     register_web_api_proxy, register_web_api_type_field, web_api_object, web_api_object_target,
     web_api_object_template, web_api_object_type, web_api_object_with_prototype,
 };
@@ -394,6 +424,7 @@ pub use prototype::{
     define_to_string_tag, define_to_string_tag_with_attributes, set_declared_prototype,
     set_interface_prototype, set_required_interface_prototype,
 };
+pub use snapshot::WebApiSnapshot;
 pub use value::{WebApiTemplateValue, WebApiValue, define_array_data_property};
 
 pub use value::{serialize_v8_array, serialize_v8_iter_array};

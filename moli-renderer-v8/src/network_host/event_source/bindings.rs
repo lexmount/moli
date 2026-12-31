@@ -44,7 +44,7 @@ struct EventSourceObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::EventSource, enumerable)]
+#[webapi(interface = web_api_interfaces::EventSource, enumerable, signature)]
 struct EventSourceTemplateDeclaration {
     #[webapi(constant = "CONNECTING", value = EVENT_SOURCE_CONNECTING)]
     connecting: (),
@@ -60,7 +60,7 @@ struct EventSourceTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::EventSource)]
+#[webapi(interface = web_api_interfaces::EventSource, signature)]
 struct EventSourceAccessorsDeclaration {
     #[webapi(accessor_property, getter = event_source_url_getter, enumerable)]
     url: (),

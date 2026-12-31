@@ -227,7 +227,7 @@ pub struct VideoFrameClonePayload {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::VideoFrame, enumerable)]
+#[webapi(interface = web_api_interfaces::VideoFrame, enumerable, signature)]
 struct FramePrototype {
     #[webapi(accessor_property, resolved_getter = getter, data = v8str(scope, "format"))]
     format: (),

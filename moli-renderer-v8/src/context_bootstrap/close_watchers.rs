@@ -38,7 +38,7 @@ struct CloseWatcherObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CloseWatcher, enumerable)]
+#[webapi(interface = web_api_interfaces::CloseWatcher, signature, enumerable)]
 struct CloseWatcherPrototypeDeclaration {
     #[webapi(accessor_property, getter = oncancel_getter, setter = oncancel_setter)]
     oncancel: (),
