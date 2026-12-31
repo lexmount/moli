@@ -131,3 +131,32 @@ fn standalone_push_values_preserve_byte_snapshots_and_need_no_worker_host() {
         );
     });
 }
+
+#[test]
+fn event_counts_distinguish_missing_keys_from_zero_counts() {
+    with_values(|scope| {
+        let counts = event_counts::new_event_counts(
+            scope,
+            vec![0; event_counts::EVENT_COUNTS_TRACKED_TYPES.len()],
+        )
+        .unwrap();
+        publish(scope, "counts", counts);
+        eval(
+            scope,
+            r#"
+          if (!counts.has('click') || counts.get('click') !== 0) throw 'tracked';
+          for (const key of ['no-such-event', undefined, 'x'.repeat(128)]) {
+            if (counts.has(key) || counts.get(key) !== undefined) throw 'untracked';
+          }
+          for (const op of ['get','has']) {
+            try { counts[op](); throw 'accepted missing key'; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+            const marker = {};
+            let calls = 0;
+            try { counts[op]({toString() { calls++; throw marker; }}); throw 'swallowed error'; }
+            catch (e) { if (e !== marker || calls !== 1) throw e; }
+          }
+        "#,
+        );
+    });
+}
