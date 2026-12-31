@@ -7,6 +7,23 @@
   const attributes = { WebGLActiveInfo: ['size', 'type', 'name'], WebGLShaderPrecisionFormat: ['rangeMin', 'rangeMax', 'precision'], WebGLContextEvent: ['statusMessage'] };
   const names = [...resources, ...Object.keys(attributes)];
   for (const [label, w] of realms) {
+      await check(label + '/WEBGL_lose_context/receivers', () => {
+        const gl = new w.OffscreenCanvas(4, 4).getContext('webgl');
+        const loss = gl.getExtension('WEBGL_lose_context');
+        const proto = w.Object.getPrototypeOf(loss);
+        for (const key of ['loseContext', 'restoreContext']) {
+          const method = proto[key];
+          assert(!Object.hasOwn(loss, key) && method === loss[key], key + ' prototype');
+          const revocable = Proxy.revocable(loss, {});
+          revocable.revoke();
+          for (const value of [{}, Object.create(loss), new Proxy(loss, {}), revocable.proxy]) {
+            let error;
+            try { method.call(value); } catch (e) { error = e; }
+            assert(error instanceof w.TypeError, key + ' receiver');
+          }
+        }
+        assert(!gl.isContextLost(), 'invalid receiver changed the context');
+      });
       for (const name of names) {
         await check(label + '/' + name + '/constructor', () => {
           const C = w[name], parent = resources.includes(name) ? w.WebGLObject : name === 'WebGLContextEvent' ? w.Event : w.Object;
