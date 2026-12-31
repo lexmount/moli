@@ -52,7 +52,7 @@ struct SpeechSynthesisObjectDeclaration {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SpeechSynthesis, enumerable)]
+#[webapi(interface = web_api_interfaces::SpeechSynthesis, enumerable, signature)]
 struct SpeechSynthesisPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -145,7 +145,7 @@ struct SpeechSynthesisUtteranceObjectDeclaration<'scope> {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SpeechSynthesisUtterance, enumerable)]
+#[webapi(interface = web_api_interfaces::SpeechSynthesisUtterance, enumerable, signature)]
 struct SpeechSynthesisUtterancePrototypeDeclaration {
     #[webapi(
         accessor_property,

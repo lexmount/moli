@@ -26,7 +26,7 @@ struct ObjectDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::OverconstrainedError, enumerable)]
+#[webapi(interface = web_api_interfaces::OverconstrainedError, enumerable, signature)]
 struct PrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = constraint_getter)]
     constraint: (),

@@ -46,7 +46,7 @@ pub fn apply_options<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AudioNode, enumerable)]
+#[webapi(interface = web_api_interfaces::AudioNode, enumerable, signature)]
 struct AudioNodePrototypeDeclaration {
     #[webapi(method, length = 1, resolved_callback = audio_node_connect_callback)]
     connect: (),
@@ -67,7 +67,7 @@ struct AudioNodePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AudioDestinationNode, enumerable)]
+#[webapi(interface = web_api_interfaces::AudioDestinationNode, enumerable, signature)]
 struct DestinationPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = max_channel_count_getter)]
     max_channel_count: (),

@@ -9,7 +9,7 @@ use offline_context_options::{
 };
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
+#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable, signature)]
 pub(super) struct BaseAudioContextMetadata {
     #[webapi(accessor_property, resolved_getter = destination_getter)]
     destination: (),
@@ -20,7 +20,7 @@ pub(super) struct BaseAudioContextMetadata {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::OfflineAudioContext, enumerable)]
+#[webapi(interface = web_api_interfaces::OfflineAudioContext, enumerable, signature)]
 pub(super) struct OfflineAudioContextMetadata {
     #[webapi(accessor_property, resolved_getter = offline_length_getter)]
     length: (),
