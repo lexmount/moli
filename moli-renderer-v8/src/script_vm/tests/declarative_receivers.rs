@@ -424,6 +424,7 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::SVGElement::DESCRIPTOR, true),
             (api::HTMLInputElement::DESCRIPTOR, true),
             (api::HTMLTextAreaElement::DESCRIPTOR, true),
+            (api::Node::DESCRIPTOR, true),
             (api::HTMLAnchorElement::DESCRIPTOR, true),
             (api::HTMLElement::DESCRIPTOR, true),
             (api::HTMLButtonElement::DESCRIPTOR, true),

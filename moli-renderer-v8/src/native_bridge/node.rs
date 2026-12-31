@@ -52,7 +52,7 @@ pub(super) use self::tree::*;
 // V8's interceptor path. A Node signature there adds a template walk on
 // top of the concrete brand check needed to distinguish Attr from tree nodes.
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Node, enumerable)]
+#[webapi(interface = web_api_interfaces::Node, enumerable, signature)]
 struct NodePrototypeReflectionDeclaration {
     #[webapi(accessor_property = "nodeType", resolved_getter = node_node_type_getter_function)]
     node_type: (),
