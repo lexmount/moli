@@ -269,6 +269,11 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DynamicsCompressorNode::NAME
             | api::ElementInternals::NAME
             | api::EncodedAudioChunk::NAME
+            | api::Event::NAME
+            | api::CloseEvent::NAME
+            | api::ErrorEvent::NAME
+            | api::MessageEvent::NAME
+            | api::ProgressEvent::NAME
             | api::EventCounts::NAME
             | api::EventSource::NAME
             | api::External::NAME
