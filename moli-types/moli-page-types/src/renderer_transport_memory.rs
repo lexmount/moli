@@ -347,11 +347,12 @@ fn response_started_charge(response: &SubresourceResponseStarted) -> usize {
         )
         .saturating_add(headers_charge(&response.response_headers))
         .saturating_add(
-            response
-                .network_request_extra_info
-                .as_ref()
-                .map(request_extra_info_charge)
-                .unwrap_or(0),
+            // Charge every item for its retained observation, including
+            // the out-of-line request metadata even when the Page shares it.
+            response.network_request_extra_info().map_or(0, |info| {
+                std::mem::size_of::<NetworkRequestExtraInfo>()
+                    .saturating_add(request_extra_info_charge(info))
+            }),
         )
         .saturating_add(response.cookie_set_reports.len().saturating_mul(256))
 }
@@ -393,6 +394,7 @@ fn redirect_charge(redirect: &NavigationRedirect) -> usize {
 }
 
 fn network_record_charge(record: &SubresourceNetworkRecord) -> usize {
+    let outcome = record.outcome();
     let record = record.inner.as_ref();
     let mut total = record
         .frame_id
@@ -409,7 +411,7 @@ fn network_record_charge(record: &SubresourceNetworkRecord) -> usize {
                 .map(headers_charge)
                 .unwrap_or(0),
         );
-    total = total.saturating_add(match &record.outcome {
+    total = total.saturating_add(match outcome {
         SubresourceNetworkOutcome::Success {
             redirect_chain,
             final_url,

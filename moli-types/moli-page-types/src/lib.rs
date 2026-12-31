@@ -584,7 +584,7 @@ impl ScriptNetworkOutputItem {
         match self {
             Self::SubresourceNetworkRecord(record) => {
                 let SubresourceNetworkOutcome::Success { response_body, .. } =
-                    &mut Arc::make_mut(&mut record.inner).outcome
+                    Arc::make_mut(&mut record.outcome)
                 else {
                     return None;
                 };
@@ -1080,6 +1080,9 @@ impl DocumentStartScript {
 #[derive(Debug, Clone)]
 pub struct SubresourceNetworkRecord {
     inner: Arc<SubresourceNetworkRecordInner>,
+    // Restoring a queued response body changes only the outcome. The
+    // consumer can keep sharing the Page's request and transport facts.
+    outcome: Arc<SubresourceNetworkOutcome>,
 }
 
 #[derive(Debug, Clone)]
@@ -1091,7 +1094,6 @@ struct SubresourceNetworkRecordInner {
     websocket_socket_id: Option<u64>,
     resource_type: SubresourceResourceType,
     request_initiator_type: SubresourceRequestInitiatorType,
-    outcome: SubresourceNetworkOutcome,
     cookie_set_reports: Vec<StoredCookieSetReport>,
     from_cache: bool,
     network_request_headers: Option<Vec<(String, String)>>,
@@ -1176,7 +1178,9 @@ pub struct SubresourceResponseStarted {
     response_headers: Vec<(String, Vec<u8>)>,
     cookie_set_reports: Vec<StoredCookieSetReport>,
     from_cache: bool,
-    network_request_extra_info: Option<NetworkRequestExtraInfo>,
+    // The Page log and the protocol stream retain the same transport
+    // observation. Keep the headers and cookie report together.
+    network_request_extra_info: Option<Arc<NetworkRequestExtraInfo>>,
     network_metadata: NetworkResponseMetadata,
 }
 
@@ -1219,18 +1223,18 @@ impl PartialEq for SubresourceNetworkRecord {
     fn eq(&self, other: &Self) -> bool {
         let left = self.inner.as_ref();
         let right = other.inner.as_ref();
-        Arc::ptr_eq(&self.inner, &other.inner)
+        (Arc::ptr_eq(&self.inner, &other.inner)
             || (left.frame_id == right.frame_id
                 && left.document_url == right.document_url
                 && left.websocket_socket_id == right.websocket_socket_id
                 && left.request == right.request
                 && left.resource_type == right.resource_type
                 && left.request_initiator_type == right.request_initiator_type
-                && left.outcome == right.outcome
                 && left.cookie_set_reports == right.cookie_set_reports
                 && left.from_cache == right.from_cache
                 && left.network_request_headers == right.network_request_headers
-                && left.network_metadata == right.network_metadata)
+                && left.network_metadata == right.network_metadata))
+            && self.outcome == other.outcome
     }
 }
 
@@ -1389,12 +1393,12 @@ impl SubresourceResponseStarted {
         mut self,
         extra_info: Option<NetworkRequestExtraInfo>,
     ) -> Self {
-        self.network_request_extra_info = extra_info;
+        self.network_request_extra_info = extra_info.map(Arc::new);
         self
     }
 
     pub fn network_request_extra_info(&self) -> Option<&NetworkRequestExtraInfo> {
-        self.network_request_extra_info.as_ref()
+        self.network_request_extra_info.as_deref()
     }
 
     pub fn with_network_metadata(mut self, network_metadata: NetworkResponseMetadata) -> Self {
@@ -2183,6 +2187,7 @@ impl SubresourceNetworkRecord {
             request_data.cookie_report = Some(info.cookie_report.clone());
         }
         Some(Self {
+            outcome: Arc::new(outcome),
             inner: Arc::new(SubresourceNetworkRecordInner {
                 frame_id: request.frame_id.clone(),
                 document_url: request.document_url.clone(),
@@ -2191,7 +2196,6 @@ impl SubresourceNetworkRecord {
                 websocket_socket_id: None,
                 resource_type: request.resource_type,
                 request_initiator_type: request.request_initiator_type,
-                outcome,
                 cookie_set_reports: response
                     .map(|response| response.cookie_set_reports.clone())
                     .unwrap_or_default(),
@@ -2257,6 +2261,14 @@ impl SubresourceNetworkRecord {
         cookie_set_reports: Vec<StoredCookieSetReport>,
     ) -> Self {
         Self {
+            outcome: Arc::new(SubresourceNetworkOutcome::Success {
+                redirect_chain,
+                final_url,
+                status,
+                status_text: None,
+                response_headers,
+                response_body,
+            }),
             inner: Arc::new(SubresourceNetworkRecordInner {
                 frame_id,
                 document_url,
@@ -2271,14 +2283,6 @@ impl SubresourceNetworkRecord {
                 websocket_socket_id: None,
                 resource_type,
                 request_initiator_type: SubresourceRequestInitiatorType::Script,
-                outcome: SubresourceNetworkOutcome::Success {
-                    redirect_chain,
-                    final_url,
-                    status,
-                    status_text: None,
-                    response_headers,
-                    response_body,
-                },
                 cookie_set_reports,
                 from_cache: false,
                 network_request_headers: None,
@@ -2298,6 +2302,7 @@ impl SubresourceNetworkRecord {
         error_text: String,
     ) -> Self {
         Self {
+            outcome: Arc::new(SubresourceNetworkOutcome::Failure { error_text }),
             inner: Arc::new(SubresourceNetworkRecordInner {
                 frame_id,
                 document_url,
@@ -2312,7 +2317,6 @@ impl SubresourceNetworkRecord {
                 websocket_socket_id: None,
                 resource_type,
                 request_initiator_type: SubresourceRequestInitiatorType::Script,
-                outcome: SubresourceNetworkOutcome::Failure { error_text },
                 cookie_set_reports: Vec::new(),
                 from_cache: false,
                 network_request_headers: None,
@@ -2355,7 +2359,7 @@ impl SubresourceNetworkRecord {
     /// The diagnostic record can keep its original complete redirect chain.
     pub fn with_redirect_chain(mut self, redirects: Vec<NavigationRedirect>) -> Self {
         if let SubresourceNetworkOutcome::Success { redirect_chain, .. } =
-            &mut Arc::make_mut(&mut self.inner).outcome
+            Arc::make_mut(&mut self.outcome)
         {
             *redirect_chain = redirects;
         }
@@ -2364,8 +2368,7 @@ impl SubresourceNetworkRecord {
 
     /// Keeps a consumer's detailed diagnostic without rebuilding the terminal.
     pub fn with_error_text(mut self, error: impl Into<String>) -> Self {
-        if let SubresourceNetworkOutcome::Failure { error_text } =
-            &mut Arc::make_mut(&mut self.inner).outcome
+        if let SubresourceNetworkOutcome::Failure { error_text } = Arc::make_mut(&mut self.outcome)
         {
             *error_text = error.into();
         }
@@ -2376,7 +2379,7 @@ impl SubresourceNetworkRecord {
         if let SubresourceNetworkOutcome::Success {
             status_text: current,
             ..
-        } = &mut Arc::make_mut(&mut self.inner).outcome
+        } = Arc::make_mut(&mut self.outcome)
         {
             *current = Some(status_text.into());
         }
@@ -2458,11 +2461,11 @@ impl SubresourceNetworkRecord {
     }
 
     pub fn outcome(&self) -> &SubresourceNetworkOutcome {
-        &self.inner.outcome
+        &self.outcome
     }
 
     pub fn try_response_body_byte_eq(&self, other: &Self) -> io::Result<bool> {
-        match (&self.inner.outcome, &other.inner.outcome) {
+        match (self.outcome(), other.outcome()) {
             (
                 SubresourceNetworkOutcome::Success {
                     response_body: left,
@@ -3961,8 +3964,14 @@ mod tests {
 
         assert!(Arc::ptr_eq(&record.inner, &cloned.inner));
 
+        let updated = cloned.clone().with_error_text("cancelled");
+        assert!(Arc::ptr_eq(&record.inner, &updated.inner));
+        assert_ne!(record, updated);
+        assert_eq!(record, cloned);
+
         let modified = cloned.with_from_cache(true);
         assert!(!Arc::ptr_eq(&record.inner, &modified.inner));
+        assert!(Arc::ptr_eq(&record.outcome, &modified.outcome));
         assert!(!record.from_cache());
         assert!(modified.from_cache());
     }
@@ -4383,6 +4392,36 @@ mod tests {
     }
 
     #[test]
+    fn publishing_a_response_keeps_the_observed_request_independent_of_replacements() {
+        let url = test_url("/resource");
+        let report = moli_cookie_jar::BrowserCookieStore::default()
+            .cookie_access_report_for_request(
+                &url,
+                moli_cookie_jar::NetworkCookieRequestContext::subresource("GET")
+                    .with_initiator_url(&url, &url),
+            );
+        let response = SubresourceResponseStarted::new(
+            SubresourceNetworkRequestHandle::new(17),
+            Vec::new(),
+            url,
+            200,
+            Vec::new(),
+            Vec::new(),
+        )
+        .with_network_request_extra_info(Some(NetworkRequestExtraInfo {
+            headers: vec![("Accept".into(), "*/*".into())],
+            cookie_report: report,
+        }));
+        let published = response.clone();
+        let cleared = response.with_network_request_extra_info(None);
+        assert!(cleared.network_request_headers().is_none());
+        assert_eq!(
+            published.network_request_headers().unwrap(),
+            [("Accept".to_owned(), "*/*".to_owned())]
+        );
+    }
+
+    #[test]
     fn navigation_response_round_trip_preserves_transport_cookie_report() {
         let url = test_url("/script.js");
         let mut jar = moli_cookie_jar::BrowserCookieStore::default();
@@ -4517,6 +4556,19 @@ mod tests {
         };
         assert_eq!(record.request_handle(), Some(handle));
         assert_eq!(record.request(), request.request());
+
+        let mut delivered =
+            ScriptNetworkOutputItem::SubresourceNetworkRecord(Box::new(record.clone()));
+        *delivered.observation_response_body_mut().unwrap() =
+            SubresourceResponseBody::uncaptured(3);
+        let ScriptNetworkOutputItem::SubresourceNetworkRecord(delivered) = delivered else {
+            unreachable!()
+        };
+        assert!(Arc::ptr_eq(&record.inner, &delivered.inner));
+        assert!(!Arc::ptr_eq(&record.outcome, &delivered.outcome));
+        assert!(
+            matches!(delivered.outcome(), SubresourceNetworkOutcome::Success { response_body, .. } if !response_body.is_captured())
+        );
         assert_eq!(
             record.request_initiator_type(),
             SubresourceRequestInitiatorType::Parser
