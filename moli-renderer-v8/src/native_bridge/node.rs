@@ -123,9 +123,9 @@ struct NodePrototypeReflectionDeclaration {
 }
 
 macro_rules! declare_parent_node_prototype {
-    ($declaration:ident, $($binding:tt)*) => {
+    ($declaration:ident, $owner:ident) => {
         #[derive(WebApiFunctionTemplate)]
-        #[webapi($($binding)*)]
+        #[webapi(interface = web_api_interfaces::$owner, enumerable)]
         struct $declaration {
             #[webapi(accessor_property, getter = parent_node_children_getter_function)]
             children: (),
@@ -151,17 +151,13 @@ macro_rules! declare_parent_node_prototype {
     };
 }
 
+// The mixin shares callbacks. Each prototype requires its own receiver.
+declare_parent_node_prototype!(DocumentParentNodePrototypeDeclaration, Document);
 declare_parent_node_prototype!(
-    ParentNodePrototypeDeclaration,
-    name = "ParentNode",
-    enumerable
+    DocumentFragmentParentNodePrototypeDeclaration,
+    DocumentFragment
 );
-// A mixin member must validate the interface whose prototype owns it.
-declare_parent_node_prototype!(
-    DocumentParentNodePrototypeDeclaration,
-    interface = web_api_interfaces::Document,
-    enumerable
-);
+declare_parent_node_prototype!(ElementParentNodePrototypeDeclaration, Element);
 
 macro_rules! declare_child_node {
     ($($declaration:ident => $owner:ident),+ $(,)?) => {
@@ -715,19 +711,23 @@ pub(crate) fn install_node_template_bindings<'s>(
     interface_name: &str,
 ) {
     let prototype = template.prototype_template(scope);
-    if interface_name == "Node" {
-        NodePrototypeReflectionDeclaration::initialize_prototype_template(scope, prototype);
-    }
-    if interface_name == "Document" {
-        DocumentParentNodePrototypeDeclaration::initialize_prototype_template(scope, prototype);
-    } else if matches!(interface_name, "DocumentFragment" | "Element") {
-        ParentNodePrototypeDeclaration::initialize_prototype_template(scope, prototype);
-    }
     match interface_name {
+        "Node" => {
+            NodePrototypeReflectionDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "Document" => {
+            DocumentParentNodePrototypeDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "DocumentFragment" => {
+            DocumentFragmentParentNodePrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
         "DocumentType" => {
             DocumentTypeChildNodeDeclaration::initialize_prototype_template(scope, prototype);
         }
         "Element" => {
+            ElementParentNodePrototypeDeclaration::initialize_prototype_template(scope, prototype);
             ElementChildNodeDeclaration::initialize_prototype_template(scope, prototype);
             ElementSiblingDeclaration::initialize_prototype_template(scope, prototype);
         }
