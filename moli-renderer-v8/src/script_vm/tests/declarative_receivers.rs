@@ -54,6 +54,18 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::WebGL2RenderingContext::DESCRIPTOR, true),
             (api::GPUDevice::DESCRIPTOR, true),
             (api::History::DESCRIPTOR, true),
+            (api::Headers::DESCRIPTOR, true),
+            (api::FormData::DESCRIPTOR, true),
+            (api::Request::DESCRIPTOR, true),
+            (api::Response::DESCRIPTOR, true),
+            (api::URL::DESCRIPTOR, true),
+            (api::URLSearchParams::DESCRIPTOR, true),
+            (api::URLPattern::DESCRIPTOR, true),
+            (api::TextDecoder::DESCRIPTOR, true),
+            (api::TextEncoder::DESCRIPTOR, true),
+            (api::WebSocket::DESCRIPTOR, true),
+            (api::XMLHttpRequest::DESCRIPTOR, true),
+            (api::XMLHttpRequestEventTarget::DESCRIPTOR, true),
             (api::FileSystem::DESCRIPTOR, true),
             (api::FileSystemDirectoryEntry::DESCRIPTOR, true),
             (api::FileSystemDirectoryReader::DESCRIPTOR, true),
@@ -143,6 +155,52 @@ fn set_matrix_value_checks_mutable_receivers_before_string_conversion() {
         const returned = set.call(matrix, 'matrix(1, 0, 0, 1, 4, 6)');
         assert(returned === matrix && get.call(matrix) === 4, 'detached mutable receiver');
         assert(set.call(matrix, '') === matrix && get.call(matrix) === 0, 'reset');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_fetch_and_url_members_accept_only_their_native_receiver() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const xhr = new other.XMLHttpRequest();
+        const response = new other.Response('abc', {headers: {x: 'foreign'}});
+        const url = new other.URL('https://example.test:8080/?a=one&b=two');
+        for (const [name, property, value] of [
+            ['Request', 'method', new other.Request(url.href)],
+            ['Response', 'status', response],
+            ['URL', 'port', url],
+            ['URLSearchParams', 'size', url.searchParams],
+            ['URLPattern', 'pathname', new other.URLPattern({pathname: '/a'})],
+            ['TextEncoder', 'encoding', new other.TextEncoder()],
+            ['TextDecoder', 'encoding', new other.TextDecoder()],
+            ['XMLHttpRequestEventTarget', 'onload', xhr.upload],
+            ['XMLHttpRequest', 'readyState', xhr],
+        ]) {
+          const get = Object.getOwnPropertyDescriptor(realm[name].prototype, property).get;
+          const expected = value[property];
+          check(realm, value, get);
+          Object.setPrototypeOf(value, null);
+          assert(get.call(value) === expected, name + '.' + property);
+        }
+        const headers = Object.getOwnPropertyDescriptor(realm.Response.prototype, 'headers').get.call(response);
+        const data = new other.FormData();
+        data.append('x', 'body');
+        for (const [type, instance, expected] of [
+            [realm.Headers, headers, 'foreign'], [realm.FormData, data, 'body'],
+        ]) {
+          check(realm, instance, type.prototype.get);
+          Object.setPrototypeOf(instance, null);
+          assert(type.prototype.get.call(instance, 'x') === expected, type.name);
+        }
+        check(realm, response, realm.Response.prototype.text, true);
       }
     })()"#,
     )

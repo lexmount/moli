@@ -281,6 +281,10 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::FileSystemHandle::NAME
             | api::FileSystemWritableFileStream::NAME
             | api::FontFaceSetLoadEvent::NAME
+            | api::FormData::NAME
+            | api::Headers::NAME
+            | api::Request::NAME
+            | api::Response::NAME
             | api::Geolocation::NAME
             | api::History::NAME
             | api::IDBFactory::NAME
@@ -318,10 +322,15 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::StorageBucket::NAME
             | api::StylePropertyMap::NAME
             | api::TaskPriorityChangeEvent::NAME
+            | api::TextDecoder::NAME
             | api::TextDecoderStream::NAME
+            | api::TextEncoder::NAME
             | api::TextMetrics::NAME
             | api::TextEncoderStream::NAME
             | api::TrustedTypePolicy::NAME
+            | api::URL::NAME
+            | api::URLPattern::NAME
+            | api::URLSearchParams::NAME
             | api::VTTRegion::NAME
             | api::Viewport::NAME
             | api::VisualViewport::NAME
@@ -331,8 +340,11 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::WebGLRenderingContext::NAME
             | api::WebGLShaderPrecisionFormat::NAME
             | api::WEBGLLoseContext::NAME
+            | api::WebSocket::NAME
             | api::WebSocketError::NAME
             | api::WebSocketStream::NAME
+            | api::XMLHttpRequest::NAME
+            | api::XMLHttpRequestEventTarget::NAME
             | api::Worker::NAME
             | api::XMLSerializer::NAME
             | api::XPathEvaluator::NAME
