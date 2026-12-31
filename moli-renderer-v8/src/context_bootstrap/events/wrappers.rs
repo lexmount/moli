@@ -286,12 +286,12 @@ fn event_attribute_getter<'s, const PROJECTION: u8>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, args.this()).is_none() {
+    let state = moli_webapi::events::state::EventState::new(scope, args.this());
+    if state.initialized(scope).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    let state = event_backing(scope, args.this());
-    let Some(value) = state.get(scope, args.data()) else {
+    let Some(value) = state.backing().get(scope, args.data()) else {
         return;
     };
     let projection = match PROJECTION {
