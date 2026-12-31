@@ -8,6 +8,44 @@ fn receiver_test_vm() -> crate::runtime::PageVmTaskExecutorTestHarness {
     vm
 }
 
+#[test]
+fn window_node_members_accept_live_detached_and_reparented_receivers() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const doc = other.document.implementation.createHTMLDocument('');
+        const parsed = new other.DOMParser().parseFromString('<select><option>A</option></select>', 'text/html');
+        const nodeType = Object.getOwnPropertyDescriptor(realm.Node.prototype, 'nodeType').get;
+        const parent = Object.getOwnPropertyDescriptor(realm.Node.prototype, 'parentNode').get;
+        const text = doc.createTextNode('abc');
+        const fragment = doc.createDocumentFragment();
+        const attr = parsed.querySelector('select').setAttributeNode(doc.createAttribute('title'));
+        assert(attr === null, 'new attribute');
+        fragment.append(text);
+        const title = parsed.querySelector('select').getAttributeNode('title');
+        for (const node of [other.document, doc, doc.doctype, text, title, fragment,
+                            parsed, parsed.querySelector('select'), parsed.querySelector('option').cloneNode()]) {
+          getters(realm, 'Node', node, ['nodeType', 'nodeName', 'ownerDocument']);
+        }
+        getters(realm, 'DocumentType', doc.doctype, ['name']);
+        getters(realm, 'Attr', title, ['name', 'value']);
+        getters(realm, 'CharacterData', text, ['length']);
+        getters(realm, 'Text', text, ['wholeText']);
+        check(realm, fragment, realm.DocumentFragment.prototype.getElementById);
+        other.document.adoptNode(fragment);
+        Object.setPrototypeOf(text, null);
+        assert(nodeType.call(text) === 3 && parent.call(text) === fragment, 'adopted Text');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
 fn finish_receiver_checks(vm: &mut crate::runtime::PageVmTaskExecutorTestHarness) {
     vm.eval("receiverChecks.finish()").unwrap();
     vm.eval("0").unwrap();
@@ -35,6 +73,11 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::SourceBuffer::DESCRIPTOR, true),
             (api::SourceBufferList::DESCRIPTOR, true),
             (api::DOMPoint::DESCRIPTOR, true),
+            (api::Attr::DESCRIPTOR, true),
+            (api::CharacterData::DESCRIPTOR, true),
+            (api::DocumentFragment::DESCRIPTOR, true),
+            (api::DocumentType::DESCRIPTOR, true),
+            (api::Text::DESCRIPTOR, true),
             (api::DOMTokenList::DESCRIPTOR, true),
             (api::CSSRGB::DESCRIPTOR, true),
             (api::CSSColor::DESCRIPTOR, true),

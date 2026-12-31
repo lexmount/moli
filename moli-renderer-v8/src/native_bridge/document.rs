@@ -688,14 +688,14 @@ struct DocumentObsoleteMethodsPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DocumentFragment, enumerable)]
+#[webapi(interface = web_api_interfaces::DocumentFragment, enumerable, signature)]
 struct DocumentFragmentGetElementByIdPrototypeDeclaration {
     #[webapi(method, length = 1, callback = document_fragment_get_element_by_id_callback)]
     get_element_by_id: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DocumentFragment)]
+#[webapi(interface = web_api_interfaces::DocumentFragment, signature)]
 struct DocumentFragmentCollectionQueryPrototypeDeclaration {
     #[webapi(
         method,
