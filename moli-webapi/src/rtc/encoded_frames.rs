@@ -187,18 +187,10 @@ pub fn video_constructor<'s>(
     }
 }
 
-fn target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    moli_webapi_declare::web_api_object_target(scope, object).expect("validated encoded frame")
-}
-
 fn frame_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::ArrayBuffer> {
-    let object = target(scope, object);
     v8::Local::try_from(get_private_value(scope, object, DATA).expect("native encoded frame data"))
         .expect("encoded frame data is an ArrayBuffer")
 }
@@ -207,7 +199,6 @@ fn frame_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    let object = target(scope, object);
     v8::Local::try_from(get_private_value(scope, object, METADATA).expect("native frame metadata"))
         .expect("encoded frame metadata is a private dictionary")
 }
@@ -217,7 +208,7 @@ fn frame_type<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = target(scope, args.this());
+    let object = args.this();
     rv.set(get_private_value(scope, object, TYPE).expect("encoded video frame type"));
 }
 
@@ -237,7 +228,7 @@ fn set_data<'s>(
     let Some(parsed) = webidl::parse_args::<DataArgs>(scope, &args) else {
         return;
     };
-    let object = target(scope, args.this());
+    let object = args.this();
     set_private_value(scope, object, DATA, parsed.value.into());
 }
 
@@ -268,7 +259,6 @@ fn copy_frame<'s>(
 ) -> Option<()> {
     // Read internal data after all argument conversions: a metadata getter may
     // have replaced or detached the original data. No public frame getters run.
-    let original = target(scope, original);
     let buffer = frame_data(scope, original);
     if buffer.was_detached() {
         throw_type_error(scope, "Cannot copy detached encoded frame data.");
@@ -380,7 +370,8 @@ pub fn write_clone<'s>(
     serializer: &dyn v8::ValueSerializerHelper,
     kind: FrameKind,
 ) -> Option<bool> {
-    let object = target(scope, object);
+    let object =
+        moli_webapi_declare::web_api_object_target(scope, object).expect("validated encoded frame");
     if matches!(kind, FrameKind::Video) {
         let value = get_private_value(scope, object, TYPE)?;
         if !serializer.write_value(scope.get_current_context(), value)? {

@@ -528,8 +528,7 @@ fn payload_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let key = args.data().to_rust_string_lossy(scope);
-    let target = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated value event receiver");
+    let target = args.this();
     if let Some(value) = event_private_value(scope, target, &key) {
         rv.set(value);
     }

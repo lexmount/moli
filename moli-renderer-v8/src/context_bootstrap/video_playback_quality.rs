@@ -70,8 +70,7 @@ pub(crate) fn get_video_playback_quality<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated video receiver");
+    let receiver = args.this();
     let creation_time = document_creation_time(scope, receiver);
     let context = receiver
         .get_creation_context(scope)
@@ -119,8 +118,7 @@ fn slot_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let target = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated playback-quality receiver");
+    let target = args.this();
     let slot = args.data().to_rust_string_lossy(scope);
     rv.set(get_private_value(scope, target, &slot).expect("playback-quality snapshot value"));
 }

@@ -69,10 +69,8 @@ impl<'s> webidl::WebIdlConverter<'s> for custom_elements::CustomElementRegistryA
                 brand_check: web_api_interfaces::CustomElementRegistry::is_instance,
             },
         )?;
-        let target = moli_webapi_declare::web_api_object_target(scope, registry.0)
-            .expect("converted CustomElementRegistry has native identity");
         Ok(Self::Registry(custom_elements::registry_store_key(
-            scope, target,
+            scope, registry.0,
         )))
     }
 }

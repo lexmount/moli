@@ -148,14 +148,6 @@ pub(super) fn install<'s>(
     }
 }
 
-fn target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    moli_webapi_declare::web_api_object_target(scope, object)
-        .expect("validated media-source receiver")
-}
-
 pub(super) fn media_source_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -467,7 +459,7 @@ fn list_length<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let list = target(scope, args.this());
+    let list = args.this();
     rv.set_uint32(list_buffers(scope, list).map_or(0, |buffers| buffers.length()));
 }
 
