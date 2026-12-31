@@ -15,12 +15,20 @@ linker = "scripts/link-linux.sh"
 # Reuse the ThinLTO backends across test binaries and incremental links.
 rustflags = ["-Clink-arg=-Wl,--thinlto-cache-dir=target/thinlto-cache"]
 
+# Bound ThinLTO imports while keeping small V8 callbacks inlineable.
+# Recheck the threshold when upgrading V8 or LLVM.
+[target.'cfg(any(all(target_os = "linux", any(target_env = "gnu", target_env = "ohos")), target_os = "macos", target_os = "android"))']
+rustflags = ["-Clink-arg=-Wl,-mllvm,-import-instr-limit=28"]
+
 [target.'cfg(target_env = "msvc")']
 linker = "rust-lld"
 # Native builds pass these flags to proc macros too. Cargo adds
 # -C prefer-dynamic, which rustc rejects with linker plugin LTO on MSVC.
 # Chromium's UCRT shim and the bundled C++ runtime use the static release CRT.
-rustflags = ["-Cprefer-dynamic=no", "-Ctarget-feature=+crt-static"]
+rustflags = [
+    "-Cprefer-dynamic=no", "-Ctarget-feature=+crt-static",
+    "-Clink-arg=/mllvm:-import-instr-limit=28",
+]
 
 [target.'cfg(target_os = "macos")']
 linker = "scripts/link-macos.sh"

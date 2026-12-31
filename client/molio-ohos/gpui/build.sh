@@ -37,7 +37,10 @@ cd "$stage/example"
 lib="$PWD/ohos/entry/libs/arm64-v8a"
 mkdir -p "$lib"
 echo '{ global: molio_browser_*; local: *; };' > engine.map
-"$CC_aarch64_unknown_linux_ohos" -shared -Wl,-u,molio_browser_open,-u,molio_browser_send,-u,molio_browser_close,-u,molio_browser_state,-u,molio_browser_wait_frame,-u,molio_browser_frame,--version-script=engine.map,--gc-sections,-z,defs,-soname,libmolio_engine.so -s "$CARGO_TARGET_DIR/$target/release/libmolio_ohos.a" -ldl -lm -lc++ -lz -lohinput -ldeviceinfo_ndk.z -o "$lib/libmolio_engine.so"
+lld="$(dirname "$(rustc --print target-libdir)")/bin/gcc-ld/ld.lld"
+"$CC_aarch64_unknown_linux_ohos" --ld-path="$lld" \
+    -Wl,-mllvm,-import-instr-limit=28 \
+    -shared -Wl,-u,molio_browser_open,-u,molio_browser_send,-u,molio_browser_close,-u,molio_browser_state,-u,molio_browser_wait_frame,-u,molio_browser_frame,--version-script=engine.map,--gc-sections,-z,defs,-soname,libmolio_engine.so -s "$CARGO_TARGET_DIR/$target/release/libmolio_ohos.a" -ldl -lm -lc++ -lz -lohinput -ldeviceinfo_ndk.z -o "$lib/libmolio_engine.so"
 MOLIO_ENGINE_DIR="$lib" cargo build --locked --manifest-path "$src/Cargo.toml" --target "$target"
 bash "$src/package.sh" "$stage"
 dest="$CARGO_TARGET_DIR/molio-gpui"
