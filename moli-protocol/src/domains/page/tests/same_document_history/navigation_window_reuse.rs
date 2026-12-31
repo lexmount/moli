@@ -12,6 +12,10 @@ async fn check_navigation_window_reuse(mode: &str, replace_again: bool) {
     let reused = matches!(mode, "http" | "srcdoc");
     let mut expected = json!({
         "sameNavigation": reused,
+        "newHistory": true,
+        "oldHistoryState": "SecurityError",
+        "currentState": null,
+        "sameHistory": true,
         "sameRealm": reused,
         "documentChanged": true,
         "marker": reused,
@@ -23,6 +27,8 @@ async fn check_navigation_window_reuse(mode: &str, replace_again: bool) {
     if replace_again {
         expected["second"] = json!({
             "newNavigation": true,
+            "newHistory": true,
+            "oldHistoryState": "SecurityError",
             "newRealm": true,
             "marker": false,
             "oldEntries": 0,
@@ -91,4 +97,42 @@ async fn navigation_window_reuse_ends_after_initial_blank_fragment_navigation_in
     for replace_again in [false, true] {
         check_navigation_window_reuse("fragment", replace_again).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn navigation_window_reuse_replaces_only_the_popups_history() {
+    run_history_test(async {
+        let mut page = SameDocumentPage::new().await;
+        let result = page
+            .evaluate(
+                r#"(async () => {
+            const parentHistory = history;
+            const popup = open('/history.html?popup');
+            const before = popup.history;
+            await new Promise(resolve => popup.addEventListener('load', resolve, {once: true}));
+            const current = popup.history;
+            popup.document.open();
+            const result = {
+                newHistory: current !== before,
+                sameAfterOpen: current === popup.history,
+                sameOpenerHistory: history === parentHistory,
+                distinct: current !== history,
+            };
+            popup.document.close();
+            popup.close();
+            return result;
+        })()"#,
+            )
+            .await;
+        assert_eq!(
+            result,
+            json!({
+                "newHistory": true,
+                "sameAfterOpen": true,
+                "sameOpenerHistory": true,
+                "distinct": true,
+            })
+        );
+    })
+    .await;
 }

@@ -12,13 +12,8 @@ pub(super) fn bind_navigation_owner<'s>(
     navigation: v8::Local<'s, v8::Object>,
     owner: v8::Local<'s, v8::Object>,
 ) {
-    // A reused Window keeps its Navigation and listeners. Popup history can
-    // be installed before the incoming Document has a handle, so discard the
-    // outgoing marker even when there is no replacement marker yet.
-    let document = navigation_owner_document(scope, owner)
-        .map(|document| v8::BigInt::new_from_u64(scope, document.index() as u64).into())
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(scope, navigation, NAVIGATION_DOCUMENT_SLOT, document);
+    // A reused Window keeps its Navigation and listeners across Documents.
+    bind_navigation_document(scope, navigation, owner);
     if let Some(local_window_id) = navigation_owner_local_window_id(scope, owner) {
         let value = v8::BigInt::new_from_u64(scope, local_window_id);
         set_private_value(
@@ -28,6 +23,19 @@ pub(super) fn bind_navigation_owner<'s>(
             value.into(),
         );
     }
+}
+
+pub(super) fn bind_navigation_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    owner: v8::Local<'s, v8::Object>,
+) {
+    // Popup history can be installed before the incoming Document has a
+    // handle. Clear the outgoing marker even when there is no replacement yet.
+    let document = navigation_owner_document(scope, owner)
+        .map(|document| v8::BigInt::new_from_u64(scope, document.index() as u64).into())
+        .unwrap_or_else(|| v8::undefined(scope).into());
+    set_private_value(scope, object, NAVIGATION_DOCUMENT_SLOT, document);
 }
 
 fn navigation_owner_local_window_id<'s>(
@@ -71,18 +79,36 @@ fn navigation_owner_document<'s>(
     super::window_accessors::window_document_handle(scope, owner, unsafe { &*host_ptr })
 }
 
+fn bound_navigation_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<crate::document_runtime::DomHandle> {
+    get_private_value(scope, object, NAVIGATION_DOCUMENT_SLOT)
+        .and_then(|value| dom_handle_from_marker_value(scope, value))
+}
+
 pub(super) fn navigation_has_current_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    navigation: v8::Local<'s, v8::Object>,
+    object: v8::Local<'s, v8::Object>,
 ) -> bool {
-    let Some(document) = get_private_value(scope, navigation, NAVIGATION_DOCUMENT_SLOT)
-        .and_then(|value| dom_handle_from_marker_value(scope, value))
-    else {
+    let Some(document) = bound_navigation_document(scope, object) else {
         // Bootstrap may create the surface before registering the child realm.
         return true;
     };
-    let owner = runtime_window_owner(scope, navigation);
+    let owner = runtime_window_owner(scope, object);
     navigation_owner_document(scope, owner) == Some(document)
+}
+
+pub(super) fn history_document_was_replaced<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    history: v8::Local<'s, v8::Object>,
+) -> bool {
+    let Some(document) = bound_navigation_document(scope, history) else {
+        return false;
+    };
+    let owner = runtime_window_owner(scope, history);
+    // Detaching the Window must preserve its last History object.
+    navigation_owner_document(scope, owner).is_some_and(|current| current != document)
 }
 
 pub(super) fn navigation_has_disabled_entries<'s>(
@@ -180,8 +206,8 @@ fn window_runtime_object<'s>(
     window: v8::Local<'s, v8::Object>,
     surface: WindowLazySurface,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(value) = crate::util::get_private_object(scope, window, surface.slot()) {
-        return Some(value);
+    if let Some(value) = super::window_lazy_surface::cached_value(scope, window, surface) {
+        return v8::Local::<v8::Object>::try_from(value).ok();
     }
     super::history_runtime::native::window_history(scope, window)?;
     ensure_window_lazy_surface_object(scope, window, surface).ok()

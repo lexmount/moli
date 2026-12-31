@@ -1473,14 +1473,24 @@ async fn history_worlds_preserve_the_shared_backing_when_initial_child_window_is
     vm.eval("frame.srcdoc = '<p>committed</p>'; 'navigating'")
         .unwrap();
     run_child_navigation_commit_and_host_load_for_test(&mut vm, "History rebind").await;
-    vm.eval_in_isolated_context(
-        isolated,
-        r##"
-        originalHistory.replaceState({rebound: true}, '', 'about:srcdoc#rebound');
-        'replaced'
-    "##,
-    )
-    .unwrap();
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            isolated,
+            r##"
+            let result = 'unexpected success';
+            try {
+                originalHistory.replaceState({stale: true}, '');
+            } catch (error) {
+                result = error.name;
+            }
+            const currentHistory = history;
+            currentHistory.replaceState({rebound: true}, '', 'about:srcdoc#rebound');
+            result
+        "##,
+        )
+        .unwrap(),
+        "SecurityError"
+    );
     assert_eq!(
         vm.eval_in_child_default_context(
             child,
@@ -1490,8 +1500,11 @@ async fn history_worlds_preserve_the_shared_backing_when_initial_child_window_is
         "true:#rebound"
     );
     assert_eq!(
-        vm.eval_in_isolated_context(isolated, "String(history === originalHistory)")
-            .unwrap(),
+        vm.eval_in_isolated_context(
+            isolated,
+            "String(history !== originalHistory && history === currentHistory && history.state.rebound)"
+        )
+        .unwrap(),
         "true"
     );
 }

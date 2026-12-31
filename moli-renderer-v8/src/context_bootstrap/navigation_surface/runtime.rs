@@ -26,6 +26,7 @@ pub(in crate::context_bootstrap) fn build_history_runtime_state<'s>(
         .map_err(anyhow::Error::from)?;
     let owner = history_window_owner(scope, window);
     set_runtime_window_owner(scope, history, owner);
+    super::super::navigation_window::bind_navigation_document(scope, history, owner);
     native::bind_history(scope, history, record);
     Ok(history)
 }

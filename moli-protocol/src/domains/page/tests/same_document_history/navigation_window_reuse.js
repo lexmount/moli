@@ -12,7 +12,7 @@ async function navigationWindowReuseProbe(mode, replaceAgain) {
         w.document.close();
     }
     if (mode === 'fragment') w.location.hash = 'initial';
-    const initial = { navigation: w.navigation, document: w.document, Array: w.Array };
+    const initial = { navigation: w.navigation, history: w.history, document: w.document, Array: w.Array };
     w.lifetimeMarker = 1;
     const events = [];
     let recordEvents = false;
@@ -32,8 +32,19 @@ async function navigationWindowReuseProbe(mode, replaceAgain) {
     }
     await loaded;
     const firstNavigation = w.navigation;
+    const firstHistory = w.history;
+    function historyState(history) {
+        try {
+            return history.state;
+        } catch (error) {
+            return error.name;
+        }
+    }
     const result = {
         sameNavigation: firstNavigation === initial.navigation,
+        newHistory: firstHistory !== initial.history,
+        oldHistoryState: historyState(initial.history),
+        currentState: firstHistory.state,
         sameRealm: w.Array === initial.Array,
         documentChanged: w.document !== initial.document,
         marker: w.lifetimeMarker === 1,
@@ -42,6 +53,7 @@ async function navigationWindowReuseProbe(mode, replaceAgain) {
     };
     recordEvents = true;
     w.location.hash = 'navigate';
+    result.sameHistory = firstHistory === w.history;
     result.events = events.slice();
     result.canceled = w.location.hash !== '#navigate';
     if (replaceAgain) {
@@ -57,6 +69,8 @@ async function navigationWindowReuseProbe(mode, replaceAgain) {
         w.location.hash = 'second-navigation';
         result.second = {
             newNavigation: w.navigation !== firstNavigation,
+            newHistory: w.history !== firstHistory,
+            oldHistoryState: historyState(firstHistory),
             newRealm: w.Array !== initial.Array,
             marker: w.lifetimeMarker === 1,
             oldEntries: firstNavigation.entries().length,

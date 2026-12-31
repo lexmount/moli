@@ -119,12 +119,24 @@ fn build_and_cache_in_current_realm<'s>(
     Ok(value)
 }
 
-fn cached_value<'s>(
+pub(in crate::context_bootstrap) fn cached_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
     surface: WindowLazySurface,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    get_private_value(scope, window, surface.slot())
+    let value = get_private_value(scope, window, surface.slot())?;
+    // An initial Window can outlive its Document. Check at lookup since popup
+    // history can be installed before the new Document, and isolated worlds
+    // share the native history but cache their own wrappers.
+    if surface == WindowLazySurface::History
+        && super::super::navigation_window::history_document_was_replaced(
+            scope,
+            v8::Local::<v8::Object>::try_from(value).ok()?,
+        )
+    {
+        return None;
+    }
+    Some(value)
 }
 
 fn cache_value<'s>(
