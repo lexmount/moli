@@ -121,7 +121,7 @@ struct NodeWrapperTemplate {
 
 struct NodeFactory {
     objects: WebApiObjectTemplate,
-    interface: Option<IntrinsicInterface>,
+    interface: IntrinsicInterface,
 }
 
 // Called before V8 publishes the FunctionTemplate, even if it is first
@@ -132,9 +132,7 @@ pub(crate) fn prepare_node_instance_template<'s>(
     name: &str,
 ) {
     let templates = NodeWrapperTemplates::for_isolate(scope);
-    if let Some(slot) = templates.entries.get(name)
-        && slot.uses_interface_template()
-    {
+    if let Some(slot) = templates.entries.get(name) {
         let template = constructor.instance_template(scope);
         assert!(template.set_internal_field_count(2));
         install_node_wrapper_template(scope, template, slot.descriptor);
@@ -142,28 +140,12 @@ pub(crate) fn prepare_node_instance_template<'s>(
 }
 
 impl NodeWrapperTemplate {
-    fn uses_interface_template(&self) -> bool {
-        // Named/indexed interceptors on these wrappers must not be added
-        // to the receiver allocated by a public constructor or subclass.
-        !matches!(
-            self.descriptor.interface.name(),
-            "HTMLDocument" | "HTMLFormElement" | "HTMLSelectElement"
-        )
-    }
-
     fn factory(&self, scope: &mut v8::PinScope<'_, '_>) -> &NodeFactory {
         self.factory.get_or_init(|| {
             v8::scope!(let scope, scope);
-            let (template, interface) = if self.uses_interface_template() {
-                let (template, id) =
-                    IntrinsicInterface::template(scope, self.descriptor.interface.name())
-                        .expect("node interface template must be available");
-                (template, Some(id))
-            } else {
-                let template = moli_webapi_declare::web_api_object_template(scope, 2);
-                install_node_wrapper_template(scope, template, self.descriptor);
-                (template, None)
-            };
+            let (template, interface) =
+                IntrinsicInterface::template(scope, self.descriptor.interface.name())
+                    .expect("node interface template must be available");
             NodeFactory {
                 objects: WebApiObjectTemplate::new(
                     v8::Global::new(scope, template),
@@ -181,15 +163,10 @@ impl NodeWrapperTemplate {
     ) -> anyhow::Result<v8::Local<'s, v8::Object>> {
         let prototype_name = self.descriptor.interface.name();
         let factory = self.factory(scope);
-        if let Some(interface) = factory.interface {
-            interface.ensure_ready(scope)?;
-        }
+        factory.interface.ensure_ready(scope)?;
         let wrapper = factory.objects.new_instance(scope)?;
         if let Some(id) = reflector_id {
             set_reflector_id(scope, wrapper, id);
-        }
-        if factory.interface.is_none() {
-            set_named_constructor_prototype(scope, wrapper, prototype_name);
         }
         if matches!(prototype_name, "Document" | "HTMLDocument" | "XMLDocument") {
             crate::context_bootstrap::install_constructed_document_location_runtime_state(
@@ -584,6 +561,7 @@ mod tests {
         let mut isolate = v8::Isolate::new(Default::default());
         let scope = pin!(v8::HandleScope::new(&mut isolate));
         let scope = &mut scope.init();
+        let _assets = crate::context_bootstrap::ContextBootstrapAssets::build(scope).unwrap();
         let templates = NodeWrapperTemplates::for_isolate(scope);
         assert!(
             templates
@@ -596,6 +574,8 @@ mod tests {
             let scope = &mut v8::ContextScope::new(scope, context);
             let peer = NodeWrapperTemplates::for_isolate(scope);
             assert!(Rc::ptr_eq(&templates, &peer));
+            let (owner, _) =
+                IntrinsicInterface::constructor_template(scope, "HTMLFormElement").unwrap();
             let factory = peer.entries["HTMLFormElement"].factory(scope);
             let raw = v8::Local::new(scope, factory.objects.template())
                 .new_instance(scope)
@@ -603,6 +583,7 @@ mod tests {
             assert!(moli_webapi_declare::web_api_object_type(scope, raw).is_none());
             let live = factory.objects.new_instance(scope).unwrap();
             assert_eq!(live.get_creation_context(scope), Some(context));
+            assert!(owner.has_instance(live.into()));
             assert!(moli_webapi_declare::implements_interface(
                 scope, live, "Node"
             ));
