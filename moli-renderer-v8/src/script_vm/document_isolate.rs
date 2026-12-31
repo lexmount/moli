@@ -1136,7 +1136,7 @@ fn with_entered_owned_isolate<T>(
         isolate.enter();
     }
     let _guard = EnteredIsolateGuard(isolate);
-    let _execution = moli_v8_util::js::ExecutionScope::enter_with_read_only_stop_checks(isolate);
+    let _execution = moli_v8_util::js::ExecutionScope::enter(isolate);
     op(isolate)
 }
 
