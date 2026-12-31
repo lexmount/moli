@@ -681,7 +681,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
             );
         }
         "DOMTokenList" => {
-            element::install_dom_token_list_prototype_bindings(scope, template);
+            element::install_dom_token_list_template_bindings(scope, template);
         }
         "Request" => {
             network_host::install_request_bindings(scope, template);

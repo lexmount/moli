@@ -242,7 +242,6 @@ pub(crate) struct NativeBridgeTemplates {
     live_collection_wrapper_template: v8::Global<v8::ObjectTemplate>,
     node_iterator_wrapper_template: v8::Global<v8::ObjectTemplate>,
     tree_walker_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    dom_token_list_wrapper_template: v8::Global<v8::ObjectTemplate>,
     dom_string_map_wrapper_template: v8::Global<v8::ObjectTemplate>,
     style_wrapper_template: v8::Global<v8::ObjectTemplate>,
     named_node_map_wrapper_template: v8::Global<v8::ObjectTemplate>,
@@ -328,7 +327,6 @@ impl NativeBridgeTemplates {
             collections::build_live_collection_wrapper_template(scope);
         let node_iterator_wrapper_template = traversal::build_node_iterator_wrapper_template(scope);
         let tree_walker_wrapper_template = traversal::build_tree_walker_wrapper_template(scope);
-        let dom_token_list_wrapper_template = element::build_dom_token_list_wrapper_template(scope);
         let dom_string_map_wrapper_template = element::build_dom_string_map_wrapper_template(scope);
         let style_wrapper_template = element::build_style_wrapper_template(scope);
         let named_node_map_wrapper_template =
@@ -353,10 +351,6 @@ impl NativeBridgeTemplates {
             ),
             node_iterator_wrapper_template: v8::Global::new(scope, node_iterator_wrapper_template),
             tree_walker_wrapper_template: v8::Global::new(scope, tree_walker_wrapper_template),
-            dom_token_list_wrapper_template: v8::Global::new(
-                scope,
-                dom_token_list_wrapper_template,
-            ),
             dom_string_map_wrapper_template: v8::Global::new(
                 scope,
                 dom_string_map_wrapper_template,
@@ -415,7 +409,13 @@ impl NativeBridgeTemplates {
                 return wrapper;
             }
             WrapperKind::Window => window::window_wrapper_template(scope).new_instance(scope),
-            WrapperKind::ClassList => self.dom_token_list_wrapper_template().new_instance(scope),
+            WrapperKind::ClassList => {
+                let wrapper = web_api_interfaces::DOMTokenList::DESCRIPTOR
+                    .new_instance(scope)
+                    .expect("DOMTokenList wrapper should initialize");
+                set_reflector_id(scope, wrapper, reflector_id);
+                return wrapper;
+            }
             WrapperKind::Dataset => self.dom_string_map_wrapper_template().new_instance(scope),
             WrapperKind::Style | WrapperKind::ComputedStyle => {
                 self.style_wrapper_template().new_instance(scope)
@@ -539,10 +539,6 @@ impl NativeBridgeTemplates {
 
     pub(super) fn tree_walker_wrapper_template(&mut self) -> &v8::ObjectTemplate {
         open_object_template(&mut self.isolate_ptr, &self.tree_walker_wrapper_template)
-    }
-
-    fn dom_token_list_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.dom_token_list_wrapper_template)
     }
 
     fn dom_string_map_wrapper_template(&mut self) -> &v8::ObjectTemplate {
