@@ -96,6 +96,9 @@ struct ContextTerminationCheck(Box<ContextStopCallback>);
 /// The embedder knows the current owner's state even if a nested handler
 /// cleared V8's exception. Never carry a stop over to another Realm.
 /// Capture the owner weakly so retaining a Context cannot root its host.
+///
+/// The check must be a read-only predicate. Callers may skip it whenever
+/// the answer cannot change the outcome, including on a clean native return.
 pub fn install_termination_check(
     context: Local<'_, Context>,
     check: impl Fn(&PinScope<'_, '_>) -> bool + 'static,
@@ -103,8 +106,8 @@ pub fn install_termination_check(
     install_termination_check_with_context(context, move |scope, _| check(scope));
 }
 
-/// Pass the Context used to find the check. Each invocation looks up the
-/// current Realm afresh, including after a nested native callback.
+/// Like [`install_termination_check`], this requires a read-only predicate.
+/// Each invocation passes the current Context, including after reentry.
 pub fn install_termination_check_with_context(
     context: Local<'_, Context>,
     check: impl Fn(&PinScope<'_, '_>, Local<'_, Context>) -> bool + 'static,
@@ -114,6 +117,7 @@ pub fn install_termination_check_with_context(
 
 /// A task budget belongs to the entered isolate. A nested callback can
 /// switch contexts, including to a context with no renderer binding.
+/// As with [`install_termination_check`], the check must only read state.
 pub fn install_isolate_termination_check(
     scope: &mut PinScope<'_, '_>,
     check: fn(&PinScope<'_, '_>) -> bool,
@@ -127,9 +131,6 @@ pub fn install_isolate_termination_check(
 #[derive(Default)]
 struct EntryState {
     depth: Cell<usize>,
-    // A nested host may depend on a poll even on a clean native return.
-    // An outer host asking for that policy also covers its nested entries.
-    full_poll_depth: Cell<usize>,
     interrupted: Cell<bool>,
     // Keep isolate-wide state in one slot. The stop predicate outlives each
     // entry. Consult it whenever the result affects a native completion.
@@ -148,47 +149,22 @@ fn entry_state(isolate: &mut v8::Isolate) -> Rc<EntryState> {
 }
 
 #[must_use]
-pub struct ExecutionScope {
-    state: Rc<EntryState>,
-    full_poll: bool,
-}
+pub struct ExecutionScope(Rc<EntryState>);
 
 impl ExecutionScope {
-    /// Keep host checks on both sides of ordinary native callbacks,
-    /// including callbacks in nested entries.
     pub fn enter(isolate: &mut v8::Isolate) -> Self {
-        Self::enter_inner(isolate, true)
-    }
-
-    /// The owner guarantees that all host stop checks reached in this
-    /// entry (including checks installed during reentry) only query state.
-    /// A successful ordinary native return can then omit its unused host
-    /// poll. V8 termination and exceptional completions are always checked.
-    pub fn enter_with_read_only_stop_checks(isolate: &mut v8::Isolate) -> Self {
-        Self::enter_inner(isolate, false)
-    }
-
-    fn enter_inner(isolate: &mut v8::Isolate, full_poll: bool) -> Self {
         let state = entry_state(isolate);
         state.depth.set(state.depth.get() + 1);
-        if full_poll {
-            state.full_poll_depth.set(state.full_poll_depth.get() + 1);
-        }
-        Self { state, full_poll }
+        Self(state)
     }
 }
 
 impl Drop for ExecutionScope {
     fn drop(&mut self) {
-        if self.full_poll {
-            self.state
-                .full_poll_depth
-                .set(self.state.full_poll_depth.get() - 1);
-        }
-        let depth = self.state.depth.get() - 1;
-        self.state.depth.set(depth);
+        let depth = self.0.depth.get() - 1;
+        self.0.depth.set(depth);
         if depth == 0 {
-            self.state.interrupted.set(false);
+            self.0.interrupted.set(false);
         }
     }
 }
@@ -231,8 +207,7 @@ pub fn propagate_termination(
     propagate_v8_termination(scope) || host_stopping(scope)
 }
 
-/// Always handle V8 termination, including termination a nested callback
-/// might have cleared. A host stop alone does not request V8 termination.
+/// Propagate V8 termination even if cleanup cleared the isolate's stop bit.
 #[inline]
 fn propagate_v8_termination(
     scope: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>,
@@ -274,16 +249,7 @@ pub fn invoke_native<'s>(
     if propagate_v8_termination(scope) {
         return;
     }
-    if scope
-        .get_slot::<Rc<EntryState>>()
-        .is_some_and(|state| state.depth.get() != 0 && state.full_poll_depth.get() == 0)
-        && !scope.has_caught()
-    {
-        return;
-    }
-    // Preserve the original ordering for embedders whose stop hooks
-    // can have side effects, even when no exception was pending on return.
-    if !host_stopping(scope) && scope.has_caught() {
+    if scope.has_caught() && !host_stopping(scope) {
         let _ = scope.rethrow();
     }
 }
@@ -589,7 +555,10 @@ mod tests {
                 false
             }
         });
-        let _entry = ExecutionScope::enter_with_read_only_stop_checks(scope);
+        invoke_native(scope, |_| {});
+        assert_eq!(calls.replace(0), 1);
+
+        let _entry = ExecutionScope::enter(scope);
         invoke_native(scope, |_| {});
         assert_eq!(calls.get(), 1);
         invoke_native(scope, |_| install_termination_check(context, |_| true));
@@ -608,7 +577,7 @@ mod tests {
         let scope = &mut scope.init();
         let context = Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
-        let _entry = ExecutionScope::enter_with_read_only_stop_checks(scope);
+        let _entry = ExecutionScope::enter(scope);
         for stop in [false, true] {
             install_termination_check(context, |_| false);
             v8::tc_scope!(let scope, scope);
@@ -625,54 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn full_poll_is_the_default_and_wins_in_either_nesting_order() {
-        moli_v8_test_util::ensure_v8();
-        let mut isolate = v8::Isolate::new(Default::default());
-        let scope = pin!(v8::HandleScope::new(&mut isolate));
-        let scope = &mut scope.init();
-        let context = Context::new(scope, Default::default());
-        let scope = &mut v8::ContextScope::new(scope, context);
-        let calls = Rc::new(Cell::new(0));
-        install_termination_check(context, {
-            let calls = calls.clone();
-            move |_| {
-                calls.set(calls.get() + 1);
-                false
-            }
-        });
-        invoke_native(scope, |_| {});
-        assert_eq!(calls.replace(0), 2);
-        {
-            let _full = ExecutionScope::enter(scope);
-            let _nested = ExecutionScope::enter_with_read_only_stop_checks(scope);
-            invoke_native(scope, |_| {});
-            assert_eq!(calls.replace(0), 2);
-        }
-        {
-            let _outer = ExecutionScope::enter_with_read_only_stop_checks(scope);
-            {
-                let _nested = ExecutionScope::enter(scope);
-                invoke_native(scope, |_| {});
-                assert_eq!(calls.replace(0), 2);
-            }
-            invoke_native(scope, |_| {});
-            assert_eq!(calls.replace(0), 1);
-        }
-        invoke_native(scope, |_| {});
-        assert_eq!(calls.get(), 2);
-    }
-
-    #[test]
     fn getter_termination_unwinds_the_calling_js_frame() {
-        check_getter_termination(false);
-    }
-
-    #[test]
-    fn nested_getter_termination_survives_cleanup_with_read_only_stop_checks() {
-        check_getter_termination(true);
-    }
-
-    fn check_getter_termination(use_predicates: bool) {
         fn read<'s>(
             scope: &mut PinScope<'s, '_>,
             args: v8::FunctionCallbackArguments<'s>,
@@ -693,8 +615,6 @@ mod tests {
         let scope = &mut scope.init();
         let context = Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
-        let _entry =
-            use_predicates.then(|| ExecutionScope::enter_with_read_only_stop_checks(scope));
         let stop = Function::new(scope, stop_owner).unwrap();
         let read = Function::new(scope, read).unwrap();
         let caller = Local::<Function>::try_from(eval(
