@@ -206,7 +206,7 @@ pub fn file_reader_event_fallback<'s>(
     reader: v8::Local<'s, v8::Object>,
     event_type: &str,
     loaded: f64,
-    total: f64,
+    total: Option<f64>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     FileReaderEventFallbackDeclaration {
         r#type: event_type,
@@ -214,8 +214,8 @@ pub fn file_reader_event_fallback<'s>(
         bubbles: false,
         cancelable: false,
         loaded,
-        total,
-        length_computable: true,
+        total: total.unwrap_or_default(),
+        length_computable: total.is_some(),
     }
     .bind(scope)
     .ok()

@@ -7,7 +7,7 @@ pub(in crate::context_bootstrap::file_api::file_reader) fn dispatch_file_reader_
     reader: v8::Local<'s, v8::Object>,
     event_type: &str,
     loaded: f64,
-    total: f64,
+    total: Option<f64>,
 ) {
     // The event never escapes this dispatch without a listener. Check anew for
     // each type, since an earlier handler can change the next listener list.
@@ -21,7 +21,13 @@ pub(in crate::context_bootstrap::file_api::file_reader) fn dispatch_file_reader_
     // Exposure is a property of the reader's realm. A deleted or replaced
     // global must not change the interface of a native event.
     let event = if is_realm_interface_exposed(scope, "ProgressEvent") {
-        construct_native_progress_event(scope, event_type, true, loaded, total)
+        construct_native_progress_event(
+            scope,
+            event_type,
+            total.is_some(),
+            loaded,
+            total.unwrap_or_default(),
+        )
     } else {
         file_reader_event_fallback(scope, reader, event_type, loaded, total)
     };

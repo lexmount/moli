@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn file_reader_abort_has_no_computable_total_but_an_empty_blob_does() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://file-reader-total.test/");
+    vm.eval(
+        r#"
+        const results = [];
+        const record = e => results.push([e.type, e.lengthComputable, e.loaded, e.total].join("/"));
+        const reader = new FileReader();
+        reader.onabort = reader.onload = reader.onloadend = record;
+        reader.readAsText(new Blob(["abc"]));
+        reader.abort();
+        reader.readAsText(new Blob([]));
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("results.join(',')")
+            .unwrap(),
+        "abort/false/0/0,loadend/false/0/0,load/true/0/0,loadend/true/0/0"
+    );
+}
+
+#[test]
 fn file_reader_uses_intrinsic_progress_events_after_global_replacement() {
     let mut vm = new_storage_page_task_executor_test_vm("https://fallback-event-parent.test/");
     vm.eval(
