@@ -255,6 +255,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CSSUnitValue::NAME
             | api::CSSUnparsedValue::NAME
             | api::CSSVariableReferenceValue::NAME
+            | api::CSSFontFeatureValuesMap::NAME
             | api::CanvasGradient::NAME
             | api::CanvasPattern::NAME
             | api::ChapterInformation::NAME
