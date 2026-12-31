@@ -61,7 +61,7 @@ impl<'s> NativeNodeReference<'s> {
         Self::from_instance(scope, instance)
     }
 
-    fn from_instance(
+    pub(super) fn from_instance(
         scope: &mut v8::PinScope<'s, '_>,
         instance: WebApiInstance<'s>,
     ) -> Option<Self> {
