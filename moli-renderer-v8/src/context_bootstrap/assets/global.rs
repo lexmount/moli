@@ -392,6 +392,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DeviceMotionEventAcceleration::NAME
             | api::DeviceMotionEventRotationRate::NAME
             | api::DynamicsCompressorNode::NAME
+            | api::Element::NAME
             | api::ElementInternals::NAME
             | api::EncodedAudioChunk::NAME
             | api::EncodedVideoChunk::NAME
