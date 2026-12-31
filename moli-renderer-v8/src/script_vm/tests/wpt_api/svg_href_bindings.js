@@ -104,6 +104,15 @@
           );
         });
         check(prefix + '/foreign-error-realm', () => typeError(foreign, {}, other));
+        check(prefix + '/wrong-svg-interface', () => {
+          for (const [otherTag, otherOwner] of definitions) {
+            // Both gradient elements implement SVGGradientElement.
+            if (otherOwner === name) continue;
+            const wrong = doc.createElementNS(ns, otherTag);
+            if (!typeError(getter, wrong, realm) || !typeError(foreign, wrong, other)) return false;
+          }
+          return typeError(getter, doc.createElementNS(ns, 'rect'), realm);
+        });
         const revoked = Proxy.revocable(real, {});
         revoked.revoke();
         let traps = 0;
