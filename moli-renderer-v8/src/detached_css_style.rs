@@ -10,33 +10,13 @@ use super::{
     util::{throw_type_error, v8_string},
     webidl,
 };
-use moli_webapi::css_declarations::{
-    initialize_lightweight_css_style_declaration, is_lightweight_style_object, set_style_interface,
-};
+use moli_webapi::css_declarations::{is_lightweight_style_object, style_rule_owner};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInterfaceDescriptor};
 
 use crate::context_bootstrap::css_stylesheet_runtime::{
     remove_rule_style_property, replace_rule_style_css_text, set_rule_style_property,
     with_cssom_declarations,
 };
-
-// After receiver validation, distinguish live styles (a numeric reflector)
-// from rule styles (the CSS rule itself) without a second host lookup.
-const STYLE_OWNER_FIELD: usize = 1;
-
-pub(crate) fn bind_style_declaration_to_rule<'s>(
-    style: v8::Local<'s, v8::Object>,
-    rule: v8::Local<'s, v8::Object>,
-) {
-    assert!(style.set_internal_field(STYLE_OWNER_FIELD, rule.into()));
-}
-
-fn style_rule_owner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    v8::Local::<v8::Object>::try_from(style.get_internal_field(scope, STYLE_OWNER_FIELD)?).ok()
-}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSStyleDeclaration, enumerable)]
@@ -137,52 +117,7 @@ fn uppercase_ascii_head(input: &str) -> String {
     out
 }
 
-pub(crate) fn build_lightweight_css_font_face_descriptors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
-    let style = new_rule_declaration_object(scope);
-    moli_webapi::css_declarations::initialize_lightweight_css_font_face_descriptors(scope, style);
-    style
-}
-
-pub(crate) fn build_lightweight_css_page_descriptors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
-    let style = new_rule_declaration_object(scope);
-    moli_webapi::css_declarations::initialize_lightweight_css_page_descriptors(scope, style);
-    style
-}
-
-pub(crate) fn build_lightweight_css_rule_style_declaration<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
-    let style = new_rule_declaration_object(scope);
-    initialize_lightweight_css_style_declaration(scope, style);
-    style
-}
-
-fn new_rule_declaration_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-    let template = moli_webapi_declare::web_api_object_template(scope, 2);
-    template.set_indexed_property_handler(
-        v8::IndexedPropertyHandlerConfiguration::new()
-            .getter(rule_style_indexed_getter)
-            .query(rule_style_indexed_query)
-            .enumerator(rule_style_indexed_enumerator),
-    );
-    template
-        .new_instance(scope)
-        .expect("rule style declaration object")
-}
-
-pub(crate) fn build_lightweight_css_keyframe_style_declaration<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
-    let style = build_lightweight_css_rule_style_declaration(scope);
-    set_style_interface(scope, style, "CSSKeyframeProperties");
-    style
-}
-
-fn rule_style_indexed_getter<'s>(
+pub(crate) fn rule_style_indexed_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     index: u32,
     args: v8::PropertyCallbackArguments<'s>,
@@ -198,7 +133,7 @@ fn rule_style_indexed_getter<'s>(
     v8::Intercepted::kYes
 }
 
-fn rule_style_indexed_query<'s>(
+pub(crate) fn rule_style_indexed_query<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     index: u32,
     args: v8::PropertyCallbackArguments<'s>,
@@ -215,7 +150,7 @@ fn rule_style_indexed_query<'s>(
     }
 }
 
-fn rule_style_indexed_enumerator<'s>(
+pub(crate) fn rule_style_indexed_enumerator<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Array>,
@@ -234,6 +169,23 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
+    match interface_name {
+        "CSSStyleProperties" => {
+            crate::native_bridge::element::install_style_indexed_handlers(scope, template)
+        }
+        "CSSPageDescriptors" | "CSSFontFaceDescriptors" => {
+            let instance = template.instance_template(scope);
+            assert!(instance.set_internal_field_count(2));
+            instance.set_indexed_property_handler(
+                v8::IndexedPropertyHandlerConfiguration::new()
+                    .getter(rule_style_indexed_getter)
+                    .query(rule_style_indexed_query)
+                    .enumerator(rule_style_indexed_enumerator),
+            );
+        }
+        "CSSStyleDeclaration" => {}
+        _ => return,
+    }
     let prototype = template.prototype_template(scope);
     match interface_name {
         "CSSStyleDeclaration" => {

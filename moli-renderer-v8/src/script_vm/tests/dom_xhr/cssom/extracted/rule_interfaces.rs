@@ -740,3 +740,40 @@ fn css_namespace_to_string_tag_descriptor_matches_cssom() {
         "true,CSS,false,false,true,[object CSS]|[object Other]|true|false"
     );
 }
+
+#[test]
+fn rule_styles_share_indexed_templates_and_inherit_their_realm_brand() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-rule-template.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm.eval(r#"
+(() => {
+    const child = document.querySelector('iframe').contentWindow;
+    const sheet = new child.CSSStyleSheet();
+    sheet.replaceSync('li{color:red} @font-face{font-family:localfont;src:url(x)} @page{margin-left:1px} @keyframes k{to{opacity:0}}');
+    const rules = sheet.cssRules;
+    const props = child.CSSStyleProperties.prototype;
+    const font = child.CSSFontFaceDescriptors.prototype;
+    const page = child.CSSPageDescriptors.prototype;
+    child.CSSStyleProperties = child.CSSFontFaceDescriptors = child.CSSPageDescriptors = null;
+    const node = child.document.body.appendChild(child.document.createElement('li'));
+    node.setAttribute('style', 'color:red');
+    for (const [object, proto] of [
+        [rules[0], props], [rules[1], font], [rules[2], page],
+        [rules[3].cssRules[0], props], [node, props],
+    ]) {
+        const style = object.style;
+        if (object.style !== style || Object.getPrototypeOf(style) !== proto ||
+            Object.hasOwn(style, Symbol.toStringTag)) return 'realm or tag';
+        const first = style.item(0);
+        if (!first || style[0] !== first || !Object.hasOwn(style, '0') ||
+            !Object.keys(style).includes('0') || style[style.length] !== undefined) return 'index';
+        Object.setPrototypeOf(style, null);
+        if (style[0] !== first || proto.item.call(style, 0) !== first) return 'detached';
+    }
+    return 'ok';
+})()
+"#).expect("the native declaration template should preserve indexed CSSOM behavior");
+    assert_eq!(result, "ok");
+}

@@ -78,16 +78,25 @@ pub(crate) fn set_live_style_named_property_value<'s>(
     );
 }
 
+// CSSStyleProperties indexed handlers also receive rule styles. Only live
+// holders have a numeric reflector. Avoid constructing an error for rules,
+// and still validate the full reflector before using a live handle.
+fn indexed_live_style(
+    scope: &mut v8::PinScope<'_, '_>,
+    holder: v8::Local<'_, v8::Object>,
+) -> Option<(*mut super::PageScriptHost, super::DomHandle, StyleMode)> {
+    v8::Local::<v8::Number>::try_from(holder.get_internal_field(scope, 1)?).ok()?;
+    style_runtime_and_handle_from_object(scope, holder).ok()
+}
+
 pub(super) fn style_indexed_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     index: u32,
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, handle, mode)) =
-        style_runtime_and_handle_from_object(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
+    let Some((runtime_ptr, handle, mode)) = indexed_live_style(scope, args.holder()) else {
+        return crate::detached_css_style::rule_style_indexed_getter(scope, index, args, rv);
     };
     let runtime = unsafe { &*runtime_ptr };
     if let Err(reason) = style_object_read_target(scope, args.holder(), mode) {
@@ -131,10 +140,8 @@ pub(super) fn style_indexed_query<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, handle, mode)) =
-        style_runtime_and_handle_from_object(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
+    let Some((runtime_ptr, handle, mode)) = indexed_live_style(scope, args.holder()) else {
+        return crate::detached_css_style::rule_style_indexed_query(scope, index, args, rv);
     };
     let runtime = unsafe { &*runtime_ptr };
     if let Err(reason) = style_object_read_target(scope, args.holder(), mode) {
@@ -168,11 +175,8 @@ pub(super) fn style_indexed_enumerator<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Array>,
 ) {
-    let Ok((runtime_ptr, handle, mode)) =
-        style_runtime_and_handle_from_object(scope, args.holder())
-    else {
-        rv.set(v8::Array::new(scope, 0));
-        return;
+    let Some((runtime_ptr, handle, mode)) = indexed_live_style(scope, args.holder()) else {
+        return crate::detached_css_style::rule_style_indexed_enumerator(scope, args, rv);
     };
     let runtime = unsafe { &*runtime_ptr };
     if let Err(reason) = style_object_read_target(scope, args.holder(), mode) {

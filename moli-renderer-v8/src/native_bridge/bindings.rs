@@ -243,7 +243,6 @@ pub(crate) struct NativeBridgeTemplates {
     node_iterator_wrapper_template: v8::Global<v8::ObjectTemplate>,
     tree_walker_wrapper_template: v8::Global<v8::ObjectTemplate>,
     dom_string_map_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    style_wrapper_template: v8::Global<v8::ObjectTemplate>,
     named_node_map_wrapper_template: v8::Global<v8::ObjectTemplate>,
 }
 
@@ -328,7 +327,6 @@ impl NativeBridgeTemplates {
         let node_iterator_wrapper_template = traversal::build_node_iterator_wrapper_template(scope);
         let tree_walker_wrapper_template = traversal::build_tree_walker_wrapper_template(scope);
         let dom_string_map_wrapper_template = element::build_dom_string_map_wrapper_template(scope);
-        let style_wrapper_template = element::build_style_wrapper_template(scope);
         let named_node_map_wrapper_template =
             document::build_named_node_map_wrapper_template(scope);
 
@@ -355,7 +353,6 @@ impl NativeBridgeTemplates {
                 scope,
                 dom_string_map_wrapper_template,
             ),
-            style_wrapper_template: v8::Global::new(scope, style_wrapper_template),
             named_node_map_wrapper_template: v8::Global::new(
                 scope,
                 named_node_map_wrapper_template,
@@ -418,7 +415,11 @@ impl NativeBridgeTemplates {
             }
             WrapperKind::Dataset => self.dom_string_map_wrapper_template().new_instance(scope),
             WrapperKind::Style | WrapperKind::ComputedStyle => {
-                self.style_wrapper_template().new_instance(scope)
+                let wrapper = web_api_interfaces::CSSStyleProperties::DESCRIPTOR
+                    .new_instance(scope)
+                    .expect("CSSStyleProperties wrapper should initialize");
+                set_reflector_id(scope, wrapper, reflector_id);
+                return wrapper;
             }
         }
         .unwrap_or_else(|| panic!("failed to instantiate `{prototype_name}` wrapper"));
@@ -543,10 +544,6 @@ impl NativeBridgeTemplates {
 
     fn dom_string_map_wrapper_template(&mut self) -> &v8::ObjectTemplate {
         open_object_template(&mut self.isolate_ptr, &self.dom_string_map_wrapper_template)
-    }
-
-    fn style_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.style_wrapper_template)
     }
 
     pub(super) fn named_node_map_wrapper_template(&mut self) -> &v8::ObjectTemplate {
