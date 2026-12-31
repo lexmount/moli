@@ -57,6 +57,59 @@ fn linear_groups_honor_behavior_defaults_overrides_and_live_tokens() {
 }
 
 #[test]
+fn native_menu_keys_skip_disabled_items_and_follow_live_fieldsets() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://menu-keys.test/",
+        r#"<!doctype html><menulist id="list">
+          <menuitem id="start">Start</menuitem>
+          <fieldset id="fs" disabled>
+            <legend><menuitem id="first">First</menuitem></legend>
+            <legend><menuitem id="second">Second</menuitem></legend>
+            <menuitemradio id="radio">Radio</menuitemradio>
+          </fieldset>
+          <menuitem disabled>Disabled</menuitem>
+          <menuitem inert>Inert</menuitem>
+          <menuitemcheckbox id="check">Check</menuitemcheckbox>
+        </menulist>"#,
+    );
+    vm.eval("list.showPopover(); start.focus()").unwrap();
+    press(&mut vm, "ArrowRight", "start");
+    press(&mut vm, "ArrowDown", "first");
+    press(&mut vm, "ArrowDown", "check");
+    press(&mut vm, "ArrowDown", "start");
+    press(&mut vm, "ArrowUp", "check");
+    vm.eval("fs.disabled = false").unwrap();
+    press(&mut vm, "ArrowUp", "radio");
+    press(&mut vm, "ArrowUp", "second");
+    press(&mut vm, "Home", "start");
+    press(&mut vm, "End", "check");
+}
+
+#[test]
+fn native_menu_keys_respect_direction_and_explicit_focus_groups() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://menubar-keys.test/",
+        r#"<!doctype html><menubar id="bar" dir="rtl">
+          <menuitem id="a">A</menuitem>
+          <menubar><menuitem id="nested">Nested</menuitem></menubar>
+          <button>Other control</button>
+          <menuitemcheckbox id="b">B</menuitemcheckbox>
+          <menuitemradio id="c">C</menuitemradio>
+        </menubar>"#,
+    );
+    vm.eval("a.focus()").unwrap();
+    press(&mut vm, "ArrowDown", "a");
+    press(&mut vm, "ArrowLeft", "b");
+    press(&mut vm, "ArrowRight", "a");
+    press(&mut vm, "ArrowRight", "c");
+    vm.eval("bar.setAttribute('focusgroup', 'none')").unwrap();
+    press(&mut vm, "ArrowRight", "c");
+    vm.eval("bar.setAttribute('focusgroup', 'menu')").unwrap();
+    press(&mut vm, "ArrowLeft", "c");
+    press(&mut vm, "ArrowDown", "a");
+}
+
+#[test]
 fn directional_keys_are_uncanceled_defaults_for_the_original_focused_item() {
     let mut vm = new_streamed_parser_test_vm(
         "https://focusgroup-default.test/",

@@ -260,7 +260,12 @@ impl NativeDom {
                 && self.contenteditable_editing_host(node_id) == Some(node_id))
     }
 
-    fn menu_item_owner(&self, item: NativeNodeId) -> Option<NativeNodeId> {
+    /// Only items belonging to the nearest native menu participate in its navigation.
+    pub fn menu_item_owner(&self, item: NativeNodeId) -> Option<NativeNodeId> {
+        let element = self.node(item)?.as_element()?;
+        if !element.is_html_element("menuitem") && !element.is_checkable_menu_item() {
+            return None;
+        }
         std::iter::successors(self.parent_node(item), |&id| self.parent_node(id)).find(|&id| {
             self.is_html_element_named(id, "menubar") || self.is_html_element_named(id, "menulist")
         })

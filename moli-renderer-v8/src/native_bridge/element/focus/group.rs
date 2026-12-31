@@ -178,15 +178,19 @@ pub(super) fn target(
     }
     // The nearest definition owns the key even when its axis doesn't
     // match. A top-layer element may own a group but never joins an outer one.
-    let (owner, group) = dom.focusgroup_owner(current)?;
-    let FocusGroup::Linear {
-        inline,
-        block,
-        wrap,
-        ..
-    } = group
-    else {
-        return None;
+    let (owner, group) = dom.directional_focusgroup_owner(current)?;
+    let (inline, block, wrap) = match group {
+        FocusGroup::Linear {
+            inline,
+            block,
+            wrap,
+            ..
+        } => (inline, block, wrap),
+        FocusGroup::NativeMenu => {
+            let bar = dom.is_html_element_named(owner, "menubar");
+            (bar, !bar, true)
+        }
+        FocusGroup::Grid | FocusGroup::OptOut => return None,
     };
     if owns_navigation_key(runtime, dispatched, &key) || !can_focus_target(runtime, current) {
         return None;
@@ -216,7 +220,12 @@ pub(super) fn target(
     });
     let index = order.iter().position(|&item| item == current)?;
     // A negative tabindex is a valid starting point, never a destination.
-    let resolve = |candidate| {
+    let resolve = |candidate: FocusTarget| {
+        if group == FocusGroup::NativeMenu
+            && dom.dom().menu_item_owner(candidate.anchor()) != Some(owner)
+        {
+            return None;
+        }
         match candidate {
             FocusTarget::Element(node) => {
                 sequential_tab_index(runtime, node, Some(dispatched))?;

@@ -15,6 +15,7 @@ pub enum LinearFocusGroupBehavior {
 pub enum FocusGroup {
     OptOut,
     Grid,
+    NativeMenu,
     Linear {
         behavior: LinearFocusGroupBehavior,
         inline: bool,
@@ -70,8 +71,29 @@ impl DomHost {
     /// the element and its descendants. The flat-tree walk stops at a
     /// top-layer element, which may own a group of its own.
     pub fn focusgroup_owner(&self, target: FocusTarget) -> Option<(NativeNodeId, FocusGroup)> {
+        self.find_focusgroup_owner(target, None)
+    }
+
+    /// A menu supplies directional navigation for its own items without
+    /// implicitly adding a focusgroup for Tab order or role inference.
+    pub fn directional_focusgroup_owner(
+        &self,
+        target: FocusTarget,
+    ) -> Option<(NativeNodeId, FocusGroup)> {
+        self.find_focusgroup_owner(target, self.dom().menu_item_owner(target.anchor()))
+    }
+
+    fn find_focusgroup_owner(
+        &self,
+        target: FocusTarget,
+        menu: Option<NativeNodeId>,
+    ) -> Option<(NativeNodeId, FocusGroup)> {
         for node in self.focus_within_ancestors(Some(target.anchor())) {
-            let Some(group) = self.element(node)?.focusgroup() else {
+            let Some(group) = self
+                .element(node)?
+                .focusgroup()
+                .or((menu == Some(node)).then_some(FocusGroup::NativeMenu))
+            else {
                 continue;
             };
             if group == FocusGroup::OptOut {
