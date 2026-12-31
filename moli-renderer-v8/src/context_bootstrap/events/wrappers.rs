@@ -86,12 +86,7 @@ pub(crate) fn initialize_event_wrapper<'s>(
     state: v8::Local<'s, v8::Object>,
     interface: &'static str,
 ) -> Option<()> {
-    set_private_value(
-        scope,
-        wrapper,
-        super::base::EVENT_BACKING_SLOT,
-        state.into(),
-    );
+    moli_webapi::events::state::attach_event_backing(scope, wrapper, state)?;
     // Keep the cache on the existing intrinsic, in V8's heap. It contains only
     // field getters, never an instance/backing or a native persistent root.
     let constructor =
@@ -286,11 +281,11 @@ fn event_attribute_getter<'s, const PROJECTION: u8>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let state = moli_webapi::events::state::EventState::new(scope, args.this());
-    if state.initialized(scope).is_none() {
+    let Some(state) = moli_webapi::events::state::EventState::for_accessor(scope, args.this())
+    else {
         throw_type_error(scope, "Illegal invocation");
         return;
-    }
+    };
     let Some(value) = state.backing().get(scope, args.data()) else {
         return;
     };
