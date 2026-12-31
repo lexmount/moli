@@ -1442,6 +1442,41 @@ fn class_tokens_use_ascii_html_whitespace_only() {
         r#"{"liveBeta":0,"liveCombined":1,"liveNbsp":0,"selectorBeta":0,"classListLength":1,"classListCombined":true,"classListNbspAdd":"true","detachedNbsp":1}"#
     );
 }
+
+#[test]
+fn document_named_properties_stay_live_across_short_and_long_key_misses() {
+    let mut vm = new_storage_test_vm("https://example.com/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const root = document.documentElement || document.appendChild(document.createElement('html'));
+              const body = document.body || root.appendChild(document.createElement('body'));
+              for (const key of ['nodeType', '0', 'caf\u00e9', '\u03b1\ud83d\ude00', 'x'.repeat(128)]) {
+                const first = document.createElement('form');
+                const second = document.createElement('form');
+                const initial = document[key];
+                if (Object.hasOwn(document, key)) return 'initial ' + key;
+                first.name = second.name = key;
+                body.appendChild(first);
+                if (document[key] !== first || !Object.hasOwn(document, key)) return 'hit ' + key;
+                body.appendChild(second);
+                const list = document[key];
+                if (list.length !== 2 || list[0] !== first || list[1] !== second) return 'list ' + key;
+                first.remove();
+                if (document[key] !== second || list.length !== 1 || list[0] !== second) return 'remove ' + key;
+                second.removeAttribute('name');
+                if (document[key] !== initial || Object.hasOwn(document, key)) return 'miss ' + key;
+                second.remove();
+              }
+              return 'ok';
+            })()
+            "#,
+        )
+        .expect("Document named property lookups");
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn document_named_item_does_not_shadow_legacy_unforgeable_document_alias() {
     let mut vm = new_storage_test_vm("https://example.com/");
