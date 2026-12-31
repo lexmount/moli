@@ -89,21 +89,21 @@ filter_primitive!(TileDeclaration, SVGFETileElement, {
 });
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGFEMergeNodeElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGFEMergeNodeElement, enumerable, signature)]
 struct MergeNodeDeclaration {
     #[webapi(accessor_property = "in1", resolved_getter = animated_string_getter, data = callback_data_index_value(scope, 1))]
     in1: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGFEDropShadowElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGFEDropShadowElement, enumerable, signature)]
 struct DropShadowMethodsDeclaration {
     #[webapi(method = "setStdDeviation", length = 2, resolved_callback = set_std_deviation)]
     set_std_deviation: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGFEGaussianBlurElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGFEGaussianBlurElement, enumerable, signature)]
 struct GaussianBlurMethodsDeclaration {
     #[webapi(method = "setStdDeviation", length = 2, resolved_callback = set_std_deviation)]
     set_std_deviation: (),

@@ -264,6 +264,9 @@
     headersGet: stable(() => new Headers({a: 'b'}), v => v.get('a'), 'calls'),
     urlPort: stable(() => new URL('https://example.test:8080/'), v => v.port),
     xhrState: stable(() => new XMLHttpRequest(), v => v.readyState),
+    lengthValue: stable(() => document.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGLength(), v => v.value),
+    svgMatrixA: stable(() => document.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGTransform().matrix, v => v.a),
+    svgViewportWidth: stable(() => document.createElementNS('http://www.w3.org/2000/svg', 'svg'), v => v.width),
     svgBaseVal: stable(svgX, v => v.baseVal),
     svgNumberValue: stable(
       () => document.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGNumber(),
