@@ -11,16 +11,29 @@
   if (!doc.head) doc.documentElement.insertBefore(doc.createElement('head'), doc.body);
 
   function read(get, expected, type = 1) {
-    if (!expected || (type !== null && expected.nodeType !== type)) throw Error('Missing document child');
+    if (expected == null || (type !== null && expected.nodeType !== type)) throw Error('Missing document child');
     return {
       count: reads, unit: 'reads',
       run() {
         let same = 0;
         for (let i = 0; i < reads; ++i) same += get() === expected;
-        if (same !== reads) throw Error('Document child changed identity');
+        if (same !== reads) throw Error('Document read returned an unexpected value');
         return same;
       },
     };
+  }
+
+  function optionCount(owner, count) {
+    const select = owner.createElement('select');
+    select.innerHTML = '<option></option>'.repeat(count);
+    return read(() => select.length, count, null);
+  }
+
+  function options(owner, get, index = 0) {
+    const select = owner.createElement('select');
+    select.innerHTML = '<option id="first"></option>' + '<option></option>'.repeat(127);
+    const expected = select.children[index];
+    return read(() => get(select), expected);
   }
 
   // Object.keys discovers the cases without running their getters.
@@ -125,6 +138,14 @@
     get rowChildrenWithFactory() {
       return withRow((row, child, list) => read(() => row.children, list, null));
     },
+    get emptySelectLength() { return optionCount(doc, 0); },
+    get inertEmptySelectLength() { return optionCount(factory(), 0); },
+    get selectLength128() { return optionCount(doc, 128); },
+    get selectFirstIndex() { return options(doc, s => s[0]); },
+    get selectFirstItem() { return options(doc, s => s.item(0)); },
+    get selectFirstNamed() { return options(doc, s => s.namedItem('first')); },
+    get selectLastIndex() { return options(doc, s => s[127], 127); },
+    get inertSelectFirstIndex() { return options(factory(), s => s[0]); },
     get rowIndexWithFactory() {
       return withRow((row, child, list) => read(() => list[1], child));
     },
