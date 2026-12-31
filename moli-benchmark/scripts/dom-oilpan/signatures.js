@@ -240,6 +240,8 @@
     classListValue: stable(classTokens, v => v.value),
     classListContains: stable(classTokens, v => v.contains('b'), 'calls'),
     classListItem: stable(classTokens, v => v.item(1), 'calls'),
+    listenerPosition: stable(() => new OfflineAudioContext(1, 128, 48000).listener, v => v.positionX),
+    oscillatorEnded: stable(() => new OfflineAudioContext(1, 128, 48000).createOscillator(), v => v.onended),
     classListIndex: stable(classTokens, v => v[1]),
     detachedClassListLength: stable(
       () => classTokens(document.implementation.createHTMLDocument('')), v => v.length),

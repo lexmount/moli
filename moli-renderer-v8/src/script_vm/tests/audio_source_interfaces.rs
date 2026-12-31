@@ -163,3 +163,30 @@ fn offline_bufferless_sources_end_only_at_a_scheduled_stop() {
     .unwrap();
     assert_eq!(vm.eval("renderResult").unwrap(), "ok");
 }
+
+#[test]
+fn window_listener_and_scheduled_audio_sources_use_their_own_interfaces() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const context = new other.OfflineAudioContext(1, 128, 48000);
+        const listener = context.listener;
+        receiverChecks.getters(realm, 'AudioListener', listener, ['positionX', 'forwardZ', 'upY']);
+        check(realm, listener, realm.AudioListener.prototype.setPosition);
+        const position = listener.positionX;
+        Object.setPrototypeOf(listener, null);
+        const read = Object.getOwnPropertyDescriptor(realm.AudioListener.prototype, 'positionX').get;
+        assert(read.call(listener) === position, 'listener parameter');
+        const proto = realm.AudioScheduledSourceNode.prototype;
+        const ended = Object.getOwnPropertyDescriptor(proto, 'onended');
+        for (const node of [context.createOscillator(), context.createBufferSource(), context.createConstantSource()]) {
+          for (const fn of [ended.get, ended.set, proto.start, proto.stop]) check(realm, node, fn);
+          Object.setPrototypeOf(node, null);
+          const handler = () => {};
+          ended.set.call(node, handler);
+          assert(ended.get.call(node) === handler, 'ended handler');
+          proto.start.call(node);
+          proto.stop.call(node);
+        }
+        "#,
+    );
+}
