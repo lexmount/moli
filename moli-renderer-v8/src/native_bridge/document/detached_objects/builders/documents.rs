@@ -44,8 +44,6 @@ fn wrap_detached_document<'s>(
     handle: DomHandle,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let document = new_detached_node_object(scope, detached_document_constructor_name(kind))?;
-    crate::context_bootstrap::install_constructed_document_location_runtime_state(scope, document)
-        .ok()?;
     let state = new_detached_state_object(scope, "document", 9, "#document")?;
     let _ = state.set(
         scope,

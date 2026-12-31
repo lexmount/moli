@@ -177,36 +177,46 @@ impl NodeWrapperTemplate {
     fn instantiate<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        reflector_id: ReflectorId,
-    ) -> v8::Local<'s, v8::Object> {
+        reflector_id: Option<ReflectorId>,
+    ) -> anyhow::Result<v8::Local<'s, v8::Object>> {
         let prototype_name = self.descriptor.interface.name();
         let factory = self.factory(scope);
         if let Some(interface) = factory.interface {
-            interface
-                .ensure_ready(scope)
-                .expect("node interface must be initialized in the current realm");
+            interface.ensure_ready(scope)?;
         }
-        let wrapper = factory
-            .objects
-            .new_instance(scope)
-            .expect("native node wrapper should initialize");
-        set_reflector_id(scope, wrapper, reflector_id);
+        let wrapper = factory.objects.new_instance(scope)?;
+        if let Some(id) = reflector_id {
+            set_reflector_id(scope, wrapper, id);
+        }
         if factory.interface.is_none() {
             set_named_constructor_prototype(scope, wrapper, prototype_name);
         }
         if matches!(prototype_name, "Document" | "HTMLDocument" | "XMLDocument") {
             crate::context_bootstrap::install_constructed_document_location_runtime_state(
                 scope, wrapper,
-            )
-            .expect("Document.location should initialize on its native wrapper");
+            )?;
         }
         element::install_specialized_instance_properties(
             scope,
             wrapper,
             self.descriptor.instance_cleanup,
         );
-        wrapper
+        Ok(wrapper)
     }
+}
+
+// Detached nodes use the same realm-specific interface and handlers as
+// live wrappers. Their identity lives in detached state, not a reflector.
+pub(super) fn new_detached_node_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    interface: &'static str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let templates = NodeWrapperTemplates::for_isolate(scope);
+    templates
+        .entries
+        .get(interface)?
+        .instantiate(scope, None)
+        .ok()
 }
 
 // The owning host is already installed in every live V8 context. Only
@@ -384,7 +394,9 @@ impl NativeBridgeTemplates {
                     .unwrap_or_else(|| {
                         panic!("missing native wrapper template for `{prototype_name}`")
                     });
-                let wrapper = template.instantiate(scope, reflector_id);
+                let wrapper = template
+                    .instantiate(scope, Some(reflector_id))
+                    .expect("native node wrapper should initialize");
                 // The first reference may come from ownerDocument, without
                 // ever reading Window.document. Detached documents keep null.
                 if matches!(prototype_name, "HTMLDocument" | "Document" | "XMLDocument")
@@ -527,16 +539,6 @@ impl NativeBridgeTemplates {
 
     pub(super) fn tree_walker_wrapper_template(&mut self) -> &v8::ObjectTemplate {
         open_object_template(&mut self.isolate_ptr, &self.tree_walker_wrapper_template)
-    }
-
-    pub(super) fn node_wrapper_template<'s>(
-        &self,
-        scope: &mut v8::PinScope<'s, '_>,
-        prototype_name: &'static str,
-    ) -> Option<v8::Local<'s, v8::ObjectTemplate>> {
-        let template = self.node_wrapper_templates.entries.get(prototype_name)?;
-        let factory = template.factory(scope);
-        Some(v8::Local::new(scope, factory.objects.template()))
     }
 
     fn dom_token_list_wrapper_template(&mut self) -> &v8::ObjectTemplate {

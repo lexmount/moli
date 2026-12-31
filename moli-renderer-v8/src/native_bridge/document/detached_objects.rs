@@ -8,7 +8,6 @@ mod document_state;
 mod method_forwarders;
 mod mutation;
 mod object_access;
-mod prototypes;
 mod shadow_dom;
 mod state_tree;
 mod text_content;
@@ -57,7 +56,6 @@ pub(in crate::native_bridge::document) use self::method_forwarders::{
 };
 pub(in crate::native_bridge::document) use self::mutation::*;
 pub(in crate::native_bridge::document) use self::object_access::*;
-pub(in crate::native_bridge::document) use self::prototypes::*;
 pub(in crate::native_bridge::document) use self::shadow_dom::build_detached_shadow_root_object_for_native_handle;
 pub(in crate::native_bridge) use self::shadow_dom::{
     detached_attach_shadow_method_callback, detached_shadow_root_active_element_value,
@@ -104,3 +102,4 @@ pub(crate) use self::state_tree::{
     detached_record_native_tree_mutations, paired_detached_native_object_for_handle,
 };
 pub(in crate::native_bridge::document) use self::text_content::*;
+use crate::native_bridge::bindings::new_detached_node_object;

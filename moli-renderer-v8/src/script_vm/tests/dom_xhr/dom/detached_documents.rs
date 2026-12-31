@@ -1893,3 +1893,40 @@ fn detached_doctypes_and_shadow_roots_use_their_own_interface_prototypes() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn detached_elements_use_the_document_realm_without_reading_default_view() {
+    let mut vm = new_storage_html_test_vm("https://detached-realm.test/");
+    let result = vm.eval(r#"(() => {
+        const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const doc = w.document.implementation.createHTMLDocument('');
+        let reads = 0;
+        Object.defineProperty(doc, 'defaultView', {get() { ++reads; return window; }, configurable: true});
+        globalThis.detachedInput = Document.prototype.createElement.call(doc, 'input');
+        for (const node of [detachedInput, Node.prototype.cloneNode.call(detachedInput)]) {
+            if (node.ownerDocument !== doc || Object.getPrototypeOf(node) !== w.HTMLInputElement.prototype) return 'realm';
+        }
+        Object.defineProperty(doc, 'defaultView', {get() { throw Error('public defaultView'); }});
+        for (const [node, ctor] of [
+            [doc.createElement('form'), w.HTMLFormElement],
+            [doc.createElement('select'), w.HTMLSelectElement],
+            [doc.createElementNS('http://www.w3.org/2000/svg', 'circle'), w.SVGCircleElement],
+        ]) {
+            if (Object.getPrototypeOf(node) !== ctor.prototype) return ctor.name;
+        }
+        return reads === 0 ? 'ok' : 'observed';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "detachedInput");
+        let input = global.get(scope, key.into()).unwrap();
+        let (template, _) = crate::context_bootstrap::IntrinsicInterface::constructor_template(
+            scope,
+            "HTMLInputElement",
+        )?;
+        assert!(template.has_instance(input));
+        Ok(())
+    })
+    .unwrap();
+}

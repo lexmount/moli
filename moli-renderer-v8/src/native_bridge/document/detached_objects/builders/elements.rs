@@ -1,47 +1,6 @@
 use super::*;
 use crate::util::{context_host_ptr_from_global_bridge, v8str};
-use crate::{
-    context_bootstrap::ensure_intrinsic_interface_prototype, custom_elements,
-    dom::native::CustomElementState,
-};
-
-fn element_interface_prototype<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner_document: v8::Local<'s, v8::Object>,
-    constructor_name: Option<&str>,
-    html_like: bool,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(constructor_name) = constructor_name
-        && let Some(prototype) =
-            owner_document_constructor_prototype(scope, owner_document, constructor_name)
-                .or_else(|| ensure_intrinsic_interface_prototype(scope, constructor_name).ok())
-    {
-        return Some(prototype);
-    }
-    if html_like {
-        owner_document_constructor_prototype(scope, owner_document, "HTMLElement")
-            .or_else(|| ensure_intrinsic_interface_prototype(scope, "HTMLElement").ok())
-            .or_else(|| ensure_intrinsic_interface_prototype(scope, "Element").ok())
-    } else {
-        owner_document_constructor_prototype(scope, owner_document, "Element")
-            .or_else(|| ensure_intrinsic_interface_prototype(scope, "Element").ok())
-    }
-}
-
-fn owner_document_constructor_prototype<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner_document: v8::Local<'s, v8::Object>,
-    constructor_name: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let default_view = owner_document.get(scope, v8str(scope, "defaultView").into())?;
-    if default_view.is_null_or_undefined() {
-        return None;
-    }
-    let default_view = v8::Local::<v8::Object>::try_from(default_view).ok()?;
-    let context = default_view.get_creation_context(scope)?;
-    let scope = &mut v8::ContextScope::new(scope, context);
-    ensure_intrinsic_interface_prototype(scope, constructor_name).ok()
-}
+use crate::{custom_elements, dom::native::CustomElementState};
 
 pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -53,6 +12,10 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
     is_name: Option<&str>,
     registry_association: Option<custom_elements::CustomElementRegistryAssociation>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    // Cloning and borrowed methods can run in another realm. Reading the
+    // public defaultView can run script and select an unrelated prototype.
+    let context = owner_document.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
     let qualified = qualified_name.to_owned();
     let (prefix, local_name_raw) = if split_qualified_name {
         qualified_name_parts(&qualified)
@@ -66,24 +29,20 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
     } else {
         local_name_raw
     };
-    let html_interface_like = namespace_uri.as_deref() == Some(XHTML_NS);
-    let prototype_name = match namespace_uri.as_deref() {
-        Some(XHTML_NS) => Some(crate::dom::native::html_element_interface_name(&local_name)),
-        Some(SVG_NS) => Some(crate::dom::native::svg_element_interface_name(&local_name)),
-        Some(crate::native_bridge::document::MATHML_NS) => Some(
-            crate::dom::native::mathml_element_interface_name(&local_name),
-        ),
-        _ => None,
+    let interface = match namespace_uri.as_deref() {
+        Some(XHTML_NS) => crate::dom::native::html_element_interface_name(&local_name),
+        Some(SVG_NS) => crate::dom::native::svg_element_interface_name(&local_name),
+        Some(crate::native_bridge::document::MATHML_NS) => {
+            crate::dom::native::mathml_element_interface_name(&local_name)
+        }
+        _ => "Element",
     };
     let node_name = if html_like {
         qualified.to_ascii_uppercase()
     } else {
         qualified.clone()
     };
-    let prototype =
-        element_interface_prototype(scope, owner_document, prototype_name, html_interface_like)?;
-    let object =
-        new_detached_object_with_prototype(scope, prototype, prototype_name.unwrap_or("Element"))?;
+    let object = new_detached_node_object(scope, interface)?;
     let state = new_detached_state_object(scope, "element", 1, &node_name)?;
     let _ = state.set(
         scope,
