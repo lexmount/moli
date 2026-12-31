@@ -1,108 +1,101 @@
 use super::*;
-use DocumentAction::{CheckHttpBody, Ignore, Parse, WrapImage};
+use DocumentSource::{Image, Response};
 use DownloadAction::{Cancel, Transfer};
-use NavigationDecision::{Document, Download, InvalidDownload, NoContent};
-use NavigationTarget::{ChildFrame, DataUrl, MainFrame};
+use NavigationError::{EmptyHttpResponse, InvalidDownload};
+use NavigationOutcome::{Commit, Download, ErrorPage, Retain};
+use NavigationPlan::{CheckHttpBody, Ready};
+use RetainReason::{NoContent, UnsupportedViewer};
 
-fn headers(mime: &str) -> Vec<(String, Vec<u8>)> {
-    vec![("Content-Type".into(), mime.as_bytes().to_vec())]
+const HTTP: &str = "https://example.test/page";
+const BLOB: &str = "blob:https://example.test/id";
+
+fn content_type(mime: &str) -> (String, Vec<u8>) {
+    ("Content-Type".into(), mime.as_bytes().to_vec())
 }
 
-fn attachment() -> (String, Vec<u8>) {
-    (
+fn head(url: &str, mime: &str) -> ResponseHead {
+    ResponseHead {
+        final_url: Url::parse(url).unwrap(),
+        status: 200,
+        status_text: None,
+        headers: vec![content_type(mime)],
+        request_cookie_report: None,
+        cookie_set_reports: Vec::new(),
+        redirected: false,
+        redirect_chain: Vec::new(),
+        from_cache: false,
+        cache_state: Default::default(),
+        network_metadata: Default::default(),
+    }
+}
+
+fn assert_frames(head: &ResponseHead, main: NavigationOutcome, child: NavigationOutcome) {
+    let plan = NavigationPlan::for_main(&mut head.clone());
+    let outcome = NavigationOutcome::for_child(&mut head.clone());
+    assert_eq!((plan, outcome), (Ready(main), child), "{head:?}");
+}
+
+fn attach(head: &mut ResponseHead) {
+    head.headers.push((
         "Content-Disposition".into(),
         b"attachment; filename=test".to_vec(),
-    )
+    ));
 }
 
 #[test]
 fn frame_policy_distinguishes_source_inline_media_and_downloads() {
-    for (mime, main, child, empty) in [
+    for (mime, main, child) in [
         (
             "Image/SVG+XML; charset=utf-8",
-            Document(Parse),
-            Document(Parse),
-            NoContent,
+            Commit(Response),
+            Commit(Response),
         ),
-        ("text/html", Document(Parse), Document(Parse), NoContent),
-        (
-            "application/xml",
-            Document(Parse),
-            Document(Parse),
-            NoContent,
-        ),
-        (
-            "application/xhtml+xml",
-            Document(Parse),
-            Document(Parse),
-            NoContent,
-        ),
+        ("text/html", Commit(Response), Commit(Response)),
+        ("application/xml", Commit(Response), Commit(Response)),
+        ("application/xhtml+xml", Commit(Response), Commit(Response)),
         (
             "application/pdf",
             Download(Transfer),
-            Document(Ignore),
-            NoContent,
+            Retain(UnsupportedViewer),
         ),
-        ("image/png", Download(Transfer), Document(Parse), NoContent),
-        (
-            "image/x-icon",
-            Download(Transfer),
-            Document(Parse),
-            NoContent,
-        ),
-        ("audio/mp4", Download(Transfer), Document(Parse), NoContent),
-        ("audio/ogg", Download(Transfer), Document(Parse), NoContent),
-        ("video/webm", Download(Transfer), Document(Parse), NoContent),
-        (
-            "application/zip",
-            Download(Transfer),
-            Download(Transfer),
-            Download(Cancel),
-        ),
-        (
-            "font/woff2",
-            Download(Transfer),
-            Download(Transfer),
-            Download(Cancel),
-        ),
-        (
-            "Application/Octet-Stream; name=file",
-            Download(Transfer),
-            Download(Transfer),
-            Download(Cancel),
-        ),
+        ("image/png", Download(Transfer), Commit(Response)),
+        ("image/x-icon", Download(Transfer), Commit(Response)),
+        ("audio/mp4", Download(Transfer), Commit(Response)),
+        ("audio/ogg", Download(Transfer), Commit(Response)),
+        ("video/webm", Download(Transfer), Commit(Response)),
     ] {
-        for (target, expected) in [(MainFrame, main), (ChildFrame, child)] {
-            let mut fields = headers(mime);
-            for (status, outcome) in [(200, expected), (204, empty), (205, empty)] {
-                assert_eq!(
-                    NavigationResponseHead::new(status, &fields).decide(target),
-                    outcome,
-                    "{target:?} {mime} {status}"
-                );
-            }
-            fields.push(attachment());
-            for (status, outcome) in [
-                (200, Download(Transfer)),
-                (204, Download(Cancel)),
-                (205, Download(Cancel)),
-                (404, InvalidDownload),
-            ] {
-                let decision = NavigationResponseHead::new(status, &fields).decide(target);
-                assert_eq!(decision, outcome, "{target:?} {mime} {status}");
-                assert!(decision.is_download());
-                assert_eq!(
-                    download_body_allowed(status),
-                    decision == Download(Transfer)
-                );
-            }
+        let mut response = head(HTTP, mime);
+        assert_frames(&response, main, child);
+        for status in [204, 205] {
+            response.status = status;
+            assert_frames(&response, Retain(NoContent), Retain(NoContent));
         }
+        attach(&mut response);
+        assert_downloads(response);
+    }
+}
+
+fn assert_downloads(mut response: ResponseHead) {
+    for (status, expected) in [
+        (200, Download(Transfer)),
+        (204, Download(Cancel)),
+        (205, Download(Cancel)),
+        (404, ErrorPage(InvalidDownload)),
+        (500, ErrorPage(InvalidDownload)),
+    ] {
+        response.status = status;
+        let transfer = expected == Download(Transfer);
+        assert_eq!(download_body_allowed(status), transfer);
+        assert_frames(&response, expected.clone(), expected);
     }
 }
 
 #[test]
 fn unsupported_binary_formats_cannot_select_an_xml_parser() {
     for mime in [
+        "application/zip",
+        "font/woff2",
+        "Application/Octet-Stream; name=file",
         "image/vnd.acme",
         "audio/vnd.acme",
         "video/vnd.acme",
@@ -113,20 +106,7 @@ fn unsupported_binary_formats_cannot_select_an_xml_parser() {
         "font/other+xml",
     ] {
         assert!(!moli_web_mime::is_supported_document_mime_type(mime));
-        for target in [MainFrame, ChildFrame] {
-            for (status, expected) in [
-                (200, Download(Transfer)),
-                (204, Download(Cancel)),
-                (205, Download(Cancel)),
-                (500, InvalidDownload),
-            ] {
-                assert_eq!(
-                    NavigationResponseHead::new(status, &headers(mime)).decide(target),
-                    expected,
-                    "{target:?} {mime} {status}"
-                );
-            }
-        }
+        assert_downloads(head(HTTP, mime));
     }
 }
 
@@ -134,75 +114,78 @@ fn unsupported_binary_formats_cannot_select_an_xml_parser() {
 fn only_the_main_http_error_document_depends_on_body_presence() {
     for status in [400, 404, 500, 599] {
         for mime in ["text/html", "image/svg+xml"] {
-            let head = NavigationResponseHead::new(status, &headers(mime));
-            let main = head.decide(MainFrame);
-            assert_eq!(main, Document(CheckHttpBody(status)));
-            assert_eq!(
-                main.document_error(true),
-                Some(NavigationError::EmptyHttpResponse(status))
-            );
-            assert_eq!(main.document_error(false), None);
-            assert_eq!(head.decide(ChildFrame), Document(Parse));
+            let mut response = head(HTTP, mime);
+            response.status = status;
+            let plan = NavigationPlan::for_main(&mut response);
+            assert_eq!(plan, CheckHttpBody { status });
+            let error = ErrorPage(EmptyHttpResponse(status));
+            assert_eq!(plan.clone().resolve(false), error);
+            assert_eq!(plan.resolve(true), Commit(Response));
+            let child = NavigationOutcome::for_child(&mut response);
+            assert_eq!(child, Commit(Response));
         }
-        for target in [MainFrame, ChildFrame] {
-            let decision =
-                NavigationResponseHead::new(status, &headers("application/octet-stream"))
-                    .decide(target);
-            assert_eq!(decision, InvalidDownload);
-            assert_eq!(
-                decision.loading_failure(),
-                Some(NavigationError::InvalidDownload)
-            );
-            assert_eq!(
-                decision.document_error(true),
-                decision.document_error(false)
-            );
-        }
+        let mut binary = head(HTTP, "application/octet-stream");
+        binary.status = status;
+        let error = ErrorPage(InvalidDownload);
+        assert_frames(&binary, error.clone(), error);
     }
-    assert_eq!(NoContent.loading_failure(), Some(NavigationError::Aborted));
-    assert!(!NoContent.is_download());
 }
 
 #[test]
 fn continued_response_uses_original_mime_and_final_disposition_and_status() {
-    let mut original = headers("text/plain");
-    original.extend(headers("image/svg+xml; charset=utf-8"));
-    let mut metadata = NetworkResponseMetadata::default();
-    metadata.preserve_document_mime(&original);
-    let mut exposed = headers("application/octet-stream");
-    let continued = NavigationResponseHead::from_network(200, &exposed, &metadata);
-    let fulfilled = NavigationResponseHead::new(200, &exposed);
-    let decoded = metadata.parser_headers(&exposed);
+    let original = [
+        content_type("text/plain"),
+        content_type("image/svg+xml; charset=utf-8"),
+    ];
+    let fulfilled = head(HTTP, "application/octet-stream");
+    let mut continued = fulfilled.clone();
+    continued.network_metadata.preserve_document_mime(&original);
+
+    assert_frames(&continued, Commit(Response), Commit(Response));
+    assert_frames(&fulfilled, Download(Transfer), Download(Transfer));
     assert_eq!(
-        response_document_content_type(&decoded).as_deref(),
-        Some("image/svg+xml")
+        continued.select_document_mime().unwrap().to_string(),
+        "image/svg+xml;charset=utf-8"
     );
-    assert_eq!(exposed, headers("application/octet-stream"));
-    for target in [MainFrame, ChildFrame] {
-        assert_eq!(continued.decide(target), Document(Parse));
-        assert_eq!(fulfilled.decide(target), Download(Transfer));
-    }
-    exposed.push(attachment());
+    assert_eq!(continued.headers, fulfilled.headers);
+    attach(&mut continued);
+    continued.status = 205;
+    assert_frames(&continued, Download(Cancel), Download(Cancel));
+}
+
+#[test]
+fn only_fulfillment_can_supply_a_missing_original_mime() {
+    let mut fulfilled = head(HTTP, "application/pdf");
+    let mut continued = fulfilled.clone();
+    continued.network_metadata.preserve_document_mime(&[]);
+    assert_frames(&continued, Commit(Response), Commit(Response));
+    assert_frames(&fulfilled, Download(Transfer), Retain(UnsupportedViewer));
+    assert!(continued.select_document_mime().is_none());
     assert_eq!(
-        NavigationResponseHead::from_network(205, &exposed, &metadata).decide(MainFrame),
-        Download(Cancel)
-    );
-    metadata.preserve_document_mime(&[]);
-    assert_eq!(
-        NavigationResponseHead::from_network(200, &headers("application/pdf"), &metadata)
-            .into_mime(),
-        None
+        fulfilled.select_document_mime().unwrap().essence(),
+        "application/pdf"
     );
 }
 
 #[test]
-fn image_data_urls_only_wrap_binary_formats() {
-    assert_eq!(
-        NavigationResponseHead::new(200, &headers("image/svg+xml")).decide(DataUrl),
-        Document(Parse)
-    );
-    assert_eq!(
-        NavigationResponseHead::new(200, &headers("image/png")).decide(DataUrl),
-        Document(WrapImage)
-    );
+fn only_main_frame_binary_data_images_receive_an_image_document() {
+    for (url, mime, main) in [
+        (
+            "data:image/svg+xml,%3Csvg/%3E",
+            "image/svg+xml",
+            Commit(Response),
+        ),
+        (BLOB, "image/svg+xml", Commit(Response)),
+        ("data:image/png;base64,AQID", "image/png", Commit(Image)),
+        (BLOB, "image/png", Download(Transfer)),
+    ] {
+        let mut response = head(url, mime);
+        assert_frames(&response, main, Commit(Response));
+        for status in [204, 205] {
+            response.status = status;
+            assert_frames(&response, Retain(NoContent), Retain(NoContent));
+        }
+        attach(&mut response);
+        assert_frames(&response, Download(Cancel), Download(Cancel));
+    }
 }

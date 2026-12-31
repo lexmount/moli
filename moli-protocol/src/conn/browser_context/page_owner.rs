@@ -457,7 +457,7 @@ impl CdpConnection {
         frame_id: String,
         loader_id: String,
         url: url::Url,
-        response_headers: Vec<(String, Vec<u8>)>,
+        document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
         from_cache: bool,
         body: crate::conn::CapturedBody,
     ) -> bool {
@@ -466,7 +466,7 @@ impl CdpConnection {
                 frame_id,
                 loader_id,
                 url,
-                response_headers,
+                document_mime,
                 from_cache,
                 body,
             );
@@ -480,7 +480,7 @@ impl CdpConnection {
         frame_id: String,
         loader_id: String,
         url: url::Url,
-        response_headers: Vec<(String, Vec<u8>)>,
+        document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
         from_cache: bool,
         body: Option<crate::conn::CapturedBody>,
     ) -> bool {
@@ -496,7 +496,7 @@ impl CdpConnection {
                 frame_id,
                 loader_id,
                 url,
-                response_headers,
+                document_mime,
                 from_cache,
                 body,
             );

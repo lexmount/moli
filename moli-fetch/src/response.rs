@@ -2,6 +2,7 @@ use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use anyhow::{Result, anyhow};
 use moli_cookie_jar::{StoredCookieQueryReport, StoredCookieSetReport};
+use moli_web_mime::MimeType;
 use url::Url;
 
 use crate::{StreamingHtmlResponse, StreamingRawResponse};
@@ -51,63 +52,87 @@ impl NegotiatedHttpVersion {
     }
 }
 
+/// A continued response can have different exposed headers. A missing MIME
+/// in the loader's selection must not fall back to those edited headers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DocumentMimeSelection {
+    #[default]
+    FromHeaders,
+    Selected(Option<Arc<MimeType>>),
+}
+
+impl DocumentMimeSelection {
+    pub fn resolve(&self, headers: &[(String, Vec<u8>)]) -> Option<Arc<MimeType>> {
+        match self {
+            Self::FromHeaders => moli_web_mime::extract_response_mime_type(headers).map(Arc::new),
+            Self::Selected(mime) => mime.clone(),
+        }
+    }
+
+    pub fn select(&mut self, headers: &[(String, Vec<u8>)]) -> Option<Arc<MimeType>> {
+        let mime = self.resolve(headers);
+        if matches!(self, Self::FromHeaders) {
+            *self = Self::Selected(mime.clone());
+        }
+        mime
+    }
+
+    fn retained_bytes(&self) -> usize {
+        let Self::Selected(Some(mime)) = self else {
+            return 0;
+        };
+        std::mem::size_of_val(mime.as_ref())
+            + mime.type_().len()
+            + mime.subtype().len()
+            + mime
+                .parameters()
+                .iter()
+                .map(|(name, value)| name.len() + value.len())
+                .sum::<usize>()
+    }
+}
+
+/// The response seen by the document. Header consumers (CSP, referrer,
+/// language, etc.) use the exposed fields. Decoding uses the selected MIME.
+#[derive(Clone, Debug, Default)]
+pub struct DocumentHeaders {
+    pub fields: Vec<(String, Vec<u8>)>,
+    pub mime: Option<Arc<MimeType>>,
+}
+
+impl DocumentHeaders {
+    pub fn new(fields: Vec<(String, Vec<u8>)>, selection: &DocumentMimeSelection) -> Self {
+        let mime = selection.resolve(&fields);
+        Self { fields, mime }
+    }
+}
+
+impl From<Vec<(String, Vec<u8>)>> for DocumentHeaders {
+    fn from(fields: Vec<(String, Vec<u8>)>) -> Self {
+        Self::new(fields, &DocumentMimeSelection::FromHeaders)
+    }
+}
+
 /// Transport facts for one response, including when it becomes a redirect.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetworkResponseMetadata {
     pub negotiated_http_version: Option<NegotiatedHttpVersion>,
     pub connection: Option<Arc<NetworkConnectionInfo>>,
-    /// The MIME record selected before a document response was continued.
-    /// An empty record indicates that the original headers had no valid type.
-    pub original_document_content_type: Option<Arc<str>>,
+    pub document_mime: DocumentMimeSelection,
 }
 
 impl NetworkResponseMetadata {
-    /// Header edits change the exposed response, but the loader has already
-    /// selected the document MIME. A fulfilled response starts a new record.
     pub fn preserve_document_mime(&mut self, original: &[(String, Vec<u8>)]) {
-        self.original_document_content_type = Some(Self::document_mime_record(original));
+        self.document_mime.select(original);
     }
 
-    pub fn document_mime_record(headers: &[(String, Vec<u8>)]) -> Arc<str> {
-        moli_web_mime::extract_response_mime_type(headers)
-            .map(|mime| mime.to_string())
-            .unwrap_or_default()
-            .into()
-    }
-
-    pub fn document_mime(&self, headers: &[(String, Vec<u8>)]) -> Option<String> {
-        match self.original_document_content_type.as_deref() {
-            Some(original) => moli_web_mime::mime_essence(original),
-            None => moli_web_mime::response_document_content_type(headers),
-        }
-    }
-
-    /// Keep the exposed headers untouched. Only source decoding needs the
-    /// original Content-Type parameters, including the response charset.
-    pub fn parser_headers<'a>(
-        &self,
-        headers: &'a [(String, Vec<u8>)],
-    ) -> std::borrow::Cow<'a, [(String, Vec<u8>)]> {
-        let Some(original) = &self.original_document_content_type else {
-            return std::borrow::Cow::Borrowed(headers);
-        };
-        let mut effective: Vec<_> = headers
-            .iter()
-            .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
-            .cloned()
-            .collect();
-        if !original.is_empty() {
-            effective.push(("Content-Type".to_owned(), original.as_bytes().to_vec()));
-        }
-        std::borrow::Cow::Owned(effective)
+    pub fn document_mime(&self, headers: &[(String, Vec<u8>)]) -> Option<Arc<MimeType>> {
+        self.document_mime.resolve(headers)
     }
 
     /// Charge each queued response for the shared connection it keeps alive.
     pub fn retained_bytes(&self) -> usize {
-        let mime_bytes = self
-            .original_document_content_type
-            .as_deref()
-            .map_or(0, str::len);
+        let mime_bytes = self.document_mime.retained_bytes();
         let Some(connection) = self.connection.as_deref() else {
             return mime_bytes;
         };
@@ -174,6 +199,10 @@ pub struct ResponseHead {
 }
 
 impl ResponseHead {
+    pub fn select_document_mime(&mut self) -> Option<Arc<MimeType>> {
+        self.network_metadata.document_mime.select(&self.headers)
+    }
+
     /// Records one response-driven redirect. The caller supplies its source
     /// and whether this hop has observable network metadata; request/response
     /// ExtraInfo and the dispatched destination request are attached later by

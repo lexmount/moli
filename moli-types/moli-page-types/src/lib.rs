@@ -3613,6 +3613,8 @@ pub struct ChildFrameNavigationSnapshot {
     pub loader_id: Option<String>,
     pub name: Option<String>,
     pub url: String,
+    #[serde(default = "default_frame_content_type")]
+    pub content_type: String,
     #[serde(default)]
     pub document_open_replacement: bool,
     #[serde(default)]

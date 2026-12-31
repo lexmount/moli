@@ -1,4 +1,5 @@
 use super::super::{ChildBrowsingContextBootstrap, ChildBrowsingContextSnapshot, PageScriptHost};
+use super::snapshots::LocalChildNavigationAbort;
 use super::{ChildDocumentCommitResult, ChildDocumentNavigationInitiator};
 use crate::{
     document_runtime::DomHandle,
@@ -53,13 +54,34 @@ impl PageScriptHost {
                 self.dispatch_frame_navigation_csp_violation_event_best_effort(
                     scope, handle, &violation,
                 );
-                self.cancel_child_document_navigation_after_csp_block(handle, navigation_load);
+                self.retain_child_document_after_navigation(handle, navigation_load);
                 return Some(ChildDocumentCommitResult::ready(None));
             }
         }
         self.cancel_child_meta_refresh_navigation(handle);
         let cached_snapshot =
-            self.materialize_local_child_snapshot_for_bootstrap(handle, &bootstrap);
+            match self.materialize_local_child_snapshot_for_bootstrap(handle, &bootstrap) {
+                Ok(snapshot) => snapshot,
+                Err(outcome) => {
+                    if let LocalChildNavigationAbort::Download(response) = outcome
+                        && self
+                            .child_navigation_download_policy(handle, initiator)
+                            .allows_response(&self.inherited_child_policy_container(handle))
+                    {
+                        self.record_pending_download_activation(
+                            crate::runtime::RendererPendingDownloadActivation::new(
+                                response.final_url.clone(),
+                                self.child_browsing_context_frame_id_by_owner_node_id(handle),
+                                None,
+                                Some(*response),
+                            ),
+                        );
+                    }
+                    self.retain_child_document_after_navigation(handle, navigation_load);
+                    self.sync_existing_child_browsing_context_window_state(scope, handle);
+                    return Some(ChildDocumentCommitResult::ready(None));
+                }
+            };
         let requires_async_load = cached_snapshot.is_none()
             && self.child_document_bootstrap_requires_async_load(&bootstrap);
         let owner_credentialless = self
@@ -214,7 +236,7 @@ impl PageScriptHost {
         Some(snapshot)
     }
 
-    fn cancel_child_document_navigation_after_csp_block(
+    fn retain_child_document_after_navigation(
         &mut self,
         handle: DomHandle,
         navigation_load: FrameDocumentNavigationLoadBinding,

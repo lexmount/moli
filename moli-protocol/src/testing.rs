@@ -756,6 +756,7 @@ impl TestContext {
                                 RendererProtocolObservation::MainDocumentCommit {
                                     source_document,
                                     commit,
+                                    ..
                                 },
                             ) if commit.loader_id == loader_id => source = Some(*source_document),
                             RendererOutputItem::Observation(

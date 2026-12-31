@@ -185,25 +185,20 @@ pub(super) fn length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> usize {
-    if super::navigation_window::navigation_document_is_initial_empty(scope, owner) {
-        return 1;
-    }
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return 1;
     };
     let host = unsafe { &mut *host_ptr };
-    let binding = binding(scope, host, owner);
-    let position = host.session_histories.get_mut(binding.popup).position();
-    // A lightweight Window projects a pending assignment synchronously.
-    // Keep the actual entries and forward steps intact until it commits.
-    if binding
-        .popup
-        .is_some_and(|id| host.lightweight_popup_has_pending_history_push(id))
+    if host.main_document_is_initial_empty()
+        && super::navigation_window::runtime_window_is_global(scope, owner)
     {
-        position.index() + 2
-    } else {
-        position.length()
+        return 1;
     }
+    let binding = binding(scope, host, owner);
+    host.session_histories
+        .get_mut(binding.popup)
+        .position()
+        .length()
 }
 
 /// Commit the shared state before exposing currententrychange/dispose to JS.
@@ -260,6 +255,13 @@ pub(super) fn capture_for_navigation<'s>(
     if binding.context != SessionHistoryContextId::ROOT {
         return;
     }
+    capture_root_for_navigation(host.session_histories.get_mut(binding.popup).clone(), seed);
+}
+
+pub(super) fn capture_root_for_navigation(
+    mut history: JointSessionHistory,
+    seed: &mut NavigationHistoryEntrySeed,
+) {
     let Some(entry) = seed
         .entries
         .iter()
@@ -273,17 +275,17 @@ pub(super) fn capture_for_navigation<'s>(
         ),
         document: entry.document_id.clone(),
     };
-    let mut history = host.session_histories.get_mut(binding.popup).clone();
+    let root = SessionHistoryContextId::ROOT;
     match seed.session_history.commit {
-        SessionHistoryCommit::Push => history.push(binding.context, entry),
+        SessionHistoryCommit::Push => history.push(root, entry),
         SessionHistoryCommit::Attach | SessionHistoryCommit::Replace => {
-            history.replace(binding.context, entry)
+            history.replace(root, entry)
         }
         SessionHistoryCommit::Traverse => {
             if let Some(target) = seed
                 .session_history
                 .target_step
-                .or_else(|| history.step_for_entry(binding.context, &entry.key))
+                .or_else(|| history.step_for_entry(root, &entry.key))
                 && let Some(plan) = history.plan_traversal(target)
             {
                 history.commit_traversal(&plan);

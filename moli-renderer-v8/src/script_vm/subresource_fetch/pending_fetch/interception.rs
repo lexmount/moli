@@ -651,9 +651,7 @@ impl ScriptVm {
             from_cache: false,
             cache_state: Default::default(),
             network_metadata: moli_fetch::NetworkResponseMetadata {
-                original_document_content_type: response_body
-                    .original_document_content_type
-                    .clone(),
+                document_mime: response_body.document_mime.clone(),
                 ..Default::default()
             },
         };

@@ -3,7 +3,7 @@ use super::history_runtime::state::{push_history_entry, replace_history_entry};
 use super::location_runtime::{location_href_slot, sync_location_object};
 use super::navigation_callbacks::cancel_active_intercepted_same_document_navigation;
 use super::navigation_entry::{
-    cache_current_history_state, copy_navigation_entry_document_id, create_navigation_entry,
+    cache_current_history_state, copy_navigation_entry_document, create_navigation_entry,
     navigation_current_entry, navigation_current_entry_index, navigation_entry_key_value,
     new_navigation_entry_id, new_navigation_entry_key,
 };
@@ -21,7 +21,8 @@ use super::navigation_result::{
 };
 use super::navigation_serialize::sync_child_navigation_entry_seed_from_owner;
 use super::navigation_window::{
-    runtime_window_is_global, window_location_for_holder, window_navigation_for_holder,
+    runtime_window_is_global, runtime_window_uses_top_level_history_model,
+    window_location_for_holder, window_navigation_for_holder,
 };
 use super::*;
 use crate::structured_clone::{deserialize_history_state, serialize_history_state};
@@ -129,19 +130,14 @@ fn mutate_history_object<'s>(
             return;
         }
     };
-    let resolve_base_href = if history_url_inherits_origin(scope, owner, &current_href) {
-        current_url.as_str()
-    } else {
-        &current_href
-    };
+    // A popup inherits its opener's base URL for resolving relative references.
+    // Rewriting history is checked against the popup's own document URL.
     let inherited_base = if initial_empty {
         super::navigation_window::navigation_document_base_url(scope, owner, &current_href)
     } else {
         None
     };
-    let resolve_base_href = inherited_base
-        .as_ref()
-        .map_or(resolve_base_href, |url| url.as_str());
+    let resolve_base_href = inherited_base.as_ref().unwrap_or(&current_url).as_str();
     let url = match parsed.url {
         Some(target) if !target.is_empty() => resolve_history_state_url(resolve_base_href, &target),
         _ => Some(current_url.clone()),
@@ -153,7 +149,7 @@ fn mutate_history_object<'s>(
         );
         return;
     };
-    let can_rewrite = if initial_empty {
+    let can_rewrite = if initial_empty || moli_url::is_about_blank(&current_url) {
         moli_url::equal_ignoring_fragment(&current_url, &url)
     } else {
         moli_url::same_origin(&url, &current_url)
@@ -222,7 +218,7 @@ fn mutate_history_object<'s>(
                 &new_navigation_entry_key(),
             );
             if let Some(previous_entry) = previous_entry {
-                copy_navigation_entry_document_id(scope, previous_entry, entry);
+                copy_navigation_entry_document(scope, previous_entry, entry);
             }
             pruned = push_history_entry(scope, history, entry);
             entry
@@ -241,7 +237,7 @@ fn mutate_history_object<'s>(
                 &key,
             );
             if let Some(previous_entry) = previous_entry {
-                copy_navigation_entry_document_id(scope, previous_entry, entry);
+                copy_navigation_entry_document(scope, previous_entry, entry);
             }
             replace_history_entry(scope, history, entry);
             entry
@@ -256,6 +252,11 @@ fn mutate_history_object<'s>(
         clone_history_entry_state(scope, entry).unwrap_or_else(|| v8::null(scope).into());
     cache_current_history_state(scope, history, current_state);
     sync_location_object(scope, location, url.as_str());
+    if let Some(popup_id) = crate::native_bridge::lightweight_popup_id_from_window(scope, owner)
+        && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
+    {
+        unsafe { &mut *host_ptr }.set_lightweight_popup_same_document_url(popup_id, url.clone());
+    }
     super::session_history::commit(
         scope,
         owner,
@@ -321,13 +322,6 @@ fn mutate_history_object<'s>(
         let host = unsafe { &mut *host_ptr };
         host.set_document_url(url.clone());
         host.record_same_document_navigation(&url, "historyApi");
-    } else if let Some(popup_id) =
-        crate::native_bridge::lightweight_popup_id_from_window(scope, owner)
-        && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
-        && let Some(document_handle) =
-            unsafe { &*host_ptr }.lightweight_popup_document_handle(popup_id)
-    {
-        let _ = unsafe { &mut *host_ptr }.set_dom_document_url_for_handle(document_handle, url);
     }
 }
 
@@ -368,21 +362,13 @@ fn history_same_origin_reference_url<'s>(
     owner: v8::Local<'s, v8::Object>,
     current_href: &str,
 ) -> Result<url::Url, url::ParseError> {
-    if history_url_inherits_origin(scope, owner, current_href)
+    if matches!(current_href, "about:blank" | "about:srcdoc")
+        && !runtime_window_uses_top_level_history_model(scope, owner)
         && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
     {
         return Ok(unsafe { &mut *host_ptr }.document_url().clone());
     }
     url::Url::parse(current_href)
-}
-
-fn history_url_inherits_origin<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
-    current_href: &str,
-) -> bool {
-    !runtime_window_is_global(scope, owner)
-        && matches!(current_href, "about:blank" | "about:srcdoc")
 }
 
 fn throw_history_security_error(scope: &mut v8::PinScope<'_, '_>, message: &str) {

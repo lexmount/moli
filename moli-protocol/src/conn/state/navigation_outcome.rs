@@ -218,7 +218,7 @@ pub struct LoadedNavigation<PageValue = Page> {
     pub request_method: String,
     pub request_headers: moli_fetch::RequestHeaders,
     pub response_status: u16,
-    pub response_headers: Vec<(String, Vec<u8>)>,
+    pub response_headers: moli_fetch::DocumentHeaders,
     pub response_from_cache: bool,
     pub initial_runtime_realms: Vec<RendererRuntimeRealmInfo>,
     pub renderer_output_predecessor: Option<moli_core::RendererOutputFence>,

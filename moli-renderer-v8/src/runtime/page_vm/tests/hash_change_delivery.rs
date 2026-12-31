@@ -447,7 +447,7 @@ async fn hashchange_discards_a_retired_lightweight_popup_local_window() {
             r##"
 globalThis.__popupHashChanges = [];
 globalThis.__hashPopup = open("about:blank", "hashchange-owner-popup");
-__hashPopup.history.replaceState(null, "", "/popup-hashchange");
+__hashPopup.history.replaceState(null, "", "about:blank#popup-hashchange");
 __hashPopup.addEventListener("hashchange", () => __popupHashChanges.push("retired"));
 __hashPopup.location.hash = "#queued-before-replacement";
 open("about:blank", "hashchange-owner-popup");
@@ -479,7 +479,7 @@ open("about:blank", "hashchange-owner-popup");
 
         page_vm.vm_mut().eval(
             r##"
-__hashPopup.history.replaceState(null, "", "/replacement-popup-hashchange");
+__hashPopup.history.replaceState(null, "", "about:blank#replacement-popup-hashchange");
 __hashPopup.addEventListener("hashchange", () => __popupHashChanges.push("current"));
 __hashPopup.location.hash = "#queued-after-replacement";
 "queued-current"

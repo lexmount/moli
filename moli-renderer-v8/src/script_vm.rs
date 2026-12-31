@@ -2180,12 +2180,10 @@ impl ScriptVmPageRealmBootstrap {
             // created yet, so this exact append point gives the Page FIFO the
             // same reset -> frame commit -> context-created order as Blink.
             environment.output_journal().append(
-                crate::runtime::PendingRendererOutputRecord::observation(
-                    None,
-                    crate::runtime::RendererProtocolObservation::MainDocumentCommit {
-                        source_document,
-                        commit,
-                    },
+                crate::runtime::PendingRendererOutputRecord::main_document_commit(
+                    source_document,
+                    commit,
+                    &document_runtime,
                 ),
             );
         }

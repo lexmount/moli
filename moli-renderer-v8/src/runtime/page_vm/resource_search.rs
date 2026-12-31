@@ -3,8 +3,7 @@ use std::{fmt::Debug, sync::Arc};
 use anyhow::Result;
 #[cfg(feature = "devtools")]
 use moli_encoding::{
-    decode_classic_script_source, decode_html_document_with_fallback, decode_text_for_legacy_web,
-    encoding_from_response_headers,
+    decode_classic_script_source, decode_text_for_legacy_web, encoding_from_response_headers,
 };
 #[cfg(feature = "devtools")]
 use moli_page_types::{
@@ -12,8 +11,8 @@ use moli_page_types::{
 };
 #[cfg(feature = "devtools")]
 use moli_web_mime::{
-    effective_response_mime_essence, is_dom_parser_xml_mime, is_html_document_mime,
-    is_javascript_mime_essence, is_json_mime, is_text_mime_essence,
+    effective_response_mime_essence, is_dom_parser_xml_mime, is_javascript_mime_essence,
+    is_json_mime, is_text_mime_essence,
 };
 use url::Url;
 
@@ -79,10 +78,11 @@ impl ViewportDocumentSource {
             return Ok(None);
         }
         let headers = &entry.metadata.headers;
-        let content_type = moli_web_mime::response_document_content_type(headers);
+        let mime = moli_web_mime::extract_response_mime_type(headers);
+        let content_type = mime.as_ref().map(|record| record.essence());
         let source = crate::document_response_decoder::DecodedDocument::decode(
             &entry.body,
-            headers,
+            mime.as_ref(),
             content_type.as_deref(),
             url,
             None,
@@ -114,7 +114,7 @@ pub struct RendererResourceSearch {
 pub struct RendererMainDocumentResource {
     pub frame_id: String,
     pub url: Url,
-    pub response_headers: Vec<(String, Vec<u8>)>,
+    pub document_mime: Option<Arc<moli_web_mime::MimeType>>,
     pub from_cache: bool,
     pub body: Option<Arc<dyn RendererResourceContentBody>>,
 }
@@ -133,13 +133,6 @@ impl RendererResourceOutcome {
             base64_encoded: false,
         }
     }
-}
-
-#[cfg(feature = "devtools")]
-#[derive(Clone, Copy)]
-enum ResourceContentKind {
-    MainDocument,
-    Subresource(SubresourceResourceType),
 }
 
 #[cfg(feature = "devtools")]
@@ -211,11 +204,7 @@ impl RendererMainDocumentResource {
         if bytes.len() > materialize_limit || !resource_has_content(bytes.len(), self.from_cache) {
             return RendererResourceOutcome::ContentUnavailable;
         }
-        decode_resource_content(
-            &bytes,
-            &self.response_headers,
-            ResourceContentKind::MainDocument,
-        )
+        decode_document_resource(&bytes, self.document_mime.as_deref(), &self.url)
     }
 }
 
@@ -250,11 +239,7 @@ fn select_subresource(
     let Ok(bytes) = response_body.materialize_page_resource() else {
         return RendererResourceOutcome::ContentUnavailable;
     };
-    decode_resource_content(
-        &bytes,
-        response_headers,
-        ResourceContentKind::Subresource(record.resource_type()),
-    )
+    decode_resource_content(&bytes, response_headers, record.resource_type())
 }
 
 #[cfg(feature = "devtools")]
@@ -285,42 +270,46 @@ fn subresource_url_matches(record: &SubresourceNetworkRecord, requested_url: &st
 }
 
 #[cfg(feature = "devtools")]
+fn decode_document_resource(
+    bytes: &[u8],
+    mime: Option<&moli_web_mime::MimeType>,
+    url: &Url,
+) -> RendererResourceOutcome {
+    let content_type = mime.map(|record| record.essence());
+    if content_type
+        .as_deref()
+        .is_some_and(moli_web_mime::is_binary_navigation_mime_type)
+    {
+        return RendererResourceOutcome::Content {
+            content: moli_base64::encode(bytes),
+            base64_encoded: true,
+        };
+    }
+    let document = crate::document_response_decoder::DecodedDocument::decode(
+        bytes,
+        mime,
+        content_type.as_deref(),
+        url,
+        None,
+    );
+    RendererResourceOutcome::text(document.source)
+}
+
+#[cfg(feature = "devtools")]
 fn decode_resource_content(
     bytes: &[u8],
     headers: &[(String, Vec<u8>)],
-    kind: ResourceContentKind,
+    kind: SubresourceResourceType,
 ) -> RendererResourceOutcome {
-    let mime = if matches!(kind, ResourceContentKind::MainDocument) {
-        let mime = moli_web_mime::response_document_content_type(headers).unwrap_or_default();
-        if mime.is_empty() || is_html_document_mime(&mime) {
-            return RendererResourceOutcome::text(
-                decode_html_document_with_fallback(bytes, headers, Some("utf-8")).0,
-            );
-        }
-        if moli_web_mime::is_xml_document_mime(&mime) {
-            let mut decoder = moli_encoding::DocumentStreamingDecoder::new_xml_document(headers);
-            return RendererResourceOutcome::text(
-                crate::document_response_decoder::decode_document_source(&mut decoder, bytes),
-            );
-        }
-        mime
-    } else {
-        effective_response_mime_essence(headers, None).unwrap_or_default()
-    };
-    if matches!(
-        kind,
-        ResourceContentKind::Subresource(SubresourceResourceType::Script)
-    ) || is_javascript_mime_essence(&mime)
-    {
+    let mime = effective_response_mime_essence(headers, None).unwrap_or_default();
+    if matches!(kind, SubresourceResourceType::Script) || is_javascript_mime_essence(&mime) {
         return RendererResourceOutcome::text(decode_classic_script_source(
             bytes, headers, None, None,
         ));
     }
     let response_charset = encoding_from_response_headers(headers).map(|encoding| encoding.name());
-    if matches!(
-        kind,
-        ResourceContentKind::Subresource(SubresourceResourceType::Stylesheet)
-    ) || is_dom_parser_xml_mime(&mime)
+    if matches!(kind, SubresourceResourceType::Stylesheet)
+        || is_dom_parser_xml_mime(&mime)
         || is_json_mime(&mime)
     {
         return RendererResourceOutcome::text(decode_text_for_legacy_web(bytes, response_charset));
@@ -357,6 +346,14 @@ fn url_without_fragment(value: &str) -> Option<Url> {
 mod tests {
     use super::*;
 
+    fn read_document(bytes: &[u8], headers: &[(String, Vec<u8>)]) -> RendererResourceOutcome {
+        decode_document_resource(
+            bytes,
+            moli_web_mime::extract_response_mime_type(headers).as_ref(),
+            &Url::parse("https://example.test/").unwrap(),
+        )
+    }
+
     #[test]
     fn resource_url_identity_ignores_fragments() {
         assert!(resource_urls_match(
@@ -370,13 +367,24 @@ mod tests {
     }
 
     #[test]
+    fn undeclared_html_uses_the_document_decoder_for_resource_reads() {
+        let headers = [("Content-Type".to_owned(), b"text/html".to_vec())];
+        for fields in [&headers[..], &[]] {
+            assert_eq!(
+                read_document(b"<p>caf\xe9 \x80</p>", fields),
+                RendererResourceOutcome::text("<p>café €</p>".into()),
+            );
+        }
+    }
+
+    #[test]
     fn html_resource_decoding_observes_declared_charset() {
         let headers: Vec<(String, Vec<u8>)> = vec![(
             "content-type".to_owned(),
             b"text/html; charset=windows-1252".to_vec(),
         )];
         assert_eq!(
-            decode_resource_content(b"<p>\x80</p>", &headers, ResourceContentKind::MainDocument,),
+            read_document(b"<p>\x80</p>", &headers),
             RendererResourceOutcome::text("<p>\u{20ac}</p>".into())
         );
     }
@@ -392,17 +400,13 @@ mod tests {
         ];
         let source = b"<?xml version=\"1.0\" encoding=\"windows-1252\"?><svg>caf\xe9</svg>";
         assert_eq!(
-            decode_resource_content(source, &headers, ResourceContentKind::MainDocument),
+            read_document(source, &headers),
             RendererResourceOutcome::text(
                 r#"<?xml version="1.0" encoding="windows-1252"?><svg>café</svg>"#.into()
             )
         );
         assert_eq!(
-            decode_resource_content(
-                b"<svg>\xff</svg>",
-                &headers,
-                ResourceContentKind::MainDocument
-            ),
+            read_document(b"<svg>\xff</svg>", &headers),
             RendererResourceOutcome::text("<svg>\u{fffd}</svg>".into())
         );
     }
@@ -418,7 +422,7 @@ mod tests {
             decode_resource_content(
                 "body::after { content: '目次'; }".as_bytes(),
                 &headers,
-                ResourceContentKind::Subresource(SubresourceResourceType::Stylesheet),
+                SubresourceResourceType::Stylesheet,
             ),
             RendererResourceOutcome::text("body::after { content: '目次'; }".into())
         );
@@ -433,7 +437,7 @@ mod tests {
                     "content-type".to_owned(),
                     b"application/octet-stream".to_vec(),
                 )],
-                ResourceContentKind::Subresource(SubresourceResourceType::Image),
+                SubresourceResourceType::Image,
             ),
             RendererResourceOutcome::Content {
                 content: "AP8=".into(),

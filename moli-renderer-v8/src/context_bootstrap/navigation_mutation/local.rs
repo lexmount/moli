@@ -35,8 +35,7 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
                 &new_navigation_entry_id(),
                 &new_navigation_entry_key(),
             );
-            let document_id = moli_session_history::NavigationHistoryDocumentId::allocate();
-            set_navigation_entry_document_id(scope, next_entry, document_id.as_str());
+            assign_document_to_entry(scope, owner, next_entry, resolved);
             let _ = push_history_entry(scope, history, next_entry);
             if super::super::navigation_window::child_browsing_context_handle_for_runtime_owner(
                 scope, owner,
@@ -68,8 +67,7 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
                 &new_navigation_entry_id(),
                 &key,
             );
-            let document_id = moli_session_history::NavigationHistoryDocumentId::allocate();
-            set_navigation_entry_document_id(scope, entry, document_id.as_str());
+            assign_document_to_entry(scope, owner, entry, resolved);
             replace_history_entry(scope, history, entry);
             cache_current_history_state(scope, history, state);
             if super::super::navigation_window::child_browsing_context_handle_for_runtime_owner(
@@ -127,6 +125,25 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
         },
     );
     kind != LocationNavigationKind::Reload
+}
+
+fn assign_document_to_entry<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    entry: v8::Local<'s, v8::Object>,
+    resolved: &url::Url,
+) {
+    let document_id = moli_session_history::NavigationHistoryDocumentId::allocate();
+    set_navigation_entry_document_id(scope, entry, document_id.as_str());
+    // Popups commit in place, without the serialization step that normally
+    // captures an about:blank document's inherited origin before leaving it.
+    if moli_url::is_about_blank(resolved)
+        && crate::native_bridge::lightweight_popup_id_from_window(scope, owner).is_some()
+        && let Some(entry) = native::entry(scope, entry)
+    {
+        entry.borrow_mut().inherited_origin =
+            super::super::navigation_projection::current_document_origin(scope, owner);
+    }
 }
 
 fn replacement_keeps_navigation_key<'s>(

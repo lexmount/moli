@@ -22,8 +22,8 @@ use moli_fetch::{
     Request, ResponseHead, StreamingRawResponse, url_pattern_matches,
 };
 use moli_page_types::navigation::{
-    DocumentAction, DownloadAction, NavigationDecision, NavigationError, NavigationResponseHead,
-    NavigationTarget,
+    DocumentInput, DownloadAction, NavigationAction, NavigationError, NavigationOutcome,
+    NavigationPlan,
 };
 use serde_json::Value;
 use std::ops::ControlFlow;
@@ -42,9 +42,11 @@ use crate::domains::network::{
 };
 
 mod captured_response;
+mod document_preparation;
 pub(crate) use captured_response::{
     PreparedCapturedNavigationResponse, PreparedNavigationLoadError,
 };
+use document_preparation::{NavigationBody, NavigationPreparation, PreparedAction};
 
 const CAPTURED_RAW_REPLAY_CHUNK_SIZE: usize = 64 * 1024;
 
@@ -79,79 +81,14 @@ fn document_replacement_for_navigation(
     }
 }
 
-const EXTERNAL_RAW_BODY_CHANNEL_CAPACITY: usize = 8;
 const ABOUT_BLANK_DOCUMENT_HTML: &str = "<!doctype html><html><head></head><body></body></html>";
 
-fn generated_document_parts(response: RawResponse) -> (ResponseHead, CapturedBody) {
+fn captured_document_parts(response: RawResponse) -> (ResponseHead, CapturedBody) {
     let (head, body) = response.into_body();
     let bytes = body
         .try_into_materialized_bytes()
         .expect("generated documents are materialized");
     (head, CapturedBody::from_bytes(bytes))
-}
-
-fn no_content_navigation_from_response(
-    head: ResponseHead,
-    network_observation_journal: NetworkObservationJournal,
-    body_progress_source: &MainDocumentBodyProgressSource,
-) -> NavigationLoadOutcome {
-    let network_extra_info_available = network_observation_journal
-        .has_response_observation_for_redirect_hop(head.redirect_chain.len());
-    let network_events = CompletedMainDocumentNetworkEvents::new(
-        head.request_cookie_report,
-        head.status,
-        head.headers,
-        head.cookie_set_reports,
-        head.redirect_chain,
-        network_extra_info_available,
-        head.from_cache,
-    )
-    .with_network_metadata(head.network_metadata.clone())
-    .with_network_observation_journal(network_observation_journal);
-    NavigationLoadOutcome::NoContent(Box::new(NoContentNavigation {
-        final_url: head.final_url,
-        network_events: body_progress_source.completed_body_network_events(network_events),
-    }))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn prepare_browser_owned_error_page_navigation_with_engine_async(
-    engine: &mut NavigationEngine,
-    page_reservation: RendererDocumentPreparationTarget,
-    load_inputs: &TargetNavigationLoadInputs,
-    unreachable_url: Url,
-    request_method: String,
-    request_headers: moli_fetch::RequestHeaders,
-    error: NavigationError,
-    response: Option<MainDocumentBodyNetworkProgress>,
-    reply_boundary: RendererReplyBoundary,
-) -> Result<ResponseCommitReady> {
-    let (head, body) = generated_document_parts(moli_page_types::navigation::error_document(
-        &unreachable_url,
-        &error,
-    ));
-    let mut error_page = NetworkErrorPageNavigation::new(error, unreachable_url.clone());
-    if let Some(progress) = response {
-        error_page = error_page.with_response_progress(progress);
-    }
-    prepare_captured_document_response_with_engine_async(
-        engine,
-        page_reservation,
-        load_inputs,
-        unreachable_url.clone(),
-        request_method,
-        request_headers,
-        None,
-        head,
-        body,
-        MainDocumentBodyProgressSource::default(),
-        NetworkObservationJournal::default(),
-        Some(error_page),
-        NavigationDecision::Document(DocumentAction::Parse),
-        true,
-        reply_boundary,
-    )
-    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -165,17 +102,24 @@ async fn prepare_network_error_page_navigation_with_engine_async(
     error_text: String,
     reply_boundary: RendererReplyBoundary,
 ) -> Result<NavigationLoadOutcome> {
-    prepare_browser_owned_error_page_navigation_with_engine_async(
-        engine,
-        page_reservation,
+    let error = NavigationError::Network(error_text);
+    let response = moli_page_types::navigation::error_document(&unreachable_url, &error);
+    let document = document_preparation::DocumentResponse::error_page(
+        unreachable_url.clone(),
+        error,
+        response,
+        None,
+    );
+    NavigationPreparation {
         load_inputs,
-        unreachable_url,
+        requested_url: unreachable_url,
         request_method,
         request_headers,
-        NavigationError::Network(error_text),
-        None,
+        reserved_service_worker_client: None,
+        body_progress_source: MainDocumentBodyProgressSource::default(),
         reply_boundary,
-    )
+    }
+    .prepare_document(engine, page_reservation, document)
     .await
     .map(NavigationLoadOutcome::response_commit_ready)
 }
@@ -452,7 +396,7 @@ pub struct ResponseCommitReady {
     request_method: String,
     request_headers: moli_fetch::RequestHeaders,
     response_status: u16,
-    response_headers: Vec<(String, Vec<u8>)>,
+    response_headers: moli_fetch::DocumentHeaders,
     response_from_cache: bool,
     timing_started: Option<std::time::Instant>,
     main_document_commit: Option<Arc<RendererMainDocumentCommit>>,
@@ -544,7 +488,7 @@ impl ResponseCommitReady {
                     conn,
                     state,
                     self.final_url.clone(),
-                    self.response_headers.clone(),
+                    self.response_headers.mime.clone(),
                     self.response_from_cache,
                     self.synthetic_body,
                     capture,
@@ -706,7 +650,7 @@ impl ResponseCommitReady {
             let body_timing_url = self.requested_url.to_string();
             let body_progress_source = self.body_progress_source.clone();
             let final_url = self.final_url.clone();
-            let response_headers = self.response_headers.clone();
+            let document_mime = self.response_headers.mime.clone();
             let response_from_cache = self.response_from_cache;
             tokio::task::spawn_local(async move {
                 let body = complete_auxiliary_document_response(
@@ -729,7 +673,7 @@ impl ResponseCommitReady {
                     body_progress_source,
                     prepared_progress,
                     final_url,
-                    response_headers,
+                    document_mime,
                     response_from_cache,
                 );
             });
@@ -1011,7 +955,7 @@ impl BackgroundNavigationBodyCompletionSink {
         body_progress_source: MainDocumentBodyProgressSource,
         prepared_progress: Option<MainDocumentProgressGate>,
         final_url: Url,
-        response_headers: Vec<(String, Vec<u8>)>,
+        document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
         response_from_cache: bool,
     ) {
         let _ = self.sender.send(
@@ -1023,7 +967,7 @@ impl BackgroundNavigationBodyCompletionSink {
                 body_progress_source,
                 prepared_progress,
                 final_url,
-                response_headers,
+                document_mime,
                 response_from_cache,
             ),
         );
@@ -1099,23 +1043,7 @@ impl BackgroundNavigationLoadJob {
         // Retained command workflows poll this job on the caller's stack.
         // Keep the large navigation state machine on the heap.
         let navigation = Box::pin(async {
-            if let Some(navigation) = load_inline_html_navigation_with_engine_async(
-                &mut engine,
-                self.page_reservation.clone(),
-                &self.load_inputs,
-                &self.method,
-                &self.raw_url,
-                self.request_headers.clone(),
-                reply_boundary,
-            )
-            .await
-            {
-                early_result_sent =
-                    Self::emit_early_result_for_successful_document(&mut early_result, &navigation);
-                return navigation;
-            }
-
-            if let Some(navigation) = load_data_url_navigation_with_engine_async(
+            if let Some(navigation) = load_local_navigation(
                 &mut engine,
                 self.page_reservation.clone(),
                 &self.load_inputs,
@@ -1301,15 +1229,10 @@ pub(crate) struct DecodedDataUrlResponse {
     pub body: Vec<u8>,
 }
 
-struct DecodedDataUrlNavigationResponse {
-    requested_url: Url,
-    response: RawResponse,
-}
-
-struct InlineHtmlNavigationSource {
-    document_url: Url,
-    html: String,
-    response_headers: Vec<(String, Vec<u8>)>,
+struct LocalNavigationResponse {
+    head: ResponseHead,
+    body: CapturedBody,
+    synthetic: bool,
 }
 
 pub(crate) fn decode_data_url_response(raw_url: &str) -> Option<Result<DecodedDataUrlResponse>> {
@@ -1323,96 +1246,58 @@ pub(crate) fn decode_data_url_response(raw_url: &str) -> Option<Result<DecodedDa
     )
 }
 
-fn decoded_data_url_navigation_response(
-    raw_url: &str,
-) -> Option<Result<DecodedDataUrlNavigationResponse>> {
-    let decoded = decode_data_url_response(raw_url)?;
-    Some(decoded.and_then(|decoded| {
-        let requested_url = Url::parse(raw_url).context("failed to parse data url")?;
-        let response = RawResponse::from_head_and_body(
-            ResponseHead {
-                status_text: None,
-                final_url: requested_url.clone(),
-                status: 200,
-                headers: vec![(
-                    "Content-Type".to_owned(),
-                    moli_fetch::header_value_from_byte_string(&decoded.content_type)
-                        .expect("serialized MIME types contain ByteStrings"),
-                )],
-                request_cookie_report: None,
-                cookie_set_reports: Vec::new(),
-                redirected: false,
-                redirect_chain: Vec::new(),
-                from_cache: false,
-                cache_state: Default::default(),
-                network_metadata: Default::default(),
-            },
-            decoded.body,
-        );
-        Ok(DecodedDataUrlNavigationResponse {
-            requested_url,
-            response,
+fn local_navigation_response(raw_url: &str) -> Option<Result<LocalNavigationResponse>> {
+    let url = Url::parse(raw_url).ok()?;
+    let blank = moli_url::is_about_blank(&url);
+    let decoded = if blank {
+        Ok(DecodedDataUrlResponse {
+            content_type: "text/html".to_owned(),
+            body: ABOUT_BLANK_DOCUMENT_HTML.as_bytes().to_vec(),
         })
-    }))
-}
-
-pub(crate) fn decode_text_html_data_url(raw_url: &str) -> Option<Result<String>> {
-    if let Some(payload) = raw_url.strip_prefix("data:text/html,")
+    } else if let Some(payload) = raw_url.strip_prefix("data:text/html,")
         && payload.contains('#')
     {
-        // CDP/Page tests and callers historically pass raw inline HTML here.
-        // Preserve unescaped fragment markers inside that legacy HTML payload.
-        return Some(Ok(payload.to_owned()));
-    }
-
-    let data_url = DataUrl::process(raw_url).ok()?;
-    if !data_url.mime_type().matches("text", "html") {
-        return None;
-    }
-    Some(
-        data_url
-            .decode_to_vec()
-            .context("failed to decode text/html data url body")
-            .and_then(|(body, _fragment)| {
-                String::from_utf8(body).context("failed to decode text/html data url text")
-            }),
-    )
-}
-
-fn inline_html_navigation_source(raw_url: &str) -> Option<Result<InlineHtmlNavigationSource>> {
-    if Url::parse(raw_url).is_ok_and(|url| moli_url::is_about_blank(&url)) {
-        return Some(
-            Url::parse(raw_url)
-                .map(|document_url| InlineHtmlNavigationSource {
-                    document_url,
-                    html: ABOUT_BLANK_DOCUMENT_HTML.to_owned(),
-                    response_headers: vec![("content-type".into(), "text/html".into())],
-                })
-                .context("failed to parse about:blank url"),
-        );
-    }
-
-    let html = decode_text_html_data_url(raw_url)?;
-    Some(html.and_then(|html| {
-        let content_type = DataUrl::process(raw_url)
-            .ok()
-            .map(|data_url| data_url.mime_type().to_string())
-            .unwrap_or_else(|| "text/html".to_owned());
-        Url::parse(raw_url)
-            .map(|document_url| InlineHtmlNavigationSource {
-                document_url,
-                html,
-                response_headers: vec![(
-                    "Content-Type".into(),
-                    moli_fetch::header_value_from_byte_string(&content_type)
-                        .expect("serialized MIME types contain ByteStrings"),
-                )],
-            })
-            .context("failed to parse data url")
+        // Preserve literal fragment markers in legacy inline HTML payloads.
+        Ok(DecodedDataUrlResponse {
+            content_type: "text/html".to_owned(),
+            body: payload.as_bytes().to_vec(),
+        })
+    } else {
+        decode_data_url_response(raw_url)?
+    };
+    Some(decoded.map(|decoded| {
+        let name = if blank {
+            "content-type"
+        } else {
+            "Content-Type"
+        };
+        let value = moli_fetch::header_value_from_byte_string(&decoded.content_type)
+            .expect("serialized MIME types contain ByteStrings");
+        let mut head = ResponseHead {
+            final_url: url,
+            status: 200,
+            status_text: None,
+            headers: vec![(name.to_owned(), value)],
+            request_cookie_report: None,
+            cookie_set_reports: Vec::new(),
+            redirected: false,
+            redirect_chain: Vec::new(),
+            from_cache: false,
+            cache_state: Default::default(),
+            network_metadata: Default::default(),
+        };
+        let synthetic = head
+            .select_document_mime()
+            .is_some_and(|mime| mime.type_() == "text" && mime.subtype() == "html");
+        LocalNavigationResponse {
+            head,
+            body: CapturedBody::from_bytes(decoded.body),
+            synthetic,
+        }
     }))
 }
 
-async fn load_inline_html_navigation_with_engine_async(
+async fn load_local_navigation(
     engine: &mut NavigationEngine,
     page_reservation: RendererDocumentPreparationTarget,
     load_inputs: &TargetNavigationLoadInputs,
@@ -1421,98 +1306,23 @@ async fn load_inline_html_navigation_with_engine_async(
     request_headers: moli_fetch::RequestHeaders,
     reply_boundary: RendererReplyBoundary,
 ) -> Option<Result<NavigationLoadOutcome>> {
-    let source = inline_html_navigation_source(raw_url)?;
+    let response = local_navigation_response(raw_url)?;
     Some(
         async {
-            let InlineHtmlNavigationSource {
-                document_url,
-                html,
-                response_headers,
-            } = source?;
-            let head = ResponseHead {
-                status_text: None,
-                final_url: document_url.clone(),
-                status: 200,
-                headers: response_headers,
-                request_cookie_report: None,
-                cookie_set_reports: Vec::new(),
-                redirected: false,
-                redirect_chain: Vec::new(),
-                from_cache: false,
-                cache_state: Default::default(),
-                network_metadata: Default::default(),
-            };
-            prepare_navigation_from_captured_raw_response_with_engine_async(
-                engine,
-                page_reservation,
-                load_inputs,
-                document_url,
-                method.to_owned(),
-                request_headers,
-                None,
-                head,
-                CapturedBody::from_string(html),
-                MainDocumentBodyProgressSource::default(),
-                NetworkObservationJournal::default(),
-                NavigationDecision::Document(DocumentAction::Parse),
-                true,
-                reply_boundary,
-            )
-            .await
-            .map(NavigationLoadOutcome::response_commit_ready)
-        }
-        .await,
-    )
-}
-
-async fn load_data_url_navigation_with_engine_async(
-    engine: &mut NavigationEngine,
-    page_reservation: RendererDocumentPreparationTarget,
-    load_inputs: &TargetNavigationLoadInputs,
-    method: &str,
-    raw_url: &str,
-    request_headers: moli_fetch::RequestHeaders,
-    reply_boundary: RendererReplyBoundary,
-) -> Option<Result<NavigationLoadOutcome>> {
-    let source = decoded_data_url_navigation_response(raw_url)?;
-    Some(
-        async {
-            let DecodedDataUrlNavigationResponse {
-                requested_url,
-                response,
-            } = source?;
-            let decision = NavigationResponseHead::new(response.status, &response.headers)
-                .decide(NavigationTarget::DataUrl);
-            if decision.is_download() {
-                complete_auxiliary_without_body(load_inputs, || response.head());
-                return Ok(NavigationLoadOutcome::download(
-                    CdpConnection::build_download_from_raw_response(
-                        response,
-                        NetworkObservationJournal::default(),
-                        &MainDocumentBodyProgressSource::default(),
-                    ),
-                ));
-            }
-            let head = response.head();
-            let body = CapturedBody::from_bytes(response.clone_body_bytes());
-            prepare_navigation_from_captured_raw_response_with_engine_async(
-                engine,
-                page_reservation,
-                load_inputs,
-                requested_url,
-                method.to_owned(),
-                request_headers,
-                None,
+            let LocalNavigationResponse {
                 head,
                 body,
-                MainDocumentBodyProgressSource::default(),
-                NetworkObservationJournal::default(),
-                decision,
-                false,
+                synthetic,
+            } = response?;
+            NavigationPreparation::local(
+                load_inputs,
+                head.final_url.clone(),
+                method,
+                request_headers,
                 reply_boundary,
             )
+            .load_local(engine, page_reservation, head, body, synthetic)
             .await
-            .map(NavigationLoadOutcome::response_commit_ready)
         }
         .await,
     )
@@ -1539,251 +1349,74 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     let reserved_service_worker_client = resource.reserved_service_worker_client;
     let timing_enabled = moli_trace::cdp_nav_timing_enabled();
     let timing_started = std::time::Instant::now();
-    let network_extra_info_available = network_observation_journal
-        .has_response_observation_for_redirect_hop(response.redirect_chain.len());
-    let response_status = response_code.unwrap_or(response.status);
-    let has_header_override = response_headers_override.is_some();
-    let response_headers = response_headers_override.unwrap_or_else(|| response.headers.clone());
-    let mut response_cookie_reports = response.cookie_set_reports.clone();
-    if has_header_override {
+    let mut head = response.head();
+    if let Some(status) = response_code {
+        head.status = status;
+    }
+    if let Some(headers) = response_headers_override {
+        head.select_document_mime();
+        head.headers = headers;
         engine.ensure_resource_runtime_ready_for_navigation_storage(
             load_inputs
                 .resource_storage_handles()
                 .into_navigation_storage(),
         )?;
-        response_cookie_reports.extend(apply_intercepted_navigation_response_effects(
-            &engine
-                .resource_request_client()
-                .context("resource request client unavailable")?,
-            load_inputs,
-            &requested_url,
-            &request_method,
-            &response.final_url,
-            response_status,
-            &response_headers,
-            &response.redirect_chain,
-            InterceptedResponseKind::Continue {
-                previous_headers: &response.headers,
-            },
-        )?);
-    }
-    let initial_request_cookie_report = response.request_cookie_report.clone();
-    let response_from_cache = response.from_cache;
-    let mut network_metadata = response.network_metadata.clone();
-    if has_header_override {
-        network_metadata.preserve_document_mime(&response.headers);
-        response.network_metadata = network_metadata.clone();
-    }
-    let decision =
-        NavigationResponseHead::from_network(response_status, &response_headers, &network_metadata)
-            .decide(NavigationTarget::MainFrame);
-    let final_url = response.final_url.clone();
-    let redirect_chain = response.redirect_chain.clone();
-    let network_events = CompletedMainDocumentNetworkEvents::new(
-        initial_request_cookie_report.clone(),
-        response_status,
-        response_headers.clone(),
-        response_cookie_reports.clone(),
-        redirect_chain.clone(),
-        network_extra_info_available,
-        response_from_cache,
-    )
-    .with_network_metadata(network_metadata.clone())
-    .with_network_observation_journal(network_observation_journal.clone());
-
-    let auxiliary_head = || {
-        let mut head = response.head();
-        head.status = response_status;
-        head.headers.clone_from(&response_headers);
-        head.cookie_set_reports.clone_from(&response_cookie_reports);
-        head
-    };
-    match decision {
-        NavigationDecision::Download(_) => {
-            complete_auxiliary_without_body(load_inputs, auxiliary_head);
-            return Ok(NavigationLoadOutcome::download(DownloadNavigation {
-                final_url,
-                progress_transfer: CompletedDownloadProgressTransfer::new_streaming(
-                    response,
-                    body_progress_source.completed_body_network_events(network_events),
-                ),
-            }));
-        }
-        NavigationDecision::NoContent => {
-            complete_auxiliary_without_body(load_inputs, auxiliary_head);
-            return Ok(NavigationLoadOutcome::NoContent(Box::new(
-                NoContentNavigation {
-                    final_url,
-                    network_events: body_progress_source
-                        .completed_body_network_events(network_events),
+        head.cookie_set_reports
+            .extend(apply_intercepted_navigation_response_effects(
+                &engine
+                    .resource_request_client()
+                    .context("resource request client unavailable")?,
+                load_inputs,
+                &requested_url,
+                &request_method,
+                &head.final_url,
+                head.status,
+                &head.headers,
+                &head.redirect_chain,
+                InterceptedResponseKind::Continue {
+                    previous_headers: &response.headers,
                 },
-            )));
-        }
-        NavigationDecision::Document(DocumentAction::Parse) => on_document(),
-        NavigationDecision::Document(_) | NavigationDecision::InvalidDownload => {}
+            )?);
     }
-
-    let auxiliary_document_response = load_inputs
-        .auxiliary_document_response
-        .as_ref()
-        .map(|producer| (producer.clone(), auxiliary_head()));
-    // DevTools source reads and the renderer decode the same bytes. Network and
-    // the auxiliary loader still receive the exposed headers above and below.
-    let resource_headers = network_metadata
-        .parser_headers(&response_headers)
-        .into_owned();
-    let fetch_subresource_interception_classes = load_inputs.fetch_subresource_interception;
-    body_progress_source.emit_response_metadata(
-        initial_request_cookie_report.as_ref(),
-        &response.redirect_chain,
-        &final_url,
-        response_status,
-        &response_headers,
-        &response_cookie_reports,
-        &network_observation_journal,
-        network_extra_info_available,
-        response_from_cache,
-        network_metadata,
-    );
-    if timing_enabled {
-        tracing::info!(
-            target: "moli_cdp_nav_timing",
-            url = %requested_url,
-            stage = "response_metadata_ready",
-            elapsed_ms = timing_started.elapsed().as_millis(),
-        );
+    let plan = NavigationPlan::for_main(&mut head);
+    if matches!(plan, NavigationPlan::Ready(NavigationOutcome::Commit(_))) {
+        on_document();
     }
-    let body_network_progress_state =
-        body_progress_source.body_network_progress_for_completed_events(network_events);
-    let body_progress_source_for_body_finish = body_progress_source.clone();
-    let empty = decision.needs_body_check()
-        && !response
-            .has_body_or_finish()
-            .await
-            .context("failed to read page body from stream")?;
-    if let Some(error) = decision.document_error(empty) {
-        drop(response);
-        return prepare_browser_owned_error_page_navigation_with_engine_async(
-            engine,
-            page_reservation,
-            load_inputs,
-            final_url,
-            request_method,
-            request_headers,
-            error,
-            Some(body_network_progress_state),
-            reply_boundary,
-        )
+    // Publish the error response before waiting for its first byte. The
+    // resulting progress belongs to this response even if an error page wins.
+    let progress = matches!(plan, NavigationPlan::CheckHttpBody { .. }).then(|| {
+        body_progress_source
+            .body_network_progress_for_response_head(&head, network_observation_journal.clone())
+    });
+    let action = plan
+        .streaming(&mut response)
         .await
-        .map(NavigationLoadOutcome::response_commit_ready);
+        .context("failed to read page body from stream")?
+        .prepare(&head.final_url)
+        .map_document(|input| (page_reservation, input));
+    NavigationPreparation {
+        load_inputs,
+        requested_url,
+        request_method,
+        request_headers,
+        reserved_service_worker_client,
+        body_progress_source,
+        reply_boundary,
     }
-
-    // Preserve response bytes until the renderer selects the document encoding,
-    // including XML charsets and BOMs.
-    let (body_tx, body_rx) = mpsc::channel(EXTERNAL_RAW_BODY_CHANNEL_CAPACITY);
-    let (completion_tx, completion_rx) = oneshot::channel();
-    let raw_body = moli_core::runtime::ExternalRawDocumentBodyStream::new(body_rx, completion_rx);
-    let page_storage = load_inputs.page_storage_handles();
-    let main_document_commit = load_inputs
-        .main_document_commit_for_final_url(&final_url, None)
-        .map(Arc::new);
-    let prepared_future = engine
-        .prepare_streaming_raw_page_from_external_body_with_storage_and_inspector_session_restores_async(
-            page_reservation,
-            load_inputs.window_identity.clone(),
-            page_storage.into_navigation_storage(),
-            requested_url.clone(),
-            final_url.clone(),
-            load_inputs.navigation_initiator_url.clone(),
-            response.redirected,
-            redirect_chain.len(),
-            response_status,
-            resource_headers.clone(),
-            raw_body,
-            load_inputs.document_start_scripts.clone(),
-            load_inputs.runtime_bindings.clone(),
-            load_inputs
-                .runtime_inspector_session_restore_snapshots
-                .clone(),
-            load_inputs.extra_http_headers.clone(),
-            load_inputs.script_execution_disabled,
-            load_inputs.bypass_content_security_policy,
-            load_inputs.emulated_media.clone(),
-            load_inputs.viewport_surface,
-            load_inputs.network_offline,
-            load_inputs.blocked_url_patterns.clone(),
-            fetch_subresource_interception_classes,
-            PageVmInitStage::DomContentLoaded,
-            reply_boundary,
-            load_inputs.root_frame_id.clone(),
-            resource_source,
-            reserved_service_worker_client,
-            main_document_commit.as_deref().cloned(),
-        );
-    let prepared_future = async {
-        prepared_future
-            .await
-            .context("failed to prepare streaming raw page")
-    };
-    let streaming_body = StreamingMainDocumentCapture::default();
-    let pool = load_inputs
-        .renderer_runtime
-        .current_browser_resource_runtime()
-        .ok()
-        .and_then(|runtime| runtime.disk_pool());
-    let body_capture_task = spawn_streaming_body_capture(
-        response,
-        CapturedBodyWriter::with_disk_pool(pool),
-        body_tx,
-        completion_tx,
-        streaming_body.clone(),
-    );
-    let prepare_await_started = std::time::Instant::now();
-    let prepared_page = match prepared_future.await {
-        Ok(prepared_page) => prepared_page,
-        Err(error) => {
-            body_capture_task.abort();
-            return Err(error.context(format!("failed to prepare page `{}`", requested_url)));
-        }
-    };
-    if timing_enabled {
-        tracing::info!(
-            target: "moli_cdp_nav_timing",
-            url = %requested_url,
-            stage = "response_commit_ready",
-            phase_ms = prepare_await_started.elapsed().as_millis(),
-            elapsed_ms = timing_started.elapsed().as_millis(),
-        );
-    }
-    Ok(NavigationLoadOutcome::response_commit_ready(
-        ResponseCommitReady {
-            stable_page_target: load_inputs
-                .document_replacement
-                .as_ref()
-                .map(|replacement| replacement.identity.clone()),
-            auxiliary_document_response,
-            prepared_page: Some(prepared_page),
-            body_capture: Some(ResponseCommitBodyCapture {
-                task: body_capture_task,
-                captured_body: None,
-                streaming_body: Some(streaming_body),
-            }),
+    .execute(
+        engine,
+        action,
+        head,
+        NavigationBody::Streaming(Box::new(document_preparation::StreamingBody {
+            response,
             body_completion_sink,
-            body_progress_source: body_progress_source_for_body_finish,
-            body_network_progress_state: Some(body_network_progress_state),
-            synthetic_body: false,
-            requested_url,
-            final_url,
-            request_method,
-            request_headers,
-            response_status,
-            response_headers: resource_headers,
-            response_from_cache,
+            resource_source,
             timing_started: timing_enabled.then_some(timing_started),
-            main_document_commit,
-            network_error_page: None,
-        },
-    ))
+        })),
+        network_observation_journal,
+        progress,
+    )
+    .await
 }
 
 impl CdpConnection {
@@ -2470,19 +2103,7 @@ impl CdpConnection {
                 .standalone_navigation_engine
                 .ensure()
                 .reserve_page_for_creation();
-            if let Some(navigation) = self
-                .load_inline_html_navigation_async(
-                    page_reservation.into(),
-                    &load_inputs,
-                    method,
-                    raw_url,
-                    request_headers.clone(),
-                )
-                .await
-            {
-                return navigation;
-            }
-            if let Some(navigation) = load_data_url_navigation_with_engine_async(
+            if let Some(navigation) = load_local_navigation(
                 self.standalone_navigation_engine.ensure_mut(),
                 page_reservation.into(),
                 &load_inputs,
@@ -2499,21 +2120,7 @@ impl CdpConnection {
             let mut inline_engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
             let page_reservation =
                 self.reserve_renderer_page_for_owner(owner, &load_inputs, &inline_engine);
-            if let Some(navigation) = self
-                .load_inline_html_navigation_with_engine_async(
-                    &mut inline_engine,
-                    page_reservation.clone(),
-                    &load_inputs,
-                    method,
-                    raw_url,
-                    request_headers.clone(),
-                    RendererReplyBoundary::Stage,
-                )
-                .await
-            {
-                return navigation;
-            }
-            if let Some(navigation) = load_data_url_navigation_with_engine_async(
+            if let Some(navigation) = load_local_navigation(
                 &mut inline_engine,
                 page_reservation,
                 &load_inputs,
@@ -2840,48 +2447,6 @@ impl CdpConnection {
         Ok(navigation.page)
     }
 
-    async fn load_inline_html_navigation_async(
-        &mut self,
-        page_reservation: RendererDocumentPreparationTarget,
-        load_inputs: &TargetNavigationLoadInputs,
-        method: &str,
-        raw_url: &str,
-        request_headers: moli_fetch::RequestHeaders,
-    ) -> Option<Result<NavigationLoadOutcome>> {
-        load_inline_html_navigation_with_engine_async(
-            self.standalone_navigation_engine.ensure_mut(),
-            page_reservation,
-            load_inputs,
-            method,
-            raw_url,
-            request_headers,
-            RendererReplyBoundary::Stage,
-        )
-        .await
-    }
-
-    async fn load_inline_html_navigation_with_engine_async(
-        &mut self,
-        engine: &mut NavigationEngine,
-        page_reservation: RendererDocumentPreparationTarget,
-        load_inputs: &TargetNavigationLoadInputs,
-        method: &str,
-        raw_url: &str,
-        request_headers: moli_fetch::RequestHeaders,
-        reply_boundary: RendererReplyBoundary,
-    ) -> Option<Result<NavigationLoadOutcome>> {
-        load_inline_html_navigation_with_engine_async(
-            engine,
-            page_reservation,
-            load_inputs,
-            method,
-            raw_url,
-            request_headers,
-            reply_boundary,
-        )
-        .await
-    }
-
     /// Builds a loaded document from an already-buffered text response.
     ///
     /// This path is for synthetic or in-memory document sources, including
@@ -3065,7 +2630,7 @@ impl CdpConnection {
             request_method,
             request_headers,
             response_status,
-            response_headers,
+            response_headers: response_headers.into(),
             response_from_cache: false,
             initial_runtime_realms: diagnostics.initial_runtime_realms,
             renderer_output_predecessor: diagnostics.renderer_output_predecessor,
@@ -3324,7 +2889,10 @@ impl CdpConnection {
             request_method,
             request_headers,
             response_status,
-            response_headers,
+            response_headers: moli_fetch::DocumentHeaders::new(
+                response_headers,
+                &response_head.network_metadata.document_mime,
+            ),
             response_from_cache,
             initial_runtime_realms: diagnostics.initial_runtime_realms,
             renderer_output_predecessor: diagnostics.renderer_output_predecessor,
@@ -3397,221 +2965,10 @@ impl CdpConnection {
         Ok(navigation)
     }
 
-    fn build_download_from_raw_response(
-        response: RawResponse,
-        network_observation_journal: NetworkObservationJournal,
-        body_progress_source: &MainDocumentBodyProgressSource,
-    ) -> DownloadNavigation {
-        let (head, body) = response.into_body();
-        let network_extra_info_available = network_observation_journal
-            .has_response_observation_for_redirect_hop(head.redirect_chain.len());
-        let body = body
-            .try_into_materialized_bytes()
-            .expect("RawResponse body should remain materialized at the download boundary");
-        let response_from_cache = head.from_cache;
-        let network_metadata = head.network_metadata;
-        let final_url = head.final_url;
-        let network_events = CompletedMainDocumentNetworkEvents::new(
-            head.request_cookie_report,
-            head.status,
-            head.headers,
-            head.cookie_set_reports,
-            head.redirect_chain,
-            network_extra_info_available,
-            response_from_cache,
-        )
-        .with_network_metadata(network_metadata)
-        .with_network_observation_journal(network_observation_journal);
-        DownloadNavigation {
-            final_url,
-            progress_transfer: CompletedDownloadProgressTransfer::new(
-                body,
-                body_progress_source.completed_body_network_events(network_events),
-            ),
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn current_navigation_initiator_url(&self) -> Option<Url> {
         self.navigation_initiator_url_for_owner(&CommandOwnerScope::capture(self, None))
     }
-}
-
-async fn prepare_navigation_from_captured_raw_response_with_engine_async(
-    engine: &mut NavigationEngine,
-    page_reservation: RendererDocumentPreparationTarget,
-    load_inputs: &TargetNavigationLoadInputs,
-    requested_url: Url,
-    request_method: String,
-    request_headers: moli_fetch::RequestHeaders,
-    reserved_service_worker_client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
-    head: ResponseHead,
-    body: CapturedBody,
-    body_progress_source: MainDocumentBodyProgressSource,
-    network_observation_journal: NetworkObservationJournal,
-    decision: NavigationDecision,
-    synthetic_body: bool,
-    reply_boundary: RendererReplyBoundary,
-) -> Result<ResponseCommitReady> {
-    if let Some(error) = decision.document_error(body.len() == 0) {
-        let progress = body_progress_source
-            .body_network_progress_for_response_head(&head, network_observation_journal);
-        return prepare_browser_owned_error_page_navigation_with_engine_async(
-            engine,
-            page_reservation,
-            load_inputs,
-            head.final_url,
-            request_method,
-            request_headers,
-            error,
-            Some(progress),
-            reply_boundary,
-        )
-        .await;
-    }
-    prepare_captured_document_response_with_engine_async(
-        engine,
-        page_reservation,
-        load_inputs,
-        requested_url,
-        request_method,
-        request_headers,
-        reserved_service_worker_client,
-        head,
-        body,
-        body_progress_source,
-        network_observation_journal,
-        None,
-        decision,
-        synthetic_body,
-        reply_boundary,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn prepare_captured_document_response_with_engine_async(
-    engine: &mut NavigationEngine,
-    page_reservation: RendererDocumentPreparationTarget,
-    load_inputs: &TargetNavigationLoadInputs,
-    requested_url: Url,
-    request_method: String,
-    request_headers: moli_fetch::RequestHeaders,
-    reserved_service_worker_client: Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
-    head: ResponseHead,
-    body: CapturedBody,
-    body_progress_source: MainDocumentBodyProgressSource,
-    network_observation_journal: NetworkObservationJournal,
-    network_error_page: Option<NetworkErrorPageNavigation>,
-    decision: NavigationDecision,
-    synthetic_body: bool,
-    reply_boundary: RendererReplyBoundary,
-) -> Result<ResponseCommitReady> {
-    let auxiliary_document_response = load_inputs
-        .auxiliary_document_response
-        .as_ref()
-        .map(|producer| (producer.clone(), head.clone()));
-    let body_network_progress_state = body_progress_source
-        .body_network_progress_for_response_head(&head, network_observation_journal);
-    let fetch_subresource_interception_classes = load_inputs.fetch_subresource_interception;
-    let response_from_cache = head.from_cache;
-    let final_url = head.final_url;
-    let response_status = head.status;
-    let response_headers = head
-        .network_metadata
-        .parser_headers(&head.headers)
-        .into_owned();
-    let redirected = head.redirected;
-    let redirect_count = head.redirect_chain.len();
-    let (body_tx, body_rx) = mpsc::channel(EXTERNAL_RAW_BODY_CHANNEL_CAPACITY);
-    let (completion_tx, completion_rx) = oneshot::channel();
-    let raw_body = moli_core::runtime::ExternalRawDocumentBodyStream::new(body_rx, completion_rx);
-    let page_storage = load_inputs.page_storage_handles();
-    let main_document_commit = load_inputs
-        .main_document_commit_for_final_url(&final_url, network_error_page.as_ref())
-        .map(Arc::new);
-    // Keep the original image response for Network observers. Only the generated
-    // image element goes through the document parser, never the image bytes.
-    let (parser_headers, parser_body) =
-        if decision == NavigationDecision::Document(DocumentAction::WrapImage) {
-            let (image, body) =
-                generated_document_parts(moli_page_types::navigation::image_document(&final_url));
-            (image.headers, body)
-        } else {
-            (response_headers.clone(), body.clone())
-        };
-    let prepared_future = engine
-        .prepare_streaming_raw_page_from_external_body_with_storage_and_inspector_session_restores_async(
-            page_reservation,
-            load_inputs.window_identity.clone(),
-            page_storage.into_navigation_storage(),
-            requested_url.clone(),
-            final_url.clone(),
-            load_inputs.navigation_initiator_url.clone(),
-            redirected,
-            redirect_count,
-            response_status,
-            parser_headers,
-            raw_body,
-            load_inputs.document_start_scripts.clone(),
-            load_inputs.runtime_bindings.clone(),
-            load_inputs
-                .runtime_inspector_session_restore_snapshots
-                .clone(),
-            load_inputs.extra_http_headers.clone(),
-            load_inputs.script_execution_disabled,
-            load_inputs.bypass_content_security_policy,
-            load_inputs.emulated_media.clone(),
-            load_inputs.viewport_surface,
-            load_inputs.network_offline,
-            load_inputs.blocked_url_patterns.clone(),
-            fetch_subresource_interception_classes,
-            PageVmInitStage::DomContentLoaded,
-            reply_boundary,
-            load_inputs.root_frame_id.clone(),
-            CommittedDocumentResourceSource::Synthetic,
-            reserved_service_worker_client,
-            main_document_commit.as_deref().cloned(),
-        );
-    let body_capture_task = spawn_captured_body_replay(parser_body, body_tx, completion_tx);
-    let prepared_page = match prepared_future.await {
-        Ok(prepared_page) => prepared_page,
-        Err(error) => {
-            body_capture_task.abort();
-            return Err(error.context(format!(
-                "failed to prepare captured page `{}`",
-                requested_url
-            )));
-        }
-    };
-
-    Ok(ResponseCommitReady {
-        stable_page_target: load_inputs
-            .document_replacement
-            .as_ref()
-            .map(|replacement| replacement.identity.clone()),
-        auxiliary_document_response,
-        prepared_page: Some(prepared_page),
-        body_capture: Some(ResponseCommitBodyCapture {
-            task: body_capture_task,
-            captured_body: Some(body),
-            streaming_body: None,
-        }),
-        body_completion_sink: None,
-        body_progress_source,
-        body_network_progress_state: Some(body_network_progress_state),
-        synthetic_body,
-        requested_url,
-        final_url,
-        request_method,
-        request_headers,
-        response_status,
-        response_headers,
-        response_from_cache,
-        timing_started: None,
-        main_document_commit,
-        network_error_page,
-    })
 }
 
 fn build_navigation_network_request(
@@ -3773,8 +3130,7 @@ mod tests {
 
     use super::{
         BackgroundNavigationEarlyResult, decode_data_url_body, decode_data_url_response,
-        decode_text_html_data_url, decoded_data_url_navigation_response,
-        inline_html_navigation_source,
+        local_navigation_response,
     };
     use serde_json::json;
 
@@ -3888,41 +3244,35 @@ mod tests {
     }
 
     #[test]
-    fn decode_text_html_data_url_uses_data_url_processor() {
-        assert_eq!(
-            decode_text_html_data_url("data:text/html,%3Cmain%3Edecoded%3C/main%3E")
-                .expect("text/html data url")
-                .expect("decoded body"),
-            "<main>decoded</main>"
-        );
-        assert_eq!(
-            decode_text_html_data_url(
-                "data:text/html;charset=utf-8;base64,PHRpdGxlPmI2NDwvdGl0bGU+"
-            )
-            .expect("text/html data url")
-            .expect("decoded body"),
-            "<title>b64</title>"
-        );
-        assert_eq!(
-            decode_text_html_data_url("data:text/html,<style>#x{display:flex}</style>")
-                .expect("legacy raw text/html data url")
-                .expect("decoded body"),
-            "<style>#x{display:flex}</style>"
-        );
-        assert!(decode_text_html_data_url("data:text/plain,plain").is_none());
-    }
-
-    #[test]
-    fn inline_html_data_url_navigation_response_reports_content_type() {
-        let source = inline_html_navigation_source("data:text/html,<main>hello</main>")
-            .expect("inline html data url")
-            .expect("navigation source");
-
-        assert_eq!(source.html, "<main>hello</main>");
-        assert_eq!(
-            source.response_headers,
-            vec![("Content-Type".to_owned(), b"text/html".to_vec())]
-        );
+    fn html_data_navigations_preserve_the_response_bytes() {
+        for (url, bytes) in [
+            (
+                "data:text/html,%3Cmain%3Edecoded%3C/main%3E",
+                b"<main>decoded</main>".as_slice(),
+            ),
+            (
+                "data:text/html;charset=utf-8;base64,PHRpdGxlPmI2NDwvdGl0bGU+",
+                b"<title>b64</title>",
+            ),
+            (
+                "data:text/html,<style>#x{display:flex}</style>",
+                b"<style>#x{display:flex}</style>",
+            ),
+            ("data:text/html;charset=windows-1252,caf%E9", b"caf\xe9"),
+        ] {
+            let source = local_navigation_response(url).unwrap().unwrap();
+            assert!(source.synthetic);
+            assert_eq!(source.body.materialize_bytes().unwrap(), bytes);
+            assert_eq!(
+                source
+                    .head
+                    .network_metadata
+                    .document_mime(&source.head.headers)
+                    .unwrap()
+                    .essence(),
+                "text/html"
+            );
+        }
     }
 
     #[test]
@@ -3957,26 +3307,20 @@ mod tests {
     }
 
     #[test]
-    fn decoded_data_url_navigation_response_builds_synthetic_raw_response() {
-        let navigation_response =
-            decoded_data_url_navigation_response("data:image/png;base64,AP9h")
-                .expect("data url")
-                .expect("navigation response");
-
+    fn data_image_preserves_its_mime_and_original_bytes() {
+        let url = "data:image/png;base64,AP9h";
+        let source = local_navigation_response(url).unwrap().unwrap();
+        assert_eq!(source.head.final_url.as_str(), url);
+        assert_eq!(source.head.status, 200);
         assert_eq!(
-            navigation_response.requested_url.as_str(),
-            "data:image/png;base64,AP9h"
-        );
-        assert_eq!(navigation_response.response.status, 200);
-        assert_eq!(
-            navigation_response.response.headers,
+            source.head.headers,
             vec![("Content-Type".to_owned(), b"image/png".to_vec())]
         );
-        assert_eq!(navigation_response.response.body_bytes(), &[0, 255, b'a']);
-        assert!(navigation_response.response.request_cookie_report.is_none());
-        assert!(navigation_response.response.cookie_set_reports.is_empty());
-        assert!(!navigation_response.response.redirected);
-        assert!(navigation_response.response.redirect_chain.is_empty());
+        assert_eq!(source.body.materialize_bytes().unwrap(), &[0, 255, b'a']);
+        assert!(source.head.request_cookie_report.is_none());
+        assert!(source.head.cookie_set_reports.is_empty());
+        assert!(!source.head.redirected);
+        assert!(source.head.redirect_chain.is_empty());
     }
 
     #[test]

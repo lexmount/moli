@@ -1208,9 +1208,10 @@ mod tests {
                     final_url: Url::parse("https://example.test/child").unwrap(),
                     policy_container: crate::document_runtime::DocumentPolicyContainer::default(),
                     content_type: Some("text/html".to_owned()),
-                    character_set: "UTF-8".to_owned(),
+                    document: crate::document_response_decoder::DecodedDocument::from_utf8(
+                        "<!doctype html><main>child</main>".to_owned(),
+                    ),
                     document_network: None,
-                    markup: "<!doctype html><main>child</main>".to_owned(),
                 },
             ))),
         )

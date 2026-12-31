@@ -154,7 +154,7 @@ impl MainDocumentNavigationActivity {
         }
         if let LoadedNavigationResultMode::NetworkErrorPage { commit, .. } = &self.result_mode {
             out.extend_background_events_after_messages(
-                page::main_document_commit_background_events(conn, &owner, commit),
+                page::main_document_commit_background_events(conn, &owner, commit, "text/html"),
             );
         }
         if let Some(renderer_output_boundary) = renderer_output_boundary {

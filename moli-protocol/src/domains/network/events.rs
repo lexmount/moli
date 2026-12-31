@@ -319,7 +319,7 @@ pub(crate) fn emit_request_will_be_sent(
                         status: redirect_status,
                         status_text: None,
                         response_headers: redirect_headers.to_vec(),
-                        response_mime_type: network_metadata.original_document_content_type.clone(),
+                        response_mime_type: network_metadata.document_mime.clone(),
                         encoded_data_length: 0,
                         from_cache: redirect_from_cache,
                         response_connection: network_metadata.connection.clone(),
@@ -337,7 +337,7 @@ pub(crate) fn emit_request_will_be_sent(
             status: None,
             status_text: None,
             response_headers: Vec::new(),
-            response_mime_type: None,
+            response_mime_type: Default::default(),
             response_connection: None,
             response_protocol: None,
             encoded_data_length: None,
@@ -406,10 +406,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
                 status: redirect.status,
                 status_text: None,
                 response_headers: redirect.headers.clone(),
-                response_mime_type: redirect
-                    .network_metadata
-                    .original_document_content_type
-                    .clone(),
+                response_mime_type: redirect.network_metadata.document_mime.clone(),
                 encoded_data_length: 0,
                 from_cache: redirect.from_cache,
                 response_connection: redirect.network_metadata.connection.clone(),
@@ -426,7 +423,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
         status: None,
         status_text: None,
         response_headers: Vec::new(),
-        response_mime_type: None,
+        response_mime_type: Default::default(),
         response_connection: None,
         response_protocol: None,
         encoded_data_length: None,
@@ -680,10 +677,7 @@ pub(super) fn emit_response_started(
             status: Some(status),
             status_text: status_text.map(str::to_owned),
             response_headers: response_headers.to_vec(),
-            response_mime_type: network_metadata
-                .original_document_content_type
-                .as_deref()
-                .map(str::to_owned),
+            response_mime_type: network_metadata.document_mime.clone(),
             response_connection: network_metadata.connection.clone(),
             response_protocol: network_metadata
                 .negotiated_http_version
@@ -784,7 +778,7 @@ pub(crate) fn emit_loading_finished(
             status: None,
             status_text: None,
             response_headers: Vec::new(),
-            response_mime_type: None,
+            response_mime_type: Default::default(),
             response_connection: None,
             response_protocol: None,
             encoded_data_length: Some(encoded_data_length),
@@ -893,7 +887,7 @@ pub(crate) fn emit_loading_failed(
             status: None,
             status_text: None,
             response_headers: Vec::new(),
-            response_mime_type: None,
+            response_mime_type: Default::default(),
             response_connection: None,
             response_protocol: None,
             encoded_data_length: None,
@@ -1440,7 +1434,7 @@ pub(crate) fn build_response_payload(
         status,
         status_text: None,
         response_headers: response_headers.to_vec(),
-        response_mime_type: None,
+        response_mime_type: Default::default(),
         encoded_data_length,
         from_cache: false,
         response_connection: None,
@@ -2276,7 +2270,7 @@ mod tests {
                 status: None,
                 status_text: None,
                 response_headers: Vec::new(),
-                response_mime_type: None,
+                response_mime_type: Default::default(),
                 response_connection: None,
                 response_protocol: None,
                 encoded_data_length: None,

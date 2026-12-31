@@ -755,33 +755,24 @@ impl ScriptVm {
         });
     }
 
-    pub(crate) fn capture_inherited_history_for_browser_commit(
+    pub(crate) fn capture_history_for_browser_commit(
         &mut self,
         url: &url::Url,
         position: moli_session_history::SessionHistoryPosition,
     ) -> Result<Option<crate::native_bridge::NavigationHistoryEntrySeed>> {
+        let commit = crate::context_bootstrap::BrowserHistoryCommit {
+            url,
+            position,
+            auxiliary: self
+                ._context_host
+                .borrow()
+                .window_identity()
+                .auxiliary_window()
+                .is_some(),
+        };
         if let Some(pending) = self.main_world.pending() {
-            // No author realm has mutated History. Preserve the native seed
-            // without materializing the outgoing Window during commit.
-            return Ok(pending.history_entry.as_ref().and_then(|seed| {
-                crate::context_bootstrap::inherited_history_seed_for_browser_commit(
-                    seed.entries.clone(),
-                    seed.current_index,
-                    seed.entries
-                        .iter()
-                        .find(|entry| entry.history_index == seed.current_index)
-                        .map_or(0, |entry| entry.index),
-                    url,
-                    position,
-                )
-            }));
+            return Ok(commit.capture_pending(pending.history_entry.as_ref()));
         }
-        self.with_default_context_scope(|scope, _| {
-            Ok(
-                crate::context_bootstrap::capture_inherited_history_for_browser_commit(
-                    scope, url, position,
-                ),
-            )
-        })
+        self.with_default_context_scope(|scope, _| Ok(commit.capture_window(scope)))
     }
 }

@@ -39,6 +39,7 @@ pub use media::{
     media_source_tracks,
 };
 pub use media_capabilities::{MediaKind, is_valid_media_capabilities_mime_type};
+pub use moli_content_type::MimeType;
 pub use parse::{
     mime_charset, mime_essence, mime_parameter, normalize_web_api_mime_type, parse_mime,
     parse_mime_type, request_header_content_type_essence,

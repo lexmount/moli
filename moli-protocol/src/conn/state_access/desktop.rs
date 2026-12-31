@@ -139,18 +139,26 @@ impl ProtocolWorkflowState<'_> {
             host.document.reset_for_document(Some(state.document));
             host.document.security =
                 TargetDocumentSecurityContext::for_document_url(state.document_url());
-            commit = Some(RendererMainDocumentCommit {
-                frame_id: id.to_owned(),
-                loader_id: loader,
-                url: state.document_url().to_string(),
-                unreachable_url: state.unreachable_url().map(ToString::to_string),
-                security_origin: host.document.security.security_origin().to_owned(),
-                secure_context_type: host.document.security.secure_context_type().to_owned(),
-                document_referrer: None,
-                timestamp: monotonic_timestamp_seconds(),
-                session_history_position: None,
-                browsing_context_group: None,
-            });
+            let content_type = host
+                .loaded_page()
+                .expect("adopted viewport document")
+                .document_content_type()
+                .to_owned();
+            commit = Some((
+                RendererMainDocumentCommit {
+                    frame_id: id.to_owned(),
+                    loader_id: loader,
+                    url: state.document_url().to_string(),
+                    unreachable_url: state.unreachable_url().map(ToString::to_string),
+                    security_origin: host.document.security.security_origin().to_owned(),
+                    secure_context_type: host.document.security.secure_context_type().to_owned(),
+                    document_referrer: None,
+                    timestamp: monotonic_timestamp_seconds(),
+                    session_history_position: None,
+                    browsing_context_group: None,
+                },
+                content_type,
+            ));
         }
         let url_changed = host.committed_url() != Some(&state.navigation.url);
         if replaced || url_changed {
@@ -174,9 +182,12 @@ impl ProtocolWorkflowState<'_> {
             let owner =
                 CommandOwnerScope::for_page_target(&PageTargetIdentity::new(&context_id, id));
             let mut events = commit
-                .map(|commit| {
+                .map(|(commit, content_type)| {
                     crate::domains::page::main_document_commit_background_events(
-                        conn, &owner, &commit,
+                        conn,
+                        &owner,
+                        &commit,
+                        &content_type,
                     )
                 })
                 .unwrap_or_default();

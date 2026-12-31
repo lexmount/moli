@@ -731,7 +731,7 @@ impl RendererOwnerHandle {
         navigation_redirect_count: usize,
         navigation_redirect_chain: Vec<crate::protocol_types::NavigationRedirect>,
         response_status: u16,
-        response_headers: Vec<(String, Vec<u8>)>,
+        response_headers: moli_fetch::DocumentHeaders,
         loader: &ResourceRequestClient,
         web_storage: crate::RendererWebStorageHandles,
         raw_body: ExternalRawDocumentBodyStream,
@@ -874,9 +874,10 @@ impl RendererOwnerHandle {
         );
         // Explicit HTML creation has no download owner. Enforce the same
         // source guard as streaming creation before entering the parser.
-        if let Err(error) =
-            crate::runtime::phase_one::document_parser_content_type(&response_headers)
-        {
+        if let Err(error) = crate::runtime::phase_one::document_parser_content_type(
+            &response_headers,
+            moli_web_mime::extract_response_mime_type(&response_headers).as_ref(),
+        ) {
             return Err(error).into();
         }
         let document_policy_container = DocumentPolicyContainer::from_navigation_response_headers(

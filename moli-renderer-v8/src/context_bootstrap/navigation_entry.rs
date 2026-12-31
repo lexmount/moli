@@ -224,14 +224,20 @@ pub(super) fn set_navigation_entry_document_id<'s>(
     }
 }
 
-pub(super) fn copy_navigation_entry_document_id<'s>(
+pub(super) fn copy_navigation_entry_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     from: v8::Local<'s, v8::Object>,
     to: v8::Local<'s, v8::Object>,
 ) {
-    if let Some(document_id) = navigation_entry_document_id(scope, from) {
-        set_navigation_entry_document_id(scope, to, &document_id);
-    }
+    let (Some(from), Some(to)) = (native::entry(scope, from), native::entry(scope, to)) else {
+        return;
+    };
+    // A same-document entry keeps the origin of an explicitly committed blank
+    // document even after that document is no longer the current one.
+    let from = from.borrow();
+    let mut to = to.borrow_mut();
+    to.document = from.document.clone();
+    to.inherited_origin.clone_from(&from.inherited_origin);
 }
 
 pub(super) fn navigation_entries_share_document<'s>(

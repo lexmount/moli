@@ -159,7 +159,12 @@ fn observation_transport_charge_bytes(observation: &RendererProtocolObservation)
                     .map_or(0, string_charge),
             )
         }
-        RendererProtocolObservation::MainDocumentCommit { commit, .. } => [
+        RendererProtocolObservation::MainDocumentCommit {
+            commit,
+            content_type,
+            ..
+        } => [
+            content_type.as_str(),
             commit.frame_id.as_str(),
             commit.loader_id.as_str(),
             commit.url.as_str(),
@@ -289,6 +294,7 @@ fn owner_action_transport_charge_bytes(action: &RendererOwnerAction) -> usize {
             event.loader_id.as_deref(),
             event.name.as_deref(),
             Some(event.url.as_str()),
+            Some(event.content_type.as_str()),
         ]
         .into_iter()
         .flatten()

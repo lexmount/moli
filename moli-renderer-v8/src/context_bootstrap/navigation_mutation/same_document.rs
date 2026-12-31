@@ -35,7 +35,7 @@ pub(in crate::context_bootstrap) fn update_navigation_current_entry_for_same_doc
                 &new_navigation_entry_id(),
                 &new_navigation_entry_key(),
             );
-            copy_navigation_entry_document_id(scope, current_entry, next_entry);
+            copy_navigation_entry_document(scope, current_entry, next_entry);
             copy_entry_serialized_states(scope, current_entry, next_entry, navigation_state);
             pruned_entries = push_history_entry(scope, history, next_entry);
             super::super::session_history::commit(
@@ -57,7 +57,7 @@ pub(in crate::context_bootstrap) fn update_navigation_current_entry_for_same_doc
                 &new_navigation_entry_id(),
                 &key,
             );
-            copy_navigation_entry_document_id(scope, current_entry, entry);
+            copy_navigation_entry_document(scope, current_entry, entry);
             copy_entry_serialized_states(scope, current_entry, entry, navigation_state);
             replace_history_entry(scope, history, entry);
             super::super::session_history::commit(
@@ -116,7 +116,7 @@ pub(in crate::context_bootstrap) fn apply_navigation_navigate_same_document<'s>(
                 &new_navigation_entry_key(),
             );
             if let Some(previous_entry) = previous_entry {
-                copy_navigation_entry_document_id(scope, previous_entry, next_entry);
+                copy_navigation_entry_document(scope, previous_entry, next_entry);
             }
             if let Some(state) = navigation_state {
                 set_navigation_entry_state(scope, next_entry, state);
@@ -151,7 +151,7 @@ pub(in crate::context_bootstrap) fn apply_navigation_navigate_same_document<'s>(
                 &key,
             );
             if let Some(previous_entry) = previous_entry {
-                copy_navigation_entry_document_id(scope, previous_entry, entry);
+                copy_navigation_entry_document(scope, previous_entry, entry);
             }
             if let Some(state) = navigation_state {
                 set_navigation_entry_state(scope, entry, state);

@@ -2,6 +2,9 @@ use super::fulfilled_redirects::{command, session_command};
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
+#[path = "unified_navigation/held_response.rs"]
+mod held_response;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport() {
     let hits = Arc::new(AtomicUsize::new(0));
@@ -1167,6 +1170,52 @@ enum NavigationEntry {
     Popup,
 }
 
+async fn begin_intercepted_navigation(
+    ctx: &mut TestContext,
+    entry: NavigationEntry,
+    url: &str,
+    pattern: Value,
+) -> String {
+    enable_runtime_async(ctx, "SID-1", 41_000).await;
+    let session = if matches!(entry, NavigationEntry::Popup) {
+        ctx.enable_background_navigation_scheduler_for_test();
+        ctx.process_async(json!({"id":41_001,"method":"Target.setAutoAttach",
+            "params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}}))
+            .await;
+        ctx.expect_result(41_001, json!({}), None);
+        let (_, session) = open_auto_attached_popup_from_session(ctx, 41_002, "SID-1", url).await;
+        ctx.process_async(json!({"id":41_003,"method":"Network.enable","sessionId":session}))
+            .await;
+        ctx.expect_result(41_003, json!({}), Some(&session));
+        ctx.process_async(json!({"id":41_004,"method":"Page.enable","sessionId":session}))
+            .await;
+        ctx.expect_result(41_004, json!({}), Some(&session));
+        session
+    } else {
+        "SID-1".to_owned()
+    };
+    ctx.sent.clear();
+    ctx.process_async(
+        json!({"id":41_005,"method":"Fetch.enable","sessionId":session,
+        "params":{"patterns":[pattern]}}),
+    )
+    .await;
+    ctx.expect_result(41_005, json!({}), Some(&session));
+    let (method, params) = match entry {
+        NavigationEntry::Main => ("Page.navigate", json!({"url":url})),
+        NavigationEntry::Frame => (
+            "Runtime.evaluate",
+            json!({
+                "expression": format!("document.querySelector('iframe').src = {url:?}")
+            }),
+        ),
+        NavigationEntry::Popup => ("Runtime.runIfWaitingForDebugger", json!({})),
+    };
+    ctx.process_async(json!({"id":41_006,"method":method,"sessionId":session,"params":params}))
+        .await;
+    session
+}
+
 async fn navigation_redirect_contract(entry: NavigationEntry, fail: bool) {
     let hits = Arc::new(AtomicUsize::new(0));
     let observed_hits = hits.clone();
@@ -1202,39 +1251,15 @@ async fn navigation_redirect_contract(entry: NavigationEntry, fail: bool) {
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let mut ctx = TestContext::new();
     with_loaded_http_document(&mut ctx, &format!("http://{addr}/page"), "SID-1", "TID-1").await;
-    enable_runtime_async(&mut ctx, "SID-1", 41_000).await;
     let redirect = format!("http://{addr}/redirect");
     let destination = format!("http://{addr}/destination");
-    let session = if matches!(entry, NavigationEntry::Popup) {
-        ctx.enable_background_navigation_scheduler_for_test();
-        ctx.process_async(json!({"id":41_001,"method":"Target.setAutoAttach",
-            "params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}}))
-            .await;
-        ctx.expect_result(41_001, json!({}), None);
-        let (_, session) =
-            open_auto_attached_popup_from_session(&mut ctx, 41_002, "SID-1", &redirect).await;
-        ctx.process_async(json!({"id":41_003,"method":"Network.enable","sessionId":session}))
-            .await;
-        ctx.expect_result(41_003, json!({}), Some(&session));
-        ctx.process_async(json!({"id":41_004,"method":"Page.enable","sessionId":session}))
-            .await;
-        ctx.expect_result(41_004, json!({}), Some(&session));
-        session
-    } else {
-        "SID-1".to_owned()
-    };
-    ctx.sent.clear();
-    ctx.process_async(
-        json!({"id":41_005,"method":"Fetch.enable","sessionId":session,
-        "params":{"patterns":[{"urlPattern":"*/destination","resourceType":"Document"}]}}),
+    let session = begin_intercepted_navigation(
+        &mut ctx,
+        entry,
+        &redirect,
+        json!({"urlPattern":"*/destination","resourceType":"Document"}),
     )
     .await;
-    ctx.expect_result(41_005, json!({}), Some(&session));
-    match entry {
-        NavigationEntry::Main => ctx.process_async(json!({"id":41_006,"method":"Page.navigate","sessionId":session,"params":{"url":redirect}})).await,
-        NavigationEntry::Frame => ctx.process_async(json!({"id":41_006,"method":"Runtime.evaluate","sessionId":session,"params":{"expression":"document.querySelector('iframe').src = '/redirect'"}})).await,
-        NavigationEntry::Popup => ctx.process_async(json!({"id":41_006,"method":"Runtime.runIfWaitingForDebugger","sessionId":session})).await,
-    }
     crate::testing::wait_until_scheduler_message(
         &mut ctx,
         "destination redirect must pause for every navigation entry",

@@ -491,7 +491,7 @@ pub struct BackgroundMainDocumentBodyCompletion {
     body_progress_source: network::MainDocumentBodyProgressSource,
     prepared_progress: Option<network::MainDocumentProgressGate>,
     final_url: Url,
-    response_headers: Vec<(String, Vec<u8>)>,
+    document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
     response_from_cache: bool,
 }
 
@@ -504,7 +504,7 @@ impl BackgroundMainDocumentBodyCompletion {
         body_progress_source: network::MainDocumentBodyProgressSource,
         prepared_progress: Option<network::MainDocumentProgressGate>,
         final_url: Url,
-        response_headers: Vec<(String, Vec<u8>)>,
+        document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
         response_from_cache: bool,
     ) -> Self {
         state.reply_to = None;
@@ -516,7 +516,7 @@ impl BackgroundMainDocumentBodyCompletion {
             body_progress_source,
             prepared_progress,
             final_url,
-            response_headers,
+            document_mime,
             response_from_cache,
         }
     }
@@ -543,7 +543,7 @@ impl BackgroundMainDocumentBodyCompletion {
                     self.state.frame_id.clone(),
                     self.state.loader_id.clone(),
                     self.final_url,
-                    self.response_headers,
+                    self.document_mime,
                     self.response_from_cache,
                     body.clone(),
                 );
@@ -652,7 +652,7 @@ impl BackgroundNavigationCompletion {
         body_progress_source: network::MainDocumentBodyProgressSource,
         prepared_progress: Option<network::MainDocumentProgressGate>,
         final_url: Url,
-        response_headers: Vec<(String, Vec<u8>)>,
+        document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
         response_from_cache: bool,
     ) -> Self {
         Self::MainDocumentBody(Box::new(BackgroundMainDocumentBodyCompletion::new(
@@ -663,7 +663,7 @@ impl BackgroundNavigationCompletion {
             body_progress_source,
             prepared_progress,
             final_url,
-            response_headers,
+            document_mime,
             response_from_cache,
         )))
     }
@@ -2196,6 +2196,7 @@ pub(crate) fn emit_prepared_child_frame_activity(
                 commit.name.as_deref(),
                 &commit.loader_id,
                 &commit.url,
+                &commit.content_type,
                 &security_origin,
                 &secure_context_type,
             );

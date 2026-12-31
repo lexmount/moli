@@ -50,12 +50,12 @@ impl ScriptVm {
         let Some(snapshot) = host.child_browsing_context_snapshot_markup(owner_handle) else {
             return RendererResourceOutcome::ContentUnavailable;
         };
-        if (snapshot.markup.is_empty() && !snapshot.resource_was_cached)
-            || snapshot.markup.len() > materialize_limit
+        let source = &snapshot.document.source;
+        if (source.is_empty() && !snapshot.resource_was_cached) || source.len() > materialize_limit
         {
             return RendererResourceOutcome::ContentUnavailable;
         }
-        RendererResourceOutcome::text(snapshot.markup)
+        RendererResourceOutcome::text(source.clone())
     }
 }
 

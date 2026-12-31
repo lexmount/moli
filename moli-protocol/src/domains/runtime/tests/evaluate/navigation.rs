@@ -700,7 +700,7 @@ async fn page_navigate_network_failure_commits_error_document() {
         crate::domains::network::MainDocumentBodyProgressSource::default(),
         None,
         url::Url::parse("https://stale.example.test/old-body").unwrap(),
-        vec![("content-type".to_owned(), b"text/plain".to_vec())],
+        moli_web_mime::parse_mime_type("text/plain").map(Into::into),
         false,
     );
     let (stale_completion_messages, stale_completion_scheduler_events) = ctx.with_fixture(|conn| {

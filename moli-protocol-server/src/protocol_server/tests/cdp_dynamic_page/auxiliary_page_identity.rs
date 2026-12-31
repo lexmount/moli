@@ -1016,6 +1016,77 @@ async fn auxiliary_initial_history_stays_provisional_until_document_navigation()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auxiliary_navigation_entries_follow_the_browser_history_cursor() {
+    let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
+        Router::new().fallback(get(|uri: axum::http::Uri| async move {
+            axum::response::Html(format!("<title>{}</title>", uri.path()))
+        })),
+        "auxiliary-navigation-history",
+    );
+    let base = format!("http://{fixture_addr}");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let opener_id = create_dynamic_target(&mut browser, 1).await;
+    let mut opener = connect_dynamic_page(addr, &opener_id).await;
+    send_cdp_command(&mut opener, 1, "Page.enable", None, json!({})).await;
+    navigate_dynamic_page_and_wait_for_load(&mut opener, 2, &format!("{base}/parent")).await;
+    let (_, mut child) = open_auxiliary_with_url(addr, &mut opener, &format!("{base}/a"), "").await;
+    wait_for_value(&mut child, "document.title", json!("/a")).await;
+    let snapshot = r#"[
+        p.history.length, p.navigation.currentEntry.index,
+        p.navigation.canGoBack, p.navigation.canGoForward,
+        p.navigation.entries().map(entry => new URL(entry.url).pathname)
+    ]"#;
+    for (action, path, expected) in [
+        (
+            "open('/b', 'actual-page') === p",
+            "/b",
+            json!([2, 1, true, false, ["/a", "/b"]]),
+        ),
+        (
+            "p.location.assign('/c'); true",
+            "/c",
+            json!([3, 2, true, false, ["/a", "/b", "/c"]]),
+        ),
+        (
+            "p.history.go(-2); true",
+            "/a",
+            json!([3, 0, false, true, ["/a", "/b", "/c"]]),
+        ),
+        (
+            "open('/d', 'actual-page') === p",
+            "/d",
+            json!([2, 1, true, false, ["/a", "/d"]]),
+        ),
+    ] {
+        assert_eq!(
+            evaluate_window_name_probe(&mut opener, 3, action).await,
+            true
+        );
+        wait_for_value(&mut child, "document.title", json!(path)).await;
+        assert_eq!(
+            evaluate_window_name_probe(&mut opener, 4, snapshot).await,
+            expected,
+            "{action}"
+        );
+    }
+    let foreign = format!("http://localhost:{}/foreign", fixture_addr.port());
+    navigate_dynamic_page_and_wait_for_load(&mut child, 5, &foreign).await;
+    assert_eq!(
+        evaluate_window_name_probe(
+            &mut child,
+            6,
+            "navigation.entries().map(entry => entry.url)"
+        )
+        .await,
+        json!([foreign])
+    );
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auxiliary_initial_document_adoption_keeps_closed_window_name() {
     let (addr, server) = spawn_test_protocol_server().await;
     let (mut browser, _) = connect_async(

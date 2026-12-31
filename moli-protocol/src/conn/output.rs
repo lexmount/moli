@@ -718,6 +718,7 @@ pub struct BackgroundDomSetChildNodesEvent {
 pub struct BackgroundPageNavigationFrameEvent {
     session_id: Option<String>,
     event: NavigationFrameEvent,
+    content_type: Option<String>,
     unreachable_url: Option<String>,
 }
 
@@ -1612,19 +1613,22 @@ impl ProtocolDeliveryEnvelope {
         Self::wrap_page_navigation_frame_event(Box::new(BackgroundPageNavigationFrameEvent {
             session_id: session_id.map(str::to_owned),
             event,
+            content_type: None,
             unreachable_url: None,
         }))
     }
 
-    pub(crate) fn page_navigation_frame_with_unreachable_url(
+    pub(crate) fn page_frame_navigated(
         session_id: Option<&str>,
         event: NavigationFrameEvent,
-        unreachable_url: impl Into<String>,
+        content_type: &str,
+        unreachable_url: Option<&str>,
     ) -> Self {
         Self::wrap_page_navigation_frame_event(Box::new(BackgroundPageNavigationFrameEvent {
             session_id: session_id.map(str::to_owned),
             event,
-            unreachable_url: Some(unreachable_url.into()),
+            content_type: Some(content_type.to_owned()),
+            unreachable_url: unreachable_url.map(str::to_owned),
         }))
     }
 
@@ -3579,11 +3583,16 @@ impl BackgroundPageNavigationFrameEvent {
         let Self {
             session_id,
             event,
+            content_type,
             unreachable_url,
         } = self;
         build_event(
             navigation_frame_protocol_method(event.kind),
-            navigation_frame_protocol_params(event, unreachable_url.as_deref()),
+            navigation_frame_protocol_params(
+                event,
+                content_type.as_deref(),
+                unreachable_url.as_deref(),
+            ),
             session_id.as_deref(),
         )
     }
@@ -3735,6 +3744,7 @@ fn navigation_frame_protocol_method(kind: NavigationFrameEventKind) -> LocalCdpE
 
 fn navigation_frame_protocol_params(
     event: NavigationFrameEvent,
+    content_type: Option<&str>,
     unreachable_url: Option<&str>,
 ) -> Value {
     match event.kind {
@@ -3769,7 +3779,7 @@ fn navigation_frame_protocol_params(
                 "url": event.url,
                 "domainAndRegistry": "",
                 "securityOrigin": event.security_origin.unwrap_or_default(),
-                "mimeType": "text/html",
+                "mimeType": content_type.expect("frame navigation carries the committed Document type"),
                 "adFrameStatus": { "adFrameType": "none" },
                 "secureContextType": event.secure_context_type.unwrap_or_default(),
                 "crossOriginIsolatedContextType": "NotIsolated",

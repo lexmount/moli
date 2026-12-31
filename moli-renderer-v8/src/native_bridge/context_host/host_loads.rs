@@ -1,4 +1,5 @@
 use super::{FrameDocumentLoadDeliveryTask, PageScriptHost};
+pub(super) use crate::protocol_types::ChildFrameNavigationSnapshot;
 use crate::{
     context_bootstrap::{
         construct_original_event, construct_original_page_transition_event,
@@ -26,35 +27,6 @@ pub(in crate::native_bridge::context_host) struct ChildMetaRefreshState {
 pub(crate) struct ChildFrameAttachmentSnapshot {
     pub(crate) frame_id: String,
     pub(crate) parent_frame_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct ChildFrameNavigationSnapshot {
-    pub(crate) frame_id: String,
-    pub(crate) parent_frame_id: Option<String>,
-    pub(crate) loader_id: Option<String>,
-    pub(crate) name: Option<String>,
-    pub(crate) url: String,
-    pub(crate) document_open_replacement: bool,
-    #[serde(default)]
-    pub(crate) security_origin_inherited: bool,
-    #[serde(default)]
-    pub(crate) security_origin_opaque: bool,
-}
-
-impl ChildFrameNavigationSnapshot {
-    fn into_protocol_snapshot(self) -> crate::protocol_types::ChildFrameNavigationSnapshot {
-        crate::protocol_types::ChildFrameNavigationSnapshot {
-            frame_id: self.frame_id,
-            parent_frame_id: self.parent_frame_id,
-            loader_id: self.loader_id,
-            name: self.name,
-            url: self.url,
-            document_open_replacement: self.document_open_replacement,
-            security_origin_inherited: self.security_origin_inherited,
-            security_origin_opaque: self.security_origin_opaque,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -500,12 +472,13 @@ impl PageScriptHost {
             return;
         };
         let identity = entry.frame_identity_snapshot();
-        let event = crate::protocol_types::ChildFrameNavigationSnapshot {
+        let event = ChildFrameNavigationSnapshot {
             frame_id: identity.frame_id,
             parent_frame_id: self.protocol_child_frame_parent_id(parent_frame_id),
             loader_id: entry.current_document_loader_id().map(ToOwned::to_owned),
             name: identity.name,
             url: url.to_string(),
+            content_type: self.child_frame_document_content_type(handle, None),
             document_open_replacement: false,
             security_origin_inherited: identity.security_origin_inherited,
             security_origin_opaque: self.child_browsing_context_has_opaque_origin(handle),
@@ -545,7 +518,7 @@ impl PageScriptHost {
                 && self.append_live_turn_owner_action(
                     crate::runtime::RendererOwnerAction::ChildFrameLoad {
                         source_document,
-                        event: navigation_snapshot.clone().into_protocol_snapshot(),
+                        event: navigation_snapshot.clone(),
                     },
                 )
             {
@@ -591,7 +564,7 @@ impl PageScriptHost {
                 .as_ref()
                 .map(|frame_id| frame_id.0.clone()),
         );
-        let entry = self.child_browsing_contexts.get_mut(&finish.child_handle)?;
+        let entry = self.child_browsing_contexts.get(&finish.child_handle)?;
         let identity = entry.frame_identity_snapshot();
         if identity.frame_id != finish.frame_id.0 {
             tracing::warn!(
@@ -613,6 +586,7 @@ impl PageScriptHost {
             loader_id: entry.current_document_loader_id().map(ToOwned::to_owned),
             name: identity.name,
             url: finish.document_url.to_string(),
+            content_type: self.child_frame_document_content_type(finish.child_handle, None),
             document_open_replacement,
             security_origin_inherited: identity.security_origin_inherited,
             security_origin_opaque,

@@ -194,7 +194,7 @@ pub struct RendererCreateStreamingRawPageRequest {
     pub navigation_redirect_count: usize,
     pub navigation_redirect_chain: Vec<crate::protocol_types::NavigationRedirect>,
     pub response_status: u16,
-    pub response_headers: Vec<(String, Vec<u8>)>,
+    pub response_headers: moli_fetch::DocumentHeaders,
     pub loader: ResourceRequestClient,
     pub navigator_identity: moli_browser_profile::BrowserIdentityProfile,
     pub web_storage: crate::RendererWebStorageHandles,

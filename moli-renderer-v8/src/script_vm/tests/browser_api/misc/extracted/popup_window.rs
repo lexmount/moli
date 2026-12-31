@@ -802,7 +802,7 @@ async fn window_open_named_lightweight_popup_reuse_pushes_history_and_back_trave
   globalThis.__namedPopupSecondUrl = URL.createObjectURL(new Blob([secondHtml], { type: "text/html" }));
   globalThis.__namedPopup = open(__namedPopupFirstUrl, "namedPopupHistoryWindow");
   return [
-    __namedPopup.location.href === __namedPopupFirstUrl,
+    __namedPopup.location.href === 'about:blank',
     __namedPopup.history.length,
     __namedPopupHistoryEvents.length
   ].join("|");
@@ -827,7 +827,7 @@ async fn window_open_named_lightweight_popup_reuse_pushes_history_and_back_trave
   const reopened = open(__namedPopupSecondUrl, "namedPopupHistoryWindow");
   return JSON.stringify({
     sameWindow: reopened === __namedPopup,
-    hrefIsSecond: reopened.location.href === __namedPopupSecondUrl,
+    hrefIsFirst: reopened.location.href === __namedPopupFirstUrl,
     historyLength: reopened.history.length,
     eventCount: __namedPopupHistoryEvents.length
   });
@@ -837,13 +837,13 @@ async fn window_open_named_lightweight_popup_reuse_pushes_history_and_back_trave
         .expect("named popup reopen should evaluate");
     assert_eq!(
         reopened,
-        r#"{"sameWindow":true,"hrefIsSecond":true,"historyLength":2,"eventCount":1}"#
+        r#"{"sameWindow":true,"hrefIsFirst":true,"historyLength":1,"eventCount":1}"#
     );
     advance_page_task_executor_until_eval_equals(
         &mut vm,
         &loader,
-        "String(globalThis.__namedPopupHistoryEvents.length)",
-        "2",
+        "String(__namedPopupHistoryEvents[1] === 'second:2:' + __namedPopupSecondUrl)",
+        "true",
         "second named popup document should load",
     )
     .await;
@@ -1024,7 +1024,7 @@ async fn lightweight_popup_cross_document_navigation_clears_old_onload_handler()
 "#,
         )
         .expect("popup onload clear reopen should evaluate");
-    assert_eq!(reopened, "true|2|first-script|first-load|first-listener");
+    assert_eq!(reopened, "true|1|first-script|first-load|first-listener");
     advance_page_task_executor_until_eval_equals(
         &mut vm,
         &loader,
@@ -1303,7 +1303,7 @@ async fn window_open_non_about_returns_lightweight_popup_and_dispatches_load() {
               };
               return [
                 String(popup),
-                popup.location.href.startsWith("blob:https://example.com/"),
+                popup.location.href === "about:blank",
                 popup.opener === window,
                 typeof popup.close
               ].join("|");
@@ -1963,6 +1963,196 @@ async fn initial_popup_response_finalizes_the_existing_resource_loader() {
 }
 
 #[tokio::test]
+async fn popup_history_keeps_an_explicit_blank_after_the_first_commit() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_page_task_executor_test_vm_with_loader("https://example.com/", &loader);
+    vm.eval(
+        r#"
+        globalThis.pages = ['a', 'b'].map(label =>
+            URL.createObjectURL(new Blob([label], {type: 'text/html'})));
+        globalThis.popup = open(pages[0], 'report');
+        "#,
+    )
+    .unwrap();
+    wait_for_one_page_resource_completion_selected_task_executor_test_turn(
+        &mut vm,
+        &loader,
+        "first popup page",
+    )
+    .await;
+    vm.eval("popup.location.assign('about:blank')").unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "popup.document.URL",
+        "about:blank",
+        "explicit blank document",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("[popup.history.length, popup.navigation.canGoBack, popup.navigation.currentEntry.index].join('|')").unwrap(),
+        "2|true|1"
+    );
+    vm.eval("popup.history.replaceState(null, '', 'about:blank#kept')")
+        .unwrap();
+    vm.eval("open(pages[1], 'report')").unwrap();
+    wait_for_one_page_resource_completion_selected_task_executor_test_turn(
+        &mut vm,
+        &loader,
+        "popup page after explicit blank",
+    )
+    .await;
+    assert_eq!(
+        vm.eval(
+            r#"[
+                popup.history.length,
+                popup.navigation.currentEntry.index,
+                popup.navigation.entries().map(entry => entry.url).join() === [pages[0], 'about:blank#kept', pages[1]].join()
+            ].join('|')"#
+        ).unwrap(),
+        "3|2|true"
+    );
+    vm.eval("popup.close(); pages.forEach(url => URL.revokeObjectURL(url))")
+        .unwrap();
+}
+
+#[test]
+fn initial_popup_history_rewrites_only_the_blank_documents_fragment() {
+    let mut vm = new_storage_test_vm("https://example.com/opener");
+    assert_eq!(
+        vm.eval(
+            r##"(() => {
+                const popup = open('about:blank');
+                const attempts = ['/popup', '#fragment', location.href].map(target => {
+                    try {
+                        popup.history.replaceState(null, '', target);
+                        return 'accepted';
+                    } catch (error) {
+                        return error.name;
+                    }
+                });
+                popup.history.replaceState(null, '');
+                attempts.push(popup.location.href);
+                popup.history.replaceState(null, '', 'about:blank#fragment');
+                attempts.push(popup.location.href);
+                return attempts.join('|');
+            })()"##
+        )
+        .unwrap(),
+        "SecurityError|SecurityError|SecurityError|about:blank|about:blank#fragment"
+    );
+}
+
+#[test]
+fn popup_blank_commit_preserves_the_document_opened_by_currententrychange() {
+    for action in [
+        "open('about:blank?first', 'report')",
+        "popup.location.assign('about:blank?first')",
+    ] {
+        let mut vm = new_storage_test_vm("https://example.com/");
+        vm.eval(
+            r#"
+            globalThis.popup = open('', 'report');
+            popup.navigation.oncurrententrychange = () => {
+                popup.navigation.oncurrententrychange = null;
+                popup.location.assign('about:blank?second');
+                globalThis.second = popup.document;
+            };
+            "#,
+        )
+        .unwrap();
+        vm.eval(action).unwrap();
+        assert_eq!(
+            vm.eval("[popup.document === globalThis.second, popup.location.href].join('|')")
+                .unwrap(),
+            "true|about:blank?second",
+            "{action}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn popup_history_keeps_the_forward_list_until_the_response_commits() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(&origin, &loader);
+    vm.eval(
+        r#"
+        globalThis.popupState = () => {
+            const nav = popup.navigation;
+            return [
+                popup.location.pathname, new URL(popup.document.URL).pathname,
+                popup.history.length, nav.canGoBack, nav.canGoForward, nav.currentEntry.index,
+                nav.entries().map(entry => new URL(entry.url).pathname).join(',')
+            ].join('|');
+        };
+        "#,
+    )
+    .unwrap();
+    let a = "/a|/a|1|false|false|0|/a";
+    let b = "/b|/b|2|true|false|1|/a,/b";
+    let c = "/c|/c|3|true|false|2|/a,/b,/c";
+    let back_at_a = "/a|/a|3|false|true|0|/a,/b,/c";
+    let d = "/d|/d|2|true|false|1|/a,/d";
+    let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: 8\r\nConnection: close\r\n\r\n<p>1</p>";
+    let empty = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+    for (action, path, response, before, after) in [
+        (
+            "globalThis.popup = open('/a', 'report'); true",
+            "/a",
+            page,
+            None,
+            a,
+        ),
+        ("open('/b', 'report') === popup", "/b", page, Some(a), b),
+        ("popup.location.assign('/c'); true", "/c", page, Some(b), c),
+        ("popup.history.go(-2); true", "/a", page, Some(c), back_at_a),
+        (
+            "open('/204', 'report') === popup",
+            "/204",
+            empty,
+            Some(back_at_a),
+            back_at_a,
+        ),
+        (
+            "popup.location.assign('/d'); true",
+            "/d",
+            page,
+            Some(back_at_a),
+            d,
+        ),
+    ] {
+        assert_eq!(vm.eval(action).unwrap(), "true", "{action}");
+        // Keep the response gated until the request and the outgoing
+        // document's complete history projection have both been observed.
+        let (mut stream, _) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept())
+                .await
+                .unwrap_or_else(|_| panic!("popup never requested {path}"))
+                .unwrap();
+        let request = read_storage_bucket_partition_request_head(&mut stream)
+            .await
+            .unwrap();
+        assert_eq!(request.split_ascii_whitespace().nth(1), Some(path));
+        if let Some(before) = before {
+            assert_eq!(vm.eval("popupState()").unwrap(), before, "pending {action}");
+        }
+        stream.write_all(response.as_bytes()).await.unwrap();
+        drop(stream);
+        wait_for_one_page_resource_completion_selected_task_executor_test_turn(
+            &mut vm, &loader, action,
+        )
+        .await;
+        assert_eq!(
+            vm.eval("popupState()").unwrap(),
+            after,
+            "completed {action}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn ignored_named_popup_navigation_preserves_document_and_history() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -2063,9 +2253,15 @@ async fn ignored_named_popup_navigation_preserves_document_and_history() {
 #[tokio::test]
 async fn ignored_initial_popup_response_restores_the_creators_empty_document() {
     let opener = Url::parse("http://opener.test/base/page.html").unwrap();
-    for response in [
-        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
-        "HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntest",
+    for (response, current_url) in [
+        (
+            "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+            "about:blank#kept",
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntest",
+            "about:blank",
+        ),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let target = format!("http://{}/file", listener.local_addr().unwrap());
@@ -2080,6 +2276,15 @@ async fn ignored_initial_popup_response_restores_the_creators_empty_document() {
         let mut vm = new_storage_page_task_executor_test_vm_with_loader(opener.as_str(), &loader);
         vm.eval(&format!("globalThis.popup = open({target:?}); true"))
             .unwrap();
+        if current_url != "about:blank" {
+            // Establish a fragment entry before rewriting it while the first
+            // network navigation is pending.
+            vm.eval("popup.location.href = 'about:blank#seed'").unwrap();
+            vm.eval(&format!(
+                "popup.history.replaceState(null, '', {current_url:?})"
+            ))
+            .unwrap();
+        }
         let popup_id = vm._context_host.borrow().open_lightweight_popup_ids()[0];
         let scope = crate::native_bridge::OwnerDispatchScope::LightweightPopup(popup_id);
         let initial = vm
@@ -2097,7 +2302,7 @@ async fn ignored_initial_popup_response_restores_the_creators_empty_document() {
         assert_eq!(
             vm.eval("[popup.location.href, popup.document.URL, popup.history.length].join('|')")
                 .unwrap(),
-            "about:blank|about:blank|1"
+            format!("{current_url}|{current_url}|1")
         );
         let host = vm._context_host.borrow();
         let current = host
@@ -2105,7 +2310,7 @@ async fn ignored_initial_popup_response_restores_the_creators_empty_document() {
             .unwrap();
         assert!(current.shares_authority_with(&initial));
         let context = current.fetch_context();
-        assert_eq!(context.document_url().as_str(), "about:blank");
+        assert_eq!(context.document_url().as_str(), current_url);
         assert_eq!(context.base_url(), &opener);
         assert_eq!(context.origin(), "http://opener.test");
         assert_eq!(
@@ -2192,7 +2397,7 @@ async fn window_open_204_popup_ignores_navigation_and_preserves_initial_empty_hi
 "#
         ))
         .expect("204 popup setup should evaluate");
-    assert_eq!(setup, format!("{popup_url}|1"));
+    assert_eq!(setup, "about:blank|1");
 
     let result = vm
         .eval(
@@ -2243,17 +2448,7 @@ async fn window_open_204_popup_ignores_navigation_and_preserves_initial_empty_hi
 "#
         )
         .expect("204 popup follow-up navigation should evaluate");
-    let expected_loaded_url_prefix =
-        loaded_url.trim_end_matches("loaded.html").to_owned() + "resources/code-injector.html";
-    let after_navigation_parts = after_navigation.split('|').collect::<Vec<_>>();
-    assert_eq!(after_navigation_parts.len(), 3);
-    assert!(
-        after_navigation_parts[0].starts_with(&expected_loaded_url_prefix),
-        "unexpected popup loaded URL: {}",
-        after_navigation_parts[0]
-    );
-    assert_eq!(after_navigation_parts[1], "1");
-    assert_eq!(after_navigation_parts[2], "0");
+    assert_eq!(after_navigation, "about:blank#foo|1|0");
 
     advance_page_task_executor_until_eval_equals(
         &mut vm,
@@ -2264,12 +2459,17 @@ async fn window_open_204_popup_ignores_navigation_and_preserves_initial_empty_hi
     )
     .await;
     server.await.expect("popup 204 server should finish");
+    let expected_loaded_url_prefix =
+        loaded_url.trim_end_matches("loaded.html").to_owned() + "resources/code-injector.html";
+    assert!(
+        vm.eval("__popup204.location.href")
+            .unwrap()
+            .starts_with(&expected_loaded_url_prefix)
+    );
     assert_eq!(
-        vm.eval(
-            "[__popup204.location.href, __popup204.history.length, __popup204Messages.join('|')].join('|')"
-        )
-        .expect("popup 204 loaded result should evaluate"),
-        format!("{}|1|loaded", after_navigation_parts[0])
+        vm.eval("[__popup204.history.length, __popup204Messages.join('|')].join('|')")
+            .expect("popup 204 loaded result should evaluate"),
+        "1|loaded"
     );
 }
 #[tokio::test]
@@ -3637,35 +3837,53 @@ __basePopup.onload = () => __popupParseBase.push('load');
     vm.eval("__basePopup.close()").unwrap();
 }
 
-#[test]
-fn window_open_named_reuse_before_first_commit_pushes_history() {
-    let mut vm = new_storage_test_vm("https://example.com/base/page.html");
+#[tokio::test]
+async fn window_open_named_reuse_before_first_commit_replaces_the_initial_entry() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_page_task_executor_test_vm_with_loader("https://example.com/base/page.html", &loader);
 
     assert_eq!(
         vm.eval(
             r#"
 (() => {
-  const firstUrl = URL.createObjectURL(
-    new Blob(['<!doctype html><p>first</p>'], { type: 'text/html' })
-  );
-  const secondUrl = URL.createObjectURL(
-    new Blob(['<!doctype html><p>second</p>'], { type: 'text/html' })
-  );
-  const popup = open(firstUrl, 'pendingNamedPopup');
+  globalThis.loaded = [];
+  const source = label => URL.createObjectURL(new Blob([
+    '<script>opener.loaded.push("' + label + '")<\/script>'
+  ], { type: 'text/html' }));
+  globalThis.firstUrl = source('first');
+  globalThis.secondUrl = source('second');
+  globalThis.popup = open(firstUrl, 'pendingNamedPopup');
   const reopened = open(secondUrl, 'pendingNamedPopup');
-  const result = [
+  return [
     popup === reopened,
-    reopened.location.href === secondUrl,
+    reopened.location.href,
     reopened.history.length,
+    reopened.navigation.currentEntry === null,
+    reopened.navigation.entries().length
   ].join('|');
-  popup.close();
-  URL.revokeObjectURL(firstUrl);
-  URL.revokeObjectURL(secondUrl);
-  return result;
 })()
 "#,
         )
         .expect("pending named popup reuse should evaluate"),
-        "true|true|2"
+        "true|about:blank|1|true|0"
     );
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "loaded.join(',')",
+        "second",
+        "only the second named popup navigation should commit",
+    )
+    .await;
+    assert_eq!(
+        vm.eval(
+            "[popup.location.href === secondUrl, popup.history.length, popup.navigation.canGoBack, \
+             popup.navigation.entries().length, popup.navigation.currentEntry.url === secondUrl].join('|')"
+        )
+        .unwrap(),
+        "true|1|false|1|true"
+    );
+    vm.eval("popup.close(); URL.revokeObjectURL(firstUrl); URL.revokeObjectURL(secondUrl)")
+        .unwrap();
 }

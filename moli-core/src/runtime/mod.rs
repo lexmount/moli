@@ -46,10 +46,10 @@ pub use moli_renderer_v8::{
 };
 pub use navigation_engine::{
     BuiltDocumentPage, CommittedDocumentPageReplacement, CommittedDocumentResourceSource,
-    CompletedDocumentPageReplacement, NavigationEngine, NavigationPageStorageHandles,
-    NavigationResourceStorageHandles, NavigationRuntimeConfig, PendingBuiltDocumentPage,
-    PendingDocumentPageReplacement, PreparedDocumentPage, PreparedDocumentPageCommitConfiguration,
-    PreparedDocumentPageCommitPermit,
+    CompletedDocumentPageReplacement, DocumentPageLoadOptions, NavigationEngine,
+    NavigationPageStorageHandles, NavigationResourceStorageHandles, NavigationRuntimeConfig,
+    PendingBuiltDocumentPage, PendingDocumentPageReplacement, PreparedDocumentPage,
+    PreparedDocumentPageCommitConfiguration, PreparedDocumentPageCommitPermit,
 };
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);

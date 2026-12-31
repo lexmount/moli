@@ -437,6 +437,7 @@ async fn svg_navigation_commits_an_xml_document() {
     let mut ctx = TestContext::new();
     load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
     ensure_initial_document_for_session(&mut ctx, Some("SID-1")).await;
+    ctx.enable_page_events_for_test(Some("SID-1"));
     for url in [
         format!("http://{addr}/figure"),
         format!("data:image/svg+xml;base64,{}", BASE64_STANDARD.encode(SVG)),
@@ -449,6 +450,13 @@ async fn svg_navigation_commits_an_xml_document() {
         assert!(reply["result"]["loaderId"].is_string(), "{url}: {reply}");
         assert!(reply["result"]["errorText"].is_null(), "{url}: {reply}");
         assert_ne!(reply["result"]["isDownload"], true, "{url}: {reply}");
+        let is_commit = |event: &serde_json::Value| {
+            event["method"] == "Page.frameNavigated"
+                && event["params"]["frame"]["loaderId"] == reply["result"]["loaderId"]
+        };
+        wait_until_message(&mut ctx, "SID-1", "SVG frame commit", is_commit).await;
+        let commit = ctx.take_first_matching("SVG frame commit", is_commit);
+        assert_eq!(commit["params"]["frame"]["mimeType"], "image/svg+xml");
         ctx.process_async(json!({
             "id": 2, "method": "Runtime.evaluate", "sessionId": "SID-1",
             "params": {

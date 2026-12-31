@@ -94,7 +94,10 @@ impl ConcurrentParseTimeRuntime {
             started,
             response.final_url.clone(),
             response.status,
-            response.headers.clone(),
+            moli_fetch::DocumentHeaders::new(
+                response.headers.clone(),
+                &response.network_metadata.document_mime,
+            ),
             RawDocumentBodySource::FetchResponse(response),
             boundary,
         )
@@ -111,7 +114,7 @@ impl ConcurrentParseTimeRuntime {
         started: Instant,
         final_url: Url,
         response_status: u16,
-        response_headers: Vec<(String, Vec<u8>)>,
+        response_headers: moli_fetch::DocumentHeaders,
         raw_body: ExternalRawDocumentBodyStream,
         reply_boundary: crate::RendererReplyBoundary,
     ) -> Result<StreamingNavigationPageCreationResult> {
@@ -148,7 +151,7 @@ impl ConcurrentParseTimeRuntime {
         started: Instant,
         final_url: Url,
         response_status: u16,
-        response_headers: Vec<(String, Vec<u8>)>,
+        response_headers: moli_fetch::DocumentHeaders,
         raw_body: ExternalRawDocumentBodyStream,
     ) -> Result<StreamingNavigationPageCreationResult> {
         Self::create_from_committed_raw_document_response(
@@ -178,7 +181,7 @@ impl ConcurrentParseTimeRuntime {
         started: Instant,
         final_url: Url,
         response_status: u16,
-        response_headers: Vec<(String, Vec<u8>)>,
+        response_headers: moli_fetch::DocumentHeaders,
         raw_body: ExternalRawDocumentBodyStream,
     ) -> Result<StreamingNavigationPageCreationResult> {
         Self::create_from_committed_raw_document_response(
@@ -208,7 +211,7 @@ impl ConcurrentParseTimeRuntime {
         started: Instant,
         final_url: Url,
         response_status: u16,
-        response_headers: Vec<(String, Vec<u8>)>,
+        document_headers: moli_fetch::DocumentHeaders,
         mut body_source: RawDocumentBodySource,
         boundary: CommittedNavigationBootstrapBoundary,
     ) -> Result<StreamingNavigationPageCreationResult> {
@@ -217,9 +220,13 @@ impl ConcurrentParseTimeRuntime {
             None => runtime_hooks,
         };
         let mut env = env.clone();
+        let moli_fetch::DocumentHeaders {
+            fields: response_headers,
+            mime,
+        } = document_headers;
         env.apply_navigation_response_headers(&final_url, &response_headers);
 
-        let content_type = document_parser_content_type(&response_headers)?;
+        let content_type = document_parser_content_type(&response_headers, mime.as_deref())?;
         if let Some(content_type) = content_type
             .as_deref()
             .filter(|mime| moli_web_mime::is_xml_document_mime(mime))
@@ -227,7 +234,7 @@ impl ConcurrentParseTimeRuntime {
             let body = collect_streaming_raw_body(&mut body_source).await?;
             let document = DecodedDocument::decode(
                 &body,
-                &response_headers,
+                mime.as_deref(),
                 Some(content_type),
                 &final_url,
                 None,
@@ -254,7 +261,7 @@ impl ConcurrentParseTimeRuntime {
             });
         }
         let (mut state, mut decoder) =
-            response_document_parser(final_url, &response_headers, content_type.as_deref(), &env);
+            response_document_parser(final_url, mime.as_deref(), content_type.as_deref(), &env);
         let service_worker_preload_context = state.bind_preload_runtime(&env, &runtime_hooks);
         // Scan only buffered chunks before bootstrap. Carry the decoder forward
         // so split multibyte sequences survive the handoff without blocking the producer.
@@ -444,8 +451,9 @@ impl ConcurrentParseTimeRuntime {
 // only checks that the bytes are safe to interpret as document source.
 pub(in crate::runtime) fn document_parser_content_type(
     headers: &[(String, Vec<u8>)],
+    mime: Option<&moli_web_mime::MimeType>,
 ) -> Result<Option<String>> {
-    let mime = moli_web_mime::response_document_content_type(headers);
+    let mime = mime.map(|record| record.essence());
     anyhow::ensure!(
         !moli_web_mime::response_headers_indicate_attachment_download(headers)
             && !mime
@@ -588,7 +596,7 @@ fn scan_prebootstrap_html_chunk_into_state(
 
 fn response_document_parser(
     final_url: Url,
-    headers: &[(String, Vec<u8>)],
+    mime: Option<&moli_web_mime::MimeType>,
     content_type: Option<&str>,
     env: &PageVmEnvConfig,
 ) -> (ParseTimeDriverState, DocumentStreamingDecoder) {
@@ -601,7 +609,7 @@ fn response_document_parser(
             main_document_parser_scripting_enabled(env),
         )
     };
-    let decoder = new_document_response_decoder(headers, content_type, &state.final_url, None);
+    let decoder = new_document_response_decoder(mime, content_type, &state.final_url, None);
     // Headers/defaults are observable even when no body chunk is ready yet.
     // A later BOM or decoder decision can still replace this tentative value.
     sync_state_document_character_set_from_decoder(&mut state, &decoder);
@@ -937,7 +945,7 @@ mod tests {
                 });
                 let (mut state, mut decoder) = response_document_parser(
                     Url::parse("https://example.test/data").unwrap(),
-                    &[("Content-Type".to_owned(), mime.as_bytes().to_vec())], Some(mime), &env,
+                    moli_web_mime::parse_mime_type(mime).as_ref(), Some(mime), &env,
                 );
                 if let Some(chunk) = chunk {
                     let chunks = decoder.push(chunk);
@@ -972,7 +980,7 @@ mod tests {
         ] {
             let (state, _) = response_document_parser(
                 Url::parse("https://example.test/data").unwrap(),
-                &[("Content-Type".to_owned(), mime.as_bytes().to_vec())],
+                moli_web_mime::parse_mime_type(mime).as_ref(),
                 Some(mime),
                 &default_test_page_vm_env_config(),
             );
@@ -992,7 +1000,7 @@ mod tests {
         ] {
             let (mut state, _) = response_document_parser(
                 Url::parse("https://example.test/data").unwrap(),
-                &[("Content-Type".to_owned(), mime.as_bytes().to_vec())],
+                moli_web_mime::parse_mime_type(mime).as_ref(),
                 Some(mime),
                 &default_test_page_vm_env_config(),
             );
@@ -1678,12 +1686,25 @@ mod tests {
             ("Content-Disposition", "attachment; filename=report.html"),
         ] {
             let headers = [(name.to_owned(), value.as_bytes().to_vec())];
-            assert!(document_parser_content_type(&headers).is_err(), "{value}");
+            assert!(
+                document_parser_content_type(
+                    &headers,
+                    moli_web_mime::extract_response_mime_type(&headers).as_ref()
+                )
+                .is_err(),
+                "{value}"
+            );
         }
         let inline = [(
             "Content-Disposition".to_owned(),
             b"inline; filename=attachment.html".to_vec(),
         )];
-        assert!(document_parser_content_type(&inline).is_ok());
+        assert!(
+            document_parser_content_type(
+                &inline,
+                moli_web_mime::extract_response_mime_type(&inline).as_ref()
+            )
+            .is_ok()
+        );
     }
 }

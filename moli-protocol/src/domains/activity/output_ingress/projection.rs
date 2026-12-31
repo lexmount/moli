@@ -134,6 +134,7 @@ impl RendererOutputProjection {
                 if let moli_core::RendererProtocolObservation::MainDocumentCommit {
                     source_document,
                     commit,
+                    ..
                 } = &observation
                     && conn.observe_prepared_renderer_document_commit_for_owner(
                         &owner,

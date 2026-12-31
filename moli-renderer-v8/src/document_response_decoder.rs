@@ -1,37 +1,24 @@
 use moli_encoding::DocumentStreamingDecoder;
 use moli_encoding_detector::detect_legacy_html_encoding;
-use moli_web_mime::{
-    is_binary_navigation_mime_type, is_json_mime, is_text_document_mime, is_xml_document_mime,
-};
+use moli_web_mime::{MimeType, is_binary_navigation_mime_type, is_xml_document_mime};
 use url::Url;
 
 pub(crate) fn new_document_response_decoder(
-    headers: &[(String, Vec<u8>)],
+    mime: Option<&MimeType>,
     content_type: Option<&str>,
     final_url: &Url,
     inherited_encoding: Option<&str>,
 ) -> DocumentStreamingDecoder {
-    if let Some(mime) = content_type.filter(|mime| is_text_document_mime(mime)) {
-        DocumentStreamingDecoder::new_text_document(
-            headers,
-            final_url.as_str(),
-            detect_legacy_html_encoding,
-            is_json_mime(mime),
-            inherited_encoding,
-        )
-    } else if content_type.is_some_and(is_xml_document_mime) {
-        DocumentStreamingDecoder::new_xml_document(headers)
-    } else if inherited_encoding.is_some() {
-        DocumentStreamingDecoder::new_with_fallback(headers, inherited_encoding)
-    } else {
-        DocumentStreamingDecoder::new_with_legacy_encoding_detector(
-            headers,
-            final_url.as_str(),
-            detect_legacy_html_encoding,
-        )
-    }
+    DocumentStreamingDecoder::from_document_mime(
+        mime,
+        content_type,
+        final_url.as_str(),
+        detect_legacy_html_encoding,
+        inherited_encoding,
+    )
 }
 
+#[cfg(test)]
 pub(crate) fn decode_document_response(
     bytes: &[u8],
     headers: &[(String, Vec<u8>)],
@@ -39,14 +26,20 @@ pub(crate) fn decode_document_response(
     final_url: &Url,
     inherited_encoding: Option<&str>,
 ) -> (String, &'static str) {
-    let document =
-        DecodedDocument::decode(bytes, headers, content_type, final_url, inherited_encoding);
+    let document = DecodedDocument::decode(
+        bytes,
+        moli_web_mime::extract_response_mime_type(headers).as_ref(),
+        content_type,
+        final_url,
+        inherited_encoding,
+    );
     let encoding = document.encoding;
     (document.into_parser_input(), encoding)
 }
 
 /// DevTools needs the decoded response even when a fatal XML decoding error
 /// prevents the parser and preload scanner from consuming that source.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DecodedDocument {
     pub(crate) source: String,
     pub(crate) encoding: &'static str,
@@ -57,9 +50,17 @@ impl DecodedDocument {
     const XML_ERROR: &str = "<parsererror xmlns='http://www.w3.org/1999/xhtml'>\
                              Invalid byte sequence in the XML document.</parsererror>";
 
+    pub(crate) fn from_utf8(source: String) -> Self {
+        Self {
+            source,
+            encoding: "UTF-8",
+            xml_decode_error: false,
+        }
+    }
+
     pub(crate) fn decode(
         bytes: &[u8],
-        headers: &[(String, Vec<u8>)],
+        mime: Option<&MimeType>,
         content_type: Option<&str>,
         final_url: &Url,
         inherited_encoding: Option<&str>,
@@ -67,14 +68,10 @@ impl DecodedDocument {
         if content_type.is_some_and(is_binary_navigation_mime_type) {
             // Binary navigation bodies stay in the response. A child document must
             // never feed these bytes to the markup parser.
-            return Self {
-                source: String::new(),
-                encoding: "UTF-8",
-                xml_decode_error: false,
-            };
+            return Self::from_utf8(String::new());
         }
         let mut decoder =
-            new_document_response_decoder(headers, content_type, final_url, inherited_encoding);
+            new_document_response_decoder(mime, content_type, final_url, inherited_encoding);
         let source = decode_document_source(&mut decoder, bytes);
         Self {
             source,
@@ -183,7 +180,7 @@ mod tests {
         let mime = Some("application/xml");
         let source = "<root>\u{fffd}</root>";
         let bytes = b"<root>\xff</root>";
-        let document = DecodedDocument::decode(bytes, &[], mime, &url, None);
+        let document = DecodedDocument::decode(bytes, None, mime, &url, None);
         assert_eq!(document.encoding, "UTF-8");
         assert_eq!(document.source, source);
         assert!(document.parser_input().starts_with("<parsererror "));

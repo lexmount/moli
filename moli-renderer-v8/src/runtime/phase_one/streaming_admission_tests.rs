@@ -17,6 +17,10 @@ enum AppliedStreamingNetworkingTask {
     StylesheetCompletion,
 }
 
+fn html_response_headers() -> moli_fetch::DocumentHeaders {
+    vec![("content-type".to_owned(), b"text/html".to_vec())].into()
+}
+
 fn has_ready_main_parser_continuation(residence: &PendingPhaseOneResidence) -> bool {
     residence
         .page_vm()
@@ -264,7 +268,7 @@ fn followed_navigation_returns_at_document_commit_before_parsing_buffered_body()
                         Instant::now(),
                         Url::parse("https://example.test/").expect("test URL"),
                         200,
-                        vec![("content-type".to_owned(), b"text/html".to_vec())],
+                        html_response_headers(),
                         raw_body,
                     )
                     .await
@@ -398,7 +402,7 @@ fn open_streaming_residence_waits_for_link_event_before_parser_continuation() {
                             Instant::now(),
                             Url::parse("https://example.test/").expect("test URL"),
                             200,
-                            vec![("content-type".to_owned(), b"text/html".to_vec())],
+                            html_response_headers(),
                             raw_body,
                         )
                         .await
@@ -590,7 +594,7 @@ fn streaming_stylesheet_and_json_ld_reach_tail_and_post_parse_boundary() {
                             Instant::now(),
                             Url::parse("https://example.test/").expect("test URL"),
                             200,
-                            vec![("content-type".to_owned(), b"text/html".to_vec())],
+                            html_response_headers(),
                             raw_body,
                         )
                         .await

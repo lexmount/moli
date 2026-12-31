@@ -1,6 +1,33 @@
 use super::*;
 use crate::conn::PageTargetHost;
 
+// Page.navigate acknowledges the commit. Reading the new DOM also requires
+// the matching renderer document to finish loading, including in background tabs.
+async fn navigate_target_and_wait_for_load(
+    ctx: &mut TestContext,
+    id: u64,
+    session_id: &str,
+    target_id: &str,
+    url: &str,
+) {
+    ctx.navigate_with_page_events(json!({
+        "id": id,
+        "method": "Page.navigate",
+        "sessionId": session_id,
+        "params": { "url": url }
+    }))
+    .await;
+    consume_main_document_navigation_start(ctx);
+    let response = take_response_by_id(ctx, id);
+    assert_eq!(response["sessionId"], session_id);
+    assert_eq!(response["result"]["frameId"], target_id);
+    let loader_id = response["result"]["loaderId"]
+        .as_str()
+        .expect("cross-document navigation should have a loader");
+    crate::testing::wait_until_renderer_document_load(ctx, Some(session_id), target_id, loader_id)
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn get_browser_contexts_returns_active_and_inactive_ids() {
     let mut ctx = TestContext::new();
@@ -388,18 +415,14 @@ async fn page_command_on_auto_attached_background_target_session_routes_without_
         .to_owned();
     ctx.expect_result(101, json!({ "targetId": second_target_id }), None);
 
-    ctx.navigate_with_page_events(json!({
-        "id": 102,
-        "method": "Page.navigate",
-        "sessionId": session_id,
-        "params": {
-            "url": "data:text/html,<title>routed-loaded-active</title><div id='ok'>routed from loaded active target</div>"
-        }
-    }))
+    navigate_target_and_wait_for_load(
+        &mut ctx,
+        102,
+        &session_id,
+        &second_target_id,
+        "data:text/html,<title>routed-loaded-active</title><div id='ok'>routed from loaded active target</div>",
+    )
     .await;
-    consume_main_document_navigation_start(&mut ctx);
-    let navigation = take_response_by_id(&mut ctx, 102);
-    assert_eq!(navigation["result"]["frameId"], json!(second_target_id));
     ctx.take_all();
 
     ctx.with_fixture(|conn| {
@@ -590,18 +613,14 @@ async fn page_navigate_on_auto_attached_background_target_session_routes_without
         .to_owned();
     ctx.expect_result(1031, json!({ "targetId": second_target_id }), None);
 
-    ctx.navigate_with_page_events(json!({
-            "id": 1032,
-            "method": "Page.navigate",
-            "sessionId": session_id,
-            "params": {
-                "url": "data:text/html,<title>autoattach-session-routed</title><div id='ok'>autoattach session routed target</div>"
-            }
-        }))
-        .await;
-    consume_main_document_navigation_start(&mut ctx);
-    let navigation = take_response_by_id(&mut ctx, 1032);
-    assert_eq!(navigation["result"]["frameId"], json!(second_target_id));
+    navigate_target_and_wait_for_load(
+        &mut ctx,
+        1032,
+        &session_id,
+        &second_target_id,
+        "data:text/html,<title>autoattach-session-routed</title><div id='ok'>autoattach session routed target</div>",
+    )
+    .await;
     ctx.take_all();
 
     ctx.with_fixture(|conn| {
@@ -1132,21 +1151,14 @@ async fn same_context_targets_replay_only_their_own_pre_document_binding_and_pre
     .await;
     ctx.expect_result(10396, json!({}), None);
 
-    ctx.navigate_with_page_events(json!({
-        "id": 10397,
-        "method": "Page.navigate",
-        "sessionId": "SID-active",
-        "params": {
-            "url": "data:text/html,<title>target-a</title><div id='ok'>A page</div>"
-        }
-    }))
+    navigate_target_and_wait_for_load(
+        &mut ctx,
+        10397,
+        "SID-active",
+        "TID-000000000A",
+        "data:text/html,<title>target-a</title><div id='ok'>A page</div>",
+    )
     .await;
-    consume_main_document_navigation_start(&mut ctx);
-    let first_navigation = take_response_by_id(&mut ctx, 10397);
-    assert_eq!(
-        first_navigation["result"]["frameId"],
-        json!("TID-000000000A")
-    );
     let binding_called_a = ctx
         .sent
         .iter()
@@ -1196,21 +1208,14 @@ async fn same_context_targets_replay_only_their_own_pre_document_binding_and_pre
     .await;
     ctx.expect_result(10399, json!({}), None);
 
-    ctx.navigate_with_page_events(json!({
-        "id": 10400,
-        "method": "Page.navigate",
-        "sessionId": second_session_id,
-        "params": {
-            "url": "data:text/html,<title>target-b</title><div id='ok'>B page</div>"
-        }
-    }))
+    navigate_target_and_wait_for_load(
+        &mut ctx,
+        10400,
+        &second_session_id,
+        &second_target_id,
+        "data:text/html,<title>target-b</title><div id='ok'>B page</div>",
+    )
     .await;
-    consume_main_document_navigation_start(&mut ctx);
-    let second_navigation = take_response_by_id(&mut ctx, 10400);
-    assert_eq!(
-        second_navigation["result"]["frameId"],
-        json!(second_target_id)
-    );
     let binding_called_b = ctx
         .sent
         .iter()
@@ -1361,21 +1366,14 @@ async fn same_context_targets_materialize_only_their_own_utility_pre_document_bi
     .await;
     ctx.expect_result(10408, json!({}), None);
 
-    ctx.navigate_with_page_events(json!({
-        "id": 10409,
-        "method": "Page.navigate",
-        "sessionId": "SID-active",
-        "params": {
-            "url": "data:text/html,<title>target-a-utility</title><div id='ok'>A utility page</div>"
-        }
-    }))
+    navigate_target_and_wait_for_load(
+        &mut ctx,
+        10409,
+        "SID-active",
+        "TID-000000000A",
+        "data:text/html,<title>target-a-utility</title><div id='ok'>A utility page</div>",
+    )
     .await;
-    consume_main_document_navigation_start(&mut ctx);
-    let first_navigation = take_response_by_id(&mut ctx, 10409);
-    assert_eq!(
-        first_navigation["result"]["frameId"],
-        json!("TID-000000000A")
-    );
     let binding_called_a_during_navigation = ctx
         .sent
         .iter()
@@ -1466,21 +1464,14 @@ async fn same_context_targets_materialize_only_their_own_utility_pre_document_bi
     .await;
     ctx.expect_result(10412, json!({}), None);
 
-    ctx.navigate_with_page_events(json!({
-        "id": 10413,
-        "method": "Page.navigate",
-        "sessionId": second_session_id,
-        "params": {
-            "url": "data:text/html,<title>target-b-utility</title><div id='ok'>B utility page</div>"
-        }
-    }))
+    navigate_target_and_wait_for_load(
+        &mut ctx,
+        10413,
+        &second_session_id,
+        &second_target_id,
+        "data:text/html,<title>target-b-utility</title><div id='ok'>B utility page</div>",
+    )
     .await;
-    consume_main_document_navigation_start(&mut ctx);
-    let second_navigation = take_response_by_id(&mut ctx, 10413);
-    assert_eq!(
-        second_navigation["result"]["frameId"],
-        json!(second_target_id)
-    );
     let binding_called_b_during_navigation = ctx
         .sent
         .iter()
@@ -1641,26 +1632,12 @@ async fn same_context_targets_do_not_replay_bare_isolated_worlds_after_switching
     .await;
     ctx.expect_result(104152, json!({}), None);
 
-    ctx.navigate_with_page_events(json!({
-        "id": 104153,
-        "method": "Page.navigate",
-        "sessionId": second_session_id,
-        "params": {
-            "url": "data:text/html,<title>second-target</title><div id='ok'>second target</div>"
-        }
-    }))
-    .await;
-    consume_main_document_navigation_start(&mut ctx);
-    let second_navigation = take_response_by_id(&mut ctx, 104153);
-    assert_eq!(
-        second_navigation["result"]["frameId"],
-        json!(second_target_id)
-    );
-    crate::testing::wait_until_renderer_document_load(
+    navigate_target_and_wait_for_load(
         &mut ctx,
-        Some(&second_session_id),
+        104153,
+        &second_session_id,
         &second_target_id,
-        second_navigation["result"]["loaderId"].as_str().unwrap(),
+        "data:text/html,<title>second-target</title><div id='ok'>second target</div>",
     )
     .await;
     ctx.take_all();
@@ -1740,23 +1717,12 @@ async fn same_context_targets_do_not_replay_bare_isolated_worlds_after_switching
         );
     });
 
-    ctx.navigate_with_page_events(json!({
-        "id": 104156,
-        "method": "Page.navigate",
-        "sessionId": "SID-active",
-        "params": {
-            "url": target_a_replay_url
-        }
-    }))
-    .await;
-    consume_main_document_navigation_start(&mut ctx);
-    let first_replay = take_response_by_id(&mut ctx, 104156);
-    assert_eq!(first_replay["result"]["frameId"], json!("TID-000000000A"));
-    crate::testing::wait_until_renderer_document_load(
+    navigate_target_and_wait_for_load(
         &mut ctx,
-        Some("SID-active"),
+        104156,
+        "SID-active",
         "TID-000000000A",
-        first_replay["result"]["loaderId"].as_str().unwrap(),
+        target_a_replay_url,
     )
     .await;
     let first_worlds = ctx
@@ -1795,23 +1761,12 @@ async fn same_context_targets_do_not_replay_bare_isolated_worlds_after_switching
         });
     }
 
-    ctx.navigate_with_page_events(json!({
-        "id": 104158,
-        "method": "Page.navigate",
-        "sessionId": second_session_id,
-        "params": {
-            "url": "data:text/html,<title>target-b-replay</title><div id='ok'>target b replay</div>"
-        }
-    }))
-    .await;
-    consume_main_document_navigation_start(&mut ctx);
-    let second_replay = take_response_by_id(&mut ctx, 104158);
-    assert_eq!(second_replay["result"]["frameId"], json!(second_target_id));
-    crate::testing::wait_until_renderer_document_load(
+    navigate_target_and_wait_for_load(
         &mut ctx,
-        Some(&second_session_id),
+        104158,
+        &second_session_id,
         &second_target_id,
-        second_replay["result"]["loaderId"].as_str().unwrap(),
+        "data:text/html,<title>target-b-replay</title><div id='ok'>target b replay</div>",
     )
     .await;
     let second_worlds = ctx

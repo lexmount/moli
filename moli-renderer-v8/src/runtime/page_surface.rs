@@ -100,14 +100,14 @@ impl RendererDownloadBody {
 #[derive(Debug)]
 pub struct RendererSyntheticResponseBody {
     bytes: bytes::Bytes,
-    pub(crate) original_document_content_type: Option<std::sync::Arc<str>>,
+    pub(crate) document_mime: moli_fetch::DocumentMimeSelection,
     lossy_text: std::sync::OnceLock<String>,
 }
 
 impl Clone for RendererSyntheticResponseBody {
     fn clone(&self) -> Self {
         Self {
-            original_document_content_type: self.original_document_content_type.clone(),
+            document_mime: self.document_mime.clone(),
             ..Self::from_bytes(self.bytes.clone())
         }
     }
@@ -115,8 +115,7 @@ impl Clone for RendererSyntheticResponseBody {
 
 impl PartialEq for RendererSyntheticResponseBody {
     fn eq(&self, other: &Self) -> bool {
-        self.bytes == other.bytes
-            && self.original_document_content_type == other.original_document_content_type
+        self.bytes == other.bytes && self.document_mime == other.document_mime
     }
 }
 
@@ -130,15 +129,13 @@ impl RendererSyntheticResponseBody {
     pub fn from_bytes(bytes: impl Into<bytes::Bytes>) -> Self {
         Self {
             bytes: bytes.into(),
-            original_document_content_type: None,
+            document_mime: Default::default(),
             lossy_text: Default::default(),
         }
     }
 
     pub fn preserve_document_mime(&mut self, headers: &[(String, Vec<u8>)]) {
-        self.original_document_content_type = Some(
-            moli_fetch::NetworkResponseMetadata::document_mime_record(headers),
-        );
+        self.document_mime.select(headers);
     }
 
     pub fn text(&self) -> &str {
@@ -181,8 +178,7 @@ impl RendererSyntheticResponseBody {
         self,
         mut head: moli_fetch::ResponseHead,
     ) -> crate::protocol_types::NavigationResponse {
-        head.network_metadata.original_document_content_type =
-            self.original_document_content_type.clone();
+        head.network_metadata.document_mime = self.document_mime.clone();
         crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
             head,
             self.into_response_body(),

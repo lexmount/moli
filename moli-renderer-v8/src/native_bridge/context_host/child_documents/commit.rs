@@ -198,7 +198,7 @@ impl PageScriptHost {
             document_handle
         };
         self.dom_host_mut()
-            .set_document_character_set_for_handle(document_handle, &snapshot.character_set);
+            .set_document_character_set_for_handle(document_handle, snapshot.document.encoding);
         // Expose the loading state before the new Document's parser can run script.
         let _ = self
             .set_dom_document_ready_state_for_handle(document_handle, DocumentReadyState::Loading);
@@ -243,7 +243,7 @@ impl PageScriptHost {
             owner_local_window_id,
             owner_document_id,
             parser_base_url,
-            &snapshot.markup,
+            snapshot.document.parser_input(),
             is_xml_document,
             snapshot.content_type.as_deref(),
         );

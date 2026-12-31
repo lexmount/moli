@@ -7,29 +7,34 @@
 
 mod generated;
 
-pub use generated::{NETWORK_ERROR_PAGE_URL, error_document, image_document};
-use moli_fetch::NetworkResponseMetadata;
-use moli_web_mime::{
-    DocumentMime, document_mime, response_document_content_type,
-    response_headers_indicate_attachment_download,
-};
+pub use generated::{NETWORK_ERROR_PAGE_URL, error_document};
+use moli_fetch::{RawResponse, ResponseBody, ResponseHead, StreamingRawResponse};
+use moli_web_mime::{DocumentMime, document_mime, response_headers_indicate_attachment_download};
+use url::Url;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NavigationTarget {
-    MainFrame,
-    ChildFrame,
-    DataUrl,
+enum FrameTarget {
+    Main,
+    Child,
+}
+
+/// Only main-frame HTTP error documents need a byte of lookahead.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NavigationPlan {
+    Ready(NavigationOutcome),
+    CheckHttpBody { status: u16 },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DocumentAction {
-    Parse,
-    /// Only an empty HTTP error body needs a browser-owned error document.
-    CheckHttpBody(u16),
-    /// The parser consumes a generated image element, never the image bytes.
-    WrapImage,
-    /// A child with no viewer cannot hand the bytes to a raw document owner.
-    Ignore,
+pub enum DocumentSource {
+    Response,
+    Image,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RetainReason {
+    NoContent,
+    UnsupportedViewer,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,14 +43,14 @@ pub enum DownloadAction {
     Cancel,
 }
 
-/// A navigation's response classification precedes download permissions and
-/// transfer completion. An invalid download has no transfer at all.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NavigationDecision {
-    Document(DocumentAction),
+/// Classification precedes download permissions and transfer completion.
+/// Invalid downloads produce an error without ever starting a transfer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NavigationOutcome {
+    Commit(DocumentSource),
+    Retain(RetainReason),
     Download(DownloadAction),
-    NoContent,
-    InvalidDownload,
+    ErrorPage(NavigationError),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -67,79 +72,120 @@ impl NavigationError {
     }
 }
 
-/// Only the final response facts needed for a navigation. No body ownership,
-/// stream state, CDP session or renderer state is retained here.
-#[derive(Debug, Clone)]
-pub struct NavigationResponseHead {
-    status: u16,
-    attachment: bool,
-    mime: Option<String>,
-}
-
-impl NavigationResponseHead {
-    pub fn new(status: u16, headers: &[(String, Vec<u8>)]) -> Self {
-        Self::from_parts(status, headers, response_document_content_type(headers))
-    }
-
-    pub fn from_network(
-        status: u16,
-        headers: &[(String, Vec<u8>)],
-        metadata: &NetworkResponseMetadata,
-    ) -> Self {
-        Self::from_parts(status, headers, metadata.document_mime(headers))
-    }
-
-    fn from_parts(status: u16, headers: &[(String, Vec<u8>)], mime: Option<String>) -> Self {
-        Self {
-            status,
-            attachment: response_headers_indicate_attachment_download(headers),
-            mime,
+impl NavigationPlan {
+    pub fn for_main(head: &mut ResponseHead) -> Self {
+        let outcome = NavigationOutcome::classify(head, FrameTarget::Main);
+        if outcome == NavigationOutcome::Commit(DocumentSource::Response)
+            && is_http_error_status(head.status)
+        {
+            Self::CheckHttpBody {
+                status: head.status,
+            }
+        } else {
+            Self::Ready(outcome)
         }
     }
 
-    pub fn into_mime(self) -> Option<String> {
-        self.mime
+    pub fn captured(head: &mut ResponseHead, length: usize) -> NavigationAction<DocumentInput> {
+        Self::for_main(head)
+            .resolve(length != 0)
+            .prepare(&head.final_url)
     }
 
-    fn mime(&self) -> Option<&str> {
-        self.mime.as_deref()
+    fn resolve(self, has_body: bool) -> NavigationOutcome {
+        match self {
+            Self::Ready(outcome) => outcome,
+            Self::CheckHttpBody { status } if !has_body => {
+                NavigationOutcome::ErrorPage(NavigationError::EmptyHttpResponse(status))
+            }
+            Self::CheckHttpBody { .. } => NavigationOutcome::Commit(DocumentSource::Response),
+        }
     }
 
-    pub fn decide(&self, target: NavigationTarget) -> NavigationDecision {
-        use NavigationDecision::{Document, NoContent};
-        let format = self.mime().map_or(DocumentMime::Source, document_mime);
-        let empty = is_no_content_status(self.status);
-        if !self.attachment && target == NavigationTarget::DataUrl && format.is_binary_image() {
-            return Document(DocumentAction::WrapImage);
+    /// A popup can receive either transport. Do not consume a stream just to
+    /// learn that the navigation will retain its current document.
+    pub async fn response_body(
+        self,
+        body: ResponseBody,
+    ) -> anyhow::Result<(NavigationOutcome, ResponseBody)> {
+        match (self, body) {
+            (Self::Ready(outcome), body) => Ok((outcome, body)),
+            (plan, ResponseBody::StreamingBytes(mut stream)) => {
+                let outcome = plan.streaming(&mut stream).await?;
+                Ok((outcome, ResponseBody::StreamingBytes(stream)))
+            }
+            (plan, body) => {
+                let bytes = body.into_materialized_bytes().await?;
+                Ok((
+                    plan.resolve(!bytes.is_empty()),
+                    ResponseBody::materialized_bytes(bytes),
+                ))
+            }
         }
-        let download = self.attachment
-            || match format {
-                DocumentMime::Binary | DocumentMime::UnsupportedImage => true,
-                DocumentMime::Image | DocumentMime::Media | DocumentMime::Pdf => {
-                    target != NavigationTarget::ChildFrame && !empty
-                }
-                DocumentMime::Source | DocumentMime::Other => false,
-            };
-        if download {
-            return NavigationDecision::for_download(self.status);
+    }
+
+    pub async fn streaming(
+        self,
+        response: &mut StreamingRawResponse,
+    ) -> anyhow::Result<NavigationOutcome> {
+        match self {
+            Self::Ready(outcome) => Ok(outcome),
+            Self::CheckHttpBody { .. } => Ok(self.resolve(response.has_body_or_finish().await?)),
         }
-        if empty {
-            return NoContent;
-        }
-        if target == NavigationTarget::ChildFrame && !format.supports_inline_document() {
-            return Document(DocumentAction::Ignore);
-        }
-        if target == NavigationTarget::MainFrame && is_http_error_status(self.status) {
-            return Document(DocumentAction::CheckHttpBody(self.status));
-        }
-        Document(DocumentAction::Parse)
     }
 }
 
-impl NavigationDecision {
+impl NavigationOutcome {
+    /// Children keep HTTP error responses as documents, even without a body.
+    pub fn for_child(head: &mut ResponseHead) -> Self {
+        Self::classify(head, FrameTarget::Child)
+    }
+
+    fn classify(head: &mut ResponseHead, target: FrameTarget) -> Self {
+        let format = head
+            .select_document_mime()
+            .map_or(DocumentMime::Source, |mime| document_mime(&mime.essence()));
+        let status = head.status;
+        if response_headers_indicate_attachment_download(&head.headers) {
+            return Self::for_download(status);
+        }
+        // Source and frame are independent. Data images have a top-level
+        // wrapper, while SVG is source in every frame and URL scheme.
+        if !is_no_content_status(status)
+            && target == FrameTarget::Main
+            && head.final_url.scheme() == "data"
+            && format.is_binary_image()
+        {
+            return Self::Commit(DocumentSource::Image);
+        }
+        if matches!(
+            format,
+            DocumentMime::Binary | DocumentMime::UnsupportedImage
+        ) {
+            return Self::for_download(status);
+        }
+        if is_no_content_status(status) {
+            return Self::Retain(RetainReason::NoContent);
+        }
+        match target {
+            FrameTarget::Main
+                if matches!(
+                    format,
+                    DocumentMime::Image | DocumentMime::Media | DocumentMime::Pdf
+                ) =>
+            {
+                Self::for_download(status)
+            }
+            FrameTarget::Child if !format.supports_inline_document() => {
+                Self::Retain(RetainReason::UnsupportedViewer)
+            }
+            _ => Self::Commit(DocumentSource::Response),
+        }
+    }
+
     fn for_download(status: u16) -> Self {
         if is_http_error_status(status) {
-            Self::InvalidDownload
+            Self::ErrorPage(NavigationError::InvalidDownload)
         } else if is_no_content_status(status) {
             Self::Download(DownloadAction::Cancel)
         } else {
@@ -147,40 +193,58 @@ impl NavigationDecision {
         }
     }
 
-    pub fn needs_renderer(self) -> bool {
-        matches!(
-            self,
-            Self::Document(
-                DocumentAction::Parse
-                    | DocumentAction::CheckHttpBody(_)
-                    | DocumentAction::WrapImage
-            ) | Self::InvalidDownload
-        )
-    }
-
-    pub fn is_download(self) -> bool {
-        matches!(self, Self::Download(_) | Self::InvalidDownload)
-    }
-
-    pub fn needs_body_check(self) -> bool {
-        matches!(self, Self::Document(DocumentAction::CheckHttpBody(_)))
-    }
-
-    pub fn document_error(self, empty: bool) -> Option<NavigationError> {
+    /// Resolve browser-generated document input once, independent of the
+    /// original body's transport. Only Response consumes the original bytes.
+    pub fn prepare(self, url: &Url) -> NavigationAction<DocumentInput> {
         match self {
-            Self::InvalidDownload => Some(NavigationError::InvalidDownload),
-            Self::Document(DocumentAction::CheckHttpBody(status)) if empty => {
-                Some(NavigationError::EmptyHttpResponse(status))
+            Self::Commit(DocumentSource::Response) => {
+                NavigationAction::Document(DocumentInput::Response)
             }
-            _ => None,
+            Self::Commit(DocumentSource::Image) => {
+                NavigationAction::Document(DocumentInput::Generated {
+                    response: Box::new(generated::image_document(url)),
+                    error: None,
+                })
+            }
+            Self::ErrorPage(error) => {
+                NavigationAction::Document(DocumentInput::error_page(url, error))
+            }
+            Self::Retain(reason) => NavigationAction::Retain(reason),
+            Self::Download(action) => NavigationAction::Download(action),
         }
     }
+}
 
-    pub fn loading_failure(self) -> Option<NavigationError> {
+/// Frame owners attach a renderer reservation only to a document.
+pub enum NavigationAction<D> {
+    Document(D),
+    Retain(RetainReason),
+    Download(DownloadAction),
+}
+
+impl<D> NavigationAction<D> {
+    pub fn map_document<T>(self, f: impl FnOnce(D) -> T) -> NavigationAction<T> {
         match self {
-            Self::Document(_) => None,
-            Self::Download(_) | Self::NoContent => Some(NavigationError::Aborted),
-            Self::InvalidDownload => Some(NavigationError::InvalidDownload),
+            Self::Document(document) => NavigationAction::Document(f(document)),
+            Self::Retain(reason) => NavigationAction::Retain(reason),
+            Self::Download(action) => NavigationAction::Download(action),
+        }
+    }
+}
+
+pub enum DocumentInput {
+    Response,
+    Generated {
+        response: Box<RawResponse>,
+        error: Option<NavigationError>,
+    },
+}
+
+impl DocumentInput {
+    pub fn error_page(url: &Url, error: NavigationError) -> Self {
+        Self::Generated {
+            response: Box::new(error_document(url, &error)),
+            error: Some(error),
         }
     }
 }
@@ -195,8 +259,7 @@ fn is_http_error_status(status: u16) -> bool {
 
 /// Explicit download commands may skip document navigation entirely.
 pub fn download_body_allowed(status: u16) -> bool {
-    NavigationDecision::for_download(status)
-        == NavigationDecision::Download(DownloadAction::Transfer)
+    NavigationOutcome::for_download(status) == NavigationOutcome::Download(DownloadAction::Transfer)
 }
 
 #[cfg(test)]

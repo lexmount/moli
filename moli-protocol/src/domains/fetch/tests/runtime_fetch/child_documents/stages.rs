@@ -244,13 +244,25 @@ async fn child_document_response_stage_actions_settle_once() {
                         "method":"Fetch.takeResponseBodyAsStream","params":{"requestId":request_id}})).await;
                     let response = take_response_by_id(&mut ctx, 40_203);
                     let handle = response["result"]["stream"].as_str().expect("body stream");
-                    ctx.process_async(json!({"id":40_204,"sessionId":"SID-1","method":"IO.read",
-                        "params":{"handle":handle}}))
+                    let mut body = String::new();
+                    let mut read_id = 40_210;
+                    loop {
+                        ctx.process_async(
+                            json!({"id":read_id,"sessionId":"SID-1","method":"IO.read",
+                            "params":{"handle":handle}}),
+                        )
                         .await;
-                    let body = take_response_by_id(&mut ctx, 40_204);
-                    assert_eq!(body["result"]["data"], "<!doctype html><body>child</body>");
-                    assert_eq!(body["result"]["base64Encoded"], false);
-                    assert_eq!(body["result"]["eof"], true);
+                        let chunk = take_response_by_id(&mut ctx, read_id);
+                        assert_eq!(chunk["result"]["base64Encoded"], false);
+                        let data = chunk["result"]["data"].as_str().unwrap();
+                        body.push_str(data);
+                        if chunk["result"]["eof"].as_bool().unwrap() {
+                            break;
+                        }
+                        assert!(!data.is_empty());
+                        read_id += 1;
+                    }
+                    assert_eq!(body, "<!doctype html><body>child</body>");
                     ctx.process_async(json!({"id":40_205,"sessionId":"SID-1","method":"IO.close",
                         "params":{"handle":handle}}))
                         .await;

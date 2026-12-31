@@ -6,8 +6,7 @@ use super::*;
 /// this value ends protocol state access; preparation owns all of its waits.
 pub(crate) struct PreparedCapturedNavigationResponse {
     engine: NavigationEngine,
-    decision: NavigationDecision,
-    page_reservation: Option<RendererDocumentPreparationTarget>,
+    action: PreparedAction,
     load_inputs: TargetNavigationLoadInputs,
     requested_url: Url,
     request_method: String,
@@ -49,55 +48,27 @@ impl PreparedCapturedNavigationResponse {
             .resource
             .fetch_result
             .into_parts_with_observation_journal();
-        match self.decision {
-            NavigationDecision::Download(action) => {
-                complete_auxiliary_without_body(&self.load_inputs, || head.clone());
-                // Fetch.getResponseBody may have captured the original 200
-                // before continueResponse replaced it with a 204 or 205.
-                let body = if action == DownloadAction::Cancel {
-                    Vec::new()
-                } else {
-                    body.process_in_worker(|body| body.materialize_bytes())
-                        .await
-                        .context("failed to materialize captured download body")?
-                };
-                return Ok(NavigationLoadOutcome::download(
-                    CdpConnection::build_download_from_raw_response(
-                        RawResponse::from_head_and_body(head, body),
-                        network_observation_journal,
-                        &self.body_progress_source,
-                    ),
-                ));
-            }
-            NavigationDecision::NoContent => {
-                complete_auxiliary_without_body(&self.load_inputs, || head.clone());
-                return Ok(no_content_navigation_from_response(
-                    head,
-                    network_observation_journal,
-                    &self.body_progress_source,
-                ));
-            }
-            NavigationDecision::Document(_) | NavigationDecision::InvalidDownload => {}
+        NavigationPreparation {
+            load_inputs: &self.load_inputs,
+            requested_url: self.requested_url,
+            request_method: self.request_method,
+            request_headers: self.request_headers,
+            reserved_service_worker_client: self.resource.reserved_service_worker_client,
+            body_progress_source: self.body_progress_source,
+            reply_boundary: RendererReplyBoundary::Stage,
         }
-        prepare_navigation_from_captured_raw_response_with_engine_async(
+        .execute(
             &mut self.engine,
-            self.page_reservation
-                .expect("a Document response must reserve its renderer Page"),
-            &self.load_inputs,
-            self.requested_url,
-            self.request_method,
-            self.request_headers,
-            self.resource.reserved_service_worker_client,
+            self.action,
             head,
-            body,
-            self.body_progress_source,
+            NavigationBody::Captured {
+                body,
+                synthetic: false,
+            },
             network_observation_journal,
-            self.decision,
-            false,
-            RendererReplyBoundary::Stage,
+            None,
         )
         .await
-        .map(NavigationLoadOutcome::response_commit_ready)
     }
 }
 
@@ -252,20 +223,17 @@ impl CdpConnection {
         body_progress_source: MainDocumentBodyProgressSource,
     ) -> PreparedCapturedNavigationResponse {
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
-        let (head, _) = resource.fetch_result.response();
-        let decision = NavigationResponseHead::from_network(
-            head.status,
-            &head.headers,
-            &head.network_metadata,
-        )
-        .decide(NavigationTarget::MainFrame);
-        let page_reservation = decision
-            .needs_renderer()
-            .then(|| self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine));
+        let mut resource = resource;
+        let (head, body) = resource.fetch_result.response_mut();
+        let action = NavigationPlan::captured(head, body.len()).map_document(|input| {
+            (
+                self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine),
+                input,
+            )
+        });
         PreparedCapturedNavigationResponse {
             engine,
-            decision,
-            page_reservation,
+            action,
             load_inputs,
             requested_url,
             request_method,

@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import urlencode
 
+from playwright.async_api import Error as PlaywrightError
+
 from ..config import is_moli_browser
 from ..diagnostics import new_cdp_session
 from ..assertions import SmokeError, assert_equal, record_contract, wait_until
@@ -429,16 +431,40 @@ async def _svg_navigation(
             metadata = response["params"]["response"]
             assert_equal(metadata["mimeType"], "image/svg+xml", "SVG MIME essence")
             assert_equal(metadata["charset"], "windows-1252", "original SVG charset")
-            # Chromium does not cache a request-stage fulfillment for Page.getResourceContent.
-            if entry != "frame" and action != "chain":
-                resource = {"frameId": response["params"]["frameId"], "url": url}
+            frame_id = response["params"]["frameId"]
+            committed_types = [
+                event["params"]["frame"]["mimeType"]
+                for event in probe.events
+                if event["method"] == "Page.frameNavigated"
+                and event["params"]["frame"]["id"] == frame_id
+                and event["params"]["frame"]["loaderId"] == response["params"]["loaderId"]
+            ]
+            assert_equal(committed_types, ["image/svg+xml"], "committed SVG frame MIME")
+            resource = {"frameId": frame_id, "url": url}
+            try:
                 source = await asyncio.wait_for(
                     probe.cdp.send("Page.getResourceContent", resource), 5
                 )
+            except PlaywrightError as error:
+                # Chromium may omit iframe or Fetch-fulfilled bodies from its cache.
+                chromium_uncached = (
+                    not is_moli_browser()
+                    and (entry == "frame" or action == "chain")
+                    and str(error).endswith("Content unavailable. Resource was not cached")
+                )
+                if not chromium_uncached:
+                    raise
+            else:
+                expected_source = NAVIGATION_SVG.decode("windows-1252")
                 assert_equal(source["base64Encoded"], False, "SVG source is text")
-                assert_equal(source["content"], NAVIGATION_SVG.decode("windows-1252"), "SVG source")
-                matches = await probe.cdp.send("Page.searchInResource", {**resource, "query": "svg"})
-                assert_equal([m["lineNumber"] for m in matches["result"]], [0], "SVG source search")
+                assert_equal(source["content"], expected_source, "SVG source")
+                matches = await probe.cdp.send(
+                    "Page.searchInResource", {**resource, "query": "svg"}
+                )
+                lines = matches["result"]
+                assert_equal([line["lineNumber"] for line in lines], [0], "SVG source search")
+                if is_moli_browser():
+                    assert_equal(lines[0]["lineContent"], expected_source, "SVG search text")
         document = await probe.page.evaluate(
             """child => {
                 const doc = child ? document.querySelector('iframe').contentDocument : document;

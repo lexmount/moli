@@ -2451,7 +2451,7 @@ pub struct NetworkRedirectResponseEvent {
     pub status: u16,
     pub status_text: Option<String>,
     pub response_headers: Vec<(String, Vec<u8>)>,
-    pub response_mime_type: Option<Arc<str>>,
+    pub response_mime_type: moli_fetch::DocumentMimeSelection,
     pub encoded_data_length: usize,
     pub from_cache: bool,
     pub response_connection: Option<std::sync::Arc<moli_fetch::NetworkConnectionInfo>>,
@@ -2685,7 +2685,7 @@ pub struct NetworkRequestEvent {
     pub response_headers: Vec<(String, Vec<u8>)>,
     /// The loader's MIME record, including parameters, when it differs from
     /// what consumers would infer from the exposed response headers.
-    pub response_mime_type: Option<String>,
+    pub response_mime_type: moli_fetch::DocumentMimeSelection,
     pub response_connection: Option<std::sync::Arc<moli_fetch::NetworkConnectionInfo>>,
     pub response_protocol: Option<String>,
     pub encoded_data_length: Option<usize>,
@@ -2699,14 +2699,11 @@ pub struct NetworkRequestEvent {
 }
 
 fn response_mime_record(
-    loader_mime: Option<&str>,
+    loader_mime: &moli_fetch::DocumentMimeSelection,
     headers: &[(String, Vec<u8>)],
 ) -> (String, String) {
-    let record = match loader_mime {
-        Some(mime) => moli_web_mime::parse_mime_type(mime),
-        None => moli_web_mime::extract_response_mime_type(headers),
-    };
-    record
+    loader_mime
+        .resolve(headers)
         .map(|mime| {
             (
                 mime.essence(),
@@ -2718,23 +2715,21 @@ fn response_mime_record(
 
 impl NetworkRedirectResponseEvent {
     pub fn response_mime_and_charset(&self) -> (String, String) {
-        response_mime_record(self.response_mime_type.as_deref(), &self.response_headers)
+        response_mime_record(&self.response_mime_type, &self.response_headers)
     }
 }
 
 impl NetworkRequestEvent {
     pub fn response_mime_and_charset(&self) -> (String, String) {
-        if self.resource_type == Some(DevToolsNetworkResourceType::Document) {
-            return response_mime_record(
-                self.response_mime_type.as_deref(),
-                &self.response_headers,
-            );
+        if self.resource_type == Some(DevToolsNetworkResourceType::Document)
+            || matches!(
+                self.response_mime_type,
+                moli_fetch::DocumentMimeSelection::Selected(_)
+            )
+        {
+            return response_mime_record(&self.response_mime_type, &self.response_headers);
         }
-        let mime = self
-            .response_mime_type
-            .clone()
-            .or_else(|| moli_web_mime::response_content_type(&self.response_headers))
-            .unwrap_or_default();
+        let mime = moli_web_mime::response_content_type(&self.response_headers).unwrap_or_default();
         let charset = moli_web_mime::mime_charset(&mime).unwrap_or_default();
         (mime, charset)
     }

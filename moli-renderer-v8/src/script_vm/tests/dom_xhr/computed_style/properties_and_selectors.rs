@@ -1272,7 +1272,7 @@ async fn popup_held_computed_style_wrapper_is_empty_after_loaded_navigation() {
     __popupLoadedComputedHeld.color,
     __popupLoadedComputedHeld.length > 200,
     String(__popupLoadedComputedReady),
-    popup.location.href === __popupLoadedComputedUrl
+    popup.location.href === 'about:blank'
   ].join('|');
 })()
 "#,
