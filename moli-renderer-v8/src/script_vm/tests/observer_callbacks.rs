@@ -1282,32 +1282,24 @@ fn inner_html_disconnected_reactions_see_the_final_replacement_in_tree_order() {
 }
 
 #[test]
-fn registered_intersection_observer_reads_options_and_updates_original_targets() {
+fn borrowed_intersection_observer_reads_options_and_updates_original_targets() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const root = document.body.appendChild(document.createElement('main'));
         const item = root.appendChild(document.createElement('div'));
         const observer = new IntersectionObserver(() => {}, {
             root, threshold: [0.75, 0.25], rootMargin: '2px'
         });
-        globalThis.observerView = new Proxy(observer, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["observerView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        if (observerView.root !== root || observerView.rootMargin !== observer.rootMargin ||
-            observerView.thresholds.join() !== '0.25,0.75') return 'options';
-        observerView.observe(item);
+        const proto = Object.getPrototypeOf(observer);
+        if (Reflect.get(proto, 'root', observer) !== root || Reflect.get(proto, 'rootMargin', observer) !== observer.rootMargin ||
+            Reflect.get(proto, 'thresholds', observer).join() !== '0.25,0.75') return 'options';
+        proto.observe.call(observer, item);
         observer.unobserve(item);
         observer.observe(item);
-        observerView.unobserve(item);
-        observerView.observe(item);
-        observerView.disconnect();
-        if (observerView.takeRecords().length !== 0 || observer.takeRecords().length !== 0)
+        proto.unobserve.call(observer, item);
+        proto.observe.call(observer, item);
+        proto.disconnect.call(observer);
+        if (proto.takeRecords.call(observer).length !== 0 || observer.takeRecords().length !== 0)
             return 'records';
         try {
             IntersectionObserver.prototype.observe.call({}, item);
@@ -1316,8 +1308,7 @@ fn registered_intersection_observer_reads_options_and_updates_original_targets()
             if (!(error instanceof TypeError)) throw error;
         }
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }
@@ -1354,34 +1345,28 @@ fn borrowed_take_records_returns_owner_arrays_and_drains_the_mutation_queue() {
 }
 
 #[test]
-fn registered_mutation_observer_drains_and_disconnects_only_its_own_queue() {
+fn borrowed_mutation_observer_drains_and_disconnects_only_its_own_queue() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const observer = new MutationObserver(() => {});
         const peer = new MutationObserver(() => {});
         const target = document.createElement('section');
-        globalThis.observerView = new Proxy(observer, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["observerView"]);
-    let result = vm.eval(r###"(() => {
-        observerView.observe(target, {attributes:true, attributeOldValue:true});
+        const proto = Object.getPrototypeOf(observer);
+        proto.observe.call(observer, target, {attributes:true, attributeOldValue:true});
         peer.observe(target, {attributes:true});
         target.id = 'one';
         const first = observer.takeRecords();
         if (first.length !== 1 || first[0].target !== target || first[0].attributeName !== 'id') return 'register';
         target.id = 'two';
-        const second = observerView.takeRecords();
+        const second = proto.takeRecords.call(observer);
         if (second.length !== 1 || second[0].oldValue !== 'one' || observer.takeRecords().length) return 'queue';
         target.id = 'three';
-        observerView.disconnect();
+        proto.disconnect.call(observer);
         target.id = 'four';
         if (observer.takeRecords().length || peer.takeRecords().length !== 4) return 'disconnect';
         peer.disconnect();
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

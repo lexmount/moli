@@ -39,32 +39,22 @@ fn event_modifier_state_ignores_shadow_properties_and_checks_receivers() {
 }
 
 #[test]
-fn registered_modifier_state_checks_the_interface_before_converting_the_key() {
+fn borrowed_modifier_state_checks_the_interface_before_converting_the_key() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.key = new KeyboardEvent('keydown', {shiftKey: true});
-        globalThis.pointer = new PointerEvent('pointerdown', {altKey: true});
-        globalThis.keyView = new Proxy(key, {});
-        void (globalThis.pointerView = new Proxy(pointer, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["keyView", "pointerView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
+    let result = vm.eval(r#"(() => {
+        const key = new KeyboardEvent('keydown', {shiftKey: true});
+        const pointer = new PointerEvent('pointerdown', {altKey: true});
+        const proto = Object.getPrototypeOf(key);
         const mouse = MouseEvent.prototype.getModifierState;
-        if (!keyView.getModifierState('Shift') || keyView.getModifierState('Alt')) return 'key';
-        if (!mouse.call(pointerView, 'Alt') || mouse.call(pointerView, 'Control')) return 'pointer';
+        if (!proto.getModifierState.call(key, 'Shift') || proto.getModifierState.call(key, 'Alt')) return 'key';
+        if (!mouse.call(pointer, 'Alt') || mouse.call(pointer, 'Control')) return 'pointer';
         let converted = 0;
         const token = {toString() { converted++; return 'Alt'; }};
-        try { mouse.call(keyView, token); return 'receiver'; }
+        try { mouse.call(key, token); return 'receiver'; }
         catch (e) { if (!(e instanceof TypeError) || converted) throw e; }
-        if (!mouse.call(pointerView, token) || converted !== 1) return 'conversion';
+        if (!mouse.call(pointer, token) || converted !== 1) return 'conversion';
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }

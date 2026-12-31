@@ -229,33 +229,27 @@ fn css_grouping_rule_css_text_reset_uses_native_rule_serialization() {
     );
 }
 #[test]
-fn registered_scope_and_layer_preludes_come_from_the_correct_rule() {
+fn borrowed_scope_and_layer_preludes_come_from_the_correct_rule() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync("@layer base, theme; @layer theme {} @scope (.host) to (.end) {}");
         const [names, block, scopeRule] = sheet.cssRules;
-        globalThis.statementView = new Proxy(names, {});
-        globalThis.layerView = new Proxy(block, {});
-        globalThis.scopeView = new Proxy(scopeRule, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["statementView", "layerView", "scopeView"]);
-    let result = vm.eval(r###"(() => {
-        if (statementView.nameList.join() !== 'base,theme' || layerView.name !== 'theme')
+        const namesProto = Object.getPrototypeOf(names);
+        const blockProto = Object.getPrototypeOf(block);
+        const scopeRuleProto = Object.getPrototypeOf(scopeRule);
+        if (Reflect.get(namesProto, 'nameList', names).join() !== 'base,theme' || Reflect.get(blockProto, 'name', block) !== 'theme')
             return 'layers';
-        if (!scopeView.start || !scopeView.end ||
-            scopeView.start !== scopeRule.start || scopeView.end !== scopeRule.end) return 'scope';
+        if (!Reflect.get(scopeRuleProto, 'start', scopeRule) || !Reflect.get(scopeRuleProto, 'end', scopeRule) ||
+            Reflect.get(scopeRuleProto, 'start', scopeRule) !== scopeRule.start || Reflect.get(scopeRuleProto, 'end', scopeRule) !== scopeRule.end) return 'scope';
         try {
-            Object.getOwnPropertyDescriptor(CSSLayerBlockRule.prototype, 'name').get.call(statementView);
+            Object.getOwnPropertyDescriptor(CSSLayerBlockRule.prototype, 'name').get.call(names);
             return 'incompatible receiver';
         } catch (error) {
             if (!(error instanceof TypeError)) throw error;
         }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -427,39 +421,33 @@ fn css_media_rule_exposes_mutable_media_list() {
     );
 }
 #[test]
-fn registered_condition_rules_share_media_lists_and_condition_sources() {
+fn borrowed_condition_rules_share_media_lists_and_condition_sources() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(r###"
+    let result = vm.eval(r#"(() => {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync("@media screen {} @supports (display: block) {} @container article (width > 1px) {}");
         const [media, supports, container] = sheet.cssRules;
-        globalThis.wrappedMedia = new Proxy(media, {});
-        globalThis.wrappedSupports = new Proxy(supports, {});
-        globalThis.wrappedContainer = new Proxy(container, {});
-    "###).unwrap();
-    register_test_web_api_proxies(
-        &mut vm,
-        &["wrappedMedia", "wrappedSupports", "wrappedContainer"],
-    );
-    let result = vm.eval(r###"(() => {
+        const mediaProto = Object.getPrototypeOf(media);
+        const supportsProto = Object.getPrototypeOf(supports);
+        const containerProto = Object.getPrototypeOf(container);
         const list = media.media;
-        if (wrappedMedia.media !== list || wrappedMedia.conditionText !== media.conditionText)
+        if (Reflect.get(mediaProto, 'media', media) !== list || Reflect.get(mediaProto, 'conditionText', media) !== media.conditionText)
             return 'media';
-        wrappedMedia.media = 'print';
-        if (list.mediaText !== 'print' || wrappedMedia.matches !== media.matches) return 'mutation';
-        if (!wrappedSupports.matches || wrappedSupports.conditionText !== supports.conditionText)
+        Reflect.set(mediaProto, 'media', 'print', media);
+        if (list.mediaText !== 'print' || Reflect.get(mediaProto, 'matches', media) !== media.matches) return 'mutation';
+        if (!Reflect.get(supportsProto, 'matches', supports) || Reflect.get(supportsProto, 'conditionText', supports) !== supports.conditionText)
             return 'supports';
-        if (wrappedContainer.containerName !== 'article' ||
-            wrappedContainer.containerQuery !== container.containerQuery ||
-            wrappedContainer.conditions.length !== container.conditions.length) return 'container';
+        if (Reflect.get(containerProto, 'containerName', container) !== 'article' ||
+            Reflect.get(containerProto, 'containerQuery', container) !== container.containerQuery ||
+            Reflect.get(containerProto, 'conditions', container).length !== container.conditions.length) return 'container';
         try {
-            Object.getOwnPropertyDescriptor(CSSMediaRule.prototype, 'media').get.call(wrappedContainer);
+            Object.getOwnPropertyDescriptor(CSSMediaRule.prototype, 'media').get.call(container);
             return 'incompatible receiver';
         } catch (error) {
             if (!(error instanceof TypeError)) throw error;
         }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

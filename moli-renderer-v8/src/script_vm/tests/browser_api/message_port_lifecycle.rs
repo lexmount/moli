@@ -142,32 +142,26 @@ retiredPortTransferProbe().then(value => globalThis.retiredPortResult = value,
 }
 
 #[test]
-fn registered_message_ports_share_handlers_without_touching_the_peer() {
+fn borrowed_message_ports_share_handlers_without_touching_the_peer() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const channel = new MessageChannel();
         const port = channel.port1;
-        globalThis.portView = new Proxy(port, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["portView"]);
-    let result = vm.eval(r###"(() => {
+        const proto = Object.getPrototypeOf(port);
         const onmessage = () => {}, onerror = () => {}, onclose = () => {};
-        portView.onmessage = onmessage;
+        Reflect.set(proto, 'onmessage', onmessage, port);
         port.onmessageerror = onerror;
-        portView.onclose = onclose;
-        if (port.onmessage !== onmessage || portView.onmessageerror !== onerror || port.onclose !== onclose) return 'install';
+        Reflect.set(proto, 'onclose', onclose, port);
+        if (port.onmessage !== onmessage || Reflect.get(proto, 'onmessageerror', port) !== onerror || port.onclose !== onclose) return 'install';
         if (channel.port2.onmessage !== null || channel.port2.onmessageerror !== null) return 'peer';
-        portView.onmessageerror = null;
+        Reflect.set(proto, 'onmessageerror', null, port);
         port.onmessage = null;
-        if (portView.onmessage !== null || port.onmessageerror !== null) return 'clear';
-        portView.start();
-        portView.close();
+        if (Reflect.get(proto, 'onmessage', port) !== null || port.onmessageerror !== null) return 'clear';
+        proto.start.call(port);
+        proto.close.call(port);
         port.close();
         channel.port2.close();
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

@@ -39,29 +39,23 @@ fn observe_in_current_turn<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s
 }
 
 #[test]
-fn registered_resize_snapshots_preserve_box_arrays_and_dimensions() {
+fn borrowed_resize_snapshots_preserve_box_arrays_and_dimensions() {
     let mut vm = measurement_vm();
-    vm.eval(
-        r###"
-        globalThis.node = document.getElementById('content');
+    let result = vm.eval(r#"(() => {
+        const node = document.getElementById('content');
         const observer = new ResizeObserver(() => {});
         observer.observe(node);
-        globalThis.record = observer.takeRecords()[0];
-        globalThis.box = record.contentBoxSize[0];
-        globalThis.entryView = new Proxy(record, {});
-        void (globalThis.boxView = new Proxy(box, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["entryView", "boxView"]);
-    let result = vm.eval(r###"(() => {
+        const record = observer.takeRecords()[0];
+        const box = record.contentBoxSize[0];
+        const recordProto = Object.getPrototypeOf(record);
+        const boxProto = Object.getPrototypeOf(box);
         node.style.width = '120px';
-        if (entryView.target !== node || entryView.contentRect !== record.contentRect) return 'entry';
-        if (entryView.contentBoxSize !== record.contentBoxSize || entryView.contentBoxSize[0] !== box) return 'identity';
-        if (boxView.inlineSize !== 80 || boxView.blockSize !== 30) return 'size';
-        if (entryView.borderBoxSize[0].inlineSize !== 94) return 'border';
+        if (Reflect.get(recordProto, 'target', record) !== node || Reflect.get(recordProto, 'contentRect', record) !== record.contentRect) return 'entry';
+        if (Reflect.get(recordProto, 'contentBoxSize', record) !== record.contentBoxSize || Reflect.get(recordProto, 'contentBoxSize', record)[0] !== box) return 'identity';
+        if (Reflect.get(boxProto, 'inlineSize', box) !== 80 || Reflect.get(boxProto, 'blockSize', box) !== 30) return 'size';
+        if (Reflect.get(recordProto, 'borderBoxSize', record)[0].inlineSize !== 94) return 'border';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -313,27 +307,21 @@ fn real_ro_css_box_projection_excludes_non_replaced_inline_fragments() {
 }
 
 #[test]
-fn registered_resize_observer_uses_the_same_observed_and_pending_targets() {
+fn borrowed_resize_observer_uses_the_same_observed_and_pending_targets() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        const item = document.body.appendChild(document.createElement('div'));
-        const observer = new ResizeObserver(() => {});
-        globalThis.resizeView = new Proxy(observer, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["resizeView"]);
     let result = vm
         .eval(
-            r###"(() => {
-        resizeView.observe(item);
+            r#"(() => {
+        const item = document.body.appendChild(document.createElement('div'));
+        const observer = new ResizeObserver(() => {});
+        const proto = Object.getPrototypeOf(observer);
+        proto.observe.call(observer, item);
         observer.observe(item, {box: 'border-box'});
-        resizeView.unobserve(item);
+        proto.unobserve.call(observer, item);
         if (observer.takeRecords().length !== 0) return 'unobserve';
         observer.observe(item);
-        resizeView.disconnect();
-        if (resizeView.takeRecords().length !== 0 || observer.takeRecords().length !== 0)
+        proto.disconnect.call(observer);
+        if (proto.takeRecords.call(observer).length !== 0 || observer.takeRecords().length !== 0)
             return 'disconnect';
         try {
             ResizeObserver.prototype.observe.call({}, item);
@@ -342,7 +330,7 @@ fn registered_resize_observer_uses_the_same_observed_and_pending_targets() {
             if (!(error instanceof TypeError)) throw error;
         }
         return 'ok';
-    })()"###,
+    })()"#,
         )
         .unwrap();
     assert_eq!(result, "ok");

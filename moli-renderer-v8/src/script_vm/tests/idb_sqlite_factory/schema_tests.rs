@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn registered_dom_string_lists_distinguish_database_and_transaction_names() {
+async fn borrowed_dom_string_lists_distinguish_database_and_transaction_names() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
@@ -22,16 +22,16 @@ async fn registered_dom_string_lists_distinguish_database_and_transaction_names(
     .await;
     page.eval(
         r#"
-        globalThis.namesView = new Proxy(db.objectStoreNames, {});
-        globalThis.subsetView = new Proxy(subset, {});
+        const names = db.objectStoreNames;
+        const namesProto = Object.getPrototypeOf(names);
+        const subsetProto = Object.getPrototypeOf(subset);
     "#,
     )
     .unwrap();
-    register_test_web_api_proxies(&mut page, &["namesView", "subsetView"]);
     let result = run(&mut page, &loader, r#"
-        if (namesView.length !== 2 || namesView.item(0) !== 'alpha' || namesView.item(1) !== 'zebra') return 'order';
-        if (namesView.item(2) !== null || !namesView.contains('alpha') || namesView.contains('ALPHA')) return 'lookup';
-        if (subsetView.length !== 1 || subsetView.contains('alpha') || !subsetView.contains('zebra')) return 'scope';
+        if (Reflect.get(namesProto, 'length', names) !== 2 || namesProto.item.call(names, 0) !== 'alpha' || namesProto.item.call(names, 1) !== 'zebra') return 'order';
+        if (namesProto.item.call(names, 2) !== null || !namesProto.contains.call(names, 'alpha') || namesProto.contains.call(names, 'ALPHA')) return 'lookup';
+        if (Reflect.get(subsetProto, 'length', subset) !== 1 || subsetProto.contains.call(subset, 'alpha') || !subsetProto.contains.call(subset, 'zebra')) return 'scope';
         db.close();
         return true;
     "#).await;
@@ -85,7 +85,7 @@ async fn idb_sqlite_schema_validates_key_paths_synchronously_without_poisoning_u
 }
 
 #[tokio::test]
-async fn registered_transactions_keep_their_store_scope_after_completion() {
+async fn borrowed_transactions_keep_their_store_scope_after_completion() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
@@ -106,16 +106,15 @@ async fn registered_transactions_keep_their_store_scope_after_completion() {
     .await;
     page.eval(
         r#"
-        globalThis.txView = new Proxy(tx, {});
+        const proto = Object.getPrototypeOf(tx);
     "#,
     )
     .unwrap();
-    register_test_web_api_proxies(&mut page, &["txView"]);
     let result = run(&mut page, &loader, r#"
-        if (txView.db !== db || txView.mode !== 'readwrite' || txView.error !== null) return 'metadata';
-        const names = txView.objectStoreNames;
+        if (Reflect.get(proto, 'db', tx) !== db || Reflect.get(proto, 'mode', tx) !== 'readwrite' || Reflect.get(proto, 'error', tx) !== null) return 'metadata';
+        const names = Reflect.get(proto, 'objectStoreNames', tx);
         if (names.length !== 1 || names.item(0) !== 'second') return 'scope';
-        for (const fn of [() => txView.objectStore('second'), () => txView.abort(), () => txView.commit()]) {
+        for (const fn of [() => proto.objectStore.call(tx, 'second'), () => proto.abort.call(tx), () => proto.commit.call(tx)]) {
             try { fn(); return 'active'; }
             catch (e) { if (e.name !== 'InvalidStateError') throw e; }
         }

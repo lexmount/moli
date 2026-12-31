@@ -97,37 +97,28 @@ fn media_query_listener_registration_shares_callback_identity() {
 }
 
 #[test]
-fn registered_media_query_lists_share_legacy_listener_identity() {
+fn borrowed_media_query_lists_share_legacy_listener_identity() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const list = matchMedia('all');
-        globalThis.queryView = new Proxy(list, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["queryView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        if (queryView.media !== list.media || queryView.matches !== true) return 'metadata';
+        const proto = Object.getPrototypeOf(list);
+        if (Reflect.get(proto, 'media', list) !== list.media || Reflect.get(proto, 'matches', list) !== true) return 'metadata';
         const calls = [];
         const callback = () => calls.push('callback');
         const handler = () => calls.push('handler');
-        queryView.addListener(callback);
-        queryView.onchange = handler;
-        if (list.onchange !== handler || queryView.onchange !== handler) return 'identity';
+        proto.addListener.call(list, callback);
+        Reflect.set(proto, 'onchange', handler, list);
+        if (list.onchange !== handler || Reflect.get(proto, 'onchange', list) !== handler) return 'identity';
         list.dispatchEvent(new Event('change'));
         if (calls.join() !== 'callback,handler') return calls.join();
         list.removeListener(callback);
-        queryView.onchange = null;
+        Reflect.set(proto, 'onchange', null, list);
         list.addListener(callback);
-        queryView.removeListener(callback);
+        proto.removeListener.call(list, callback);
         list.dispatchEvent(new Event('change'));
         if (calls.length !== 2 || list.onchange !== null) return 'remove';
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }

@@ -1,35 +1,29 @@
 use super::*;
 
 #[test]
-fn registered_drag_items_and_lists_share_the_original_store() {
+fn borrowed_drag_items_and_lists_share_the_original_store() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const transfer = new DataTransfer();
         const items = transfer.items;
         const text = items.add('hello', 'text/plain');
         const file = new File(['data'], 'name.txt', {type: 'text/plain'});
         const entry = items.add(file);
-        globalThis.itemView = new Proxy(entry, {});
-        globalThis.stringView = new Proxy(text, {});
-        globalThis.listView = new Proxy(items, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["itemView", "stringView", "listView"]);
-    let result = vm.eval(r###"(() => {
-        if (listView.length !== 2 || listView[1] !== entry) return 'list';
-        if (itemView.kind !== 'file' || itemView.type !== 'text/plain' || itemView.getAsFile() !== file)
+        const entryProto = Object.getPrototypeOf(entry);
+        const textProto = Object.getPrototypeOf(text);
+        const itemsProto = Object.getPrototypeOf(items);
+        if (Reflect.get(itemsProto, 'length', items) !== 2 || items[1] !== entry) return 'list';
+        if (Reflect.get(entryProto, 'kind', entry) !== 'file' || Reflect.get(entryProto, 'type', entry) !== 'text/plain' || entryProto.getAsFile.call(entry) !== file)
             return 'file';
-        if (stringView.kind !== 'string' || stringView.getAsFile() !== null) return 'string';
-        listView.remove(0);
+        if (Reflect.get(textProto, 'kind', text) !== 'string' || textProto.getAsFile.call(text) !== null) return 'string';
+        itemsProto.remove.call(items, 0);
         if (items.length !== 1 || items[0] !== entry) return 'remove';
-        const next = listView.add('<b>ok</b>', 'text/html');
+        const next = itemsProto.add.call(items, '<b>ok</b>', 'text/html');
         if (items[1] !== next || transfer.getData('text/html') !== '<b>ok</b>') return 'add';
-        listView.clear();
+        itemsProto.clear.call(items);
         if (items.length !== 0 || transfer.files.length !== 0) return 'clear';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -91,30 +85,22 @@ fn data_transfer_native_receivers_reject_forgery_before_conversion_in_the_callee
 }
 
 #[test]
-fn registered_data_transfer_shares_effects_and_string_data() {
+fn borrowed_data_transfer_shares_effects_and_string_data() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const drag = new DataTransfer();
-        globalThis.dragView = new Proxy(drag, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["dragView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        if (dragView.items !== drag.items || dragView.files !== drag.files) return 'views';
-        dragView.dropEffect = 'move';
-        dragView.effectAllowed = 'copyMove';
+        const proto = Object.getPrototypeOf(drag);
+        if (Reflect.get(proto, 'items', drag) !== drag.items || Reflect.get(proto, 'files', drag) !== drag.files) return 'views';
+        Reflect.set(proto, 'dropEffect', 'move', drag);
+        Reflect.set(proto, 'effectAllowed', 'copyMove', drag);
         if (drag.dropEffect !== 'move' || drag.effectAllowed !== 'copyMove') return 'effects';
         const empty = drag.types;
-        dragView.setData('text/plain', 'value');
-        if (drag.getData('text') !== 'value' || dragView.types !== drag.types ||
-            dragView.types.join() !== 'text/plain' || empty.length !== 0) return 'data';
+        proto.setData.call(drag, 'text/plain', 'value');
+        if (drag.getData('text') !== 'value' || Reflect.get(proto, 'types', drag) !== drag.types ||
+            Reflect.get(proto, 'types', drag).join() !== 'text/plain' || empty.length !== 0) return 'data';
         drag.setData('text', 'next');
-        if (dragView.getData('text/plain') !== 'next') return 'update';
-        dragView.clearData();
+        if (proto.getData.call(drag, 'text/plain') !== 'next') return 'update';
+        proto.clearData.call(drag);
         if (drag.items.length !== 0 || drag.types.length !== 0) return 'clear';
         let touched = false;
         try {
@@ -124,8 +110,7 @@ fn registered_data_transfer_shares_effects_and_string_data() {
             if (!(e instanceof TypeError) || touched) return 'conversion order';
         }
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }

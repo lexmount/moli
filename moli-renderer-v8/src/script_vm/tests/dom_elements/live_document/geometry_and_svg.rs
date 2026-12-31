@@ -94,32 +94,25 @@ fn svg_embedded_elements_have_empty_bounds_until_both_dimensions_are_positive() 
 }
 
 #[test]
-fn svg_matrix_operations_read_updated_components_through_registered_wrappers() {
+fn svg_matrix_operations_read_updated_components_with_borrowed_methods() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        globalThis.baseMatrix = svg.createSVGTransform().matrix;
-        globalThis.offset = svg.createSVGTransform().matrix.translate(2, 3);
+        const baseMatrix = svg.createSVGTransform().matrix;
+        const offset = svg.createSVGTransform().matrix.translate(2, 3);
         baseMatrix.a = 4;
         baseMatrix.d = 5;
-        globalThis.matrixView = new Proxy(baseMatrix, {});
-        void (globalThis.offsetView = new Proxy(offset, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["matrixView", "offsetView"]);
-    let result = vm.eval(r###"(() => {
-        const product = matrixView.multiply(offsetView);
+        const proto = Object.getPrototypeOf(baseMatrix);
+        const product = proto.multiply.call(baseMatrix, offset);
         if (product.e !== 8 || product.f !== 15) return 'order';
-        if (matrixView.inverse().a !== 0.25 || matrixView.flipY().d !== -5) return 'inverse';
+        if (proto.inverse.call(baseMatrix).a !== 0.25 || proto.flipY.call(baseMatrix).d !== -5) return 'inverse';
         baseMatrix.a = 2;
-        if (matrixView.scaleNonUniform(3, 4).a !== 6 || matrixView.translate(4, 0).e !== 8) return 'updated';
+        if (proto.scaleNonUniform.call(baseMatrix, 3, 4).a !== 6 || proto.translate.call(baseMatrix, 4, 0).e !== 8) return 'updated';
         if (baseMatrix.e !== 0 || baseMatrix.d !== 5 || offset.e !== 2) return 'source';
-        try { matrixView.rotateFromVector(0, 1); return 'vector'; }
+        try { proto.rotateFromVector.call(baseMatrix, 0, 1); return 'vector'; }
         catch (e) { if (e.name !== 'InvalidAccessError') throw e; }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

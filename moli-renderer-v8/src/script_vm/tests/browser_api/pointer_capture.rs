@@ -28,7 +28,6 @@ async fn pointer_capture_arguments_use_native_receiver_and_webidl_conversion() {
     vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
         .await
         .unwrap();
-    install_test_element_proxy(&mut vm, "nativeCaptureReceiver");
     let source = format!(
         "{}; globalThis.__captureResults = __pointerCaptureProbe([globalThis, document.getElementById('child').contentWindow]); __captureResults.complete",
         include_str!("pointer_capture.js"),

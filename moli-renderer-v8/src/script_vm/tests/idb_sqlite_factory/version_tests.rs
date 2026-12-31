@@ -88,7 +88,7 @@ async fn idb_sqlite_factory_reopens_the_largest_webidl_version_from_disk() {
 }
 
 #[tokio::test]
-async fn registered_databases_share_schema_transactions_and_close_state() {
+async fn borrowed_databases_share_schema_transactions_and_close_state() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
@@ -103,24 +103,23 @@ async fn registered_databases_share_schema_transactions_and_close_state() {
     .await;
     page.eval(
         r#"
-        globalThis.dbView = new Proxy(db, {});
+        const proto = Object.getPrototypeOf(db);
     "#,
     )
     .unwrap();
-    register_test_web_api_proxies(&mut page, &["dbView"]);
     let result = run(
         &mut page,
         &loader,
         r#"
-        if (dbView.name !== 'connection' || dbView.version !== 2 ||
-            !dbView.objectStoreNames.contains('rows')) return 'schema';
-        const write = dbView.transaction('rows', 'readwrite');
+        if (Reflect.get(proto, 'name', db) !== 'connection' || Reflect.get(proto, 'version', db) !== 2 ||
+            !Reflect.get(proto, 'objectStoreNames', db).contains('rows')) return 'schema';
+        const write = proto.transaction.call(db, 'rows', 'readwrite');
         write.objectStore('rows').put('one', 1);
         await complete(write);
         const read = db.transaction('rows');
         if (await result(read.objectStore('rows').get(1)) !== 'one') return 'read';
         await complete(read);
-        dbView.close();
+        proto.close.call(db);
         try { db.transaction('rows'); return 'closed'; }
         catch (e) { if (e.name !== 'InvalidStateError') throw e; }
         db.close();

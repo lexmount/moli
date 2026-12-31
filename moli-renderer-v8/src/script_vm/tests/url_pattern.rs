@@ -43,22 +43,19 @@ fn url_pattern_preserves_native_matching_conversion_and_realm_boundaries() {
 }
 
 #[test]
-fn registered_url_patterns_match_and_generate_from_the_same_parts() {
+fn borrowed_url_patterns_match_and_generate_from_the_same_parts() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(r###"
+    let result = vm.eval(r#"(() => {
         const pattern = new URLPattern({protocol:'https',hostname:'example.test',pathname:'/product/:id'});
-        globalThis.patternView = new Proxy(pattern, {});
-    "###).unwrap();
-    register_test_web_api_proxies(&mut vm, &["patternView"]);
-    let result = vm.eval(r###"(() => {
+        const proto = Object.getPrototypeOf(pattern);
         const url = 'https://example.test/product/7';
-        if (patternView.pathname !== pattern.pathname || patternView.hostname !== 'example.test') return 'components';
-        if (patternView.hasRegExpGroups !== pattern.hasRegExpGroups || !patternView.test(url)) return 'test';
-        if (patternView.exec(url).pathname.groups.id !== '7') return 'match';
-        if (patternView.exec('https://example.test/cart') !== null) return 'miss';
-        if (patternView.generate('pathname',{id:'42'}) !== '/product/42') return 'generate';
+        if (Reflect.get(proto, 'pathname', pattern) !== pattern.pathname || Reflect.get(proto, 'hostname', pattern) !== 'example.test') return 'components';
+        if (Reflect.get(proto, 'hasRegExpGroups', pattern) !== pattern.hasRegExpGroups || !proto.test.call(pattern, url)) return 'test';
+        if (proto.exec.call(pattern, url).pathname.groups.id !== '7') return 'match';
+        if (proto.exec.call(pattern, 'https://example.test/cart') !== null) return 'miss';
+        if (proto.generate.call(pattern, 'pathname',{id:'42'}) !== '/product/42') return 'generate';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

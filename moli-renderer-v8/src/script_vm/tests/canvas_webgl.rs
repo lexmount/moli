@@ -6242,35 +6242,33 @@ fn canvas_pattern_matrix_arguments_observe_dictionary_order_and_alias_validation
 }
 
 #[test]
-fn registered_text_metrics_keep_their_measured_width_and_bounds() {
+fn text_metrics_snapshot_getters_accept_detached_prototypes_and_reject_proxies() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        const ctx = document.createElement('canvas').getContext('2d');
-        const wide = ctx.measureText('Hello World');
-        const empty = ctx.measureText('');
-        globalThis.metricsView = new Proxy(wide, {});
-        globalThis.emptyView = new Proxy(empty, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["metricsView", "emptyView"]);
     let result = vm
         .eval(
-            r###"(() => {
-        const width = wide.width;
-        if (!(width > emptyView.width) || metricsView.width !== width) return 'width';
-        const proto = TextMetrics.prototype;
-        const getter = Object.getOwnPropertyDescriptor(proto, 'width').get;
-        if (getter.call(metricsView) !== width ||
-            Reflect.get(proto, 'width', emptyView) !== empty.width) return 'borrowed';
-        for (const key of ['actualBoundingBoxAscent','actualBoundingBoxDescent']) {
-            if (metricsView[key] !== wide[key] || emptyView[key] !== empty[key]) return key;
-        }
-        ctx.font = '48px serif';
-        if (metricsView.width !== width) return 'snapshot';
-        return 'ok';
-    })()"###,
+            r#"(() => {
+                const ctx = document.createElement('canvas').getContext('2d');
+                const wide = ctx.measureText('Hello World');
+                const empty = ctx.measureText('');
+                if (!(wide.width > empty.width)) return 'width';
+                const keys = ['width', 'actualBoundingBoxAscent', 'actualBoundingBoxDescent'];
+                const expected = keys.map(key => wide[key]);
+                ctx.font = '48px serif';
+                Object.setPrototypeOf(wide, null);
+                let traps = 0;
+                const proxy = new Proxy(wide, {
+                    get() { traps++; },
+                    getPrototypeOf() { traps++; }
+                });
+                for (const [i, key] of keys.entries()) {
+                    const getter = Object.getOwnPropertyDescriptor(TextMetrics.prototype, key).get;
+                    if (getter.call(wide) !== expected[i] || getter.call(empty) !== empty[key])
+                        return key;
+                    try { getter.call(proxy); return 'accepted proxy'; }
+                    catch (e) { if (!(e instanceof TypeError)) throw e; }
+                }
+                return traps === 0 ? 'ok' : 'ran a trap';
+            })()"#,
         )
         .unwrap();
     assert_eq!(result, "ok");

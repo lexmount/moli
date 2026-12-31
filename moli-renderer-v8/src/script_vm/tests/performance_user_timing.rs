@@ -1,32 +1,23 @@
 use super::*;
 
 #[test]
-fn registered_performance_entries_retain_native_mark_and_measure_metadata() {
+fn borrowed_performance_entries_retain_native_mark_and_measure_metadata() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.mark = performance.mark('probe', {startTime: 4});
-        globalThis.measure = performance.measure('elapsed', {start: 4, duration: 9});
-        globalThis.markView = new Proxy(mark, {});
-        void (globalThis.measureView = new Proxy(measure, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["markView", "measureView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        for (const [view, raw] of [[markView, mark], [measureView, measure]]) {
+    let result = vm.eval(r#"(() => {
+        const mark = performance.mark('probe', {startTime: 4});
+        const measure = performance.measure('elapsed', {start: 4, duration: 9});
+        const measureProto = Object.getPrototypeOf(measure);
+        for (const raw of [mark, measure]) {
+            const proto = Object.getPrototypeOf(raw);
             const snapshot = raw.toJSON();
-            if (view.name !== raw.name || view.entryType !== raw.entryType) return 'name';
-            if (view.startTime !== 4 || view.duration !== raw.duration) return 'timing';
+            if (Reflect.get(proto, 'name', raw) !== raw.name || Reflect.get(proto, 'entryType', raw) !== raw.entryType) return 'name';
+            if (Reflect.get(proto, 'startTime', raw) !== 4 || Reflect.get(proto, 'duration', raw) !== raw.duration) return 'timing';
             Object.defineProperty(raw, 'name', {get() { throw new Error('author getter'); }});
-            if (JSON.stringify(view.toJSON()) !== JSON.stringify(snapshot)) return 'serialization';
+            if (JSON.stringify(proto.toJSON.call(raw)) !== JSON.stringify(snapshot)) return 'serialization';
         }
-        if (measureView.duration !== 9) return 'measure';
+        if (Reflect.get(measureProto, 'duration', measure) !== 9) return 'measure';
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }
@@ -55,29 +46,23 @@ fn user_timing_implicit_timestamps_share_the_performance_now_clock() {
 }
 
 #[test]
-fn registered_performance_timelines_share_marks_measures_and_clears() {
+fn borrowed_performance_timelines_share_marks_measures_and_clears() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.api = performance;
-        void (globalThis.view = new Proxy(api, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm.eval(r###"(() => {
-        const start = view.mark('start', {startTime: 12});
+    let result = vm.eval(r#"(() => {
+        const api = performance;
+        const proto = Object.getPrototypeOf(api);
+        const start = proto.mark.call(api, 'start', {startTime: 12});
         const end = api.mark('end', {startTime: 18});
-        const elapsed = view.measure('span', 'start', 'end');
+        const elapsed = proto.measure.call(api, 'span', 'start', 'end');
         if (elapsed.duration !== 6 || api.getEntriesByName('start')[0] !== start) return 'marks';
-        if (view.getEntriesByName('span', 'measure')[0] !== elapsed) return 'measure';
-        if (!view.getEntries().includes(end) || !view.getEntriesByType('mark').includes(start)) return 'queries';
-        view.clearMarks('start');
-        if (api.getEntriesByName('start').length || view.getEntriesByName('end')[0] !== end) return 'clear';
-        view.clearMeasures('span');
+        if (proto.getEntriesByName.call(api, 'span', 'measure')[0] !== elapsed) return 'measure';
+        if (!proto.getEntries.call(api).includes(end) || !proto.getEntriesByType.call(api, 'mark').includes(start)) return 'queries';
+        proto.clearMarks.call(api, 'start');
+        if (api.getEntriesByName('start').length || proto.getEntriesByName.call(api, 'end')[0] !== end) return 'clear';
+        proto.clearMeasures.call(api, 'span');
         if (api.getEntriesByName('span').length) return 'clear measure';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

@@ -6939,28 +6939,22 @@ fn interaction_event_source_uses_the_current_tree_at_each_read() {
 }
 
 #[test]
-fn registered_shadow_roots_retain_one_observable_adopted_sheet_array() {
+fn borrowed_shadow_roots_retain_one_observable_adopted_sheet_array() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const root = document.createElement('div').attachShadow({mode:'open'});
         const other = document.createElement('div').attachShadow({mode:'open'});
         const sheet = new CSSStyleSheet(), second = new CSSStyleSheet();
         const list = root.adoptedStyleSheets;
-        globalThis.rootView = new Proxy(root, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["rootView"]);
-    let result = vm.eval(r###"(() => {
-        rootView.adoptedStyleSheets = [sheet];
-        if (rootView.adoptedStyleSheets !== list || list.length !== 1 || list[0] !== sheet) return 'assignment';
-        rootView.adoptedStyleSheets.push(second);
+        const proto = Object.getPrototypeOf(root);
+        Reflect.set(proto, 'adoptedStyleSheets', [sheet], root);
+        if (Reflect.get(proto, 'adoptedStyleSheets', root) !== list || list.length !== 1 || list[0] !== sheet) return 'assignment';
+        Reflect.get(proto, 'adoptedStyleSheets', root).push(second);
         if (root.adoptedStyleSheets[1] !== second || other.adoptedStyleSheets.length) return 'push';
         root.adoptedStyleSheets = [];
-        if (list.length || rootView.adoptedStyleSheets !== list) return 'clear';
+        if (list.length || Reflect.get(proto, 'adoptedStyleSheets', root) !== list) return 'clear';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

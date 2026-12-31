@@ -1,33 +1,32 @@
 use super::*;
 
 #[test]
-fn registered_compression_endpoints_share_locks_and_keep_distinct_brands() {
+fn borrowed_compression_endpoints_share_locks_and_keep_distinct_brands() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.encoder = new CompressionStream('gzip');
-        globalThis.decoder = new DecompressionStream('gzip');
-        globalThis.encView = new Proxy(encoder, {});
-        void (globalThis.decView = new Proxy(decoder, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["encView", "decView"]);
-    let result = vm.eval(r###"(() => {
-        for (const [raw, view, other] of [[encoder, encView, decView], [decoder, decView, encView]]) {
-            if (view.readable !== raw.readable || view.writable !== raw.writable) return 'endpoints';
-            const reader = view.readable.getReader();
-            const writer = view.writable.getWriter();
+    let result = vm
+        .eval(
+            r#"(() => {
+        const encoder = new CompressionStream('gzip');
+        const decoder = new DecompressionStream('gzip');
+        for (const [raw, other] of [[encoder, decoder], [decoder, encoder]]) {
+            const proto = Object.getPrototypeOf(raw);
+            const readable = Reflect.get(proto, 'readable', raw);
+            const writable = Reflect.get(proto, 'writable', raw);
+            if (readable !== raw.readable || writable !== raw.writable) return 'endpoints';
+            const reader = readable.getReader();
+            const writer = writable.getWriter();
             if (!raw.readable.locked || !raw.writable.locked) return 'locks';
             reader.releaseLock();
             writer.releaseLock();
             if (raw.readable.locked || raw.writable.locked) return 'release';
-            const get = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(raw), 'readable').get;
+            const get = Object.getOwnPropertyDescriptor(proto, 'readable').get;
             try { get.call(other); return 'brand'; }
             catch (e) { if (!(e instanceof TypeError)) throw e; }
         }
         return 'ok';
-    })()"###).unwrap();
+    })()"#,
+        )
+        .unwrap();
     assert_eq!(result, "ok");
 }
 

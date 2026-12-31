@@ -462,7 +462,7 @@ fn animation_frame_and_idle_cancellation_use_required_unsigned_long_handles() {
 }
 
 #[test]
-fn registered_idle_deadlines_retain_timeout_and_elapsed_budget() {
+fn borrowed_idle_deadlines_retain_timeout_and_elapsed_budget() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     let context = &vm.current_main_world().unwrap().context as *const _;
     vm.with_context_scope_by_ptr_and_checkpoint_for_test(context, |scope, _| {
@@ -476,26 +476,16 @@ fn registered_idle_deadlines_retain_timeout_and_elapsed_budget() {
         Ok(())
     })
     .unwrap();
-    vm.eval(
-        r###"
-
-        void (globalThis.view = new Proxy(sample, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        if (!view.didTimeout || view.timeRemaining() !== 0) return 'deadline';
+    let result = vm.eval(r#"(() => {
+        const proto = Object.getPrototypeOf(sample);
+        if (!Reflect.get(proto, 'didTimeout', sample) || proto.timeRemaining.call(sample) !== 0) return 'deadline';
         const get = Object.getOwnPropertyDescriptor(IdleDeadline.prototype, 'didTimeout').get;
         for (const method of [get, IdleDeadline.prototype.timeRemaining]) {
             try { method.call(Object.create(sample)); return 'receiver'; }
             catch (e) { if (!(e instanceof TypeError)) throw e; }
         }
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }

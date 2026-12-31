@@ -25,31 +25,22 @@ fn geometry_matrix_constructors_convert_string_or_sequence_in_the_callee_realm()
 }
 
 #[test]
-fn registered_matrices_share_component_aliases_and_dimension_flags() {
+fn borrowed_matrices_share_component_aliases_and_dimension_flags() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.mutable = new DOMMatrix([2, 0, 0, 3, 4, 5]);
-        globalThis.immutable = new DOMMatrixReadOnly([1, 0, 0, 1, 9, 7]);
-        globalThis.view = new Proxy(mutable, {});
-        void (globalThis.readView = new Proxy(immutable, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view", "readView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        if (view.a !== 2 || view.m41 !== 4 || !view.is2D || view.isIdentity) return 'initial';
-        view.m11 = 6;
+    let result = vm.eval(r#"(() => {
+        const mutable = new DOMMatrix([2, 0, 0, 3, 4, 5]);
+        const immutable = new DOMMatrixReadOnly([1, 0, 0, 1, 9, 7]);
+        const mutableProto = Object.getPrototypeOf(mutable);
+        const immutableProto = Object.getPrototypeOf(immutable);
+        if (Reflect.get(mutableProto, 'a', mutable) !== 2 || Reflect.get(mutableProto, 'm41', mutable) !== 4 || !Reflect.get(mutableProto, 'is2D', mutable) || Reflect.get(mutableProto, 'isIdentity', mutable)) return 'initial';
+        Reflect.set(mutableProto, 'm11', 6, mutable);
         mutable.e = 10;
-        if (mutable.a !== 6 || view.m41 !== 10) return 'aliases';
-        view.m13 = 1;
-        if (mutable.m13 !== 1 || mutable.is2D || view.is2D) return 'dimensions';
-        if (!readView.is2D || readView.e !== 9 || readView.m42 !== 7) return 'readonly';
+        if (mutable.a !== 6 || Reflect.get(mutableProto, 'm41', mutable) !== 10) return 'aliases';
+        Reflect.set(mutableProto, 'm13', 1, mutable);
+        if (mutable.m13 !== 1 || mutable.is2D || Reflect.get(mutableProto, 'is2D', mutable)) return 'dimensions';
+        if (!Reflect.get(immutableProto, 'is2D', immutable) || Reflect.get(immutableProto, 'e', immutable) !== 9 || Reflect.get(immutableProto, 'm42', immutable) !== 7) return 'readonly';
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }

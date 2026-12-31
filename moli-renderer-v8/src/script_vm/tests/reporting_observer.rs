@@ -297,7 +297,7 @@ fn reporting_records_use_hidden_native_prototypes_and_immutable_json_snapshots()
 }
 
 #[test]
-fn registered_report_wrappers_share_native_fields_and_keep_snapshot_copies_independent() {
+fn borrowed_report_members_return_independent_snapshot_copies() {
     let mut vm = new_storage_page_task_executor_test_vm("https://reporting.test/");
     vm.eval("globalThis.observer = new ReportingObserver(() => {}); observer.observe()")
         .unwrap();
@@ -311,25 +311,18 @@ fn registered_report_wrappers_share_native_fields_and_keep_snapshot_copies_indep
         Ok(())
     })
     .unwrap();
-    vm.eval(
-        r#"
+    let result = vm.eval(r#"(() => {
         globalThis.record = observer.takeRecords()[0];
-        globalThis.wrappedRecord = new Proxy(record, {});
-        globalThis.wrappedBody = new Proxy(record.body, {});
-    "#,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["wrappedRecord", "wrappedBody"]);
-    let result = vm
-        .eval(
-            r#"(() => {
-        const copy = wrappedRecord.toJSON();
+        const recordProto = Object.getPrototypeOf(record);
+        const bodyValue = record.body;
+        const bodyValueProto = Object.getPrototypeOf(bodyValue);
+        const copy = recordProto.toJSON.call(record);
         copy.body.statusCode = 0;
-        const body = wrappedBody.toJSON();
+        const body = bodyValueProto.toJSON.call(bodyValue);
         body.statusCode = 1;
-        if (wrappedRecord.type !== "csp-violation" || wrappedRecord.body !== record.body ||
-            wrappedBody.statusCode !== 201 || wrappedRecord.toJSON().body.statusCode !== 201 ||
-            wrappedBody.toJSON().statusCode !== 201) return false;
+        if (Reflect.get(recordProto, 'type', record) !== "csp-violation" || Reflect.get(recordProto, 'body', record) !== record.body ||
+            Reflect.get(bodyValueProto, 'statusCode', bodyValue) !== 201 || recordProto.toJSON.call(record).body.statusCode !== 201 ||
+            bodyValueProto.toJSON.call(bodyValue).statusCode !== 201) return false;
         try { record.toJSON.call(new Proxy(record, {})); return false; }
         catch (error) { return error instanceof TypeError; }
     })()"#,

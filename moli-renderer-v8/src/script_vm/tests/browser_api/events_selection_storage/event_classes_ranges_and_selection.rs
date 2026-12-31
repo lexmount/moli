@@ -1455,33 +1455,27 @@ fn detached_character_data_edits_update_live_ranges() {
 }
 
 #[test]
-fn registered_range_boundary_writes_and_collapses_move_only_the_original() {
+fn borrowed_range_boundary_writes_and_collapses_move_only_the_original() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.container = document.createElement('div');
+    let result = vm.eval(r#"(() => {
+        const container = document.createElement('div');
         container.innerHTML = '<b>a</b><i>bc</i><u>d</u>';
-        globalThis.range = document.createRange();
-        void (globalThis.view = new Proxy(range, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm.eval(r###"(() => {
-        view.selectNodeContents(container);
+        const range = document.createRange();
+        const proto = Object.getPrototypeOf(range);
+        proto.selectNodeContents.call(range, container);
         if (range.startContainer !== container || range.endOffset !== 3) return 'contents';
-        view.setStartAfter(container.firstChild);
-        view.setEndBefore(container.lastChild);
+        proto.setStartAfter.call(range, container.firstChild);
+        proto.setEndBefore.call(range, container.lastChild);
         if (range.startOffset !== 1 || range.endOffset !== 2) return 'relative';
-        const copy = view.cloneRange();
-        view.collapse(false);
+        const copy = proto.cloneRange.call(range);
+        proto.collapse.call(range, false);
         if (!range.collapsed || range.startOffset !== 2 || copy.collapsed || copy.startOffset !== 1) return 'collapse';
         const text = container.children[1].firstChild;
-        view.setStart(text, 0);
-        view.setEnd(text, 1);
+        proto.setStart.call(range, text, 0);
+        proto.setEnd.call(range, text, 1);
         if (range.startContainer !== text || range.endOffset !== 1 || String(range) !== 'b') return 'absolute';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -1555,32 +1549,26 @@ fn range_select_node_rejects_parentless_nodes_and_doctype_contents() {
 }
 
 #[test]
-fn registered_ranges_compare_points_nodes_and_live_endpoints() {
+fn range_methods_compare_points_nodes_and_live_endpoints() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.parentNode = document.createElement('div');
+    let result = vm.eval(r#"(() => {
+        const parentNode = document.createElement('div');
         parentNode.innerHTML = '<b>first</b><i>second</i>';
-        globalThis.a = parentNode.firstChild;
-        globalThis.b = parentNode.lastChild;
-        globalThis.firstRange = document.createRange();
+        const a = parentNode.firstChild;
+        const b = parentNode.lastChild;
+        const firstRange = document.createRange();
         firstRange.selectNode(a);
-        globalThis.other = document.createRange();
+        const other = document.createRange();
         other.selectNode(b);
-        void (globalThis.view = new Proxy(firstRange, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm.eval(r###"(() => {
-        if (view.comparePoint(parentNode, 1) !== 0 || view.comparePoint(parentNode, 2) !== 1) return 'point';
-        if (!view.isPointInRange(a.firstChild, 2) || view.isPointInRange(b, 0)) return 'inside';
-        if (!view.intersectsNode(a) || view.intersectsNode(b)) return 'intersects';
-        if (view.compareBoundaryPoints(Range.START_TO_START, other) !== -1) return 'before';
+        const proto = Object.getPrototypeOf(firstRange);
+        if (proto.comparePoint.call(firstRange, parentNode, 1) !== 0 || proto.comparePoint.call(firstRange, parentNode, 2) !== 1) return 'point';
+        if (!proto.isPointInRange.call(firstRange, a.firstChild, 2) || proto.isPointInRange.call(firstRange, b, 0)) return 'inside';
+        if (!proto.intersectsNode.call(firstRange, a) || proto.intersectsNode.call(firstRange, b)) return 'intersects';
+        if (proto.compareBoundaryPoints.call(firstRange, Range.START_TO_START, other) !== -1) return 'before';
         firstRange.setEndAfter(b);
-        if (!view.intersectsNode(b) || view.compareBoundaryPoints(Range.END_TO_END, other) !== 0) return 'moved';
+        if (!proto.intersectsNode.call(firstRange, b) || proto.compareBoundaryPoints.call(firstRange, Range.END_TO_END, other) !== 0) return 'moved';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -1628,29 +1616,26 @@ fn range_intersects_node_uses_exclusive_adjacent_boundaries() {
 }
 
 #[test]
-fn registered_abstract_ranges_distinguish_live_and_static_offsets() {
+fn borrowed_abstract_ranges_distinguish_live_and_static_offsets() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(r###"
-        globalThis.textNode = document.createTextNode('abcd');
-        globalThis.live = document.createRange();
+    let result = vm.eval(r#"(() => {
+        const textNode = document.createTextNode('abcd');
+        const live = document.createRange();
         live.setStart(textNode, 1);
         live.setEnd(textNode, 3);
-        globalThis.fixed = new StaticRange({startContainer:textNode, startOffset:1, endContainer:textNode, endOffset:3});
-        globalThis.liveView = new Proxy(live, {});
-        void (globalThis.fixedView = new Proxy(fixed, {}));
-    "###).unwrap();
-    register_test_web_api_proxies(&mut vm, &["liveView", "fixedView"]);
-    let result = vm.eval(r###"(() => {
-        for (const range of [liveView, fixedView]) {
+        const fixed = new StaticRange({startContainer:textNode, startOffset:1, endContainer:textNode, endOffset:3});
+        const liveProto = Object.getPrototypeOf(live);
+        const fixedProto = Object.getPrototypeOf(fixed);
+        for (const range of [live, fixed]) {
             if (range.startContainer !== textNode || range.endContainer !== textNode ||
                 range.startOffset !== 1 || range.endOffset !== 3 || range.collapsed) return 'boundary';
         }
-        if (liveView.commonAncestorContainer !== textNode) return 'ancestor';
+        if (Reflect.get(liveProto, 'commonAncestorContainer', live) !== textNode) return 'ancestor';
         textNode.insertData(0, 'x');
-        if (liveView.startOffset !== 2 || liveView.endOffset !== 4) return 'live';
-        if (fixedView.startOffset !== 1 || fixedView.endOffset !== 3) return 'static';
+        if (Reflect.get(liveProto, 'startOffset', live) !== 2 || Reflect.get(liveProto, 'endOffset', live) !== 4) return 'live';
+        if (Reflect.get(fixedProto, 'startOffset', fixed) !== 1 || Reflect.get(fixedProto, 'endOffset', fixed) !== 3) return 'static';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -1812,33 +1797,27 @@ fn range_uses_native_record_storage_and_static_range_keeps_boundary_slots() {
 }
 
 #[test]
-fn registered_selections_share_range_identity_and_position_updates() {
+fn borrowed_selections_share_range_identity_and_position_updates() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.line = document.createTextNode('abcd');
+    let result = vm.eval(r#"(() => {
+        const line = document.createTextNode('abcd');
         (document.body || document.documentElement).appendChild(line);
-        globalThis.sel = document.getSelection();
-        globalThis.range = document.createRange();
+        const sel = document.getSelection();
+        const range = document.createRange();
         range.setStart(line, 1);
         range.setEnd(line, 3);
         sel.removeAllRanges();
         sel.addRange(range);
-        void (globalThis.view = new Proxy(sel, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm.eval(r###"(() => {
-        if (view.rangeCount !== 1 || view.getRangeAt(0) !== range || String(view) !== 'bc') return 'range';
-        view.setPosition(line, 0);
+        const proto = Object.getPrototypeOf(sel);
+        if (Reflect.get(proto, 'rangeCount', sel) !== 1 || proto.getRangeAt.call(sel, 0) !== range || String(sel) !== 'bc') return 'range';
+        proto.setPosition.call(sel, line, 0);
         if (!sel.isCollapsed || sel.anchorNode !== line || sel.anchorOffset !== 0) return 'position';
-        view.extend(line, 2);
+        proto.extend.call(sel, line, 2);
         if (sel.focusOffset !== 2 || String(sel) !== 'ab') return 'extend';
-        view.removeAllRanges();
-        if (sel.rangeCount !== 0 || view.anchorNode !== null) return 'clear';
+        proto.removeAllRanges.call(sel);
+        if (sel.rangeCount !== 0 || Reflect.get(proto, 'anchorNode', sel) !== null) return 'clear';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

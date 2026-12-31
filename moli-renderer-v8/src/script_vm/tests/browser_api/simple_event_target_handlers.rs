@@ -174,31 +174,25 @@ fn simple_window_handlers_share_dispatch_and_mutation_semantics() {
 }
 
 #[test]
-fn registered_screens_share_the_native_orientation_and_change_handler() {
+fn borrowed_screens_share_the_native_orientation_and_change_handler() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.display = screen;
-        globalThis.direction = screen.orientation;
-        globalThis.displayView = new Proxy(display, {});
-        void (globalThis.directionView = new Proxy(direction, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["displayView", "directionView"]);
-    let result = vm.eval(r###"(() => {
-        if (displayView.orientation !== direction || displayView.width !== display.width) return 'screen';
-        if (directionView.type !== direction.type || directionView.angle !== direction.angle) return 'orientation';
+    let result = vm.eval(r#"(() => {
+        const display = screen;
+        const direction = screen.orientation;
+        const displayProto = Object.getPrototypeOf(display);
+        const directionProto = Object.getPrototypeOf(direction);
+        if (Reflect.get(displayProto, 'orientation', display) !== direction || Reflect.get(displayProto, 'width', display) !== display.width) return 'screen';
+        if (Reflect.get(directionProto, 'type', direction) !== direction.type || Reflect.get(directionProto, 'angle', direction) !== direction.angle) return 'orientation';
         let calls = 0;
         function listener(e) { if (this === direction && e.target === direction) calls++; }
-        directionView.onchange = listener;
+        Reflect.set(directionProto, 'onchange', listener, direction);
         if (direction.onchange !== listener) return 'assignment';
         direction.dispatchEvent(new Event('change'));
         direction.onchange = null;
         direction.dispatchEvent(new Event('change'));
-        if (directionView.onchange !== null || calls !== 1) return 'delivery';
+        if (Reflect.get(directionProto, 'onchange', direction) !== null || calls !== 1) return 'delivery';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
