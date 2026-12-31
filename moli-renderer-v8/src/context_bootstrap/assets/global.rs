@@ -322,6 +322,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::WebGLContextEvent::NAME
             | api::WebGLRenderingContext::NAME
             | api::WebGLShaderPrecisionFormat::NAME
+            | api::WEBGLLoseContext::NAME
             | api::WebSocketError::NAME
             | api::WebSocketStream::NAME
             | api::Worker::NAME
