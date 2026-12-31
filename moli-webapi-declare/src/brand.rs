@@ -129,23 +129,10 @@ impl<'s> WebApiInstance<'s> {
         object: v8::Local<'s, v8::Object>,
         accepts: impl FnOnce(&RegisteredTypes, usize) -> bool,
     ) -> Option<Self> {
-        let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?;
-        if let Ok(proxy) = v8::Local::<v8::Proxy>::try_from(object) {
-            let registry = registry.clone();
-            let target = native_proxy_target(scope, proxy, &registry)?;
-            return Self::checked(scope, target, &registry.borrow(), accepts);
-        }
-        Self::checked(scope, object, &registry.borrow(), accepts)
-    }
-
-    #[inline]
-    fn checked(
-        scope: &v8::PinScope<'s, '_>,
-        target: v8::Local<'s, v8::Object>,
-        registry: &TypeRegistry,
-        accepts: impl FnOnce(&RegisteredTypes, usize) -> bool,
-    ) -> Option<Self> {
-        let id = registry.field_id(scope, target)?;
+        // A Proxy has no Web IDL fields. Read only the receiver itself, without
+        // consulting its JavaScript prototype, target or handler.
+        let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
+        let id = registry.field_id(scope, object)?;
         let types = &registry.types;
         if !accepts(types, id) {
             return None;
@@ -156,7 +143,11 @@ impl<'s> WebApiInstance<'s> {
                 name: types.entry(id)?.name,
             }),
         };
-        Some(Self { target, ty, id })
+        Some(Self {
+            target: object,
+            ty,
+            id,
+        })
     }
 }
 
@@ -211,7 +202,7 @@ pub(super) fn signature_owner<'s>(
 /// Permit audited declarations to use signatures in this isolate. Enable
 /// only after catalog installation, when all realms share templates with
 /// Web IDL inheritance and every valid receiver of a selected member comes
-/// from that hierarchy. Generic shells and native proxies do not qualify.
+/// from that hierarchy. Generic shells do not qualify.
 pub fn enable_web_api_signatures<C>(scope: &mut v8::PinScope<'_, '_, C>) {
     enable_web_api_signatures_for(scope, |_| true);
 }
@@ -306,7 +297,6 @@ fn owns_signed_subtype(
 
 struct TypeRegistry {
     signatures: Option<fn(WebApiInterfaceDescriptor) -> bool>,
-    proxy_key: v8::Global<v8::Private>,
     types: RegisteredTypes,
     families: Vec<(usize, v8::Global<v8::FunctionTemplate>)>,
     shells: OnceCell<v8::Global<v8::FunctionTemplate>>,
@@ -455,18 +445,15 @@ pub(crate) fn install_catalog<C>(
     if let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() {
         return registry.borrow_mut().types.install(catalog);
     }
-    v8::scope!(let scope, scope.as_mut());
     registry(scope).borrow_mut().types.install(catalog)
 }
 
-fn registry(scope: &mut v8::PinScope<'_, '_, ()>) -> Rc<RefCell<TypeRegistry>> {
+fn registry<C>(scope: &mut v8::PinScope<'_, '_, C>) -> Rc<RefCell<TypeRegistry>> {
     if let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() {
         return registry.clone();
     }
-    let proxy_key = v8::Private::new(scope, None);
     let registry = Rc::new(RefCell::new(TypeRegistry {
         signatures: None,
-        proxy_key: v8::Global::new(scope, proxy_key),
         families: Vec::new(),
         shells: OnceCell::new(),
         constructors: Vec::new(),
@@ -878,9 +865,8 @@ fn write_id<'s>(
     Ok(())
 }
 
-/// Reads the object's own native identity, or the target identity of an
-/// explicitly registered native Proxy. Prototype inheritance and JavaScript
-/// properties (including symbols) cannot supply identity or invoke author code.
+/// Reads the receiver's own native identity. Prototype inheritance, proxies
+/// and JavaScript properties cannot supply identity or trigger traps.
 pub fn web_api_object_type<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -888,9 +874,7 @@ pub fn web_api_object_type<'s>(
     WebApiInstance::from_object(scope, object).map(WebApiInstance::ty)
 }
 
-/// Returns the native backing object for a branded instance. Only explicitly
-/// registered native Proxies share their target; author and revoked Proxies
-/// are rejected without invoking traps.
+/// Returns the object itself if it has a valid native Web IDL identity.
 pub fn web_api_object_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -943,7 +927,7 @@ impl WebApiObjectTemplate {
             .new_instance(scope)
             .ok_or_else(|| BindError::new(format!("failed to allocate `{name}`")))?;
         // Only an allocation from this exact ObjectTemplate shares the proof.
-        // Existing receivers, including proxies, always validate their target.
+        // Existing receivers must pass the ownership check in initialize_descriptor.
         let id = match self.brand.get() {
             Some(id) => *id,
             None => {
@@ -990,13 +974,10 @@ pub(crate) fn initialize_descriptor<'s>(
             "platform identity requires a native interface instance",
         ));
     }
+    if object.is_proxy() {
+        return Err(BindError::new("proxies cannot carry platform identity"));
+    }
     let registry = registry(scope);
-    let object = if let Ok(proxy) = v8::Local::<v8::Proxy>::try_from(object) {
-        native_proxy_target(scope, proxy, &registry)
-            .ok_or_else(|| BindError::new("author proxies cannot carry platform identity"))?
-    } else {
-        object
-    };
     let mut registry = registry.borrow_mut();
     let id = registry.types.interface_id(descriptor);
     if let Some(existing) = registry.field_id(scope, object) {
@@ -1015,52 +996,4 @@ pub(crate) fn initialize_descriptor<'s>(
     }
     let id = u32::try_from(id).map_err(|_| BindError::new("too many Web API types"))?;
     write_id(scope, object, id, interface)
-}
-
-// A small number of native DOM wrappers use a JS Proxy to implement named
-// properties. Only the factory can register one: the private handler value
-// must be the very same proxy, so author proxies never inherit this permission.
-fn native_proxy_target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    proxy: v8::Local<'s, v8::Proxy>,
-    registry: &RefCell<TypeRegistry>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if proxy.is_revoked() {
-        return None;
-    }
-    let handler = v8::Local::<v8::Object>::try_from(proxy.get_handler(scope)).ok()?;
-    if handler.is_proxy() {
-        return None;
-    }
-    let key = v8::Local::new(scope, &registry.borrow().proxy_key);
-    if !handler.get_private(scope, key)?.strict_equals(proxy.into()) {
-        return None;
-    }
-    let target = v8::Local::<v8::Object>::try_from(proxy.get_target(scope)).ok()?;
-    (!target.is_proxy()).then_some(target)
-}
-
-/// Registers a Proxy created by a native wrapper factory. The target must
-/// already have native identity and the handler must be a private ordinary
-/// object. This never invokes traps or accepts a Proxy wrapping another Proxy.
-pub fn register_web_api_proxy<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    proxy: v8::Local<'s, v8::Proxy>,
-) -> Result<(), BindError> {
-    let registry = registry(scope);
-    let target = v8::Local::<v8::Object>::try_from(proxy.get_target(scope))
-        .map_err(|_| BindError::new("native proxy requires an object target"))?;
-    if target.is_proxy() || WebApiInstance::from_object(scope, target).is_none() {
-        return Err(BindError::new("native proxy requires a branded target"));
-    }
-    let handler = v8::Local::<v8::Object>::try_from(proxy.get_handler(scope))
-        .map_err(|_| BindError::new("native proxy requires an object handler"))?;
-    if handler.is_proxy() {
-        return Err(BindError::new("native proxy requires an ordinary handler"));
-    }
-    let key = v8::Local::new(scope, &registry.borrow().proxy_key);
-    if handler.set_private(scope, key, proxy.into()) != Some(true) {
-        return Err(BindError::new("failed to register native proxy"));
-    }
-    Ok(())
 }

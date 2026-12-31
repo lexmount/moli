@@ -3,7 +3,7 @@
 //! wrapper keeps its own EventHandler properties and callback realms.
 //! A fixed dispatch target belongs to the native receiver, independently of
 //! its listener owner. Sharing a registry never inherits another receiver's
-//! fixed target; registered native Proxies use their backing receiver's policy.
+//! fixed target.
 
 use super::{history_runtime::native, media_queries};
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
@@ -39,27 +39,17 @@ pub(crate) struct ResolvedEventTarget<'s> {
     pub(super) dispatch_target: v8::Local<'s, v8::Object>,
 }
 
-fn native_target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if target.is_proxy() {
-        moli_webapi_declare::web_api_object_target(scope, target)
-    } else {
-        Some(target)
-    }
-}
-
 pub(crate) fn resolve_event_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<ResolvedEventTarget<'s>> {
-    let handler_owner = native_target(scope, receiver)?;
-    let owner = ListenerOwner::get_object(scope, handler_owner);
+    if receiver.is_proxy() {
+        return None;
+    }
     Some(ResolvedEventTarget {
-        listener_owner: owner.unwrap_or(handler_owner),
-        handler_owner,
-        dispatch_target: DispatchTarget::get_object(scope, handler_owner).unwrap_or(receiver),
+        listener_owner: ListenerOwner::get_object(scope, receiver).unwrap_or(receiver),
+        handler_owner: receiver,
+        dispatch_target: DispatchTarget::get_object(scope, receiver).unwrap_or(receiver),
     })
 }
 
@@ -71,25 +61,25 @@ pub(crate) fn bind_dispatch_target<'s>(
     target: v8::Local<'s, v8::Object>,
     dispatch_target: v8::Local<'s, v8::Object>,
 ) {
-    let target = native_target(scope, target).expect("native event target binding");
+    assert!(!target.is_proxy(), "native event target binding");
     DispatchTarget::set(scope, target, dispatch_target.into());
 }
 
-// Projection already has its logical dispatch target. It only needs the
-// native wrapper and the shared registry owner, if one was registered.
-fn shared_owners<'s>(
+fn shared_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
-) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>)> {
-    let native = native_target(scope, receiver)?;
-    Some((native, ListenerOwner::get_object(scope, native)?))
+) -> Option<v8::Local<'s, v8::Object>> {
+    if receiver.is_proxy() {
+        return None;
+    }
+    ListenerOwner::get_object(scope, receiver)
 }
 
 pub(super) fn is_shared_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> bool {
-    shared_owners(scope, target).is_some()
+    shared_owner(scope, target).is_some()
 }
 
 /// Listener registration and removal only need the registry owner. Read the
@@ -98,12 +88,7 @@ pub(crate) fn shared_target_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    // Native aliases share the backing registry while dispatch keeps the
-    // original wrapper for callback this and Event.target.
-    let Some(native) = native_target(scope, target) else {
-        return target;
-    };
-    ListenerOwner::get_object(scope, native).unwrap_or(native)
+    shared_owner(scope, target).unwrap_or(target)
 }
 
 /// Share listener storage and register the wrapper for realm projection.
@@ -154,8 +139,7 @@ pub(super) fn target_in_realm<'s>(
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
             .unwrap_or(target);
     }
-    let Some((target, owner)) = shared_owners(scope, target) else {
-        // Ordinary native aliases retain their own public identity.
+    let Some(owner) = shared_owner(scope, target) else {
         return target;
     };
     if crate::web_api_interfaces::Animation::is_instance(scope, target) {

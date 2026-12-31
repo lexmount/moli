@@ -12,20 +12,14 @@ pub(in crate::context_bootstrap) const RANGE_RECORD_ID_INTERNAL_FIELD_INDEX: usi
 pub(in crate::context_bootstrap) const RANGE_WRAPPER_INTERNAL_FIELD_COUNT: usize = 3;
 const RANGE_ATTRIBUTE_CONTAINER_SLOT: &str = "__moliRangeAttributeContainer";
 
-// Constructors read ordinary wrappers before branding is complete. Only native
-// world wrappers and registered native Proxies may use another object's storage.
+// Constructors may read storage before branding is complete. Isolated
+// world wrappers keep their range state on the shared owner.
 pub(in crate::context_bootstrap) fn range_backing_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let range = world_wrappers::owner(scope, range);
-    if range.is_proxy() {
-        let target = moli_webapi_declare::web_api_object_target(scope, range)?;
-        crate::web_api_interfaces::AbstractRange::is_instance(scope, target)
-            .then(|| world_wrappers::owner(scope, target))
-    } else {
-        Some(range)
-    }
+    (!range.is_proxy()).then_some(range)
 }
 
 pub(in crate::context_bootstrap) fn range_in_current_world<'s>(

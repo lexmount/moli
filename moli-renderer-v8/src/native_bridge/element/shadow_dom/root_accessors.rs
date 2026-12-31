@@ -214,7 +214,7 @@ pub(crate) fn ensure_shadow_root_adopted_style_sheets_initialized<'s>(
     handle: crate::document_runtime::DomHandle,
     holder: v8::Local<'s, v8::Object>,
 ) {
-    let Some(holder) = node_backing_object(scope, holder) else {
+    let Some(holder) = node_backing_object(holder) else {
         return;
     };
     if let Some(existing) = get_private_value(scope, holder, SHADOW_ROOT_ADOPTED_STYLE_SHEETS_SLOT)
@@ -704,7 +704,7 @@ fn get_shadow_root_style_sheets_for_receiver<'s>(
     receiver: v8::Local<'s, v8::Object>,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = node_backing_object(scope, receiver) else {
+    let Some(receiver) = node_backing_object(receiver) else {
         throw_shadow_root_style_sheets_illegal_invocation(scope, "styleSheets");
         return;
     };

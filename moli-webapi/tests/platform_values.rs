@@ -309,29 +309,26 @@ fn css_values_parse_and_mutate_without_a_document_or_style_host() {
 }
 
 #[test]
-fn css_value_accessors_use_the_registered_target_and_keep_primitive_slots() {
+fn borrowed_css_value_accessors_keep_primitive_slots() {
     with_values(|scope| {
         let unit = css_values::new_unit_value(scope, 25., "px");
         let keyword = css_values::new_keyword_value(scope, "block".into());
-        for (name, target) in [("unitAlias", unit), ("keywordAlias", keyword)] {
-            let proxy = v8::Proxy::new(scope, target, v8::Object::new(scope)).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            publish(scope, name, proxy.into());
-        }
+        publish(scope, "unit", unit);
+        publish(scope, "keyword", keyword);
         eval(
             scope,
             r#"(() => {
             const marker = {};
             let calls = 0;
-            unitAlias.value = {valueOf() { calls++; return -0; }};
-            keywordAlias.value = {toString() { calls++; return '雪🌊'; }};
-            check(calls === 2 && keywordAlias.value === '雪🌊' && String(keywordAlias) === '雪🌊');
-            check(unitAlias.unit === 'px' && Object.is(unitAlias.value, -0) && String(unitAlias) === '0px');
-            try { keywordAlias.value = {toString() { throw marker; }}; throw Error('missing throw'); }
+            Reflect.set(CSSUnitValue.prototype, 'value', {valueOf() { calls++; return -0; }}, unit);
+            Reflect.set(CSSKeywordValue.prototype, 'value', {toString() { calls++; return '雪🌊'; }}, keyword);
+            check(calls === 2 && keyword.value === '雪🌊' && String(keyword) === '雪🌊');
+            check(unit.unit === 'px' && Object.is(unit.value, -0) && String(unit) === '0px');
+            try { keyword.value = {toString() { throw marker; }}; throw Error('missing throw'); }
             catch (error) { check(error === marker); }
-            check(keywordAlias.value === '雪🌊');
+            check(keyword.value === '雪🌊');
             const {get, set} = Object.getOwnPropertyDescriptor(CSSKeywordValue.prototype, 'value');
-            for (const fake of [Object.create(keywordAlias), new Proxy(keywordAlias, {}), unitAlias]) {
+            for (const fake of [Object.create(keyword), new Proxy(keyword, {}), unit]) {
                 try { get.call(fake); throw Error('accepted getter receiver'); }
                 catch (error) { check(error instanceof TypeError); }
                 try { set.call(fake, {toString() { throw marker; }}); throw Error('accepted setter receiver'); }
@@ -538,14 +535,26 @@ fn exception_conversions_read_the_same_native_target_as_the_accessors() {
         let handler = v8::Object::new(scope);
         let proxy = v8::Proxy::new(scope, object, handler).unwrap();
         assert!(dom_exception::dom_exception_clone_fields(scope, proxy.into()).is_none());
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        publish(scope, "transportProxy", proxy.into());
-        assert!(eval(scope, "transportProxy.message === 'native message' && transportProxy.streamErrorCode === 7").is_true());
-        let (message, _) = dom_exception::dom_exception_clone_fields(scope, proxy.into()).unwrap();
+        assert!(
+            dom_exception::web_transport_error_clone_payload_from_object(scope, proxy.into())
+                .is_none()
+        );
+        publish(scope, "transport", object);
+        assert!(
+            eval(
+                scope,
+                "transport.message === 'native message' && transport.streamErrorCode === 7"
+            )
+            .is_true()
+        );
+        assert_eq!(
+            object.set_prototype(scope, v8::null(scope).into()),
+            Some(true)
+        );
+        let (message, _) = dom_exception::dom_exception_clone_fields(scope, object).unwrap();
         assert_eq!(message, "native message");
         let payload =
-            dom_exception::web_transport_error_clone_payload_from_object(scope, proxy.into())
-                .unwrap();
+            dom_exception::web_transport_error_clone_payload_from_object(scope, object).unwrap();
         assert_eq!(payload.stream_error_code, Some(7));
         proxy.revoke();
         assert!(

@@ -248,7 +248,7 @@ fn detached_node_backing_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let receiver = node_backing_object(scope, receiver)?;
+    let receiver = node_backing_object(receiver)?;
     get_private_value(scope, receiver, super::document::DETACHED_STATE_SLOT)?;
     Some(receiver)
 }
@@ -742,17 +742,12 @@ pub(crate) fn install_node_template_bindings<'s>(
     }
 }
 
-// Native factories read regular wrappers before branding is complete. Proxy
-// state comes only from a backing object admitted by the shared brand registry.
-pub(super) fn node_backing_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if !object.is_proxy() {
-        return Some(object);
-    }
-    let instance = web_api_interfaces::Node::DESCRIPTOR.resolve_instance(scope, object)?;
-    Some(instance.target())
+// Factories may access a native wrapper while its brand is still being
+// installed. Never consult a proxy or its target for private node state.
+pub(super) fn node_backing_object(
+    object: v8::Local<'_, v8::Object>,
+) -> Option<v8::Local<'_, v8::Object>> {
+    (!object.is_proxy()).then_some(object)
 }
 
 pub(crate) fn node_runtime_and_handle_from_object(
@@ -760,8 +755,7 @@ pub(crate) fn node_runtime_and_handle_from_object(
     object: v8::Local<'_, v8::Object>,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
     let object = v8::Local::new(scope, object);
-    let object =
-        node_backing_object(scope, object).context("Node receiver has no native backing")?;
+    let object = node_backing_object(object).context("Node receiver has no native backing")?;
     live_node_from_target(scope, object)
 }
 
@@ -790,13 +784,11 @@ pub(crate) fn node_runtime_and_handle_from_object_or_detached<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
-    let object =
-        node_backing_object(scope, object).context("Node receiver has no native backing")?;
+    let object = node_backing_object(object).context("Node receiver has no native backing")?;
     node_runtime_and_handle_from_target_or_detached(scope, object)
 }
 
-// Web IDL has already unwrapped registered native proxies. Identity reads use
-// private slots and the producer's context directly, without entering its realm.
+// Read private slots and the producer's context without entering its realm.
 fn node_runtime_and_handle_from_target_or_detached<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -817,7 +809,7 @@ fn node_runtime_and_handle_from_target_or_detached<'s>(
 }
 
 /// Resolve a DOM interface argument using native identity, without consulting
-/// author properties. Only registered native proxies can expose a backing node.
+/// author properties.
 pub(crate) fn branded_node_handle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,

@@ -44,7 +44,7 @@ pub(in crate::native_bridge) fn get_or_create_adopted_style_sheets_array<'s>(
     holder: v8::Local<'s, v8::Object>,
     owner: AdoptedStyleSheetsArrayOwner,
 ) -> Option<v8::Local<'s, v8::Array>> {
-    let holder = node_backing_object(scope, holder)?;
+    let holder = node_backing_object(holder)?;
     if let Some(array) = get_private_value(scope, holder, ADOPTED_STYLE_SHEETS_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     {

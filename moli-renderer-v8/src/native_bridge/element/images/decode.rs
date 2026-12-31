@@ -8,8 +8,7 @@ pub(in crate::native_bridge) fn image_decode_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .unwrap_or_else(|| args.this());
+    let receiver = args.this();
     let realm = receiver
         .get_creation_context(scope)
         .unwrap_or_else(|| scope.get_current_context());

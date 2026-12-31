@@ -282,7 +282,7 @@ fn sync_adopted_style_sheets_array_owner<'s>(
         AdoptedStyleSheetsArrayOwner::ShadowRoot(handle) => handle,
     };
     let is_current = node_wrapper_from_handle(scope, owner_handle)
-        .and_then(|holder| node_backing_object(scope, holder))
+        .and_then(|holder| node_backing_object(holder))
         .and_then(|holder| get_private_value(scope, holder, ADOPTED_STYLE_SHEETS_SLOT))
         .is_some_and(|current| current.strict_equals(array.into()));
     if is_current {

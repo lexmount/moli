@@ -33,7 +33,7 @@ pub(crate) fn css_keyframes_rule_css_rules_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let rules = css_keyframes_rule_rules_array(scope, this);
     rv.set(rules.into());
 }
@@ -185,7 +185,7 @@ pub(crate) fn css_keyframes_rule_append_rule_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CssKeyframesRuleAppendRuleArgs>(scope, &args) else {
         return;
     };
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let rules = css_keyframes_rule_rules_array(scope, this);
     let parent_style_sheet = get_private_value(scope, this, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
@@ -220,7 +220,7 @@ pub(crate) fn css_keyframes_rule_delete_rule_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CssKeyframesRuleDeleteRuleArgs>(scope, &args) else {
         return;
     };
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let rules = css_keyframes_rule_rules_array(scope, this);
     if let Some(index) = find_css_keyframe_rule_index(scope, this, &parsed.key) {
         let parent_style_sheet = get_private_value(scope, this, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
@@ -257,7 +257,7 @@ pub(crate) fn css_keyframes_rule_find_rule_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CssKeyframesRuleFindRuleArgs>(scope, &args) else {
         return;
     };
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let rules = css_keyframes_rule_rules_array(scope, this);
     if let Some(index) = find_css_keyframe_rule_index(scope, this, &parsed.key)
         && let Some(rule) = css_rule_list_item(scope, rules, index)
@@ -273,7 +273,7 @@ pub(crate) fn css_keyframes_rule_name_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let name = css_rule_native_keyframes_name(scope, this).unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &name));
 }
@@ -288,6 +288,6 @@ pub(crate) fn css_keyframes_rule_name_setter_callback<'s>(
     else {
         return;
     };
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     apply_css_keyframes_rule_name_mutation(scope, this, &name);
 }

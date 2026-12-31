@@ -891,7 +891,7 @@ pub(crate) fn css_keyframe_rule_key_text_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let key_text = css_rule_native_keyframe_selector_text(scope, this).unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &key_text));
 }
@@ -910,7 +910,7 @@ pub(crate) fn css_keyframe_rule_key_text_setter_callback<'s>(
         throw_dom_exception_value(scope, "Invalid keyframe selector.", "SyntaxError");
         return;
     };
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     apply_css_keyframe_rule_selector_mutation(scope, this, selectors);
     rv.set_undefined();
 }
@@ -920,7 +920,7 @@ pub(crate) fn css_keyframe_rule_style_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let style = css_keyframe_rule_style_object(scope, this);
     rv.set(style.into());
 }

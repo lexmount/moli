@@ -629,7 +629,7 @@ fn svg_animated_length_attribute_getter<'s>(
     let Some(context) = owner.get_creation_context(scope) else {
         return;
     };
-    // Registered native Proxies share their target's cache and producer realm.
+    // Allocate cached values in the element's realm even for borrowed getters.
     let scope = &mut v8::ContextScope::new(scope, context);
     let slot = svg_animated_length_attribute_slot(name);
     if let Some(value) = get_private_value(scope, owner, slot) {

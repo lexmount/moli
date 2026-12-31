@@ -157,37 +157,19 @@
 //! `web_api_constructor!(interfaces::Interface, callback)` when construction does not
 //! already go through a named object declaration. Only successful construction
 //! brands the resulting native object; constructors and prototypes are not
-//! instances. A factory implemented with a native Proxy must brand its target
-//! and call `register_web_api_proxy` with its private handler before publication.
-//! The handler belongs to that exact Proxy; author wrappers and revoked Proxies
-//! fail identity checks without invoking traps. Registration grants no clone
-//! capability. Native factories select names from their own descriptors, never
-//! from JavaScript properties such as `new.target.name`. Include detached nodes,
-//! workers, iterators, fallback events, and deserialization paths when adding a
+//! instances. A JavaScript Proxy has no Web IDL identity, including one
+//! created by the host. Its target is never consulted during a brand check.
+//! Native factories select names from their descriptors, independent of
+//! JavaScript properties such as `new.target.name`. Include detached nodes,
+//! workers, iterators, fallback events and deserialization when adding a
 //! factory. Receiver identity does not replace resource or realm authorization.
 //!
-//! # Backing objects and JavaScript identity
+//! # JavaScript identity
 //!
-//! Native Proxy factories expose a canonical JavaScript wrapper, while
-//! `web_api_object_target` resolves its native backing without running traps.
-//! These identities serve different purposes:
-//!
-//! - JavaScript identity belongs to the canonical wrapper or Proxy. Preserve it
-//!   for returned arguments, cached objects, DOM relations and realm selection.
-//! - Native identity, handles, runtime pointers, delegates and private state
-//!   belong to the backing object. Resolve that object before reading or
-//!   writing private slots; a receiver brand check does not unwrap `this`.
-//! - DOM state belongs to the Rust DOM host. A wrapper is an access path to
-//!   that state, not another independent DOM snapshot.
-//!
-//! A Proxy must not receive mirrored private slots or participate in dual
-//! writes. Keeping the canonical wrapper in a native identity cache is a
-//! separate operation from initializing its backing. Do not remove that
-//! association when eliminating private-state copies. In particular, resolving
-//! a native receiver or argument must not replace the JavaScript argument that
-//! an API is required to return, or publish the backing as a new wrapper.
-//! Factories can initialize a native holder before branding it. Author-created
-//! and revoked Proxies cannot supply a backing object.
+//! [`WebApiInstance::target`] returns the validated object itself. Preserve
+//! its identity for returned arguments, cached objects and DOM relations.
+//! Different worlds may still have distinct wrappers for the same Rust object.
+//! Keep native state on its owner and select the wrapper for the caller's realm.
 //!
 //! Identity alone grants neither serialization nor transfer capability.
 //! Structured-clone serializers route every identified object through their
@@ -247,7 +229,7 @@
 //! installing the members on the exact registered prototype. The latter lets
 //! a host opt in by owning interface. Use either only if **all** valid
 //! receivers in the isolate use that template. V8 rejects other templates
-//! before entering Rust, including generic shells and native Proxies.
+//! before entering Rust, including generic shells.
 //! Realm-specific members installed after template construction can use
 //! `#[webapi(fragment, receiver = [interfaces::Crypto], signature)]` when
 //! they have a single audited receiver. The realm still controls exposure.
@@ -396,8 +378,8 @@ pub use brand::{
     WebApiInstance, WebApiObjectTemplate, WebApiType, enable_web_api_signatures,
     enable_web_api_signatures_for, implements_interface, initialize_web_api_object,
     register_plain_receiver, register_web_api_constructor, register_web_api_interfaces,
-    register_web_api_proxy, register_web_api_type_field, web_api_object, web_api_object_target,
-    web_api_object_template, web_api_object_type, web_api_object_with_prototype,
+    register_web_api_type_field, web_api_object, web_api_object_target, web_api_object_template,
+    web_api_object_type, web_api_object_with_prototype,
 };
 
 pub use cross_origin::{

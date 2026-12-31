@@ -267,7 +267,7 @@ pub(crate) fn detached_native_handle_for_runtime<'s>(
     runtime_ptr: *mut PageScriptHost,
     node: v8::Local<'s, v8::Object>,
 ) -> Option<DomHandle> {
-    let node = node_backing_object(scope, node)?;
+    let node = node_backing_object(node)?;
     let value = get_private_value(scope, node, DETACHED_NATIVE_HANDLE_SLOT)?;
     let big = v8::Local::<v8::BigInt>::try_from(value).ok()?;
     let (index, lossless) = big.u64_value();
@@ -461,7 +461,7 @@ pub(crate) fn detached_native_object_for_handle<'s>(
             })
             .unwrap_or(wrapper)
     };
-    let backing = node_backing_object(scope, object)?;
+    let backing = node_backing_object(object)?;
     let value = v8::BigInt::new_from_u64(scope, handle.index() as u64);
     set_private_value(scope, backing, DETACHED_NATIVE_HANDLE_SLOT, value.into());
     Some(object)
@@ -486,10 +486,8 @@ pub(in crate::native_bridge) fn canonical_detached_node_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let backing = node_backing_object(scope, node)?;
-    // This slot is an identity association, not a copy of native state. Keep
-    // it on the backing too so aliases need no realm or host lookup to find
-    // the canonical Proxy after adoption.
+    let backing = node_backing_object(node)?;
+    // A node adopted into the live tree can retain its original wrapper.
     Some(get_private_object(scope, backing, DOM_PARSER_FOREIGN_NODE_SLOT).unwrap_or(backing))
 }
 
@@ -644,13 +642,11 @@ pub(in crate::native_bridge) fn define_detached_native_handle(
     handle: DomHandle,
 ) {
     let node = v8::Local::new(scope, node);
-    let Some(backing) = node_backing_object(scope, node) else {
+    let Some(backing) = node_backing_object(node) else {
         return;
     };
     let value = v8::BigInt::new_from_u64(scope, handle.index() as u64);
     set_private_value(scope, backing, DETACHED_NATIVE_HANDLE_SLOT, value.into());
-    // The handle lives only on the backing. The wrapper association must keep
-    // the factory's canonical JavaScript object, including a native Proxy.
     pair_detached_native_handle_with_wrapper(scope, node, handle);
 }
 
@@ -1164,7 +1160,7 @@ pub(in crate::native_bridge::document) fn detached_state_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let node = node_backing_object(scope, node)?;
+    let node = node_backing_object(node)?;
     get_private_object(scope, node, DETACHED_STATE_SLOT)
 }
 
@@ -1172,7 +1168,7 @@ pub(in crate::native_bridge::document) fn detached_live_delegate_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let node = node_backing_object(scope, node)?;
+    let node = node_backing_object(node)?;
     DetachedLiveDelegate::get_object(scope, node)
 }
 
@@ -1392,7 +1388,7 @@ pub(in crate::native_bridge::document) fn define_detached_state<'s>(
     object: v8::Local<'s, v8::Object>,
     state: v8::Local<'s, v8::Object>,
 ) {
-    if let Some(backing) = node_backing_object(scope, object) {
+    if let Some(backing) = node_backing_object(object) {
         set_private_value(scope, backing, DETACHED_STATE_SLOT, state.into());
     }
 }

@@ -547,7 +547,7 @@ pub(crate) fn ensure_detached_document_implementation<'s>(
     document: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let document = canonical_detached_node_object(scope, document)?;
-    let backing = crate::native_bridge::node::node_backing_object(scope, document)?;
+    let backing = crate::native_bridge::node::node_backing_object(document)?;
     if let Some(cached) = get_private_object(scope, backing, DETACHED_DOCUMENT_IMPLEMENTATION_SLOT)
     {
         return Some(cached);

@@ -146,7 +146,7 @@ fn set_detached_live_delegate(
     live_wrapper: v8::Local<'_, v8::Object>,
 ) -> Option<()> {
     let foreign = v8::Local::new(scope, foreign);
-    let foreign = node_backing_object(scope, foreign)?;
+    let foreign = node_backing_object(foreign)?;
     let live_wrapper = v8::Local::new(scope, live_wrapper);
     // Rebinding to the backing itself restores its own runtime/handle. Clear
     // any previous delegate rather than leaving it stale or creating a cycle.
@@ -179,7 +179,7 @@ fn set_foreign_identity_live_handle(
     live_handle: DomHandle,
 ) {
     let foreign = v8::Local::new(scope, foreign);
-    let Some(foreign) = node_backing_object(scope, foreign) else {
+    let Some(foreign) = node_backing_object(foreign) else {
         return;
     };
     let value = v8::BigInt::new_from_u64(scope, live_handle.index() as u64);

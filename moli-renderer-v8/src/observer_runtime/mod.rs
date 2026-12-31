@@ -1009,9 +1009,7 @@ pub(super) fn mutation_observer_observe_callback<'s>(
             return;
         }
     };
-    let raw_target = moli_webapi_declare::web_api_object_target(scope, parsed.target)
-        .unwrap_or(parsed.target)
-        .into();
+    let raw_target = parsed.target.into();
     let Some(target) = callback_value_dom_handle(scope, raw_target)
         .or_else(|| detached_native_target_handle(scope, raw_target))
     else {
