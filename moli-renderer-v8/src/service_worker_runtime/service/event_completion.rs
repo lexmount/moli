@@ -347,6 +347,7 @@ fn service_worker_fetch_diagnostic_from_job_result(
         method: job.request.method.clone(),
         request_headers: job.request.request_headers.to_byte_strings(),
         request_body: job.request.body.clone(),
+        load_metadata: Some(job.request.load_metadata()),
         destination: service_worker_fetch_diagnostic_destination(job.network_context.resource_type)
             .to_owned(),
         result,

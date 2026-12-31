@@ -436,6 +436,8 @@ impl ResourceLoadPriority {
 /// Loading metadata captured alongside the request sent to DevTools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestLoadMetadata {
+    /// A Blob or File was part of the upload before it was buffered for transport.
+    pub has_blob_upload: bool,
     pub initial_priority: ResourceLoadPriority,
     pub referrer_policy: &'static str,
 }
@@ -444,6 +446,7 @@ impl RequestLoadMetadata {
     pub fn new(initial_priority: ResourceLoadPriority, referrer_policy: &str) -> Self {
         Self {
             initial_priority,
+            has_blob_upload: false,
             referrer_policy: crate::referrer_policy::VALID_REFERRER_POLICIES
                 .iter()
                 .copied()
@@ -569,6 +572,7 @@ pub struct ScriptFetchRequestMetadata {
 /// have dedicated request fields instead of duplicating them here.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SubresourceRequestMetadata {
+    pub has_blob_upload: bool,
     pub referrer_policy: Option<String>,
     pub document_referrer_policy: Option<String>,
     pub integrity: Option<String>,
@@ -872,11 +876,26 @@ impl Request {
             self.priority_hints.fetch_priority = metadata.fetch_priority;
         }
         self.script_scheduler_priority = metadata.scheduler_priority;
-        self.subresource_request_metadata = Some(SubresourceRequestMetadata {
-            referrer_policy: metadata.referrer_policy,
-            document_referrer_policy: metadata.document_referrer_policy,
-            integrity: metadata.integrity,
-        });
+        let resource = self.subresource_request_metadata.get_or_insert_default();
+        resource.referrer_policy = metadata.referrer_policy;
+        resource.document_referrer_policy = metadata.document_referrer_policy;
+        resource.integrity = metadata.integrity;
+        self
+    }
+
+    pub fn has_blob_upload(&self) -> bool {
+        self.body.is_some()
+            && self
+                .subresource_request_metadata()
+                .is_some_and(|info| info.has_blob_upload)
+    }
+
+    pub fn with_blob_upload(mut self, has_blob_upload: bool) -> Self {
+        if has_blob_upload || self.subresource_request_metadata.is_some() {
+            self.subresource_request_metadata
+                .get_or_insert_default()
+                .has_blob_upload = has_blob_upload;
+        }
         self
     }
 
@@ -1050,7 +1069,9 @@ impl Request {
         } else {
             crate::runtime::request_fetch_load_priority(self)
         };
-        RequestLoadMetadata::new(priority, self.effective_referrer_policy())
+        let mut metadata = RequestLoadMetadata::new(priority, self.effective_referrer_policy());
+        metadata.has_blob_upload = self.has_blob_upload();
+        metadata
     }
 
     /// Computes Referer from the selected source without consulting cookie state.
@@ -1372,8 +1393,7 @@ impl Request {
         }
         if rewrites_method {
             self.method = "GET".to_owned();
-            self.body = None;
-            self.body_text = None;
+            self.set_body(None, None);
             self.request_headers
                 .retain(|(name, _)| !is_request_body_header_name(name));
         }
@@ -1479,6 +1499,11 @@ impl Request {
     pub fn set_body(&mut self, body: Option<bytes::Bytes>, text: Option<std::sync::Arc<str>>) {
         self.body = body;
         self.body_text = text;
+        // Redirect rewrites and explicit Fetch.continueRequest replacements
+        // discard the source along with the previous upload.
+        if let Some(metadata) = self.subresource_request_metadata.as_mut() {
+            metadata.has_blob_upload = false;
+        }
     }
 
     pub fn body_text(&self) -> Option<std::borrow::Cow<'_, str>> {

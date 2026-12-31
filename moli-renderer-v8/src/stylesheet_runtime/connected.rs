@@ -2577,6 +2577,7 @@ fn connected_link_readiness_request(
     } else if !options.link_fetch_options.is_empty() {
         request =
             request.with_subresource_request_metadata(moli_fetch::SubresourceRequestMetadata {
+                has_blob_upload: false,
                 referrer_policy: options
                     .link_fetch_options
                     .referrer_policy()

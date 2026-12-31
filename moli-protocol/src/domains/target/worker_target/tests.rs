@@ -3117,6 +3117,7 @@ fn service_worker_fetch_diagnostics_bind_the_exact_run_and_enabled_sessions() {
     conn.install_browser_context_fixture_for_test(browser_context);
 
     let diagnostic = RendererServiceWorkerFetchDiagnostic {
+        load_metadata: None,
         internal_id: 101,
         document_url: "https://example.test/app/".to_owned(),
         request_url: "https://example.test/api".to_owned(),
@@ -3200,6 +3201,7 @@ fn service_worker_fetch_diagnostics_bind_the_exact_run_and_enabled_sessions() {
 fn service_worker_fetch_diagnostics_emit_network_event_shape() {
     let diagnostics = vec![
         RendererServiceWorkerFetchDiagnostic {
+            load_metadata: None,
             internal_id: 101,
             document_url: "https://example.test/app/".to_owned(),
             request_url: "https://example.test/api".to_owned(),
@@ -3216,6 +3218,7 @@ fn service_worker_fetch_diagnostics_emit_network_event_shape() {
             },
         },
         RendererServiceWorkerFetchDiagnostic {
+            load_metadata: None,
             internal_id: 102,
             document_url: "https://example.test/app/".to_owned(),
             request_url: "https://example.test/fallback".to_owned(),
@@ -3226,6 +3229,7 @@ fn service_worker_fetch_diagnostics_emit_network_event_shape() {
             result: RendererServiceWorkerFetchDiagnosticResult::Fallback,
         },
         RendererServiceWorkerFetchDiagnostic {
+            load_metadata: None,
             internal_id: 103,
             document_url: "https://example.test/app/".to_owned(),
             request_url: "https://example.test/failure".to_owned(),
@@ -3351,6 +3355,7 @@ fn service_worker_fetch_diagnostics_emit_network_event_shape() {
 #[test]
 fn service_worker_fetch_diagnostic_aborted_failure_sets_loading_failed_canceled() {
     let diagnostics = vec![RendererServiceWorkerFetchDiagnostic {
+        load_metadata: None,
         internal_id: 104,
         document_url: "https://example.test/app/".to_owned(),
         request_url: "https://example.test/abort".to_owned(),

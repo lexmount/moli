@@ -159,6 +159,7 @@ pub(crate) struct RequestInputSnapshot {
     pub duplex: String,
     pub body: Option<bytes::Bytes>,
     pub body_unusable: bool,
+    pub has_blob_upload: bool,
     pub headers: Vec<(String, String)>,
     pub signal: Option<v8::Global<v8::Object>>,
 }
@@ -180,6 +181,7 @@ impl RequestInputSnapshot {
             duplex: "half".to_owned(),
             body: None,
             body_unusable: false,
+            has_blob_upload: false,
             headers: Vec::new(),
             signal: None,
         }
@@ -324,6 +326,7 @@ fn request_input_snapshot_from_private_slots<'s>(
         // when it actually inherits the body.
         body: None,
         body_unusable,
+        has_blob_upload: false,
         headers,
         signal,
     })

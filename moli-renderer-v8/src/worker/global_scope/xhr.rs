@@ -13,6 +13,7 @@ pub(in crate::worker) struct PreparedWorkerXhrSendRequest {
     method: String,
     request_headers: moli_fetch::RequestHeaders,
     send_body: Option<bytes::Bytes>,
+    has_blob_upload: bool,
     credentials_mode: RequestCredentialsMode,
 }
 
@@ -349,6 +350,7 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
                     prepared.method,
                     prepared.request_headers,
                     prepared.send_body,
+                    prepared.has_blob_upload,
                     SubresourceResourceType::Xhr,
                     error,
                 );
@@ -465,12 +467,12 @@ fn worker_xhr_request(
             ..Default::default()
         });
     }
-    request
+    request.with_blob_upload(prepared.has_blob_upload)
 }
 
 fn worker_xhr_info(prepared: &PreparedWorkerXhrSendRequest) -> PendingSubresourceFetchInfo {
     PendingSubresourceFetchInfo {
-        load_metadata: None,
+        load_metadata: crate::network_host::upload_metadata(prepared.has_blob_upload),
         internal_id: crate::network::interception_control::next_subresource_request_id(),
         network_request_handle: Some(
             crate::network::interception_control::next_subresource_network_handle(),
@@ -630,6 +632,7 @@ pub(in crate::worker) fn drain_worker_xhr_completion(
             info.method.clone(),
             info.request_headers.clone(),
             info.request_body_bytes.clone(),
+            info.load_metadata,
             info.resource_type,
             error.clone(),
         );
@@ -684,6 +687,7 @@ pub(in crate::worker) fn prepare_worker_xhr_send_request<'s>(
         request_headers: moli_fetch::RequestHeaders::from_byte_strings(&request_headers)
             .expect("validated worker XHR headers are ByteStrings"),
         send_body: prepared_body.body,
+        has_blob_upload: prepared_body.has_blob_upload,
         credentials_mode,
     })
 }

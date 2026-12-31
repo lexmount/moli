@@ -1063,23 +1063,29 @@ pub(super) fn emit_network_before_request_sent(
         "type": resource_type.as_cdp_type(),
         "hasUserGesture": false,
     });
-    // Preserve field order and move the request, including any body,
-    // directly into the event instead of serializing the subtree twice.
+    // Network only advertises the presence of Blob/File uploads. Fetch
+    // interception still needs the original bytes, including multipart data.
+    let has_blob_upload = network_event
+        .load_metadata
+        .is_some_and(|metadata| metadata.has_blob_upload);
+    let body = network_event
+        .request_body
+        .as_ref()
+        .filter(|_| !has_blob_upload);
     params["request"] = cdp_request_payload(
         &network_event.url,
         network_event.method.as_deref().unwrap_or_default(),
         &network_event.request_headers,
-        network_event
-            .request_body
-            .as_ref()
-            .map(|body| body.text.as_str()),
+        body.map(|body| body.text.as_str()),
         cookie_header_report,
         resource_type,
         network_event.load_metadata,
     );
-    // Chromium reports an empty upload of a subresource as one empty entry,
-    // and that of a navigation without entries.
-    if let Some(body) = network_event.request_body.as_ref()
+    if has_blob_upload && network_event.request_body.is_some() {
+        params["request"]["hasPostData"] = Value::Bool(true);
+    }
+    // Chromium reports an empty subresource upload as one empty entry.
+    if let Some(body) = body
         && (!body.text.is_empty() || resource_type != DevToolsNetworkResourceType::Document)
     {
         insert_post_data_entries(&mut params["request"], body);
@@ -1178,9 +1184,12 @@ fn fetch_request_payload(network_event: &NetworkRequestEvent) -> Value {
             .unwrap_or(DevToolsNetworkResourceType::Other),
         network_event.load_metadata,
     );
-    // Chromium's network service drops empty uploads before Fetch sees them.
+    // An empty Blob still reaches Fetch as a body element, unlike empty text.
     if let Some(body) = network_event.request_body.as_ref()
-        && !body.text.is_empty()
+        && (!body.text.is_empty()
+            || network_event
+                .load_metadata
+                .is_some_and(|metadata| metadata.has_blob_upload))
     {
         insert_post_data_entries(&mut request, body);
     }
@@ -1209,9 +1218,11 @@ pub(crate) fn cdp_request_payload(
     resource_type: DevToolsNetworkResourceType,
     load_metadata: Option<RequestLoadMetadata>,
 ) -> Value {
-    let load_metadata = load_metadata.unwrap_or_else(|| RequestLoadMetadata {
-        initial_priority: default_request_priority(resource_type),
-        referrer_policy: moli_fetch::DEFAULT_REFERRER_POLICY,
+    let load_metadata = load_metadata.unwrap_or_else(|| {
+        RequestLoadMetadata::new(
+            default_request_priority(resource_type),
+            moli_fetch::DEFAULT_REFERRER_POLICY,
+        )
     });
     let initial_priority = match load_metadata.initial_priority {
         ResourceLoadPriority::VeryLow => "VeryLow",
@@ -1230,7 +1241,9 @@ pub(crate) fn cdp_request_payload(
     });
     // Keep the existing header map, as for responseReceived.
     request["headers"] = Value::Object(request_headers_as_json_object(headers, cookie_report));
-    if let Some(body) = body {
+    if let Some(body) = body
+        && !(load_metadata.has_blob_upload && body.is_empty())
+    {
         request["postData"] = json!(body);
     }
     request
@@ -1996,10 +2009,10 @@ mod tests {
             None,
             &[],
             DevToolsNetworkResourceType::Fetch,
-            Some(moli_fetch::RequestLoadMetadata {
-                initial_priority: moli_fetch::ResourceLoadPriority::Low,
-                referrer_policy: "no-referrer",
-            }),
+            Some(moli_fetch::RequestLoadMetadata::new(
+                moli_fetch::ResourceLoadPriority::Low,
+                "no-referrer",
+            )),
             SubresourceRequestInitiatorType::Script,
             Some((
                 &redirect_url,

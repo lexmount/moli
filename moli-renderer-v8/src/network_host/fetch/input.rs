@@ -27,6 +27,8 @@ impl<'s> FetchInput<'s> {
         if let Some(owner) = body_owner
             && !request.body_unusable
         {
+            request.has_blob_upload =
+                crate::network_host::body_source::network_body_has_blob_upload(scope, owner);
             request.body = try_network_body_bytes_from_object(scope, owner)
                 .map_err(|_| {
                     webidl::WebIdlError::custom_message("Failed to materialize request body")
@@ -90,6 +92,7 @@ impl<'s> FetchInput<'s> {
         )?;
         if let Some(body) = body {
             append_default_body_content_type(&mut request.headers, body.content_type.as_deref());
+            request.has_blob_upload = body.source.has_blob_upload();
             request.body = Some(match body.source {
                 PreparedBodySource::Stream(_) => {
                     request.validate_stream_body(duplex_present)?;

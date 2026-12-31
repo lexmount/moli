@@ -10,8 +10,9 @@ pub struct RendererNavigationInitiator {
     data: Arc<RendererNavigationInitiatorData>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct RendererNavigationInitiatorData {
+    has_blob_upload: bool,
     url: url::Url,
     origin: String,
     referrer_policy: String,
@@ -27,6 +28,7 @@ impl RendererNavigationInitiator {
     ) -> Self {
         Self {
             data: Arc::new(RendererNavigationInitiatorData {
+                has_blob_upload: false,
                 url,
                 referrer_policy: if origin.is_opaque() {
                     "no-referrer".to_owned()
@@ -65,18 +67,26 @@ impl RendererNavigationInitiator {
         }
     }
 
+    pub(crate) fn with_blob_upload(mut self, has_blob_upload: bool) -> Self {
+        Arc::make_mut(&mut self.data).has_blob_upload = has_blob_upload;
+        self
+    }
+
     pub fn request_metadata(&self) -> moli_fetch::SubresourceRequestMetadata {
         moli_fetch::SubresourceRequestMetadata {
+            has_blob_upload: self.data.has_blob_upload,
             referrer_policy: Some(self.data.referrer_policy.clone()),
             ..Default::default()
         }
     }
 
     pub fn load_metadata(&self) -> moli_fetch::RequestLoadMetadata {
-        moli_fetch::RequestLoadMetadata::new(
+        let mut metadata = moli_fetch::RequestLoadMetadata::new(
             moli_fetch::ResourceLoadPriority::VeryHigh,
             &self.data.referrer_policy,
-        )
+        );
+        metadata.has_blob_upload = self.data.has_blob_upload;
+        metadata
     }
 
     pub fn document_referrer(&self, destination: &url::Url) -> String {

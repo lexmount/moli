@@ -26,6 +26,7 @@ use crate::network::synchronous_load::{SynchronousLoadOutcome, wait_for_synchron
 use crate::network_host::controlled_resource::{
     ControlledXhrContext, XhrInterceptionRoute, start_buffered_xhr,
 };
+use crate::network_host::upload_metadata;
 use crate::runtime::RendererPageContextCancelReason;
 use moli_fetch::{FetchCancelHandle, RequestMode};
 use std::time::Duration;
@@ -352,6 +353,7 @@ fn send_synchronous_network_xhr(
                 SubresourceResourceType::Xhr,
                 format!("Synchronous XMLHttpRequest aborted because {reason_text}"),
             )
+            .with_load_metadata(upload_metadata(prepared.has_blob_upload))
             .with_request_body_bytes(prepared.send_body),
         );
         apply_xhr_abort(scope, xhr);
@@ -421,6 +423,7 @@ fn send_synchronous_network_xhr(
                     xhr_timeout.unwrap().as_millis()
                 ),
             )
+            .with_load_metadata(upload_metadata(prepared.has_blob_upload))
             .with_request_body_bytes(prepared.send_body);
             if let Some(handle) = native_handle {
                 record = record.with_request_handle(handle);
@@ -449,6 +452,7 @@ fn send_synchronous_network_xhr(
                 SubresourceResourceType::Xhr,
                 format!("Synchronous XMLHttpRequest aborted because {reason_text}"),
             )
+            .with_load_metadata(upload_metadata(prepared.has_blob_upload))
             .with_request_body_bytes(prepared.send_body);
             if let Some(handle) = native_handle {
                 record = record.with_request_handle(handle);
@@ -541,6 +545,7 @@ fn record_xhr_failure(
             SubresourceResourceType::Xhr,
             error_text,
         )
+        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
         .with_request_body_bytes(prepared.send_body),
     );
     if let Some(request_url) = request_url {

@@ -36,6 +36,10 @@ pub(super) fn request_for_pending_subresource(
     request_headers: moli_fetch::RequestHeaders,
     request_body_bytes: Option<bytes::Bytes>,
 ) -> moli_fetch::Request {
+    let has_blob_upload = pending
+        .info
+        .load_metadata
+        .is_some_and(|info| info.has_blob_upload);
     if let Some(request) = pending.captured_request() {
         let mut request = request.clone();
         request.url = request_url.clone();
@@ -53,7 +57,9 @@ pub(super) fn request_for_pending_subresource(
                 .map(std::sync::Arc::from),
         );
         request.request_headers = request_headers;
-        return request.with_redirect_headers(pending.redirect_headers.clone());
+        return request
+            .with_blob_upload(has_blob_upload)
+            .with_redirect_headers(pending.redirect_headers.clone());
     }
 
     let request = moli_fetch::Request::new_browser(
@@ -70,6 +76,7 @@ pub(super) fn request_for_pending_subresource(
             .as_deref()
             .map(std::sync::Arc::from),
     )
+    .with_blob_upload(has_blob_upload)
     .with_redirect_headers(pending.redirect_headers.clone())
     .with_initiator_url(&pending.info.document_url)
     .with_request_mode(pending.request_mode)

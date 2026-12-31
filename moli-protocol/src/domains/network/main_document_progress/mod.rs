@@ -1489,7 +1489,7 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
                 network.request_body_bytes.as_ref(),
             ),
             request_headers: network.request_headers.clone(),
-            load_metadata: None,
+            load_metadata: network.request_load_metadata,
             request_initiator_type: SubresourceRequestInitiatorType::Parser,
             redirect_response: Box::new(None),
             redirect_has_extra_info: false,

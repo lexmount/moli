@@ -1,5 +1,6 @@
 use super::super::*;
 use super::request::PreparedWindowFetchRequest;
+use crate::network_host::upload_metadata;
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, ScriptFetchRequestMetadata,
     should_request_be_blocked_due_to_bad_port,
@@ -39,7 +40,7 @@ pub(super) fn record_intercepted_fetch(
         prepared.network_partition_key,
         prepared.policy_context,
         PendingSubresourceFetchInfo {
-            load_metadata: None,
+            load_metadata: upload_metadata(prepared.has_blob_upload),
             internal_id: 0,
             network_request_handle: None,
             frame_id: prepared.frame_id,
@@ -72,6 +73,7 @@ pub(super) fn reject_offline_fetch(
             SubresourceResourceType::Fetch,
             message.clone(),
         )
+        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
         .with_request_body_bytes(prepared.body),
     );
     message
@@ -93,6 +95,7 @@ pub(super) fn reject_blocked_fetch(
             SubresourceResourceType::Fetch,
             message.clone(),
         )
+        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
         .with_request_body_bytes(prepared.body),
     );
     message
@@ -114,6 +117,7 @@ pub(super) fn reject_policy_blocked_fetch(
             SubresourceResourceType::Fetch,
             message.clone(),
         )
+        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
         .with_request_body_bytes(prepared.body),
     );
     message
@@ -142,6 +146,7 @@ pub(super) fn reject_bad_port_fetch(
             SubresourceResourceType::Fetch,
             message.clone(),
         )
+        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
         .with_request_body_bytes(prepared.body),
     );
     message
@@ -177,6 +182,7 @@ pub(super) fn resolve_local_fetch(
                 SubresourceResourceType::Fetch,
                 local_fetch_error_text(error),
             )
+            .with_load_metadata(upload_metadata(prepared.has_blob_upload))
             .with_request_body_bytes(prepared.body.clone()),
         );
     })?;
@@ -197,6 +203,7 @@ pub(super) fn resolve_local_fetch(
             crate::protocol_types::SubresourceResponseBody::from_fetch_response(&response),
             response.cookie_set_reports.clone(),
         )
+        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
         .with_request_body_bytes(prepared.body.clone())
         .with_from_cache(response.from_cache)
         .with_network_metadata(response.network_metadata.clone()),
@@ -302,6 +309,7 @@ pub(super) fn native_window_fetch_request(
         request = request.with_script_fetch_metadata(metadata);
     }
     request = request
+        .with_blob_upload(prepared.has_blob_upload)
         .with_browser_request_metadata(BrowserRequestMetadata::Fetch)
         .with_subframe_context(prepared.frame_id.is_some());
     Ok(request)

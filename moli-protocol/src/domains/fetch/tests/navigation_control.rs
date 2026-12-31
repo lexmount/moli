@@ -1154,7 +1154,7 @@ async fn continue_request_with_post_data_marks_network_request_as_having_post_da
 
 /// Chrome also shows the contents of the files in `Fetch.requestPaused`.
 #[tokio::test(flavor = "multi_thread")]
-async fn intercepted_multipart_form_navigation_carries_its_file_in_post_data_entries() {
+async fn intercepted_multipart_form_navigation_exposes_file_only_to_fetch() {
     async fn page() -> impl IntoResponse {
         (
             [(CONTENT_TYPE.as_str(), "text/html")],
@@ -1176,6 +1176,15 @@ async fn intercepted_multipart_form_navigation_carries_its_file_in_post_data_ent
     });
     ctx.install_navigation_fixture_for_session_owner(&format!("http://{addr}/page"), Some("SID-1"))
         .await;
+    ctx.with_fixture(|conn| {
+        conn.browser_context
+            .as_mut()
+            .unwrap()
+            .active_page_target_mut()
+            .runtime_slot
+            .enable_primary_network_events();
+    });
+    ctx.sent.clear();
     ctx.process_async(json!({
         "id": 430,
         "method": "Fetch.enable",
@@ -1208,6 +1217,18 @@ async fn intercepted_multipart_form_navigation_carries_its_file_in_post_data_ent
         .iter()
         .find(|message| is_paused(message))
         .expect("multipart form pause");
+    let announced = ctx
+        .sent
+        .iter()
+        .find(|event| {
+            event["method"] == "Network.requestWillBeSent"
+                && event["params"]["requestId"] == paused["params"]["networkId"]
+        })
+        .expect("matching multipart navigation");
+    let request = &announced["params"]["request"];
+    assert_eq!(request["hasPostData"], true);
+    assert!(request.get("postData").is_none());
+    assert!(request.get("postDataEntries").is_none());
 
     let entries = paused["params"]["request"]["postDataEntries"]
         .as_array()

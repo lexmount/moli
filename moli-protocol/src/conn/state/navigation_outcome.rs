@@ -438,6 +438,9 @@ impl NavigationDispatchState {
     pub(crate) fn set_request_body_bytes(&mut self, body: bytes::Bytes) {
         self.request_body = Some(String::from_utf8_lossy(&body).into_owned());
         self.request_body_bytes = Some(body);
+        if let Some(metadata) = self.load_metadata.as_mut() {
+            metadata.has_blob_upload = false;
+        }
     }
 }
 

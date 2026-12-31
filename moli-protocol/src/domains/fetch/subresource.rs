@@ -570,12 +570,11 @@ fn subresource_request_paused_event(
             .and_then(Value::as_str)
             .map(str::to_owned),
         request_headers: request_headers_from_fetch_payload(&event_payload),
-        request_body: NetworkRequestBody::from_parts(
-            event_payload
-                .pointer("/request/postData")
-                .and_then(Value::as_str),
-            request.and_then(|request| request.body_bytes.as_ref()),
-        ),
+        // The wire text field can be absent even for a real upload, e.g.
+        // an empty Blob. Both views come from the same intercepted request.
+        request_body: request.and_then(|request| {
+            NetworkRequestBody::from_parts(request.body.as_deref(), request.body_bytes.as_ref())
+        }),
         load_metadata: request.and_then(|request| request.load_metadata),
         blocked_intercepts,
         ..fetch_pause_network_request(

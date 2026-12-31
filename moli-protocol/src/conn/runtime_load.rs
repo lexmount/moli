@@ -1952,7 +1952,11 @@ impl CdpConnection {
         inputs.auxiliary_document_response = navigation.auxiliary_document_response.clone();
         if let Some(initiator) = navigation.navigation_initiator.as_ref() {
             inputs.navigation_initiator_url = Some(initiator.url().clone());
-            inputs.navigation_request_metadata = Some(initiator.request_metadata());
+            let mut metadata = initiator.request_metadata();
+            metadata.has_blob_upload = navigation
+                .load_metadata
+                .is_some_and(|load| load.has_blob_upload);
+            inputs.navigation_request_metadata = Some(metadata);
             inputs.navigation_request_origin = Some(initiator.origin());
         }
         inputs.redirect_headers = navigation.redirect_headers.clone();

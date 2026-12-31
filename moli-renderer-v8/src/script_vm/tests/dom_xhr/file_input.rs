@@ -269,10 +269,11 @@ fn directory_selected_files_keep_relative_paths_in_wrappers_clones_and_file_list
             let form = global.get(scope, key.into()).unwrap();
             let form = v8::Local::<v8::Object>::try_from(form).unwrap();
             let form = moli_webapi_declare::WebApiInstance::from_object(scope, form).unwrap();
-            let (body, _) = crate::context_bootstrap::form_data_request_body(scope, form)
+            let encoded = crate::context_bootstrap::form_data_request_body(scope, form)
                 .unwrap()
                 .unwrap();
-            let body = String::from_utf8(body).unwrap();
+            assert!(encoded.has_blob_upload);
+            let body = String::from_utf8(encoded.body).unwrap();
             assert!(body.contains("filename=\"folder/a.txt\""), "{body}");
             assert!(body.contains("\r\n\r\nfolder/a.txt\r\n"), "{body}");
             Ok(())

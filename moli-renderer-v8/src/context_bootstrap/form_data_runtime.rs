@@ -9,7 +9,9 @@ use moli_webapi::form_data::storage;
 pub(crate) use callbacks::construct_form_data_entries_for_form;
 pub(super) use moli_webapi::form_data::{build_form_data_constructor_template, new_world_wrapper};
 pub(crate) use multipart_parse::form_data_object_from_multipart_bytes;
-pub(crate) use request_body::{form_data_entries_multipart_body, form_data_request_body};
+pub(crate) use request_body::{
+    EncodedSubmissionBody, form_data_entries_multipart_body, form_data_request_body,
+};
 pub(crate) use serialize::form_data_entries_to_string_pairs;
 
 pub(super) const RUNTIME: moli_webapi::form_data::FormDataRuntime =

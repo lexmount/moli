@@ -416,7 +416,7 @@ pub(crate) use self::file_api::{
     finish_file_reader_read, flush_one_pending_file_reading_task, queue_file_reading_task,
     selected_file_from_object, set_file_relative_path,
 };
-pub(crate) use self::form_data_runtime::form_data_request_body;
+pub(crate) use self::form_data_runtime::{EncodedSubmissionBody, form_data_request_body};
 pub(crate) use self::geometry_clone::{
     GeometryClonePayload, build_geometry_object_from_clone_payload,
     build_geometry_quad_from_cloned_points, geometry_clone_payload_from_instance,

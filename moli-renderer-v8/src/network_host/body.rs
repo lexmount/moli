@@ -36,17 +36,29 @@ pub(in crate::network_host) struct PreparedBodyInit {
 #[derive(Debug, Clone)]
 pub(in crate::network_host) enum PreparedBodySource {
     Bytes(bytes::Bytes),
+    BytesWithBlob(bytes::Bytes),
     Blob(v8::Global<v8::Object>),
     Stream(v8::Global<v8::Object>),
 }
 
 impl PreparedBodySource {
+    pub(in crate::network_host) fn buffered(bytes: bytes::Bytes, has_blob_upload: bool) -> Self {
+        if has_blob_upload {
+            Self::BytesWithBlob(bytes)
+        } else {
+            Self::Bytes(bytes)
+        }
+    }
+    pub(in crate::network_host) fn has_blob_upload(&self) -> bool {
+        matches!(self, Self::Blob(_) | Self::BytesWithBlob(_))
+    }
+
     pub(in crate::network_host) fn into_buffered_bytes(
         self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> Result<bytes::Bytes, webidl::WebIdlError> {
         match self {
-            Self::Bytes(bytes) => Ok(bytes),
+            Self::Bytes(bytes) | Self::BytesWithBlob(bytes) => Ok(bytes),
             Self::Blob(blob) => {
                 let blob = v8::Local::new(scope, blob);
                 let data = blob::blob_data_from_object(scope, blob).ok_or_else(|| {
@@ -65,9 +77,10 @@ impl PreparedBodySource {
         scope: &mut v8::PinScope<'s, '_>,
         owner: v8::Local<'s, v8::Object>,
     ) -> Option<v8::Local<'s, v8::Object>> {
+        let has_blob_upload = self.has_blob_upload();
         match self {
-            Self::Bytes(bytes) => {
-                let buffer = set_network_body_owned_bytes(scope, owner, bytes)?;
+            Self::Bytes(bytes) | Self::BytesWithBlob(bytes) => {
+                let buffer = set_network_body_owned_bytes(scope, owner, bytes, has_blob_upload)?;
                 new_readable_stream_from_array_buffer(scope, buffer, buffer.byte_length())
             }
             Self::Blob(blob) => {
@@ -90,6 +103,16 @@ impl PreparedBodyInit {
     }
 }
 
+/// A blocked or locally completed upload can produce events before a native
+/// Request exists. Use the ordinary subresource defaults for that case.
+pub(crate) fn upload_metadata(has_blob_upload: bool) -> Option<moli_fetch::RequestLoadMetadata> {
+    has_blob_upload.then(|| moli_fetch::RequestLoadMetadata {
+        has_blob_upload: true,
+        initial_priority: moli_fetch::RequestResourceType::Raw.default_load_priority(),
+        referrer_policy: moli_fetch::DEFAULT_REFERRER_POLICY,
+    })
+}
+
 pub(in crate::network_host) fn materialize_blob_for_upload(
     data: &moli_file_api::BlobData,
 ) -> Result<bytes::Bytes, webidl::WebIdlError> {
@@ -105,10 +128,12 @@ pub(in crate::network_host) fn object_body_init<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
 ) -> Result<Option<PreparedBodyInit>, webidl::WebIdlError> {
-    if let Some((body, content_type)) =
-        crate::context_bootstrap::form_data_request_body(scope, instance)?
-    {
-        return Ok(Some(PreparedBodyInit::new(body, Some(content_type))));
+    if let Some(form) = crate::context_bootstrap::form_data_request_body(scope, instance)? {
+        let source = PreparedBodySource::buffered(form.body.into(), form.has_blob_upload);
+        return Ok(Some(PreparedBodyInit {
+            source,
+            content_type: Some(form.content_type),
+        }));
     }
     if let Some(body) = crate::context_bootstrap::url_search_params_request_body(scope, instance) {
         return Ok(Some(PreparedBodyInit::new(
