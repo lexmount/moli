@@ -124,9 +124,7 @@ impl PageScriptHost {
     }
 }
 
-pub(in crate::native_bridge::context_host) fn child_document_content_type_from_headers(
-    headers: &[(String, Vec<u8>)],
-) -> Option<String> {
+fn child_document_content_type_from_headers(headers: &[(String, Vec<u8>)]) -> Option<String> {
     response_document_content_type(headers)
 }
 

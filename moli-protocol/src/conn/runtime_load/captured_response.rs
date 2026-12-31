@@ -51,7 +51,7 @@ impl PreparedCapturedNavigationResponse {
             .into_parts_with_observation_journal();
         match self.decision {
             NavigationDecision::Download(action) => {
-                complete_auxiliary_download_response(&self.load_inputs, head.clone());
+                complete_auxiliary_without_body(&self.load_inputs, || head.clone());
                 // Fetch.getResponseBody may have captured the original 200
                 // before continueResponse replaced it with a 204 or 205.
                 let body = if action == DownloadAction::Cancel {
@@ -70,6 +70,7 @@ impl PreparedCapturedNavigationResponse {
                 ));
             }
             NavigationDecision::NoContent => {
+                complete_auxiliary_without_body(&self.load_inputs, || head.clone());
                 return Ok(no_content_navigation_from_response(
                     head,
                     network_observation_journal,

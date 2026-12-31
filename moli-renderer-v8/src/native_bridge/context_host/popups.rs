@@ -9,7 +9,7 @@ use crate::document_response_decoder::decode_document_response;
 use crate::{
     content_security_policy::content_security_policy_forces_opaque_origin,
     context_bootstrap::{
-        SIMPLE_EVENT_TARGET_LISTENERS_SLOT, WINDOW_NAME_SLOT,
+        LocationNavigationKind, SIMPLE_EVENT_TARGET_LISTENERS_SLOT, WINDOW_NAME_SLOT,
         apply_local_window_location_navigation, clear_simple_window_event_handler_values,
         dispatch_simple_event_target_event, initialize_simple_event_target,
         install_navigation_bootstrap_entry_for_holder, install_simple_window_event_handlers,
@@ -17,7 +17,8 @@ use crate::{
         install_window_location_history_navigation_runtime_state, scoped_indexed_db_factory,
         should_dispatch_hash_change, sync_document_location_runtime_state_from_window,
         sync_window_location_history_navigation_runtime_surface,
-        sync_window_location_runtime_state, web_storage_area_key_for_storage_key,
+        sync_window_location_runtime_state, update_history_entry_after_redirect,
+        web_storage_area_key_for_storage_key,
     },
     document_runtime::{DocumentPolicyContainer, DocumentSandboxPolicy, DomHandle},
     host::HostTimerOwner,
@@ -30,10 +31,13 @@ use crate::{
             set_object_value,
         },
     },
-    network::navigation::{NavigationInterception, NavigationMainResource},
+    network::{
+        context::{DocumentFetchContext, DocumentResourceAuthoritySource, DocumentResourceLoader},
+        navigation::{NavigationInterception, NavigationMainResource, NavigationResourceLoader},
+    },
     runtime::RendererPendingPopupActivation,
     types::{
-        LoadedChildDocument, LoadedChildScriptSource, PopupClassicScriptLoadCompletion,
+        LoadedChildScriptSource, LoadedPopupDocument, PopupClassicScriptLoadCompletion,
         PopupDocumentLoadCompletion, PopupDocumentLoadOutcome,
     },
     util::{
@@ -46,7 +50,11 @@ use crate::{
     },
 };
 use anyhow::Result;
-use moli_fetch::{NetworkFetchResult, Request};
+use moli_fetch::{NetworkFetchResult, Request, ResponseBody, ResponseHead};
+use moli_page_types::navigation::{
+    DocumentAction, NETWORK_ERROR_PAGE_URL, NavigationDecision, NavigationResponseHead,
+    NavigationTarget, error_document, image_document,
+};
 use moli_storage_key::{MoliStorageKey, StoragePartitionRelation, site_for_url};
 use moli_url::origin_ascii_serialization;
 use moli_webapi::events::fallback::{PlainPopStateEventDeclaration, new_plain_event};
@@ -175,8 +183,28 @@ pub(super) struct PendingLightweightPopupDocumentLoad {
     pub(super) previous_url: Url,
     pub(super) target: LightweightPopupDocumentFetchTarget,
     pub(super) document_state: LightweightPopupDocumentState,
-    pub(super) resource_loader: Option<crate::network::navigation::NavigationResourceLoader>,
-    history_traversal: bool,
+    pub(super) resource_loader: NavigationResourceLoader,
+    history: PendingPopupHistory,
+}
+
+/// The outgoing document keeps its entries until the response commits.
+/// In particular a pending push must not discard the forward history.
+#[derive(Debug, Clone)]
+enum PendingPopupHistory {
+    Initial,
+    Location(LocationNavigationKind),
+    Traversal(Box<NavigationHistoryEntrySeed>),
+}
+
+/// The synchronous Window projects the requested location while the first
+/// response is pending. A download or a 204 keeps the creator's empty Document.
+#[derive(Debug, Clone)]
+struct InitialPopupDocument {
+    base_url: Url,
+    access_origin: super::window_security_tokens::WindowAccessOrigin,
+    storage_scope: LightweightPopupStorageScope,
+    secure_context: bool,
+    creator: DocumentResourceLoader,
 }
 
 struct LightweightPopupClassicScriptContinuation {
@@ -357,6 +385,7 @@ struct LightweightPopupDocumentRecord {
     access_origin: super::window_security_tokens::WindowAccessOrigin,
     secure_context: bool,
     state: LightweightPopupDocumentState,
+    initial_empty_document: Option<Box<InitialPopupDocument>>,
     storage_scope: LightweightPopupStorageScope,
     wrapper: Option<v8::Global<v8::Object>>,
     handle: Option<DomHandle>,
@@ -789,7 +818,8 @@ impl PageScriptHost {
         } else {
             parsed_url.clone()
         };
-        let initial_base_url = lightweight_popup_initial_base_url(&initial_url, creator_base_url);
+        let initial_base_url =
+            lightweight_popup_initial_base_url(&initial_url, creator_base_url.clone());
         let initial_referrer = creator_policy_container.document_referrer.clone();
         let opener_endpoint =
             lightweight_popup_initiator_endpoint(scope, opener, opener_child_handle);
@@ -929,9 +959,11 @@ impl PageScriptHost {
         let creator_scope = opener_endpoint
             .map(|endpoint| endpoint.dispatch_scope())
             .unwrap_or_else(|| self.entered_owner_dispatch_scope(scope));
+        let creator_secure_context = self
+            .window_is_secure_context(scope, creator_scope)
+            .unwrap_or(false);
         let secure_context = if moli_url::is_about_blank(&initial_url) {
-            self.window_is_secure_context(scope, creator_scope)
-                .unwrap_or(false)
+            creator_secure_context
         } else {
             moli_url::is_potentially_trustworthy_url(&initial_url)
         };
@@ -969,6 +1001,7 @@ impl PageScriptHost {
                         access_origin: initial_origin,
                         secure_context,
                         state: initial_document_state.clone(),
+                        initial_empty_document: None,
                         storage_scope,
                         wrapper: None,
                         handle: None,
@@ -997,7 +1030,7 @@ impl PageScriptHost {
                 initial_resource_origin,
             ),
             crate::network::context::DocumentResourceAuthoritySource::Inherited(
-                creator_resource_authority,
+                creator_resource_authority.clone(),
             ),
         );
         self.refresh_lightweight_popup_indexed_db_factory(scope, popup_id, window);
@@ -1056,11 +1089,36 @@ impl PageScriptHost {
         } else {
             let request = self
                 .popup_file_navigation_request(scope, Request::get_with_url(initial_url.clone()));
+            let blank = about_blank_url();
+            let sandboxed = opener_sandbox_policy.is_some_and(|policy| policy.forces_opaque_origin);
+            let access_origin = if sandboxed {
+                super::window_security_tokens::WindowAccessOrigin::opaque(
+                    initial_execution_context_owner,
+                )
+            } else {
+                self.window_access_origin_for_dispatch_scope(creator_scope)?
+            };
+            let empty = InitialPopupDocument {
+                base_url: creator_base_url,
+                access_origin,
+                storage_scope: self.lightweight_popup_storage_scope_for_initiated_navigation(
+                    scope,
+                    opener,
+                    opener_child_handle,
+                    &blank,
+                    sandboxed,
+                ),
+                secure_context: creator_secure_context,
+                creator: creator_resource_authority,
+            };
+            self.lightweight_popup_document_record_mut(popup_id)?
+                .initial_empty_document = Some(Box::new(empty));
             self.start_lightweight_popup_document_load(
                 navigation_task,
                 request,
-                about_blank_url(),
+                blank,
                 initial_document_state,
+                PendingPopupHistory::Initial,
                 response,
             )
             .is_none()
@@ -1096,8 +1154,8 @@ impl PageScriptHost {
         );
         let initiator_endpoint =
             lightweight_popup_initiator_endpoint(scope, opener, opener_child_handle);
-        let previous_url =
-            lightweight_popup_location_href(scope, window).unwrap_or_else(about_blank_url);
+        let current_url = lightweight_popup_location_href(scope, window);
+        let previous_url = self.lightweight_popup_previous_url(popup_id, current_url.as_ref());
         let target_url = parsed_url;
         let document_target = if target_url.scheme() == "javascript" {
             LightweightPopupNavigationDocumentTarget::CurrentDocument
@@ -1115,13 +1173,13 @@ impl PageScriptHost {
             return Some(window);
         }
         let document_owner = navigation_task.document_owner();
-        self.apply_lightweight_popup_location_navigation(
+        let kind = self.prepare_lightweight_popup_location_navigation(
             scope,
             popup_id,
             window,
             &target_url,
-            crate::context_bootstrap::LocationNavigationKind::Assign,
-            Some(&previous_url),
+            LocationNavigationKind::Assign,
+            current_url.as_ref(),
         );
         let queue_synthetic_load = if moli_url::is_about_blank(&target_url) {
             let storage_scope = self.lightweight_popup_storage_scope_for_initiated_navigation(
@@ -1174,6 +1232,7 @@ impl PageScriptHost {
                 request,
                 previous_url,
                 navigation_state,
+                PendingPopupHistory::Location(kind),
                 response,
             )
             .is_none()
@@ -1505,15 +1564,15 @@ impl PageScriptHost {
             .or_else(|| self.lightweight_popup_location_url(popup_id))
     }
 
-    fn apply_lightweight_popup_location_navigation<'s>(
+    fn prepare_lightweight_popup_location_navigation<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         popup_id: u64,
         window: v8::Local<'s, v8::Object>,
         target_url: &Url,
-        kind: crate::context_bootstrap::LocationNavigationKind,
+        kind: LocationNavigationKind,
         current_url: Option<&Url>,
-    ) {
+    ) -> LocationNavigationKind {
         let effective_kind = lightweight_popup_effective_navigation_kind(current_url, kind);
         let base_url = self
             .lightweight_popup_base_url(scope, popup_id)
@@ -1529,8 +1588,11 @@ impl PageScriptHost {
             &base_url,
             &document_referrer,
         );
-        apply_local_window_location_navigation(scope, window, target_url, effective_kind);
+        if moli_url::is_about_blank(target_url) {
+            apply_local_window_location_navigation(scope, window, target_url, effective_kind);
+        }
         sync_window_location_history_navigation_runtime_surface(scope, window);
+        effective_kind
     }
 
     pub(crate) fn has_pending_lightweight_popup_document_loads(&self) -> bool {
@@ -1545,17 +1607,42 @@ impl PageScriptHost {
     }
 
     pub(crate) fn lightweight_popup_has_pending_document_load(&self, popup_id: u64) -> bool {
+        self.pending_lightweight_popup_document_load(popup_id)
+            .is_some()
+    }
+
+    fn pending_lightweight_popup_document_load(
+        &self,
+        popup_id: u64,
+    ) -> Option<&PendingLightweightPopupDocumentLoad> {
         self.pending_lightweight_popup_document_loads
             .values()
-            .any(|pending| pending.target.task().popup_id() == popup_id)
+            .find(|pending| pending.target.task().popup_id() == popup_id)
+    }
+
+    fn lightweight_popup_previous_url(&self, popup_id: u64, current_url: Option<&Url>) -> Url {
+        // Superseding a load must preserve the incumbent, not the address
+        // projected by the cancelled request.
+        self.pending_lightweight_popup_document_load(popup_id)
+            .map(|pending| &pending.previous_url)
+            .or(current_url)
+            .cloned()
+            .unwrap_or_else(about_blank_url)
+    }
+
+    pub(crate) fn lightweight_popup_has_pending_history_push(&self, popup_id: u64) -> bool {
+        self.pending_lightweight_popup_document_load(popup_id)
+            .is_some_and(|pending| {
+                matches!(
+                    pending.history,
+                    PendingPopupHistory::Location(LocationNavigationKind::Assign)
+                )
+            })
     }
 
     pub(crate) fn lightweight_popup_has_pending_history_traversal(&self, popup_id: u64) -> bool {
-        self.pending_lightweight_popup_document_loads
-            .values()
-            .any(|pending| {
-                pending.target.task().popup_id() == popup_id && pending.history_traversal
-            })
+        self.pending_lightweight_popup_document_load(popup_id)
+            .is_some_and(|pending| matches!(pending.history, PendingPopupHistory::Traversal(_)))
     }
 
     pub(crate) fn set_lightweight_popup_is_popup(&self, popup_id: u64, is_popup: bool) {
@@ -1733,7 +1820,7 @@ impl PageScriptHost {
             return true;
         }
 
-        let previous_url = current_url.clone().unwrap_or_else(about_blank_url);
+        let previous_url = self.lightweight_popup_previous_url(popup_id, current_url.as_ref());
         if target_url.scheme() == "javascript" {
             let owner = self.entered_owner_dispatch_scope(scope);
             let csp_source = crate::javascript_url::csp_source(&target_url);
@@ -1789,7 +1876,7 @@ impl PageScriptHost {
                 return true;
             }
             self.unregister_service_worker_popup_client(popup_id);
-            self.apply_lightweight_popup_location_navigation(
+            self.prepare_lightweight_popup_location_navigation(
                 scope,
                 popup_id,
                 window,
@@ -1802,7 +1889,7 @@ impl PageScriptHost {
             return true;
         }
 
-        self.apply_lightweight_popup_location_navigation(
+        let kind = self.prepare_lightweight_popup_location_navigation(
             scope,
             popup_id,
             window,
@@ -1817,6 +1904,7 @@ impl PageScriptHost {
                 request,
                 previous_url,
                 navigation_state,
+                PendingPopupHistory::Location(kind),
                 response,
             )
             .is_none()
@@ -1842,9 +1930,9 @@ impl PageScriptHost {
         let Some(target_url) = Url::parse(target_url).ok() else {
             return false;
         };
-        let previous_url = lightweight_popup_location_href(scope, window)
-            .or_else(|| self.lightweight_popup_location_url(popup_id))
-            .unwrap_or_else(about_blank_url);
+        let current_url = lightweight_popup_location_href(scope, window)
+            .or_else(|| self.lightweight_popup_location_url(popup_id));
+        let previous_url = self.lightweight_popup_previous_url(popup_id, current_url.as_ref());
         let Some((mut navigation_state, storage_scope)) =
             self.lightweight_popup_document_commit_seed(popup_id)
         else {
@@ -1858,7 +1946,6 @@ impl PageScriptHost {
             return false;
         };
         let document_owner = navigation_task.document_owner();
-        install_navigation_bootstrap_entry_for_holder(scope, window, &entry_seed);
         let base_url = self
             .lightweight_popup_base_url(scope, popup_id)
             .unwrap_or_else(|| target_url.clone());
@@ -1871,6 +1958,7 @@ impl PageScriptHost {
             &document_referrer,
         );
         if moli_url::is_about_blank(&target_url) {
+            install_navigation_bootstrap_entry_for_holder(scope, window, &entry_seed);
             navigation_state.reset_for_empty_document(target_url.clone());
             if !self.commit_lightweight_popup_document(
                 scope,
@@ -1898,20 +1986,17 @@ impl PageScriptHost {
             return true;
         }
         let request = self.popup_file_navigation_request(scope, Request::get_with_url(target_url));
-        if let Some(load_id) = self.start_lightweight_popup_document_load(
-            navigation_task,
-            request,
-            previous_url,
-            navigation_state,
-            None,
-        ) {
-            if let Some(pending) = self
-                .pending_lightweight_popup_document_loads
-                .get_mut(&load_id)
-            {
-                pending.history_traversal = true;
-            }
-        } else {
+        if self
+            .start_lightweight_popup_document_load(
+                navigation_task,
+                request,
+                previous_url,
+                navigation_state,
+                PendingPopupHistory::Traversal(Box::new(entry_seed)),
+                None,
+            )
+            .is_none()
+        {
             self.queue_lightweight_popup_load_event(navigation_task);
         }
         true
@@ -2024,6 +2109,10 @@ impl PageScriptHost {
             return false;
         };
         let changed_document = current_document.owner != commit.owner;
+        let response_commit = matches!(
+            &commit.origin,
+            LightweightPopupDocumentCommitOrigin::FromNavigationResponse(_)
+        );
         let timeline_origin = if changed_document {
             std::time::Instant::now()
         } else {
@@ -2101,6 +2190,7 @@ impl PageScriptHost {
                     access_origin,
                     secure_context,
                     state: commit.state,
+                    initial_empty_document: None,
                     storage_scope: commit.storage_scope,
                     wrapper: None,
                     handle: None,
@@ -2137,28 +2227,29 @@ impl PageScriptHost {
         if let Some(retired_owner) = transition.retired_owner {
             self.retire_lightweight_popup_document_owner(scope, retired_owner);
         }
-        if changed_document {
-            let resource_authority = match commit.navigation_loader {
-                Some(loader) => {
-                    let seed = loader.commit(committed_document_url.clone()).expect(
+        if changed_document || response_commit {
+            let source = match commit.navigation_loader {
+                Some(loader) => DocumentResourceAuthoritySource::Navigation(
+                    loader.commit(committed_document_url.clone()).expect(
                         "successful popup navigation must commit its exact resource loader",
-                    );
-                    crate::network::context::DocumentResourceAuthoritySource::Navigation(seed)
-                }
-                None => crate::network::context::DocumentResourceAuthoritySource::Inherited(
+                    ),
+                ),
+                None => DocumentResourceAuthoritySource::Inherited(
                     inherited_resource_authority
                         .expect("synthetic popup Document must capture its previous authority"),
                 ),
             };
-            self.register_committed_document_resource_loader(
-                crate::network::context::DocumentFetchContext::committed(
-                    super::WindowDocumentOwner::LightweightPopup(commit.owner),
-                    committed_document_url,
-                    committed_base_url,
-                    resource_context_origin,
-                ),
-                resource_authority,
+            let context = DocumentFetchContext::committed(
+                super::WindowDocumentOwner::LightweightPopup(commit.owner),
+                committed_document_url,
+                committed_base_url,
+                resource_context_origin,
             );
+            if changed_document {
+                self.register_committed_document_resource_loader(context, source);
+            } else {
+                self.finalize_initial_popup_resource_loader(popup_id, context, source);
+            }
         }
         if let Some(retired_local_window_id) = transition.retired_local_window_id {
             self.retire_lightweight_popup_local_window(popup_id, retired_local_window_id);
@@ -2172,6 +2263,22 @@ impl PageScriptHost {
             "committed lightweight popup document and LocalWindow owner"
         );
         true
+    }
+
+    fn finalize_initial_popup_resource_loader(
+        &mut self,
+        popup_id: u64,
+        context: DocumentFetchContext,
+        source: DocumentResourceAuthoritySource,
+    ) {
+        let mut loader = self
+            .document_resource_loader_for_window_owner(context.owner())
+            .expect("initial popup Document must have its provisional authority");
+        loader.finalize_initial_popup_navigation(context, source);
+        self.refresh_document_object_url_access(
+            loader,
+            OwnerDispatchScope::LightweightPopup(popup_id),
+        );
     }
 
     fn retire_lightweight_popup_document_owner(
@@ -2453,6 +2560,7 @@ impl PageScriptHost {
         request: Request,
         previous_url: Url,
         document_state: LightweightPopupDocumentState,
+        history: PendingPopupHistory,
         response: Option<crate::runtime::AuxiliaryDocumentResponseReceiver>,
     ) -> Option<u64> {
         let popup_id = task.popup_id();
@@ -2464,72 +2572,29 @@ impl PageScriptHost {
             self.next_lightweight_popup_document_load_id.wrapping_add(1);
         let target = LightweightPopupDocumentFetchTarget::new(load_id, task);
         let target_url = request.url.clone();
-        let local_snapshot = (request.method == "GET")
-            .then(|| {
-                self.materialize_local_child_snapshot_for_url(
-                    &target_url,
-                    None,
-                    crate::network_host::LocalUrlAccess::TopLevelNavigation,
-                )
-            })
-            .flatten();
-        let (resource_loader, request_origin) = if local_snapshot.is_none() {
-            let source_owner = self.current_lightweight_popup_document_owner(popup_id)?;
-            let initiating_loader = self.document_resource_loader_for_window_owner(
-                super::WindowDocumentOwner::LightweightPopup(source_owner),
-            )?;
-            let origin =
-                moli_url::WebOrigin::from_serialized(initiating_loader.fetch_context().origin());
-            (
-                Some(crate::network::navigation::NavigationResourceLoader::new(
-                    initiating_loader.request_client().clone(),
-                    target_url.clone(),
-                    initiating_loader.task_runner(),
-                )),
-                origin,
-            )
-        } else {
-            (None, moli_url::WebOrigin::Opaque)
-        };
+        let local = crate::network_host::LocalUrlAccess::TopLevelNavigation
+            .resolve(&target_url, &request.method);
+        let source_owner = self.current_lightweight_popup_document_owner(popup_id)?;
+        let initiating_loader = self.document_resource_loader_for_window_owner(
+            super::WindowDocumentOwner::LightweightPopup(source_owner),
+        )?;
+        let request_origin = initiating_loader.fetch_context().request_origin();
+        let resource_loader = NavigationResourceLoader::new(
+            initiating_loader.request_client().clone(),
+            target_url.clone(),
+            initiating_loader.task_runner(),
+        );
         self.pending_lightweight_popup_document_loads.insert(
             load_id,
             PendingLightweightPopupDocumentLoad {
-                target_url: target_url.clone(),
+                target_url,
                 previous_url,
                 target,
-                document_state: document_state.clone(),
+                document_state,
                 resource_loader: resource_loader.clone(),
-                history_traversal: false,
+                history,
             },
         );
-        if let Some(snapshot) = local_snapshot {
-            let loaded = LoadedChildDocument {
-                final_url: snapshot.url,
-                policy_container: snapshot.policy_container,
-                content_type: snapshot.content_type,
-                character_set: snapshot.character_set,
-                markup: snapshot.markup,
-                document_network: None,
-            };
-            let completion = PopupDocumentLoadCompletion::new(
-                target,
-                Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
-                    NavigationMainResource::without_request_observation(loaded),
-                ))),
-            );
-            if self
-                .resource_completion_tx
-                .send_popup_document(completion)
-                .is_ok()
-            {
-                return Some(load_id);
-            }
-            self.pending_lightweight_popup_document_loads
-                .remove(&load_id);
-            return None;
-        }
-        let resource_loader =
-            resource_loader.expect("remote popup navigation requires its captured loader");
         let completion_tx = self.resource_completion_tx.clone();
         let task_resource_loader = resource_loader.clone();
         let browser_context_runtime = self.browser_context_runtime.clone();
@@ -2537,16 +2602,24 @@ impl PageScriptHost {
             use anyhow::Context as _;
 
             let result: Result<PopupDocumentLoadOutcome> = async {
-                let (response, observation_journal, reserved_service_worker_client) = match response
-                {
-                    Some(receiver) => {
+                let (response, unreachable_url, journal, worker_client) = match (local, response) {
+                    (Some(response), _) => {
+                        task_resource_loader.note_external_response_ready()?;
+                        (response?.into_body(), None, Default::default(), None)
+                    }
+                    (None, Some(receiver)) => {
                         let response = receiver
                             .await
                             .context("auxiliary navigation was cancelled")??;
                         task_resource_loader.note_external_response_ready()?;
-                        (response, Default::default(), None)
+                        (
+                            response.response.into_body(),
+                            response.unreachable_url,
+                            Default::default(),
+                            None,
+                        )
                     }
-                    None => {
+                    (None, None) => {
                         let resource = NavigationInterception::new(
                             task_resource_loader.clone(),
                             request
@@ -2558,51 +2631,22 @@ impl PageScriptHost {
                         let (response, observation_journal) =
                             resource.fetch_result.into_parts_with_observation_journal();
                         (
-                            response.into_materialized_raw_response().await?,
+                            response.into_body(),
+                            None,
                             observation_journal,
                             resource.reserved_service_worker_client,
                         )
                     }
                 };
-                let head = response.head();
-                if popup_document_response_should_ignore_navigation(response.status, &head.headers)
-                {
+                let Some(loaded) =
+                    decode_popup_navigation_response(response, unreachable_url).await?
+                else {
                     return Ok(PopupDocumentLoadOutcome::IgnoredNavigation);
-                }
-                moli_fetch::ensure_http_status_success(
-                    response.final_url.as_str(),
-                    response.status,
-                    false,
-                )?;
-                let content_type =
-                    super::child_documents::child_document_content_type_from_headers(&head.headers);
-                // A top-level popup has no container Document encoding to inherit.
-                let (markup, character_set) = decode_document_response(
-                    response.body_bytes(),
-                    &head.headers,
-                    content_type.as_deref(),
-                    &head.final_url,
-                    None,
-                );
-                let policy_container = DocumentPolicyContainer::from_navigation_response_headers(
-                    &head.headers,
-                    &head.final_url,
-                );
-                let loaded = LoadedChildDocument {
-                    final_url: head.final_url,
-                    policy_container,
-                    content_type,
-                    character_set: character_set.to_owned(),
-                    markup,
-                    document_network: None,
                 };
                 Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
                     NavigationMainResource {
-                        fetch_result: NetworkFetchResult::with_observation_journal(
-                            loaded,
-                            observation_journal,
-                        ),
-                        reserved_service_worker_client,
+                        fetch_result: NetworkFetchResult::with_observation_journal(loaded, journal),
+                        reserved_service_worker_client: worker_client,
                     },
                 )))
             }
@@ -2687,6 +2731,42 @@ impl PageScriptHost {
                 if let Some(record) = self.lightweight_popup_record_mut(popup_id) {
                     record.location_url = pending.previous_url.clone();
                 }
+                let Some(document) = self.lightweight_popup_document_record_mut(popup_id) else {
+                    return PopupDocumentLoadApplication::NotApplied;
+                };
+                let incumbent_owner = document.owner;
+                if let Some(empty) = document.initial_empty_document.take() {
+                    document.url = pending.previous_url.clone();
+                    document.state.base_url = empty.base_url.clone();
+                    document.access_origin = empty.access_origin;
+                    document.secure_context = empty.secure_context;
+                    document.storage_scope = empty.storage_scope;
+                    let origin = crate::document_runtime::DocumentOrigin::resolve(
+                        document.state.policy_container.sandbox,
+                        &document.access_origin.serialized_origin(),
+                    );
+                    self.finalize_initial_popup_resource_loader(
+                        popup_id,
+                        DocumentFetchContext::committed(
+                            super::WindowDocumentOwner::LightweightPopup(incumbent_owner),
+                            pending.previous_url.clone(),
+                            empty.base_url,
+                            origin,
+                        ),
+                        DocumentResourceAuthoritySource::Inherited(empty.creator),
+                    );
+                    self.refresh_lightweight_popup_indexed_db_factory(scope, popup_id, window);
+                    // Only the initial Window has a provisional history entry.
+                    // An existing Document kept its own entries throughout.
+                    install_navigation_bootstrap_entry_for_holder(
+                        scope,
+                        window,
+                        &moli_page_types::initial_navigation_history_seed(
+                            false,
+                            pending.previous_url.as_str(),
+                        ),
+                    );
+                }
                 self.update_service_worker_popup_client_if_registered(
                     popup_id,
                     pending.previous_url.clone(),
@@ -2715,7 +2795,7 @@ impl PageScriptHost {
                         pending.previous_url,
                     );
                 }
-                self.finish_service_worker_clients_open_window_popup(document_owner);
+                self.finish_service_worker_clients_open_window_popup(incumbent_owner);
                 return PopupDocumentLoadApplication::Applied { body_activity };
             }
             Ok(PopupDocumentLoadOutcome::Loaded(resource)) => {
@@ -2738,7 +2818,6 @@ impl PageScriptHost {
                 );
                 let committed_state = pending
                     .document_state
-                    .clone()
                     .apply_navigation_response(final_url.clone(), loaded.policy_container.clone());
                 if !self.commit_lightweight_popup_document(
                     scope,
@@ -2751,7 +2830,7 @@ impl PageScriptHost {
                         ),
                         state: committed_state,
                         storage_scope,
-                        navigation_loader: pending.resource_loader.clone(),
+                        navigation_loader: Some(pending.resource_loader),
                     },
                 ) {
                     return PopupDocumentLoadApplication::NotApplied;
@@ -2782,6 +2861,39 @@ impl PageScriptHost {
                     &base_url,
                     &document_referrer,
                 );
+                let unreachable_url = loaded.unreachable_url.map(|url| {
+                    popup_document_final_url_with_request_fragment(url, &pending.target_url)
+                });
+                let history_url = unreachable_url.as_ref().unwrap_or(&final_url);
+                match pending.history {
+                    PendingPopupHistory::Initial => {
+                        if history_url != &pending.target_url {
+                            install_navigation_bootstrap_entry_for_holder(
+                                scope,
+                                window,
+                                &moli_page_types::initial_navigation_history_seed(
+                                    false,
+                                    history_url.as_str(),
+                                ),
+                            );
+                        }
+                    }
+                    PendingPopupHistory::Location(kind) => {
+                        if apply_local_window_location_navigation(scope, window, history_url, kind)
+                        {
+                            body_activity =
+                                PopupDocumentLoadBodyActivity::PageCodeOrEventDispatchAttempted;
+                        }
+                        // currententrychange can synchronously navigate or close the popup.
+                        if !self.lightweight_popup_committed_navigation_task_is_current(task) {
+                            return PopupDocumentLoadApplication::Applied { body_activity };
+                        }
+                    }
+                    PendingPopupHistory::Traversal(mut seed) => {
+                        update_history_entry_after_redirect(&mut seed, history_url);
+                        install_navigation_bootstrap_entry_for_holder(scope, window, &seed);
+                    }
+                }
                 if let Some(application) = self.install_lightweight_popup_document_projection(
                     scope,
                     window,
@@ -2794,7 +2906,9 @@ impl PageScriptHost {
                         policy_container: &loaded.policy_container,
                     },
                 ) {
-                    body_activity = application.body_activity;
+                    if body_activity == PopupDocumentLoadBodyActivity::NoPageCodeOrEventDispatch {
+                        body_activity = application.body_activity;
+                    }
                     classic_script_load_pending = application.classic_script_load_pending;
                     if !self.lightweight_popup_committed_navigation_task_is_current(task) {
                         return PopupDocumentLoadApplication::Applied { body_activity };
@@ -4744,7 +4858,8 @@ fn install_lightweight_popup_get_computed_style<'s>(
 }
 
 fn popup_document_final_url_with_request_fragment(mut final_url: Url, request_url: &Url) -> Url {
-    if final_url.fragment().is_none()
+    if final_url.as_str() != NETWORK_ERROR_PAGE_URL
+        && final_url.fragment().is_none()
         && let Some(fragment) = request_url.fragment()
     {
         final_url.set_fragment(Some(fragment));
@@ -5072,17 +5187,57 @@ fn lightweight_popup_javascript_url_callback<'s>(
     }
 }
 
-fn popup_document_response_should_ignore_navigation(
-    status: u16,
-    headers: &[(String, Vec<u8>)],
-) -> bool {
-    use moli_page_types::navigation::{
-        NavigationDecision, NavigationResponseHead, NavigationTarget,
+async fn decode_popup_navigation_response(
+    (head, body): (ResponseHead, ResponseBody),
+    unreachable_url: Option<Url>,
+) -> Result<Option<LoadedPopupDocument>> {
+    let navigation =
+        NavigationResponseHead::from_network(head.status, &head.headers, &head.network_metadata);
+    let target = if head.final_url.scheme() == "data" {
+        NavigationTarget::DataUrl
+    } else {
+        NavigationTarget::MainFrame
     };
-    !matches!(
-        NavigationResponseHead::new(status, headers).decide(NavigationTarget::MainFrame),
-        NavigationDecision::Document(_)
-    )
+    let decision = navigation.decide(target);
+    let bytes = match decision {
+        NavigationDecision::NoContent | NavigationDecision::Download(_) => return Ok(None),
+        NavigationDecision::InvalidDownload
+        | NavigationDecision::Document(DocumentAction::WrapImage) => Vec::new(),
+        NavigationDecision::Document(_) => body.into_materialized_bytes().await?,
+    };
+    let error = decision.document_error(bytes.is_empty());
+    let unreachable_url =
+        unreachable_url.or_else(|| error.as_ref().map(|_| head.final_url.clone()));
+    let generated = if decision == NavigationDecision::Document(DocumentAction::WrapImage) {
+        Some(image_document(&head.final_url))
+    } else {
+        error.map(|error| error_document(&head.final_url, &error))
+    };
+    let (head, bytes, content_type) = if let Some(response) = generated {
+        let (head, body) = response.into_body();
+        let mime = head.network_metadata.document_mime(&head.headers);
+        (head, body.into_materialized_bytes().await?, mime)
+    } else {
+        (head, bytes, navigation.into_mime())
+    };
+    // A top-level popup has no container Document encoding to inherit.
+    let (markup, character_set) = decode_document_response(
+        &bytes,
+        &head.network_metadata.parser_headers(&head.headers),
+        content_type.as_deref(),
+        &head.final_url,
+        None,
+    );
+    let policy_container =
+        DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &head.final_url);
+    Ok(Some(LoadedPopupDocument {
+        final_url: head.final_url,
+        policy_container,
+        content_type,
+        character_set: character_set.to_owned(),
+        markup,
+        unreachable_url,
+    }))
 }
 
 fn lightweight_popup_event<'s>(
@@ -5092,4 +5247,132 @@ fn lightweight_popup_event<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let event_type = v8_string(scope, event_type)?;
     new_plain_event(scope, event_type).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn head(status: u16, mime: &str) -> ResponseHead {
+        ResponseHead {
+            final_url: Url::parse("https://example.test/popup").unwrap(),
+            status,
+            status_text: None,
+            headers: vec![("Content-Type".to_owned(), mime.as_bytes().to_vec())],
+            request_cookie_report: None,
+            cookie_set_reports: Vec::new(),
+            redirected: false,
+            redirect_chain: Vec::new(),
+            from_cache: false,
+            cache_state: Default::default(),
+            network_metadata: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn popup_navigation_uses_network_mime_and_charset_after_header_override() {
+        let mut response = head(200, "application/octet-stream");
+        response
+            .network_metadata
+            .preserve_document_mime(&head(200, "application/xml; charset=windows-1252").headers);
+        let body = ResponseBody::materialized_bytes(b"<page>caf\xe9</page>".to_vec());
+        let loaded = decode_popup_navigation_response((response, body), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.content_type.as_deref(), Some("application/xml"));
+        assert_eq!(loaded.markup, "<page>café</page>");
+        assert_eq!(loaded.character_set, "windows-1252");
+    }
+
+    #[tokio::test]
+    async fn popup_navigation_skips_download_stream_after_header_override() {
+        let mut response = head(200, "text/html");
+        response
+            .network_metadata
+            .preserve_document_mime(&head(200, "application/octet-stream").headers);
+        let stream = moli_fetch::StreamingRawResponse::from_materialized(response, vec![1, 2]);
+        let cancel = stream.cancellation_handle();
+        assert!(
+            decode_popup_navigation_response(stream.into_body(), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(cancel.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn popup_data_navigation_wraps_images_and_skips_binary_documents() {
+        let resolve = |url: &str| {
+            crate::network_host::LocalUrlAccess::TopLevelNavigation
+                .resolve(&Url::parse(url).unwrap(), "GET")
+                .unwrap()
+                .unwrap()
+                .into_body()
+        };
+        let url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let image = decode_popup_navigation_response(resolve(url), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(image.final_url.as_str(), url);
+        assert_eq!(image.content_type.as_deref(), Some("text/html"));
+        assert!(image.markup.contains("<img src="));
+        let binary = resolve("data:application/octet-stream;base64,AQID");
+        assert!(
+            decode_popup_navigation_response(binary, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn popup_navigation_replaces_only_empty_http_error_pages() {
+        let response = head(404, "text/html");
+        let markup = "<p>Custom not found page</p>";
+        let stream = moli_fetch::StreamingRawResponse::from_materialized(
+            response.clone(),
+            markup.as_bytes().to_vec(),
+        );
+        let loaded = decode_popup_navigation_response(stream.into_body(), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.final_url, response.final_url);
+        assert_eq!(loaded.markup, markup);
+
+        let destination = response.final_url.clone();
+        let empty = ResponseBody::materialized_bytes(Vec::new());
+        let loaded = decode_popup_navigation_response((response, empty), None)
+            .await
+            .unwrap()
+            .unwrap();
+        let requested = Url::parse("https://example.test/redirect#part").unwrap();
+        assert_eq!(loaded.unreachable_url.as_ref(), Some(&destination));
+        let final_url =
+            popup_document_final_url_with_request_fragment(loaded.final_url, &requested);
+        assert_eq!(final_url.as_str(), NETWORK_ERROR_PAGE_URL);
+        assert!(loaded.markup.contains("HTTP ERROR 404"));
+
+        // A browser-owned popup sends the already generated error page.
+        let (producer, receiver) = crate::runtime::RendererAuxiliaryDocumentResponse::channel();
+        let error = moli_page_types::navigation::NavigationError::EmptyHttpResponse(404);
+        producer.complete_document(
+            Ok(error_document(&destination, &error)),
+            Some(destination.clone()),
+        );
+        let document = receiver.await.unwrap().unwrap();
+        let projected = decode_popup_navigation_response(
+            document.response.into_body(),
+            document.unreachable_url,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(projected.unreachable_url, Some(destination));
+        assert_eq!(projected.final_url, final_url);
+        assert_eq!(projected.markup, loaded.markup);
+    }
 }

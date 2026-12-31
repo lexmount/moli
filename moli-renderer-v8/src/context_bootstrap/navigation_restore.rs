@@ -6,6 +6,34 @@ use super::navigation_seed::build_history_entries_from_seed;
 use super::navigation_window::window_history_for_holder;
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
 use crate::native_bridge::NavigationHistoryEntrySeed;
+use url::Url;
+
+/// Keep the destination's identity and the source snapshot when a navigation
+/// lands on a redirect target. Cross-origin state belongs to the old URL.
+pub(crate) fn update_history_entry_after_redirect(
+    seed: &mut NavigationHistoryEntrySeed,
+    final_url: &Url,
+) {
+    let Some(entry) = seed
+        .entries
+        .iter_mut()
+        .find(|entry| entry.history_index == seed.current_index)
+    else {
+        return;
+    };
+    if entry.url == final_url.as_str() {
+        return;
+    }
+    if !Url::parse(&entry.url).is_ok_and(|url| moli_url::same_origin(&url, final_url)) {
+        entry.inherited_origin = None;
+        entry.history_state = None;
+        entry.navigation_state = None;
+    }
+    entry.url = final_url.to_string();
+    if let Some(activation) = &mut seed.activation {
+        activation.entry = entry.clone();
+    }
+}
 
 /// Preserve committed inherited-origin entries when a browser navigation
 /// replaces their Document. The browser's position determines the history

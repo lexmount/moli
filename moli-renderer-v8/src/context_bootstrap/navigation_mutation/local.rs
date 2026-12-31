@@ -1,18 +1,23 @@
 use super::super::history_runtime::native;
 use super::super::history_runtime::state::{push_history_entry, replace_history_entry};
+use super::super::{
+    install_navigation_bootstrap_entry_for_holder, navigation_seed::history_entry_seed_for_reload,
+    update_history_entry_after_redirect,
+};
 use super::*;
 
+/// Returns whether this step attempted to dispatch `currententrychange`.
 pub(crate) fn apply_local_window_location_navigation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
     resolved: &url::Url,
     kind: LocationNavigationKind,
-) {
+) -> bool {
     let Some(history) = window_history_for_holder(scope, owner) else {
-        return;
+        return false;
     };
     let Some(navigation) = window_navigation_for_holder(scope, owner) else {
-        return;
+        return false;
     };
     let previous_entry = navigation_current_entry(scope, owner);
     let current_navigation_index = navigation_current_entry_index(scope, owner).unwrap_or(0);
@@ -87,7 +92,16 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
             );
         }
         LocationNavigationKind::Reload => {
-            if let Some(record) = native::history(scope, history) {
+            // A redirected reload replaces the current destination in place.
+            // Reuse the traversal rules for the entry and its activation.
+            if previous_entry
+                .and_then(|entry| navigation_entry_url_value(scope, entry))
+                .is_some_and(|url| url != resolved.as_str())
+                && let Some(mut seed) = history_entry_seed_for_reload(scope, owner)
+            {
+                update_history_entry_after_redirect(&mut seed, resolved);
+                install_navigation_bootstrap_entry_for_holder(scope, owner, &seed);
+            } else if let Some(record) = native::history(scope, history) {
                 let mut history = record.borrow_mut();
                 let activation =
                     history
@@ -112,6 +126,7 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
             }
         },
     );
+    kind != LocationNavigationKind::Reload
 }
 
 fn replacement_keeps_navigation_key<'s>(

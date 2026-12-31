@@ -5,6 +5,9 @@
 //! selected by the loader. Neither the body carrier nor a protocol participates
 //! in this decision.
 
+mod generated;
+
+pub use generated::{NETWORK_ERROR_PAGE_URL, error_document, image_document};
 use moli_fetch::NetworkResponseMetadata;
 use moli_web_mime::{
     DocumentMime, document_mime, response_document_content_type,
@@ -22,7 +25,7 @@ pub enum NavigationTarget {
 pub enum DocumentAction {
     Parse,
     /// Only an empty HTTP error body needs a browser-owned error document.
-    CheckHttpBody,
+    CheckHttpBody(u16),
     /// The parser consumes a generated image element, never the image bytes.
     WrapImage,
     /// A child with no viewer cannot hand the bytes to a raw document owner.
@@ -49,7 +52,7 @@ pub enum NavigationDecision {
 pub enum NavigationError {
     Aborted,
     InvalidDownload,
-    EmptyHttpResponse,
+    EmptyHttpResponse(u16),
     Network(String),
 }
 
@@ -58,7 +61,7 @@ impl NavigationError {
         match self {
             Self::Aborted => moli_fetch::NET_ERR_ABORTED_ERROR_TEXT,
             Self::InvalidDownload => moli_fetch::NET_ERR_INVALID_RESPONSE_ERROR_TEXT,
-            Self::EmptyHttpResponse => "net::ERR_HTTP_RESPONSE_CODE_FAILURE",
+            Self::EmptyHttpResponse(_) => "net::ERR_HTTP_RESPONSE_CODE_FAILURE",
             Self::Network(text) => text,
         }
     }
@@ -127,7 +130,7 @@ impl NavigationResponseHead {
             return Document(DocumentAction::Ignore);
         }
         if target == NavigationTarget::MainFrame && is_http_error_status(self.status) {
-            return Document(DocumentAction::CheckHttpBody);
+            return Document(DocumentAction::CheckHttpBody(self.status));
         }
         Document(DocumentAction::Parse)
     }
@@ -148,7 +151,9 @@ impl NavigationDecision {
         matches!(
             self,
             Self::Document(
-                DocumentAction::Parse | DocumentAction::CheckHttpBody | DocumentAction::WrapImage
+                DocumentAction::Parse
+                    | DocumentAction::CheckHttpBody(_)
+                    | DocumentAction::WrapImage
             ) | Self::InvalidDownload
         )
     }
@@ -157,11 +162,15 @@ impl NavigationDecision {
         matches!(self, Self::Download(_) | Self::InvalidDownload)
     }
 
+    pub fn needs_body_check(self) -> bool {
+        matches!(self, Self::Document(DocumentAction::CheckHttpBody(_)))
+    }
+
     pub fn document_error(self, empty: bool) -> Option<NavigationError> {
         match self {
             Self::InvalidDownload => Some(NavigationError::InvalidDownload),
-            Self::Document(DocumentAction::CheckHttpBody) if empty => {
-                Some(NavigationError::EmptyHttpResponse)
+            Self::Document(DocumentAction::CheckHttpBody(status)) if empty => {
+                Some(NavigationError::EmptyHttpResponse(status))
             }
             _ => None,
         }

@@ -148,7 +148,13 @@ impl ResourceRequestClient {
         let interception = load
             .as_ref()
             .and_then(ResourceLoadLease::interception_context);
-        let (outcome, body) = self
+        let file_client = load
+            .as_ref()
+            .filter(|_| request.url.scheme() == "file")
+            .map(|load| self.with_registered_file_access(load));
+        let (outcome, body) = file_client
+            .as_ref()
+            .unwrap_or(self)
             .fetch_resource_text_inner(
                 request,
                 resource_type,

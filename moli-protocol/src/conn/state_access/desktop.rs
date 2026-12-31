@@ -138,12 +138,12 @@ impl ProtocolWorkflowState<'_> {
             host.mark_initial_empty_document_exited();
             host.document.reset_for_document(Some(state.document));
             host.document.security =
-                TargetDocumentSecurityContext::for_document_url(&state.navigation.url);
+                TargetDocumentSecurityContext::for_document_url(state.document_url());
             commit = Some(RendererMainDocumentCommit {
                 frame_id: id.to_owned(),
                 loader_id: loader,
-                url: state.navigation.url.to_string(),
-                unreachable_url: None,
+                url: state.document_url().to_string(),
+                unreachable_url: state.unreachable_url().map(ToString::to_string),
                 security_origin: host.document.security.security_origin().to_owned(),
                 secure_context_type: host.document.security.secure_context_type().to_owned(),
                 document_referrer: None,
@@ -153,9 +153,11 @@ impl ProtocolWorkflowState<'_> {
             });
         }
         let url_changed = host.committed_url() != Some(&state.navigation.url);
-        if url_changed {
-            host.document
-                .commit_url(state.navigation.url.clone(), false);
+        if replaced || url_changed {
+            host.document.commit_url(
+                state.navigation.url.clone(),
+                state.unreachable_url().is_some(),
+            );
         }
         // The viewport watch can arrive before the ordered history commit.
         // Never write the incoming title into the previous Document's entry.

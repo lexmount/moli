@@ -102,6 +102,71 @@ async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn fulfilled_http_error_download_reports_response_before_failure() {
+    let mut ctx = TestContext::new();
+    let url = "http://example.test/missing";
+    let paused = pause_main_fetch_navigation(&mut ctx, url).await;
+    let network_id = &paused["params"]["networkId"];
+    let root = ctx.allow_downloads(5).await;
+    command(
+        &mut ctx,
+        4,
+        "Fetch.fulfillRequest",
+        json!({
+            "requestId": paused["params"]["requestId"],
+            "responseCode": 404,
+            "responseHeaders": [{"name": "Content-Disposition", "value": "attachment"}],
+            "body": STANDARD.encode("missing"),
+        }),
+    )
+    .await;
+    wait_until_scheduler_message(&mut ctx, "error document completion", |event| {
+        event["method"] == "Network.loadingFinished" && event["params"]["requestId"] == *network_id
+    })
+    .await;
+    let reply = take_response_by_id(&mut ctx, 3);
+    assert_eq!(reply["result"]["isDownload"], true, "{reply}");
+    assert_eq!(reply["result"]["errorText"], "net::ERR_INVALID_RESPONSE");
+    let expected = [
+        "Network.requestWillBeSent",
+        "Network.responseReceived",
+        "Network.loadingFailed",
+        "Network.loadingFinished",
+    ];
+    let events = ctx
+        .sent
+        .iter()
+        .filter(|event| {
+            event["params"]["requestId"] == *network_id
+                && event["method"]
+                    .as_str()
+                    .is_some_and(|method| expected.contains(&method))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event["method"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let response = &events[1]["params"]["response"];
+    assert_eq!(response["url"], url);
+    assert_eq!(response["status"], 404);
+    assert_eq!(response["headers"]["Content-Disposition"], "attachment");
+    assert_eq!(
+        events[2]["params"]["errorText"],
+        "net::ERR_INVALID_RESPONSE"
+    );
+    assert!(
+        !ctx.sent
+            .iter()
+            .any(|event| event["method"] == "Browser.downloadWillBegin")
+    );
+    assert!(root.path().read_dir().unwrap().next().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn fulfilled_no_content_download_is_canceled() {
     for (status, name, value) in [
         (204, "Content-Disposition", "attachment"),
@@ -160,8 +225,7 @@ async fn check_continued_navigation(
     let binary = mime == "application/octet-stream";
     let download = binary || attachment;
     let document = !download && status == StatusCode::OK;
-    // Initially downloadable responses may be buffered before the pause.
-    let gate_body = !binary && !capture && !document;
+    let gate_body = !capture && !document;
     const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg"><title>figure</title></svg>"#;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/figure.svg", listener.local_addr().unwrap());
@@ -263,6 +327,102 @@ async fn check_continued_navigation(
         )
         .await;
     }
+    server.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attachment_redirect_advances_before_body_eof() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let start = format!("http://{addr}/redirect");
+    let destination = format!("http://{addr}/destination");
+    let (release, body) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let _ = stream.read(&mut [0; 2048]).await.unwrap();
+        stream
+            .write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: /destination\r\n\
+                  Content-Disposition: attachment\r\nContent-Type: image/svg+xml; charset=windows-1252\r\nContent-Length: 64\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let _ = body.await;
+    });
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut ctx = TestContext::new();
+            ctx.enable_background_navigation_scheduler_for_test();
+            let response = pause_main_navigation_with_fetch(
+                &mut ctx,
+                &start,
+                json!({"patterns": [
+                    {"urlPattern": "*/redirect", "requestStage": "Response"},
+                    {"urlPattern": "*/destination", "requestStage": "Request"},
+                ]}),
+            )
+            .await;
+            assert_eq!(response["params"]["responseStatusCode"], 302);
+            command(
+                &mut ctx,
+                4,
+                "Fetch.continueResponse",
+                json!({
+                    "requestId": response["params"]["requestId"],
+                    "responseCode": 302,
+                    "responsePhrase": "Found",
+                    "responseHeaders": [
+                        {"name": "Content-Type", "value": "text/html; charset=utf-8"},
+                        {"name": "Content-Disposition", "value": "attachment"},
+                        {"name": "Location", "value": "/destination"},
+                    ],
+                }),
+            )
+            .await;
+            let paused = wait_for_main_redirect_pause(&mut ctx, &destination).await;
+            assert_eq!(
+                paused["params"]["networkId"],
+                response["params"]["networkId"]
+            );
+            let request =
+                network_request_announced_before_fetch_pause_for_destination(&ctx, &destination);
+            assert_eq!(request["params"]["redirectResponse"]["status"], 302);
+            let redirect = &request["params"]["redirectResponse"];
+            assert_eq!(redirect["url"], start);
+            assert_eq!(redirect["mimeType"], "image/svg+xml");
+            assert_eq!(redirect["charset"], "windows-1252");
+            assert_eq!(
+                redirect["headers"]["Content-Type"],
+                "text/html; charset=utf-8"
+            );
+            command(
+                &mut ctx,
+                5,
+                "Fetch.fulfillRequest",
+                json!({
+                    "requestId": paused["params"]["requestId"],
+                    "responseCode": 200,
+                    "responseHeaders": [{"name": "Content-Type", "value": "text/html"}],
+                    "body": STANDARD.encode("<title>destination</title>"),
+                }),
+            )
+            .await;
+            wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+            let reply = take_response_by_id(&mut ctx, 3);
+            assert!(reply["error"].is_null(), "{reply}");
+            assert_ne!(reply["result"]["isDownload"], true, "{reply}");
+            assert!(reply["result"]["errorText"].is_null(), "{reply}");
+            let mut responses = ctx.sent.iter().filter(|event| {
+                event["method"] == "Network.responseReceived"
+                    && event["params"]["requestId"] == paused["params"]["networkId"]
+            });
+            let final_response = &responses.next().unwrap()["params"]["response"];
+            assert_eq!(final_response["url"], destination);
+            assert_eq!(final_response["status"], 200);
+            assert!(responses.next().is_none());
+        })
+        .await;
+    release.send(()).unwrap();
     server.await.unwrap();
 }
 

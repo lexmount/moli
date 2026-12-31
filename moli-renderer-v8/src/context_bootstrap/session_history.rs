@@ -193,10 +193,17 @@ pub(super) fn length<'s>(
     };
     let host = unsafe { &mut *host_ptr };
     let binding = binding(scope, host, owner);
-    host.session_histories
-        .get_mut(binding.popup)
-        .position()
-        .length()
+    let position = host.session_histories.get_mut(binding.popup).position();
+    // A lightweight Window projects a pending assignment synchronously.
+    // Keep the actual entries and forward steps intact until it commits.
+    if binding
+        .popup
+        .is_some_and(|id| host.lightweight_popup_has_pending_history_push(id))
+    {
+        position.index() + 2
+    } else {
+        position.length()
+    }
 }
 
 /// Commit the shared state before exposing currententrychange/dispose to JS.

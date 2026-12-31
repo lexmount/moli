@@ -230,6 +230,7 @@ async fn file_display_access_is_bound_to_a_committed_document_and_its_inheritors
 -> anyhow::Result<()> {
     use super::DocumentResourceAuthoritySource;
     use crate::network::navigation::NavigationResourceLoader;
+    use crate::types::{SubresourceRequestInitiatorType, SubresourceResourceType};
     use moli_fetch::{BrowserRequestMetadata, LocalFileNavigationAccess, Request, RequestMode};
 
     let directory = tempfile::tempdir()?;
@@ -300,8 +301,49 @@ async fn file_display_access_is_bound_to_a_committed_document_and_its_inheritors
             .is_err()
     );
 
+    let register_stylesheet = || {
+        document
+            .begin_resource_load(
+                &stylesheet,
+                SubresourceResourceType::Stylesheet,
+                SubresourceRequestInitiatorType::Parser,
+                None,
+            )
+            .unwrap()
+    };
+    let fetch_stylesheet = |load| {
+        document.request_client().fetch_resource_text(
+            stylesheet.clone(),
+            SubresourceResourceType::Stylesheet,
+            SubresourceRequestInitiatorType::Parser,
+            Some(load),
+        )
+    };
+    let before = register_stylesheet();
+    assert!(
+        !inherited
+            .request_client()
+            .with_registered_file_access(&before)
+            .has_document_file_access()
+    );
+    document.finalize_navigation_origin(
+        document.owner(),
+        crate::document_runtime::DocumentOrigin::Sandboxed,
+    );
+    let after = register_stylesheet();
+    let response = fetch_stylesheet(before.clone()).await.response?;
+    assert_eq!(response.body_text(), "p { color: green }");
+    assert!(!document.request_client().has_document_file_access());
+    assert!(fetch_stylesheet(after.clone()).await.response.is_err());
+    document.finalize_navigation_origin(
+        document.owner(),
+        crate::document_runtime::DocumentOrigin::Resolved(moli_url::WebOrigin::Opaque),
+    );
+    assert!(!after.request_client().has_document_file_access());
     let frozen = document.frozen_request_client();
+    assert!(frozen.has_document_file_access());
     document.begin_detach();
+    assert!(!before.request_client().has_document_file_access());
     assert!(frozen.fetch_text_stream(stylesheet).await.is_err());
     Ok(())
 }

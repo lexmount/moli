@@ -289,12 +289,25 @@ pub(crate) fn failed_navigation_progress_gate(
 fn network_error_page_progress_gate(
     conn: &CdpConnection,
     state: &NavigationDispatchState,
-    error_text: &str,
+    error_page: &mut crate::conn::NetworkErrorPageNavigation,
 ) -> MainDocumentProgressGate {
-    let failure_event = observed_navigation_failure_event(conn, state, error_text);
+    let failure_event = observed_navigation_failure_event(conn, state, error_page.error_text());
     let finish_event = observed_navigation_finished_event(conn, state);
+    let mut batches = MainDocumentNavigationProgressEventBatches::default();
+    if let Some(events) = error_page.pending_response.take()
+        && failure_event.is_some()
+    {
+        let context = CompletedMainDocumentProgressContext::for_navigation(
+            conn,
+            state,
+            state.request_id.clone(),
+        );
+        batches.request_started = context.request_and_redirect_progress_events(&events);
+        batches.response_received =
+            context.response_received_progress_events(&events, error_page.unreachable_url(), 0);
+    }
     MainDocumentProgressGate::from_queue(MainDocumentProgressQueueHandle::from_source(
-        MainDocumentProgressSource::error_page(failure_event, finish_event),
+        MainDocumentProgressSource::error_page(batches, failure_event, finish_event),
     ))
 }
 
@@ -330,12 +343,12 @@ pub(crate) fn materialize_loaded_navigation_progress(
         renderer_output_predecessor,
         main_document_commit,
         document_progress_transfer,
-        network_error_page,
+        mut network_error_page,
         ..
     } = navigation;
     let main_document_body = document_progress_transfer.captured_body();
-    let progress_gate = match network_error_page.as_ref() {
-        Some(error_page) => network_error_page_progress_gate(conn, state, error_page.error_text()),
+    let progress_gate = match network_error_page.as_mut() {
+        Some(error_page) => network_error_page_progress_gate(conn, state, error_page),
         None => document_progress_transfer.into_progress_gate(conn, state, &final_url),
     };
     MaterializedLoadedDocumentProgress {
@@ -1885,6 +1898,7 @@ impl CompletedMainDocumentProgressContext {
     }
 }
 
+#[derive(Default)]
 struct MainDocumentNavigationProgressEventBatches {
     request_started: Vec<MainDocumentNavigationProgressEvent>,
     response_received: Vec<MainDocumentNavigationProgressEvent>,

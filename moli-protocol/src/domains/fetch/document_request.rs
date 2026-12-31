@@ -17,7 +17,6 @@ use moli_fetch::{
     InterceptedResponseKind, NetworkFetchResult, NetworkObservationJournal, RedirectSource,
     ResponseHead,
 };
-use moli_page_types::navigation::{NavigationDecision, NavigationResponseHead, NavigationTarget};
 
 use super::{
     helpers::{extract_auth_challenge, populate_auth_challenge_origin},
@@ -223,13 +222,11 @@ impl PreparedInterceptedNavigationRequest {
         resource: NavigationMainResource,
     ) -> Result<NavigationHopResponse> {
         let response = resource.fetch_result.response();
-        let capture = matches!(
-            NavigationResponseHead::new(response.status, &response.headers)
-                .decide(NavigationTarget::MainFrame),
-            NavigationDecision::Download(_)
-        ) || (self.handle_auth
+        // Only the authentication retry path needs a captured challenge.
+        // A redirect or download can be accepted or replaced on headers alone.
+        let capture = self.handle_auth
             && matches!(response.status, 401 | 407)
-            && extract_auth_challenge(&response.headers).is_some());
+            && extract_auth_challenge(&response.headers).is_some();
         if !capture {
             return Ok(NavigationHopResponse::Streaming(resource));
         }

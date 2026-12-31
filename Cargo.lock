@@ -5745,6 +5745,7 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+ "v_htmlescape",
 ]
 
 [[package]]
@@ -5867,7 +5868,6 @@ dependencies = [
  "tracing",
  "url",
  "v8",
- "v_htmlescape",
  "vergen-gitcl",
 ]
 

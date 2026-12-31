@@ -549,10 +549,17 @@ impl PageScriptHost {
     /// Only future requests should use the final Document's storage key and
     /// opaque origin.
     pub(crate) fn refresh_main_document_object_url_access(&mut self) {
-        let Some(mut loader) = self.current_main_document_resource_loader() else {
-            return;
-        };
-        self.bind_document_object_url_access(&mut loader, OwnerDispatchScope::Top);
+        if let Some(loader) = self.current_main_document_resource_loader() {
+            self.refresh_document_object_url_access(loader, OwnerDispatchScope::Top);
+        }
+    }
+
+    pub(super) fn refresh_document_object_url_access(
+        &mut self,
+        mut loader: DocumentResourceLoader,
+        scope: OwnerDispatchScope,
+    ) {
+        self.bind_document_object_url_access(&mut loader, scope);
         self.document_resource_loaders
             .replace_transport_view(loader.fetch_context().owner(), loader);
     }

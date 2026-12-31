@@ -82,40 +82,12 @@ fn document_replacement_for_navigation(
 const EXTERNAL_RAW_BODY_CHANNEL_CAPACITY: usize = 8;
 const ABOUT_BLANK_DOCUMENT_HTML: &str = "<!doctype html><html><head></head><body></body></html>";
 
-fn escape_page_html(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    v_htmlescape::escape_string(value, &mut escaped);
-    escaped
-}
-
-fn network_error_page_html(unreachable_url: &Url, error_text: &str) -> String {
-    let title = unreachable_url
-        .host_str()
-        .unwrap_or(unreachable_url.as_str());
-    let title = escape_page_html(title);
-    let url = escape_page_html(unreachable_url.as_str());
-    let error_text = escape_page_html(error_text);
-    format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body><main><h1>This site can’t be reached</h1><p>The webpage at <strong>{url}</strong> could not be loaded.</p><div>{error_text}</div></main></body></html>"
-    )
-}
-
-fn http_error_page_html(unreachable_url: &Url, status: u16) -> String {
-    let title = unreachable_url
-        .host_str()
-        .unwrap_or(unreachable_url.as_str());
-    let title = escape_page_html(title);
-    format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body><main><h1>This page isn't working</h1><p>If the problem continues, contact the site owner.</p><p>HTTP ERROR {status}</p></main></body></html>"
-    )
-}
-
-fn http_error_document(url: &Url, status: u16, error: &NavigationError) -> CapturedBody {
-    let html = match error {
-        NavigationError::EmptyHttpResponse => http_error_page_html(url, status),
-        _ => network_error_page_html(url, error.error_text()),
-    };
-    CapturedBody::from_string(html)
+fn generated_document_parts(response: RawResponse) -> (ResponseHead, CapturedBody) {
+    let (head, body) = response.into_body();
+    let bytes = body
+        .try_into_materialized_bytes()
+        .expect("generated documents are materialized");
+    (head, CapturedBody::from_bytes(bytes))
 }
 
 fn no_content_navigation_from_response(
@@ -151,28 +123,17 @@ async fn prepare_browser_owned_error_page_navigation_with_engine_async(
     request_method: String,
     request_headers: moli_fetch::RequestHeaders,
     error: NavigationError,
-    body: CapturedBody,
+    response: Option<MainDocumentBodyNetworkProgress>,
     reply_boundary: RendererReplyBoundary,
 ) -> Result<ResponseCommitReady> {
-    let error_page_url = Url::parse(NETWORK_ERROR_PAGE_URL)
-        .expect("the browser-owned network error page URL must be valid");
-    let error_page = NetworkErrorPageNavigation::new(error, unreachable_url.clone());
-    let head = ResponseHead {
-        status_text: None,
-        final_url: error_page_url,
-        status: 200,
-        headers: vec![(
-            "content-type".to_owned(),
-            b"text/html; charset=utf-8".to_vec(),
-        )],
-        request_cookie_report: None,
-        cookie_set_reports: Vec::new(),
-        redirected: false,
-        redirect_chain: Vec::new(),
-        from_cache: false,
-        cache_state: Default::default(),
-        network_metadata: Default::default(),
-    };
+    let (head, body) = generated_document_parts(moli_page_types::navigation::error_document(
+        &unreachable_url,
+        &error,
+    ));
+    let mut error_page = NetworkErrorPageNavigation::new(error, unreachable_url.clone());
+    if let Some(progress) = response {
+        error_page = error_page.with_response_progress(progress);
+    }
     prepare_captured_document_response_with_engine_async(
         engine,
         page_reservation,
@@ -204,7 +165,6 @@ async fn prepare_network_error_page_navigation_with_engine_async(
     error_text: String,
     reply_boundary: RendererReplyBoundary,
 ) -> Result<NavigationLoadOutcome> {
-    let body = CapturedBody::from_string(network_error_page_html(&unreachable_url, &error_text));
     prepare_browser_owned_error_page_navigation_with_engine_async(
         engine,
         page_reservation,
@@ -213,7 +173,7 @@ async fn prepare_network_error_page_navigation_with_engine_async(
         request_method,
         request_headers,
         NavigationError::Network(error_text),
-        body,
+        None,
         reply_boundary,
     )
     .await
@@ -726,7 +686,16 @@ impl ResponseCommitReady {
             .body_network_progress_state
             .take()
             .expect("response commit-ready value must retain body network progress");
-        let auxiliary_document_response = self.auxiliary_document_response.take();
+        let auxiliary_document_response =
+            self.auxiliary_document_response
+                .take()
+                .map(|(producer, head)| {
+                    let unreachable = self
+                        .network_error_page
+                        .as_ref()
+                        .map(|error| error.unreachable_url().clone());
+                    (producer, head, unreachable)
+                });
         let prepared_progress = match &body_network_progress_state {
             MainDocumentBodyNetworkProgress::Prepared(gate) => Some(gate.clone()),
             _ => None,
@@ -827,10 +796,11 @@ async fn complete_auxiliary_document_response(
     response: Option<(
         moli_core::page::RendererAuxiliaryDocumentResponse,
         ResponseHead,
+        Option<Url>,
     )>,
     body: Result<CapturedBody>,
 ) -> Result<CapturedBody> {
-    let Some((producer, head)) = response else {
+    let Some((producer, head, unreachable_url)) = response else {
         return body;
     };
     match body {
@@ -839,7 +809,10 @@ async fn complete_auxiliary_document_response(
                 .clone()
                 .process_in_worker(|body| body.materialize_bytes())
                 .await;
-            producer.complete(bytes.map(|bytes| RawResponse::from_head_and_body(head, bytes)));
+            producer.complete_document(
+                bytes.map(|bytes| RawResponse::from_head_and_body(head, bytes)),
+                unreachable_url,
+            );
             Ok(body)
         }
         Err(error) => {
@@ -854,39 +827,20 @@ async fn complete_auxiliary_document_response(
     }
 }
 
-fn complete_auxiliary_download_response(
+fn complete_auxiliary_without_body(
     load_inputs: &TargetNavigationLoadInputs,
-    head: ResponseHead,
+    head: impl FnOnce() -> ResponseHead,
 ) {
     if let Some(producer) = &load_inputs.auxiliary_document_response {
-        // The local reference only needs the disposition to retain its old
-        // document. The browser's download owns consumption of the body.
-        producer.complete(Ok(RawResponse::from_head_and_body(head, Vec::new())));
-    }
-}
-
-async fn first_nonempty_response_body_chunk(
-    response: &mut StreamingRawResponse,
-) -> Result<Option<Vec<u8>>> {
-    loop {
-        match response.next_chunk().await {
-            Some(chunk) if chunk.is_empty() => continue,
-            Some(chunk) => return Ok(Some(chunk)),
-            None => {
-                response
-                    .finish()
-                    .await
-                    .context("failed to read page body from stream")?;
-                return Ok(None);
-            }
-        }
+        // Both downloads and no-content responses keep the incumbent popup.
+        // Publish the final head without reading the browser-owned stream.
+        producer.complete(Ok(RawResponse::from_head_and_body(head(), Vec::new())));
     }
 }
 
 fn spawn_streaming_body_capture(
     mut response: StreamingRawResponse,
     mut body: CapturedBodyWriter,
-    initial_chunk: Option<Vec<u8>>,
     body_tx: mpsc::Sender<Vec<u8>>,
     completion_tx: oneshot::Sender<Result<()>>,
     captured: StreamingMainDocumentCapture,
@@ -896,17 +850,6 @@ fn spawn_streaming_body_capture(
         // transport-backed capture did before sharing errors with both owners.
         let mut renderer_body_tx = Some(body_tx);
         let result = async {
-            if let Some(chunk) = initial_chunk {
-                let chunk = body
-                    .append_async(chunk)
-                    .await
-                    .context("failed to capture page body")?;
-                if let Some(body_tx) = renderer_body_tx.as_ref()
-                    && body_tx.send(chunk).await.is_err()
-                {
-                    renderer_body_tx = None;
-                }
-            }
             while let Some(chunk) = response.next_chunk().await {
                 let chunk = body
                     .append_async(chunk)
@@ -1541,7 +1484,7 @@ async fn load_data_url_navigation_with_engine_async(
             let decision = NavigationResponseHead::new(response.status, &response.headers)
                 .decide(NavigationTarget::DataUrl);
             if decision.is_download() {
-                complete_auxiliary_download_response(load_inputs, response.head());
+                complete_auxiliary_without_body(load_inputs, || response.head());
                 return Ok(NavigationLoadOutcome::download(
                     CdpConnection::build_download_from_raw_response(
                         response,
@@ -1629,6 +1572,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     let mut network_metadata = response.network_metadata.clone();
     if has_header_override {
         network_metadata.preserve_document_mime(&response.headers);
+        response.network_metadata = network_metadata.clone();
     }
     let decision =
         NavigationResponseHead::from_network(response_status, &response_headers, &network_metadata)
@@ -1647,13 +1591,16 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     .with_network_metadata(network_metadata.clone())
     .with_network_observation_journal(network_observation_journal.clone());
 
+    let auxiliary_head = || {
+        let mut head = response.head();
+        head.status = response_status;
+        head.headers.clone_from(&response_headers);
+        head.cookie_set_reports.clone_from(&response_cookie_reports);
+        head
+    };
     match decision {
         NavigationDecision::Download(_) => {
-            let mut head = response.head();
-            head.status = response_status;
-            head.headers = response_headers;
-            head.cookie_set_reports = response_cookie_reports;
-            complete_auxiliary_download_response(load_inputs, head);
+            complete_auxiliary_without_body(load_inputs, auxiliary_head);
             return Ok(NavigationLoadOutcome::download(DownloadNavigation {
                 final_url,
                 progress_transfer: CompletedDownloadProgressTransfer::new_streaming(
@@ -1663,6 +1610,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
             }));
         }
         NavigationDecision::NoContent => {
+            complete_auxiliary_without_body(load_inputs, auxiliary_head);
             return Ok(NavigationLoadOutcome::NoContent(Box::new(
                 NoContentNavigation {
                     final_url,
@@ -1675,7 +1623,15 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
         NavigationDecision::Document(_) | NavigationDecision::InvalidDownload => {}
     }
 
-    let parser_headers = network_metadata.parser_headers(&response_headers);
+    let auxiliary_document_response = load_inputs
+        .auxiliary_document_response
+        .as_ref()
+        .map(|producer| (producer.clone(), auxiliary_head()));
+    // DevTools source reads and the renderer decode the same bytes. Network and
+    // the auxiliary loader still receive the exposed headers above and below.
+    let resource_headers = network_metadata
+        .parser_headers(&response_headers)
+        .into_owned();
     let fetch_subresource_interception_classes = load_inputs.fetch_subresource_interception;
     body_progress_source.emit_response_metadata(
         initial_request_cookie_report.as_ref(),
@@ -1700,14 +1656,13 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     let body_network_progress_state =
         body_progress_source.body_network_progress_for_completed_events(network_events);
     let body_progress_source_for_body_finish = body_progress_source.clone();
-    let initial_body_chunk =
-        if decision == NavigationDecision::Document(DocumentAction::CheckHttpBody) {
-            first_nonempty_response_body_chunk(&mut response).await?
-        } else {
-            None
-        };
-    if let Some(error) = decision.document_error(initial_body_chunk.is_none()) {
-        let body = http_error_document(&final_url, response_status, &error);
+    let empty = decision.needs_body_check()
+        && !response
+            .has_body_or_finish()
+            .await
+            .context("failed to read page body from stream")?;
+    if let Some(error) = decision.document_error(empty) {
+        drop(response);
         return prepare_browser_owned_error_page_navigation_with_engine_async(
             engine,
             page_reservation,
@@ -1716,7 +1671,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
             request_method,
             request_headers,
             error,
-            body,
+            Some(body_network_progress_state),
             reply_boundary,
         )
         .await
@@ -1743,7 +1698,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
             response.redirected,
             redirect_chain.len(),
             response_status,
-            parser_headers.into_owned(),
+            resource_headers.clone(),
             raw_body,
             load_inputs.document_start_scripts.clone(),
             load_inputs.runtime_bindings.clone(),
@@ -1770,17 +1725,6 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
             .await
             .context("failed to prepare streaming raw page")
     };
-    let auxiliary_document_response =
-        load_inputs
-            .auxiliary_document_response
-            .as_ref()
-            .map(|producer| {
-                let mut head = response.head();
-                head.status = response_status;
-                head.headers = response_headers.clone();
-                head.cookie_set_reports = response_cookie_reports.clone();
-                (producer.clone(), head)
-            });
     let streaming_body = StreamingMainDocumentCapture::default();
     let pool = load_inputs
         .renderer_runtime
@@ -1790,7 +1734,6 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     let body_capture_task = spawn_streaming_body_capture(
         response,
         CapturedBodyWriter::with_disk_pool(pool),
-        initial_body_chunk,
         body_tx,
         completion_tx,
         streaming_body.clone(),
@@ -1834,7 +1777,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
             request_method,
             request_headers,
             response_status,
-            response_headers,
+            response_headers: resource_headers,
             response_from_cache,
             timing_started: timing_enabled.then_some(timing_started),
             main_document_commit,
@@ -3510,33 +3453,18 @@ async fn prepare_navigation_from_captured_raw_response_with_engine_async(
     synthetic_body: bool,
     reply_boundary: RendererReplyBoundary,
 ) -> Result<ResponseCommitReady> {
-    let network_extra_info_available = network_observation_journal
-        .has_response_observation_for_redirect_hop(head.redirect_chain.len());
     if let Some(error) = decision.document_error(body.len() == 0) {
-        body_progress_source.emit_response_metadata(
-            head.request_cookie_report.as_ref(),
-            &head.redirect_chain,
-            &head.final_url,
-            head.status,
-            &head.headers,
-            &head.cookie_set_reports,
-            &network_observation_journal,
-            network_extra_info_available,
-            head.from_cache,
-            head.network_metadata.clone(),
-        );
-        let status = head.status;
-        let unreachable_url = head.final_url;
-        let body = http_error_document(&unreachable_url, status, &error);
+        let progress = body_progress_source
+            .body_network_progress_for_response_head(&head, network_observation_journal);
         return prepare_browser_owned_error_page_navigation_with_engine_async(
             engine,
             page_reservation,
             load_inputs,
-            unreachable_url,
+            head.final_url,
             request_method,
             request_headers,
             error,
-            body,
+            Some(progress),
             reply_boundary,
         )
         .await;
@@ -3589,7 +3517,10 @@ async fn prepare_captured_document_response_with_engine_async(
     let response_from_cache = head.from_cache;
     let final_url = head.final_url;
     let response_status = head.status;
-    let response_headers = head.headers;
+    let response_headers = head
+        .network_metadata
+        .parser_headers(&head.headers)
+        .into_owned();
     let redirected = head.redirected;
     let redirect_count = head.redirect_chain.len();
     let (body_tx, body_rx) = mpsc::channel(EXTERNAL_RAW_BODY_CHANNEL_CAPACITY);
@@ -3603,18 +3534,11 @@ async fn prepare_captured_document_response_with_engine_async(
     // image element goes through the document parser, never the image bytes.
     let (parser_headers, parser_body) =
         if decision == NavigationDecision::Document(DocumentAction::WrapImage) {
-            let src = escape_page_html(final_url.as_str());
-            (
-                vec![("Content-Type".to_owned(), b"text/html".to_vec())],
-                CapturedBody::from_string(format!(r#"<!doctype html><img src="{src}">"#)),
-            )
+            let (image, body) =
+                generated_document_parts(moli_page_types::navigation::image_document(&final_url));
+            (image.headers, body)
         } else {
-            (
-                head.network_metadata
-                    .parser_headers(&response_headers)
-                    .into_owned(),
-                body.clone(),
-            )
+            (response_headers.clone(), body.clone())
         };
     let prepared_future = engine
         .prepare_streaming_raw_page_from_external_body_with_storage_and_inspector_session_restores_async(
@@ -3854,19 +3778,6 @@ mod tests {
     };
     use serde_json::json;
 
-    #[test]
-    fn network_error_page_escapes_url_and_error_markup() {
-        let url = url::Url::parse("https://error.test/path?first=1&second=2").unwrap();
-        let html = super::network_error_page_html(&url, "café <script>alert(\"'&\");</script>");
-        assert!(html.contains(
-            "<strong>https:&#x2f;&#x2f;error.test&#x2f;path?first=1&amp;second=2</strong>"
-        ));
-        assert!(html.contains(
-            "<div>café &lt;script&gt;alert(&quot;&#x27;&amp;&quot;);&lt;&#x2f;script&gt;</div>"
-        ));
-        assert!(!html.contains("<script>"));
-    }
-
     #[tokio::test]
     async fn shared_body_cancellation_keeps_a_typed_cause_for_both_consumers() {
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
@@ -3917,7 +3828,6 @@ mod tests {
             let task = super::spawn_streaming_body_capture(
                 response,
                 super::CapturedBodyWriter::with_disk_pool(None),
-                None,
                 body_tx,
                 completion_tx,
                 streaming_body.clone(),

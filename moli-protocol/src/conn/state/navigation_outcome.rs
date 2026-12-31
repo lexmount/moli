@@ -11,17 +11,18 @@ use crate::automation::FrontendProtocol;
 use crate::conn::{CommandOwnerScope, ResponseCommitReady};
 use crate::domains::network::{
     CompletedDocumentProgressTransfer, CompletedDownloadProgressTransfer,
-    CompletedMainDocumentNetworkEvents,
+    CompletedMainDocumentNetworkEvents, MainDocumentBodyNetworkProgress,
 };
 
 use super::{PageTargetIdentity, browser_context::BrowserContext};
 
-pub(crate) const NETWORK_ERROR_PAGE_URL: &str = "chrome-error://chromewebdata/";
+pub(crate) use moli_page_types::navigation::NETWORK_ERROR_PAGE_URL;
 
 #[derive(Clone, Debug)]
 pub(crate) struct NetworkErrorPageNavigation {
     pub(crate) error: moli_page_types::navigation::NavigationError,
     unreachable_url: Url,
+    pub(crate) pending_response: Option<Box<CompletedMainDocumentNetworkEvents>>,
 }
 
 impl NetworkErrorPageNavigation {
@@ -32,7 +33,20 @@ impl NetworkErrorPageNavigation {
         Self {
             error,
             unreachable_url,
+            pending_response: None,
         }
+    }
+
+    /// Preserve the original HTTP response for delivery before loadingFailed
+    /// when it was not already published by a live sender.
+    pub(crate) fn with_response_progress(
+        mut self,
+        progress: MainDocumentBodyNetworkProgress,
+    ) -> Self {
+        if let MainDocumentBodyNetworkProgress::CompletedBody(events) = progress {
+            self.pending_response = Some(events);
+        }
+        self
     }
 
     pub(crate) fn error_text(&self) -> &str {

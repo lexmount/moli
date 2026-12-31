@@ -1229,14 +1229,17 @@ mod tests {
                 ),
             ),
             Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
-                NavigationMainResource::without_request_observation(LoadedChildDocument {
-                    final_url: Url::parse("https://example.test/popup").unwrap(),
-                    policy_container: crate::document_runtime::DocumentPolicyContainer::default(),
-                    content_type: Some("text/html".to_owned()),
-                    character_set: "UTF-8".to_owned(),
-                    document_network: None,
-                    markup: "<!doctype html><main>popup</main>".to_owned(),
-                }),
+                NavigationMainResource::without_request_observation(
+                    crate::types::LoadedPopupDocument {
+                        final_url: Url::parse("https://example.test/popup").unwrap(),
+                        unreachable_url: None,
+                        policy_container: crate::document_runtime::DocumentPolicyContainer::default(
+                        ),
+                        content_type: Some("text/html".to_owned()),
+                        character_set: "UTF-8".to_owned(),
+                        markup: "<!doctype html><main>popup</main>".to_owned(),
+                    },
+                ),
             ))),
         )
     }

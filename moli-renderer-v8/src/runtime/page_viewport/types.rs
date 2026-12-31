@@ -158,6 +158,7 @@ pub struct RendererViewportEditReply {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RendererViewportNavigation {
+    /// The address shown to the user and retried on reload.
     pub url: url::Url,
     pub title: String,
     pub favicon_urls: Arc<[url::Url]>,
@@ -171,13 +172,31 @@ pub struct RendererViewportNavigation {
 pub struct RendererPageNavigationState {
     pub document: RendererDocumentLifecycleIdentity,
     pub navigation: RendererViewportNavigation,
+    pub(in crate::runtime) error_document_url: Option<Arc<url::Url>>,
     // Keep ownership of the renderer endpoints opaque to viewport clients.
     pub(in crate::runtime) binding: crate::runtime::owner_local::ViewportDocumentBinding,
 }
 
+impl RendererPageNavigationState {
+    /// The URL of the active Document, including a browser-owned error page.
+    pub fn document_url(&self) -> &url::Url {
+        self.error_document_url
+            .as_deref()
+            .unwrap_or(&self.navigation.url)
+    }
+
+    pub fn unreachable_url(&self) -> Option<&url::Url> {
+        self.error_document_url
+            .as_ref()
+            .map(|_| &self.navigation.url)
+    }
+}
+
 impl PartialEq for RendererPageNavigationState {
     fn eq(&self, other: &Self) -> bool {
-        self.document == other.document && self.navigation == other.navigation
+        self.document == other.document
+            && self.navigation == other.navigation
+            && self.error_document_url == other.error_document_url
     }
 }
 impl Eq for RendererPageNavigationState {}

@@ -4583,12 +4583,15 @@ impl PageVm {
                 && let Some(seed) = &env.navigation_bootstrap_entry
                 && let Some(history) = &seed.session_history.traversable
             {
+                let document_url = self.vm().document_runtime.document_url();
+                let url = followed_navigation::failed_navigation_target(document_url, seed)
+                    .unwrap_or_else(|| document_url.clone());
                 self.append_renderer_output_records(vec![
                     PendingRendererOutputRecord::owner_action(
                         None,
                         RendererOwnerAction::ViewportHistoryCommit {
                             source_document: self.document_lifecycle.identity(),
-                            url: self.vm().document_runtime.document_url().clone(),
+                            url,
                             commit: seed.session_history.commit,
                             position: history.position(),
                         },

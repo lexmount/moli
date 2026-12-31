@@ -4494,6 +4494,128 @@ async fn fetch_registers_page_in_renderer_registry_until_page_is_closed_async() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn standalone_http_errors_only_replace_empty_documents_and_invalid_downloads() -> Result<()> {
+    let browser = Browser::new(AppConfig::default())?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><title>Missing</title></svg>"#;
+    for (path, mime, body, expected_error) in [
+        ("/empty", "image/svg+xml", Some(""), Some("HTTP ERROR 404")),
+        ("/source", "image/svg+xml", Some(svg), None),
+        (
+            "/invalid",
+            "application/octet-stream",
+            None,
+            Some("net::ERR_INVALID_RESPONSE"),
+        ),
+    ] {
+        let url = format!("http://{}{path}", listener.local_addr()?);
+        let mut page = browser
+            .fetch("data:text/html,<title>Source</title>")
+            .await?;
+        let pending = page
+            .start_evaluate_runtime_expression(&format!("location.assign('{url}'); 42"), false)?;
+        let mut socket = accept_location_request(&listener, path).await?;
+        if path == "/invalid" {
+            socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: /failed-download\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+            socket.shutdown().await?;
+            socket = accept_location_request(&listener, "/failed-download").await?;
+        }
+        // Withhold the invalid download body and leave its connection open.
+        // Its headers alone determine the error document.
+        let response = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.map_or(64, str::len),
+            body.unwrap_or_default(),
+        );
+        socket.write_all(response.as_bytes()).await?;
+        let completion = tokio::time::timeout(Duration::from_secs(5), pending.wait()).await??;
+        page.finish_evaluate_runtime_expression(completion)?;
+        if path == "/invalid" {
+            assert!(page.navigation_redirected());
+            assert_eq!(page.navigation_redirect_count(), 1);
+            assert_eq!(
+                page.navigation_redirect_chain()[0].to_url.path(),
+                "/failed-download"
+            );
+        }
+        if let Some(error) = expected_error {
+            assert_eq!(
+                page.final_url().as_str(),
+                moli_page_types::navigation::NETWORK_ERROR_PAGE_URL
+            );
+            let text = page
+                .evaluate_runtime_expression_async("document.body.textContent")
+                .await?;
+            assert!(
+                text["value"].as_str().is_some_and(|s| s.contains(error)),
+                "{text}"
+            );
+        } else {
+            assert_eq!(page.final_url().as_str(), url);
+            assert_eq!(
+                page.evaluate_runtime_expression_async(
+                    "document.contentType + ':' + document.documentElement.localName"
+                )
+                .await?["value"],
+                "image/svg+xml:svg"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn standalone_cancelled_download_does_not_wait_for_the_body() -> Result<()> {
+    let browser = Browser::new(AppConfig::default())?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/cancel", listener.local_addr()?);
+    let mut page = browser
+        .fetch("data:text/html,<title>Source</title>")
+        .await?;
+    let pending =
+        page.start_evaluate_runtime_expression(&format!("location.assign('{url}'); 42"), false)?;
+    let mut socket = accept_location_request(&listener, "/cancel").await?;
+    socket.write_all(b"HTTP/1.1 205 Reset Content\r\nContent-Disposition: attachment\r\nContent-Length: 64\r\nConnection: close\r\n\r\n").await?;
+    let completion = tokio::time::timeout(Duration::from_secs(5), pending.wait()).await??;
+    page.finish_evaluate_runtime_expression(completion)?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("document.title")
+            .await?["value"],
+        "Source"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standalone_data_image_navigation_wraps_png_and_parses_svg() -> Result<()> {
+    let browser = Browser::new(AppConfig::default())?;
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+3MxZ5wAAAABJRU5ErkJggg==";
+    let svg = "data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E";
+    let mut page = browser
+        .fetch("data:text/html,<title>Source</title>")
+        .await?;
+    page.evaluate_runtime_expression_async(&format!("location.assign('{png}')"))
+        .await?;
+    assert_eq!(page.final_url().as_str(), png);
+    assert_eq!(
+        page.evaluate_runtime_expression_async("document.querySelector('img').getAttribute('src')")
+            .await?["value"],
+        png
+    );
+    page.evaluate_runtime_expression_async(&format!("location.assign('{svg}')"))
+        .await?;
+    assert_eq!(page.final_url().as_str(), svg);
+    assert_eq!(
+        page.evaluate_runtime_expression_async(
+            "document.contentType + ':' + document.documentElement.localName"
+        )
+        .await?["value"],
+        "image/svg+xml:svg"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn svg_is_raw_for_document_fetch_and_xml_for_location_navigation() -> Result<()> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;

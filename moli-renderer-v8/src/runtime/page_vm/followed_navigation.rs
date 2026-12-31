@@ -1,12 +1,15 @@
 use std::{future::Future, pin::Pin, time::Instant};
 
 use anyhow::{Result, anyhow, ensure};
-use moli_fetch::{BrowserNavigationRequestKind, FetchCancelHandle, Request};
-use moli_page_types::navigation::{NavigationDecision, NavigationResponseHead, NavigationTarget};
-use tokio::sync::oneshot;
+use moli_fetch::{BrowserNavigationRequestKind, FetchCancelHandle, RawResponse, Request};
+use moli_page_types::navigation::{
+    DocumentAction, DownloadAction, NETWORK_ERROR_PAGE_URL, NavigationDecision,
+    NavigationResponseHead, NavigationTarget, error_document, image_document,
+};
 use tracing::debug;
 use url::Url;
 
+use crate::context_bootstrap::update_history_entry_after_redirect;
 use crate::local_executor::{JsLocalExecutor, is_on_named_owner_execution_lane_for};
 use crate::native_bridge::{PendingLocationNavigation, PendingLocationNavigationKind};
 use crate::network::{
@@ -43,6 +46,7 @@ pub(in crate::runtime) enum LoadedFollowedLocationNavigation {
     ExternalDocument {
         requested_url: Url,
         final_url: Url,
+        redirect_chain: Vec<moli_fetch::RedirectInfo>,
         response_status: u16,
         response_headers: Vec<(String, Vec<u8>)>,
         raw_body: ExternalRawDocumentBodyStream,
@@ -58,6 +62,35 @@ pub(super) enum FollowedLocationNavigationBootstrapBoundary {
 }
 
 impl LoadedFollowedLocationNavigation {
+    fn materialized_document(
+        requested_url: Url,
+        response: RawResponse,
+        document_referrer: String,
+    ) -> Result<Self> {
+        let (head, body) = response.into_body();
+        let bytes = body
+            .try_into_materialized_bytes()
+            .map_err(|_| anyhow!("local navigation response body was not materialized"))?;
+        Ok(Self::ExternalDocument {
+            requested_url,
+            final_url: head.final_url,
+            redirect_chain: head.redirect_chain,
+            response_status: head.status,
+            response_headers: head.headers,
+            raw_body: ExternalRawDocumentBodyStream::from_bytes(bytes),
+            document_referrer,
+        })
+    }
+
+    fn download(response: RendererPendingDownloadResponse) -> Self {
+        Self::Download(RendererPendingDownloadActivation::new(
+            response.final_url.clone(),
+            None,
+            None,
+            Some(response),
+        ))
+    }
+
     fn document_referrer(&self) -> &str {
         match self {
             Self::NoDocument | Self::Download(_) => "",
@@ -82,6 +115,21 @@ impl LoadedFollowedLocationNavigation {
                 response_headers,
                 ..
             } => Some((final_url, response_headers)),
+        }
+    }
+
+    fn redirect_target(&self) -> Option<&Url> {
+        match self {
+            Self::NoDocument | Self::Download(_) => None,
+            Self::StreamingDocument { resource, .. } => {
+                let response = resource.fetch_result.response();
+                response.redirected.then_some(&response.final_url)
+            }
+            // A generated error document has an internal URL. History still
+            // points to the HTTP destination that failed after a redirect.
+            Self::ExternalDocument { redirect_chain, .. } => {
+                redirect_chain.last().map(|redirect| &redirect.to_url)
+            }
         }
     }
 
@@ -137,46 +185,48 @@ async fn load_followed_location_navigation(
     };
     if let Some(response) = local {
         let response = response?;
-        match NavigationResponseHead::new(response.status, &response.headers)
-            .decide(NavigationTarget::MainFrame)
-        {
-            NavigationDecision::Download(_) => {
-                let (head, body) = response.into_body();
-                let body = body
-                    .try_into_materialized_bytes()
-                    .map_err(|_| anyhow!("local navigation download body was not materialized"))?;
-                return Ok(LoadedFollowedLocationNavigation::Download(
-                    RendererPendingDownloadActivation::new(
-                        head.final_url.as_str().to_owned(),
-                        None,
-                        None,
-                        Some(RendererPendingDownloadResponse {
-                            final_url: head.final_url.as_str().to_owned(),
-                            status: head.status,
-                            headers: head.headers,
-                            body: body.into(),
-                        }),
-                    ),
+        let target = if url.scheme() == "data" {
+            NavigationTarget::DataUrl
+        } else {
+            NavigationTarget::MainFrame
+        };
+        let decision =
+            NavigationResponseHead::new(response.status, &response.headers).decide(target);
+        let response = match decision {
+            NavigationDecision::Download(action) => {
+                let (head, body) = response.into_byte_parts();
+                let body = match action {
+                    DownloadAction::Cancel => Vec::new(),
+                    DownloadAction::Transfer => body,
+                };
+                return Ok(LoadedFollowedLocationNavigation::download(
+                    RendererPendingDownloadResponse {
+                        final_url: head.final_url.to_string(),
+                        status: head.status,
+                        headers: head.headers,
+                        body: body.into(),
+                    },
                 ));
             }
-            NavigationDecision::InvalidDownload | NavigationDecision::NoContent => {
+            NavigationDecision::NoContent => {
                 return Ok(LoadedFollowedLocationNavigation::NoDocument);
             }
-            NavigationDecision::Document(_) => {}
-        }
-        let (final_url, response_status, response_headers, raw_body) =
-            external_raw_document_body_from_materialized_response(response)?;
+            NavigationDecision::Document(DocumentAction::WrapImage) => image_document(&url),
+            NavigationDecision::InvalidDownload | NavigationDecision::Document(_) => {
+                match decision.document_error(response.body_bytes().is_empty()) {
+                    Some(error) => error_document(&response.final_url, &error),
+                    None => response.into_materialized_raw_response(),
+                }
+            }
+        };
         let document_referrer = initiator
-            .map(|source| source.document_referrer(&final_url))
+            .map(|source| source.document_referrer(&response.final_url))
             .unwrap_or_default();
-        return Ok(LoadedFollowedLocationNavigation::ExternalDocument {
-            requested_url: url,
-            final_url,
-            response_status,
-            response_headers,
-            raw_body,
+        return LoadedFollowedLocationNavigation::materialized_document(
+            url,
+            response,
             document_referrer,
-        });
+        );
     }
     let request = build_followed_location_navigation_request(
         &source,
@@ -196,7 +246,7 @@ async fn load_followed_location_navigation(
             cancel.clone(),
         )
     });
-    let resource = match &file_navigation {
+    let mut resource = match &file_navigation {
         Some(navigation) => NavigationMainResource {
             fetch_result: navigation
                 .fetch_raw_stream_with_network_metadata(request)
@@ -222,15 +272,21 @@ async fn load_followed_location_navigation(
                 .await?
         }
     };
-    let response = resource.fetch_result.response();
-    match NavigationResponseHead::new(response.status, &response.headers)
-        .decide(NavigationTarget::MainFrame)
-    {
-        NavigationDecision::Download(_) => {
-            let response = resource.fetch_result.into_response();
+    let response = resource.fetch_result.response_mut();
+    let decision = NavigationResponseHead::from_network(
+        response.status,
+        &response.headers,
+        &response.network_metadata,
+    )
+    .decide(NavigationTarget::MainFrame);
+    match decision {
+        NavigationDecision::Download(action) => {
+            let mut response = resource.fetch_result.into_response();
             let final_url = response.final_url.as_str().to_owned();
             let status = response.status;
-            let (headers, body) = if stream_downloads {
+            let (headers, body) = if action == DownloadAction::Cancel {
+                (std::mem::take(&mut response.headers), Vec::new().into())
+            } else if stream_downloads {
                 (
                     response.headers.clone(),
                     crate::runtime::RendererDownloadBody::Network(
@@ -238,7 +294,6 @@ async fn load_followed_location_navigation(
                     ),
                 )
             } else {
-                let mut response = response;
                 let mut body = Vec::new();
                 while let Some(chunk) = response.next_chunk().await {
                     body.extend_from_slice(&chunk);
@@ -247,29 +302,30 @@ async fn load_followed_location_navigation(
                 response.finish().await?;
                 (std::mem::take(&mut response.headers), body.into())
             };
-            return Ok(LoadedFollowedLocationNavigation::Download(
-                RendererPendingDownloadActivation::new(
-                    final_url.clone(),
-                    None,
-                    None,
-                    Some(RendererPendingDownloadResponse {
-                        final_url,
-                        status,
-                        headers,
-                        body,
-                    }),
-                ),
+            return Ok(LoadedFollowedLocationNavigation::download(
+                RendererPendingDownloadResponse {
+                    final_url,
+                    status,
+                    headers,
+                    body,
+                },
             ));
         }
-        NavigationDecision::InvalidDownload | NavigationDecision::NoContent => {
-            let mut response = resource.fetch_result.into_response();
-            while response.next_chunk().await.is_some() {
-                tokio::task::consume_budget().await;
-            }
-            response.finish().await?;
+        NavigationDecision::NoContent => {
             return Ok(LoadedFollowedLocationNavigation::NoDocument);
         }
-        NavigationDecision::Document(_) => {}
+        NavigationDecision::InvalidDownload | NavigationDecision::Document(_) => {
+            let empty = decision.needs_body_check() && !response.has_body_or_finish().await?;
+            if let Some(error) = decision.document_error(empty) {
+                let mut document = error_document(&response.final_url, &error);
+                document.redirect_chain = std::mem::take(&mut response.redirect_chain);
+                return LoadedFollowedLocationNavigation::materialized_document(
+                    url,
+                    document,
+                    String::new(),
+                );
+            }
+        }
     }
     let document_referrer = referrer_request
         .map(|(source, mut request)| {
@@ -323,13 +379,10 @@ pub(super) async fn bootstrap_committed_followed_location_navigation(
             "injected failure after main navigation commit for testing"
         ));
     }
-    if let LoadedFollowedLocationNavigation::StreamingDocument { resource, .. } = &loaded
+    if let Some(target) = loaded.redirect_target()
         && let Some(seed) = &mut navigation_bootstrap_entry
     {
-        let response = resource.fetch_result.response();
-        if response.redirected {
-            update_history_entry_after_redirect(seed, &response.final_url);
-        }
+        update_history_entry_after_redirect(seed, target);
     }
     let mut env_for_bootstrap = page_vm_env_for_navigation_bootstrap(
         env,
@@ -418,6 +471,7 @@ pub(super) async fn bootstrap_committed_followed_location_navigation(
         LoadedFollowedLocationNavigation::ExternalDocument {
             requested_url,
             final_url,
+            redirect_chain,
             response_status,
             response_headers,
             raw_body,
@@ -463,8 +517,8 @@ pub(super) async fn bootstrap_committed_followed_location_navigation(
             });
             (
                 requested_url,
-                false,
-                Vec::new(),
+                !redirect_chain.is_empty(),
+                redirect_chain,
                 "committed local-response navigation bootstrap local task channel closed",
                 bootstrap,
             )
@@ -489,29 +543,20 @@ pub(super) async fn bootstrap_committed_followed_location_navigation(
     ))
 }
 
-fn update_history_entry_after_redirect(
-    seed: &mut crate::native_bridge::NavigationHistoryEntrySeed,
-    final_url: &Url,
-) {
-    let Some(entry) = seed
+/// During bootstrap the navigation response is not yet attached to the VM.
+/// The history seed already carries the failed destination after redirects.
+pub(super) fn failed_navigation_target(
+    document_url: &Url,
+    seed: &crate::native_bridge::NavigationHistoryEntrySeed,
+) -> Option<Url> {
+    if document_url.as_str() != NETWORK_ERROR_PAGE_URL {
+        return None;
+    }
+    let entry = seed
         .entries
-        .iter_mut()
-        .find(|entry| entry.history_index == seed.current_index)
-    else {
-        return;
-    };
-    if entry.url == final_url.as_str() {
-        return;
-    }
-    if !Url::parse(&entry.url).is_ok_and(|url| moli_url::same_origin(&url, final_url)) {
-        entry.inherited_origin = None;
-        entry.history_state = None;
-        entry.navigation_state = None;
-    }
-    entry.url = final_url.to_string();
-    if let Some(activation) = &mut seed.activation {
-        activation.entry = entry.clone();
-    }
+        .iter()
+        .find(|entry| entry.history_index == seed.current_index)?;
+    Url::parse(&entry.url).ok()
 }
 
 fn page_vm_env_for_navigation_bootstrap(
@@ -581,26 +626,6 @@ pub(in crate::runtime) fn attach_navigation_response_to_page_vm(
     response: PageVmNavigationResponse,
 ) {
     page_vm.navigation_response = Some(response);
-}
-
-fn external_raw_document_body_from_materialized_response(
-    response: moli_fetch::Response,
-) -> Result<(
-    Url,
-    u16,
-    Vec<(String, Vec<u8>)>,
-    ExternalRawDocumentBodyStream,
-)> {
-    let (head, body) = response.into_body();
-    let body = body
-        .try_into_materialized_bytes()
-        .map_err(|_| anyhow!("local navigation response body was not materialized"))?;
-    let (completion_tx, completion_rx) = oneshot::channel();
-    let (body_tx, body_stream) = ExternalRawDocumentBodyStream::channel(completion_rx);
-    let _ = body_tx.try_send(body);
-    drop(body_tx);
-    let _ = completion_tx.send(Ok(()));
-    Ok((head.final_url, head.status, head.headers, body_stream))
 }
 
 fn build_followed_location_navigation_request(
@@ -1063,11 +1088,34 @@ impl PageVm {
         outcome.map(|outcome| PageVmDocumentCommitPreparation::Uncommitted(Box::new(outcome)))
     }
 
+    /// The error Document has an internal URL. Its response retains the failed
+    /// destination even when a browser commit supplied only a history position.
+    pub(in crate::runtime) fn unreachable_url(&self, document_url: &Url) -> Option<&Url> {
+        if document_url.as_str() != NETWORK_ERROR_PAGE_URL {
+            return None;
+        }
+        let response = self.navigation_response.as_ref()?;
+        Some(
+            response
+                .redirect_chain
+                .last()
+                .map_or(&response.requested_url, |redirect| &redirect.to_url),
+        )
+    }
+
     fn prepare_followed_document_navigation(
         &mut self,
         mut pending: PendingLocationNavigation,
         stage: PageVmInitStage,
     ) -> Result<PageVmFollowedNavigationRequest> {
+        if pending.browser_navigation_kind == BrowserNavigationRequestKind::Reload
+            && let Some(target) = self.unreachable_url(&pending.url)
+        {
+            pending.url.clone_from(target);
+            if let Some(seed) = &mut pending.entry_seed {
+                update_history_entry_after_redirect(seed, target);
+            }
+        }
         if let Some(mutation) = pending.history_mutation {
             pending.entry_seed = match self
                 .vm_mut()
@@ -1373,15 +1421,20 @@ impl PageVm {
             .viewport_frames
             .resolve_surface(request.document_settings.viewport_surface);
         request.validate_bootstrap_configuration()?;
-        let navigation_bootstrap_entry = match request
-            .main_document_commit
-            .as_ref()
-            .and_then(|commit| commit.session_history_position)
+        let navigation_bootstrap_entry = if let Some(commit) = &request.main_document_commit
+            && let Some(position) = commit.session_history_position
         {
-            Some(position) => self
-                .vm_mut()
-                .capture_inherited_history_for_browser_commit(&request.final_url, position)?,
-            None => None,
+            let unreachable = commit
+                .unreachable_url
+                .as_deref()
+                .map(Url::parse)
+                .transpose()?;
+            self.vm_mut().capture_inherited_history_for_browser_commit(
+                unreachable.as_ref().unwrap_or(&request.final_url),
+                position,
+            )?
+        } else {
+            None
         };
         if moli_url::is_about_blank(&request.final_url)
             && let Some(replacement) = request.document_replacement.as_ref()

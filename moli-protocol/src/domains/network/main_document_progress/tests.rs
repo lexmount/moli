@@ -1783,6 +1783,7 @@ fn error_page_progress_releases_failed_before_finished_at_separate_boundaries() 
         timestamp: 12.5,
     };
     let source = MainDocumentProgressSource::error_page(
+        MainDocumentNavigationProgressEventBatches::default(),
         Some(MainDocumentNavigationProgressEvent::LoadingFailed {
             target: target.clone(),
             error_text: "net::ERR_CONNECTION_REFUSED".to_owned(),

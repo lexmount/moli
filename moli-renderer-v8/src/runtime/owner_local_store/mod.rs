@@ -645,7 +645,12 @@ impl RendererOwnerLocalPageSlot {
         };
         let page_vm = entry.page_vm();
         let document = page_vm.document_lifecycle.identity();
-        let navigation = page_vm.vm().viewport_navigation();
+        let mut navigation = page_vm.vm().viewport_navigation();
+        // All viewport clients display the failed destination. Keep the internal
+        // URL with its Document for protocol events and origin computation.
+        let error_document_url = page_vm.unreachable_url(&navigation.url).map(|target| {
+            std::sync::Arc::new(std::mem::replace(&mut navigation.url, target.clone()))
+        });
         updates.send_if_modified(|state| {
             let current = state.as_ref().filter(|state| state.document == document);
             if current.is_some_and(|state| state.navigation == navigation) {
@@ -663,6 +668,7 @@ impl RendererOwnerLocalPageSlot {
             *state = Some(RendererPageNavigationState {
                 document,
                 navigation,
+                error_document_url,
                 binding,
             });
             true

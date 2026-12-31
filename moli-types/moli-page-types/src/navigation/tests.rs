@@ -136,10 +136,10 @@ fn only_the_main_http_error_document_depends_on_body_presence() {
         for mime in ["text/html", "image/svg+xml"] {
             let head = NavigationResponseHead::new(status, &headers(mime));
             let main = head.decide(MainFrame);
-            assert_eq!(main, Document(CheckHttpBody));
+            assert_eq!(main, Document(CheckHttpBody(status)));
             assert_eq!(
                 main.document_error(true),
-                Some(NavigationError::EmptyHttpResponse)
+                Some(NavigationError::EmptyHttpResponse(status))
             );
             assert_eq!(main.document_error(false), None);
             assert_eq!(head.decide(ChildFrame), Document(Parse));
