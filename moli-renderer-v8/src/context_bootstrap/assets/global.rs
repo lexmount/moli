@@ -272,6 +272,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::EventCounts::NAME
             | api::EventSource::NAME
             | api::External::NAME
+            | api::FileSystem::NAME
             | api::FileSystemDirectoryEntry::NAME
             | api::FileSystemDirectoryHandle::NAME
             | api::FileSystemDirectoryReader::NAME

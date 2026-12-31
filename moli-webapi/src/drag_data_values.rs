@@ -18,6 +18,8 @@ pub const FILE_SYSTEM_DIRECTORY_READER_DONE_SLOT: &str = "__lmFileSystemDirector
 pub const FILE_SYSTEM_DIRECTORY_READER_ENTRIES_SLOT: &str = "__lmFileSystemDirectoryReaderEntries";
 pub const FILE_SYSTEM_DIRECTORY_READER_ERROR_SLOT: &str = "__lmFileSystemDirectoryReaderError";
 pub const FILE_SYSTEM_DIRECTORY_READER_OFFSET_SLOT: &str = "__lmFileSystemDirectoryReaderOffset";
+const FILE_SYSTEM_NAME_SLOT: &str = "__lmFileSystemName";
+const FILE_SYSTEM_ROOT_SLOT: &str = "__lmFileSystemRoot";
 const FILE_SYSTEM_ENTRY_FILESYSTEM_SLOT: &str = "__lmFileSystemEntryFilesystem";
 const FILE_SYSTEM_ENTRY_FULL_PATH_SLOT: &str = "__lmFileSystemEntryFullPath";
 const FILE_SYSTEM_ENTRY_IS_DIRECTORY_SLOT: &str = "__lmFileSystemEntryIsDirectory";
@@ -72,9 +74,9 @@ pub struct DataTransferItemViewDeclaration<'s> {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::FileSystem, require_prototype)]
 struct FileSystemObjectDeclaration<'s> {
-    #[webapi(data_property, constructor_default = "")]
+    #[webapi(slot = FILE_SYSTEM_NAME_SLOT, constructor_default = "")]
     name: &'static str,
-    #[webapi(data_property)]
+    #[webapi(slot = FILE_SYSTEM_ROOT_SLOT)]
     root: v8::Local<'s, v8::Value>,
 }
 
@@ -136,6 +138,15 @@ struct FileSystemDirectoryReaderObjectDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::FileSystem, enumerable, signature)]
+struct FileSystemPrototypeAccessorsDeclaration {
+    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_NAME_SLOT))]
+    name: (),
+    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ROOT_SLOT))]
+    root: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::FileSystemEntry, enumerable, signature)]
 struct FileSystemEntryPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_FILESYSTEM_SLOT))]
@@ -183,6 +194,13 @@ pub fn build_file_system_directory_reader<'s>(
     )
     .bind(scope)
     .ok()
+}
+
+pub fn install_file_system_template_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    prototype: v8::Local<'s, v8::ObjectTemplate>,
+) {
+    FileSystemPrototypeAccessorsDeclaration::initialize_prototype_template(scope, prototype);
 }
 
 pub fn install_file_system_entry_template_bindings<'s>(
