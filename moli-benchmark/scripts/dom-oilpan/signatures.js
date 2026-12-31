@@ -268,6 +268,8 @@
     exceptionName: stable(() => new DOMException('message', 'DataError'), v => v.name),
     requestMethod: stable(() => new Request('https://example.test/'), v => v.method),
     responseStatus: stable(() => new Response(), v => v.status),
+    rectListCount: stable(() => document.body.getClientRects(), v => v.length),
+    rectListItem: stable(() => document.body.getClientRects(), v => v.item(0)),
     headersGet: stable(() => new Headers({a: 'b'}), v => v.get('a'), 'calls'),
     urlPort: stable(() => new URL('https://example.test:8080/'), v => v.port),
     xhrState: stable(() => new XMLHttpRequest(), v => v.readyState),
