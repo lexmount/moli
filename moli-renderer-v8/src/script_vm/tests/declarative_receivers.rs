@@ -70,7 +70,11 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::Navigator::DESCRIPTOR, false),
             (api::IDBOpenDBRequest::DESCRIPTOR, false),
             (api::EventTarget::DESCRIPTOR, false),
-            (api::Event::DESCRIPTOR, false),
+            (api::Event::DESCRIPTOR, true),
+            (api::CloseEvent::DESCRIPTOR, true),
+            (api::ErrorEvent::DESCRIPTOR, true),
+            (api::MessageEvent::DESCRIPTOR, true),
+            (api::ProgressEvent::DESCRIPTOR, true),
             (api::HTMLInputElement::DESCRIPTOR, true),
             (api::HTMLTextAreaElement::DESCRIPTOR, true),
             (api::HTMLAnchorElement::DESCRIPTOR, true),
@@ -290,6 +294,49 @@ fn canvas_declarations_check_setters_before_conversion_and_keep_foreign_backing_
       return 'ok';
     })().then(result => {globalThis.receiverSetup = result;}, error => {globalThis.receiverSetup = String(error);})"#).unwrap();
     assert_eq!(vm.eval("receiverSetup").unwrap(), "ok");
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_event_getters_work_on_constructed_and_dispatched_wrappers() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const target = new other.EventTarget();
+        const legacy = other.document.createEvent('Event');
+        legacy.initEvent('legacy', false, true);
+        const stop = realm.Event.prototype.stopImmediatePropagation;
+        check(realm, legacy, stop);
+        for (const [name, property, event] of [
+            ['Event', 'type', legacy],
+            ['Event', 'type', new other.MouseEvent('inherited')],
+            ['CloseEvent', 'code', new other.CloseEvent('closed', {code: 1000})],
+            ['ErrorEvent', 'message', new other.ErrorEvent('problem', {message: 'error'})],
+            ['MessageEvent', 'data', new other.MessageEvent('message', {data: 'payload'})],
+            ['ProgressEvent', 'loaded', new other.ProgressEvent('progress', {loaded: 7})],
+        ]) {
+          const kind = event.type;
+          const read = Object.getOwnPropertyDescriptor(realm[name].prototype, property).get;
+          const expected = event[property];
+          check(realm, event, read);
+          const called = [];
+          target.addEventListener(kind, e => {
+            called.push(read.call(e));
+            if (called.length === 2) stop.call(e);
+          });
+          target.dispatchEvent(event);
+          target.addEventListener(kind, () => called.push('extra'));
+          Object.setPrototypeOf(event, null);
+          target.dispatchEvent(event);
+          assert(called.length === 2 && called.every(value => value === expected), name + '.' + property);
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
     finish_receiver_checks(&mut vm);
 }
 

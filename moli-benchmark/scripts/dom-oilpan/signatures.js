@@ -243,6 +243,7 @@
     classListIndex: stable(classTokens, v => v[1]),
     detachedClassListLength: stable(
       () => classTokens(document.implementation.createHTMLDocument('')), v => v.length),
+    messageData: stable(() => new MessageEvent('message', {data: 'x'}), v => v.data),
     historyLength: stable(() => history, v => v.length),
     emptyStreamTracks: stable(() => new MediaStream(), s => s.getTracks().length, 'calls'),
     canvasVideoTracks: stable(
