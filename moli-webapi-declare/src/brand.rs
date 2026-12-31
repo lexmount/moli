@@ -679,7 +679,8 @@ fn plain_template<'s>(
 type PrepareTemplate = fn(&mut v8::PinScope<'_, '_>) -> Result<(), BindError>;
 
 struct PlainReceiver {
-    interface: WebApiInterfaceDescriptor,
+    catalog: &'static StaticInterfaceCatalog,
+    base: usize,
     prepare: Option<PrepareTemplate>,
     template: OnceCell<v8::Global<v8::ObjectTemplate>>,
 }
@@ -689,23 +690,36 @@ struct PlainReceivers(RefCell<Vec<PlainReceiver>>);
 
 /// Fallback objects keep Object.prototype and their own fields. Build a
 /// hidden subclass on first use so borrowed base methods accept them without
-/// forcing lazy interfaces during bootstrap. Register bases before subclasses.
+/// forcing lazy interfaces during bootstrap. The closest registered ancestor
+/// with a native template wins, regardless of registration order.
 pub fn register_plain_receiver(
     scope: &mut v8::PinScope<'_, '_>,
     interface: WebApiInterfaceDescriptor,
     prepare: Option<PrepareTemplate>,
 ) {
+    // Dynamic interfaces can inherit a signature but never own one.
+    let Some((catalog, base)) = interface.static_identity() else {
+        return;
+    };
     let context = scope.get_current_context();
     let receivers = context.get_slot::<PlainReceivers>().unwrap_or_else(|| {
         let receivers = Rc::new(PlainReceivers::default());
         context.set_slot(receivers.clone());
         receivers
     });
-    receivers.0.borrow_mut().push(PlainReceiver {
-        interface,
-        prepare,
-        template: OnceCell::new(),
-    });
+    // Catalog IDs are in preorder. Keep descendants ahead of their bases
+    // so allocation can stop at the first compatible template.
+    let mut receivers = receivers.0.borrow_mut();
+    let index = receivers.partition_point(|receiver| receiver.base > base);
+    receivers.insert(
+        index,
+        PlainReceiver {
+            catalog,
+            base,
+            prepare,
+            template: OnceCell::new(),
+        },
+    );
 }
 
 pub fn plain_instance<'s>(
@@ -725,11 +739,10 @@ pub fn plain_instance<'s>(
         interface.register(scope)?;
         registry.borrow_mut().types.interface_id(interface)
     };
-    for receiver in receivers.0.borrow().iter().rev() {
-        let Some(base) = receiver.interface.index_in(catalog) else {
-            continue;
-        };
-        if !registry.borrow().types.implements_index(id, base) {
+    for receiver in receivers.0.borrow().iter() {
+        if !std::ptr::eq(receiver.catalog, catalog)
+            || !registry.borrow().types.implements_index(id, receiver.base)
+        {
             continue;
         }
         let template = if let Some(template) = receiver.template.get() {
@@ -740,7 +753,7 @@ pub fn plain_instance<'s>(
             }
             let Some(parent) = registry
                 .borrow()
-                .signature_base(base)
+                .signature_base(receiver.base)
                 .map(|owner| v8::Local::new(scope, owner))
             else {
                 continue;
