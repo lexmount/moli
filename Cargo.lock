@@ -5958,6 +5958,7 @@ dependencies = [
  "idna",
  "indexmap",
  "kurbo",
+ "libc",
  "lock_api 0.4.14",
  "lopdf",
  "markup5ever",

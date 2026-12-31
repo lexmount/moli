@@ -28,6 +28,9 @@ wpt-extensions = []
 [target.'cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))'.dependencies]
 moli-video = { path = "../multi-media/moli-video", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dependencies]
 moli-audio = { path = "../multi-media/moli-audio", optional = true, features = ["audio-ext"] }
 moli-webgl = { path = "../moli-webgl", optional = true }

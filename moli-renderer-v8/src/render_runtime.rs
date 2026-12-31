@@ -155,6 +155,10 @@ impl RenderRuntimeOwner {
                     // The renderer receives network events through channels.
                     // Avoid allocating a separate I/O poller for every page.
                     .enable_time();
+                #[cfg(target_os = "linux")]
+                runtime_builder
+                    .on_thread_park(park_locality::before)
+                    .on_thread_unpark(park_locality::after);
                 let runtime = match runtime_builder.build_local(LocalOptions::default()) {
                     Ok(runtime) => runtime,
                     Err(error) => {
@@ -386,6 +390,159 @@ async fn render_runtime_main_loop(
             service_worker_wake_rx,
         )
         .await;
+}
+
+/// A short I/O wait should not force a single-threaded isolate to refill
+/// its working set on a different CPU. Ask Linux to wake this thread where
+/// it parked. Restore the original set before the scheduler polls any
+/// future, so running work and newly spawned threads can use the full set.
+#[cfg(target_os = "linux")]
+mod park_locality {
+    use libc::cpu_set_t;
+    use std::cell::Cell;
+    use std::mem::size_of;
+
+    thread_local! {
+        static PARKED: Cell<Option<Parked>> = const { Cell::new(None) };
+    }
+    struct Parked {
+        allowed: cpu_set_t,
+        cpu: usize,
+    }
+
+    fn mask() -> Option<cpu_set_t> {
+        // SAFETY: cpu_set_t is an array of integer masks. The kernel
+        // writes at most this buffer's size, for the calling thread only.
+        unsafe {
+            let mut set = std::mem::zeroed();
+            (libc::sched_getaffinity(0, size_of::<cpu_set_t>(), &mut set) == 0).then_some(set)
+        }
+    }
+
+    fn apply(set: &cpu_set_t) -> bool {
+        // SAFETY: The complete initialized mask stays alive for the call.
+        unsafe { libc::sched_setaffinity(0, size_of::<cpu_set_t>(), set) == 0 }
+    }
+
+    impl Parked {
+        fn enter() -> Option<Self> {
+            let allowed = mask()?;
+            // SAFETY: Only the caller's CPU is queried. A failing call,
+            // an oversized set or an external affinity change is a miss.
+            let cpu = usize::try_from(unsafe { libc::sched_getcpu() }).ok()?;
+            if cpu >= libc::CPU_SETSIZE as usize {
+                return None;
+            }
+            // SAFETY: Both sets are initialized, and cpu is in range.
+            let here = unsafe {
+                if libc::CPU_COUNT(&allowed) < 2 || !libc::CPU_ISSET(cpu, &allowed) {
+                    return None;
+                }
+                let mut here = std::mem::zeroed();
+                libc::CPU_SET(cpu, &mut here);
+                here
+            };
+            if apply(&here) {
+                Some(Self { allowed, cpu })
+            } else {
+                None
+            }
+        }
+    }
+
+    impl Drop for Parked {
+        fn drop(&mut self) {
+            // Do not overwrite another scheduler's new affinity decision.
+            if let Some(now) = mask()
+                // SAFETY: The stored index was range checked at entry.
+                && unsafe {libc::CPU_COUNT(&now)==1 && libc::CPU_ISSET(self.cpu,&now)}
+            {
+                apply(&self.allowed);
+            }
+        }
+    }
+
+    pub(super) fn before() {
+        PARKED.with(|slot| slot.set(Parked::enter()));
+    }
+
+    pub(super) fn after() {
+        PARKED.with(|slot| drop(slot.take()));
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        fn check_mask(expected: &cpu_set_t) {
+            let actual = mask().expect("read current thread affinity");
+            // SAFETY: Both sets are initialized, and the whole range fits.
+            for i in 0..libc::CPU_SETSIZE as usize {
+                unsafe {
+                    assert_eq!(libc::CPU_ISSET(i, expected), libc::CPU_ISSET(i, &actual));
+                }
+            }
+        }
+
+        #[test]
+        fn renderer_resumes_with_its_original_cpus() {
+            std::thread::spawn(|| {
+                let Some(original) = mask() else { return };
+                let mut builder = tokio::runtime::Builder::new_current_thread();
+                builder
+                    .on_thread_park(before)
+                    .on_thread_unpark(after)
+                    .enable_time();
+                let rt = builder.build().unwrap();
+                rt.block_on(async {
+                    for _ in 0..3 {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                        check_mask(&original);
+                    }
+                    std::thread::spawn(move || check_mask(&original))
+                        .join()
+                        .unwrap();
+                });
+                check_mask(&original);
+            })
+            .join()
+            .unwrap();
+        }
+
+        #[test]
+        fn already_restricted_thread_keeps_its_only_cpu() {
+            std::thread::spawn(|| {
+                let Some(outer) = Parked::enter() else { return };
+                assert!(Parked::enter().is_none());
+                let original = outer.allowed;
+                drop(outer);
+                check_mask(&original);
+            })
+            .join()
+            .unwrap();
+        }
+        #[test]
+        fn does_not_overwrite_a_changed_affinity() {
+            std::thread::spawn(|| {
+                let Some(guard) = Parked::enter() else { return };
+                // SAFETY: The original mask contained at least two CPUs.
+                let other = (0..libc::CPU_SETSIZE as usize)
+                    .find(|&i| i != guard.cpu && unsafe { libc::CPU_ISSET(i, &guard.allowed) })
+                    .unwrap();
+                // SAFETY: Zero is the empty set and other is in range.
+                let new_set = unsafe {
+                    let mut new_set = std::mem::zeroed();
+                    libc::CPU_SET(other, &mut new_set);
+                    new_set
+                };
+                if apply(&new_set) {
+                    drop(guard);
+                    check_mask(&new_set);
+                }
+            })
+            .join()
+            .unwrap();
+        }
+    }
 }
 
 #[cfg(test)]
