@@ -244,6 +244,8 @@
     unitSet: repeatedWrite(() => CSS.px(12), (v, i) => { v.value = i; }, v => v.value),
     classListLength: stable(classTokens, v => v.length),
     classListValue: stable(classTokens, v => v.value),
+    textLength: stable(() => document.createTextNode('hello'), v => v.length),
+    attrName: stable(() => document.createAttribute('name'), v => v.name),
     classListContains: stable(classTokens, v => v.contains('b'), 'calls'),
     classListItem: stable(classTokens, v => v.item(1), 'calls'),
     classListIndex: stable(classTokens, v => v[1]),

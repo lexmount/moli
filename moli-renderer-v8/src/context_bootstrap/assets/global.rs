@@ -321,6 +321,11 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DOMException::NAME
             | api::DOMMatrix::NAME
             | api::DOMMatrixReadOnly::NAME
+            | api::Attr::NAME
+            | api::CharacterData::NAME
+            | api::DocumentFragment::NAME
+            | api::DocumentType::NAME
+            | api::Text::NAME
             | api::DOMParser::NAME
             | api::DOMPoint::NAME
             | api::DOMPointReadOnly::NAME
