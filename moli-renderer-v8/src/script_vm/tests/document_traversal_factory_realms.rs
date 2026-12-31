@@ -50,3 +50,30 @@ fn borrowed_tree_walker_shares_a_filtered_cursor() {
     })()"#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn window_tree_walker_and_iterator_members_keep_their_native_cursor() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const {getters} = receiverChecks;
+        for (const doc of [other.document, other.document.implementation.createHTMLDocument('')]) {
+          const root = doc.createElement('div');
+          const leaf = root.appendChild(doc.createElement('span'));
+          const filter = {acceptNode() { return 1; }};
+          const walker = doc.createTreeWalker(root, 1, filter);
+          const iterator = doc.createNodeIterator(root, 1, filter);
+          getters(realm, 'TreeWalker', walker, ['root', 'filter', 'whatToShow', 'currentNode']);
+          getters(realm, 'NodeIterator', iterator, ['root', 'filter', 'referenceNode', 'pointerBeforeReferenceNode']);
+          for (const [owner, cursor] of [['TreeWalker', walker], ['NodeIterator', iterator]]) {
+            const proto = realm[owner].prototype;
+            check(realm, cursor, proto.nextNode);
+            Object.setPrototypeOf(cursor, null);
+            if (cursor === iterator) assert(proto.nextNode.call(cursor) === root, 'iterator root');
+            assert(proto.nextNode.call(cursor) === leaf, owner + ': cursor state');
+            const attr = cursor === walker ? 'currentNode' : 'referenceNode';
+            assert(Object.getOwnPropertyDescriptor(proto, attr).get.call(cursor) === leaf, owner + ': leaf');
+          }
+        }
+        "#,
+    );
+}

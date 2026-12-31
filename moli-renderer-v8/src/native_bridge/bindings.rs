@@ -6,9 +6,7 @@ use moli_webapi_declare::WebApiObjectTemplate;
 use super::super::context_bootstrap::bridge_descriptor::{
     BridgeDescriptor, WrapperKind, node_bridge_descriptors,
 };
-use super::{
-    BridgeHandle, PageScriptHost, ReflectorId, collections, document, element, traversal, window,
-};
+use super::{BridgeHandle, PageScriptHost, ReflectorId, collections, document, element, window};
 
 mod native_template;
 mod node_template;
@@ -217,8 +215,6 @@ pub(crate) struct NativeBridgeTemplates {
     collection_wrapper_template: v8::Global<v8::ObjectTemplate>,
     static_handle_node_list_wrapper_template: v8::Global<v8::ObjectTemplate>,
     live_collection_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    node_iterator_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    tree_walker_wrapper_template: v8::Global<v8::ObjectTemplate>,
     dom_string_map_wrapper_template: v8::Global<v8::ObjectTemplate>,
     named_node_map_wrapper_template: v8::Global<v8::ObjectTemplate>,
 }
@@ -301,8 +297,6 @@ impl NativeBridgeTemplates {
             collections::build_static_handle_node_list_wrapper_template(scope);
         let live_collection_wrapper_template =
             collections::build_live_collection_wrapper_template(scope);
-        let node_iterator_wrapper_template = traversal::build_node_iterator_wrapper_template(scope);
-        let tree_walker_wrapper_template = traversal::build_tree_walker_wrapper_template(scope);
         let dom_string_map_wrapper_template = element::build_dom_string_map_wrapper_template(scope);
         let named_node_map_wrapper_template =
             document::build_named_node_map_wrapper_template(scope);
@@ -324,8 +318,6 @@ impl NativeBridgeTemplates {
                 scope,
                 live_collection_wrapper_template,
             ),
-            node_iterator_wrapper_template: v8::Global::new(scope, node_iterator_wrapper_template),
-            tree_walker_wrapper_template: v8::Global::new(scope, tree_walker_wrapper_template),
             dom_string_map_wrapper_template: v8::Global::new(
                 scope,
                 dom_string_map_wrapper_template,
@@ -509,14 +501,6 @@ impl NativeBridgeTemplates {
             &mut self.isolate_ptr,
             &self.live_collection_wrapper_template,
         )
-    }
-
-    pub(super) fn node_iterator_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.node_iterator_wrapper_template)
-    }
-
-    pub(super) fn tree_walker_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.tree_walker_wrapper_template)
     }
 
     fn dom_string_map_wrapper_template(&mut self) -> &v8::ObjectTemplate {
