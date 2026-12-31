@@ -157,6 +157,12 @@ impl PageScriptHost {
             .map(|capture| capture.element)
     }
 
+    pub(crate) fn pointer_capture_release_pending(&self, pointer_id: i32) -> bool {
+        self.pointers
+            .get(&pointer_id)
+            .is_some_and(|state| state.active.is_some() && state.pending.is_none())
+    }
+
     pub(crate) fn pointer_capture_document_has_retired(&self, pointer_id: i32) -> bool {
         self.pointers.get(&pointer_id).is_some_and(|state| {
             state

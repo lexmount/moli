@@ -2312,10 +2312,20 @@ impl ScriptVm {
         }
     }
 
-    fn captured_mouse_frame_document(&self, capture: MouseFrameCapture) -> Option<DomHandle> {
+    fn captured_mouse_frame_document(
+        &self,
+        pointer_id: i32,
+        capture: MouseFrameCapture,
+    ) -> Option<DomHandle> {
         let host = self._context_host.borrow();
         let (frame, owner) = match capture.owner {
             MouseFrameCaptureOwner::Main(owner) => {
+                // Hit testing precedes lostpointercapture. Resume normal frame
+                // delegation on this sample when the main document releases
+                // capture. A press inside a child keeps its own frame route.
+                if host.pointer_capture_release_pending(pointer_id) {
+                    return None;
+                }
                 return (host.current_main_document_task_owner() == Some(owner))
                     .then(|| self.document_runtime.document_handle());
             }
@@ -2364,7 +2374,7 @@ impl ScriptVm {
             self.mouse_frame_captures.remove(&pointer_id);
         }
         if let Some(capture) = self.mouse_frame_captures.get(&pointer_id).copied() {
-            if let Some(document) = self.captured_mouse_frame_document(capture) {
+            if let Some(document) = self.captured_mouse_frame_document(pointer_id, capture) {
                 return Ok(captured_frame_input_surface_hit_test(
                     &self._context_host.borrow(),
                     document,

@@ -202,6 +202,35 @@ async fn frame_drag_follows_the_replacement_document_after_navigation() {
 }
 
 #[test]
+fn releasing_main_frame_capture_routes_the_next_move_and_up_into_the_child() {
+    for (pointer_type, pointer_id) in [("mouse", 17), ("pen", 5)] {
+        let mut vm = new_frame_drag_test_vm("parent", "release");
+        for (phase, input) in [
+            ("down", ("mousedown", 80.0, 0, 1)),
+            ("release", ("mousemove", 240.0, -1, 1)),
+            ("after-release", ("mousemove", 310.0, -1, 1)),
+            ("up", ("mouseup", 310.0, 0, 0)),
+        ] {
+            dispatch_frame_input(&mut vm, pointer_type, pointer_id, phase, input);
+        }
+        assert_eq!(
+            vm.eval(
+                r#"__frameResults.events
+                    .filter(e => e.type.includes('pointer'))
+                    .map(e => [e.type, e.document, e.target, e.clientX].join(':')).join('|')"#,
+            )
+            .unwrap(),
+            concat!(
+                "pointerdown:parent:outside:80|gotpointercapture:parent:outside:240|",
+                "pointermove:parent:outside:240|lostpointercapture:parent:outside:310|",
+                "pointermove:child:second:90|pointerup:child:second:90"
+            ),
+            "{pointer_type}"
+        );
+    }
+}
+
+#[test]
 fn a_neutral_move_releases_frame_drag_without_a_matching_mouseup() {
     let mut vm = new_frame_drag_test_vm("child", "plain");
     for (phase, input) in [
