@@ -211,6 +211,9 @@
     detachedClassListLength: stable(
       () => classTokens(document.implementation.createHTMLDocument('')), v => v.length),
     historyLength: stable(() => history, v => v.length),
+    emptyStreamTracks: stable(() => new MediaStream(), s => s.getTracks().length, 'calls'),
+    canvasVideoTracks: stable(
+      () => document.createElement('canvas').captureStream(0), s => s.getVideoTracks().length, 'calls'),
     visualViewportWidth: stable(() => visualViewport, v => v.width),
     pluginArrayLength: stable(() => navigator.plugins, v => v.length),
     pluginItem: stable(() => navigator.plugins, v => v.item(0), 'calls'),
