@@ -601,12 +601,14 @@ pub(super) fn context_host_ptr_from_context_slot(
     context.get_slot::<ContextHostPointerSlot>()?.live_host()
 }
 
-/// Keep weak lookup hints only for the latest Window. A navigation,
-/// isolated world or child frame can always use the original slots.
-pub(super) fn remember_window_slots(scope: &mut v8::PinScope<'_, '_>) {
-    let context = scope.get_current_context();
-    moli_v8_util::js::remember_termination_check(scope, context);
-    moli_v8_util::context_slots::WeakSlot::<ContextHostPointerSlot>::remember(scope, context);
+/// Keep the main world's weak lookup hints across child and isolated
+/// world creation. A different realm still consults its own context slots.
+pub(super) fn remember_window_slots(
+    isolate: &mut v8::Isolate,
+    context: v8::Local<'_, v8::Context>,
+) {
+    moli_v8_util::js::remember_termination_check(isolate, context);
+    moli_v8_util::context_slots::WeakSlot::<ContextHostPointerSlot>::remember(isolate, context);
 }
 
 #[inline]

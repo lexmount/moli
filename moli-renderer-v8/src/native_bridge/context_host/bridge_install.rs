@@ -106,7 +106,6 @@ impl PageScriptHost {
             host_ptr,
             unsafe { &*host_ptr }.context_host_lifecycle_handle(),
         );
-        crate::util::remember_window_slots(scope);
         Ok(bridge_ref)
     }
 }

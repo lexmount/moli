@@ -284,6 +284,7 @@ impl PageScriptHost {
     ) {
         self.page_default_context = Some(v8::Weak::new(scope, context));
         context.set_slot(std::rc::Rc::new(crate::util::MainDefaultWindowContext));
+        crate::util::remember_window_slots(scope, context);
     }
 
     /// Compare against an already rooted context. A cleared weak handle
