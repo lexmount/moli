@@ -988,7 +988,7 @@ pub(in crate::worker) fn start_worker_streaming_fetch(
     let response = crate::network_host::build_fetch_response_object_from_stream_with_metadata(
         scope,
         &method,
-        started.head,
+        &started.head,
         started.body_source_id,
         &started.metadata,
     );

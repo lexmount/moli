@@ -135,7 +135,7 @@ pub(crate) fn build_fetch_response_object_from_stream_for_request_mode<'s>(
     build_fetch_response_object_from_stream_with_metadata(
         scope,
         request.method,
-        head,
+        &head,
         body_source_id,
         &metadata,
     )
@@ -144,7 +144,7 @@ pub(crate) fn build_fetch_response_object_from_stream_for_request_mode<'s>(
 pub(crate) fn build_fetch_response_object_from_stream_with_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     method: &str,
-    head: moli_fetch::ResponseHead,
+    head: &moli_fetch::ResponseHead,
     body_source_id: NetworkBodySourceId,
     metadata: &FetchResponseMetadata,
 ) -> v8::Local<'s, v8::Object> {
@@ -169,7 +169,7 @@ pub(crate) fn build_navigation_preload_response_object_from_stream_with_metadata
     build_fetch_response_object_from_stream_with_surface_url(
         scope,
         method,
-        head,
+        &head,
         body_source_id,
         Some(request_url.as_str()),
         metadata,
@@ -179,7 +179,7 @@ pub(crate) fn build_navigation_preload_response_object_from_stream_with_metadata
 fn build_fetch_response_object_from_stream_with_surface_url<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     method: &str,
-    head: moli_fetch::ResponseHead,
+    head: &moli_fetch::ResponseHead,
     body_source_id: NetworkBodySourceId,
     filtered_surface_url: Option<&str>,
     metadata: &FetchResponseMetadata,
@@ -188,19 +188,19 @@ fn build_fetch_response_object_from_stream_with_surface_url<'s>(
     let filtered_surface_url = (filter == FetchResponseFilter::OpaqueRedirect)
         .then_some(filtered_surface_url)
         .flatten();
-    let obj = build_fetch_response_object_head(scope, &head, metadata, filtered_surface_url);
+    let obj = build_fetch_response_object_head(scope, head, metadata, filtered_surface_url);
     if has_null_body(method, head.status) {
         // Fetch nulls the internal body, including for filtered responses. Do
         // not register a body source: subsequent transport chunks and terminal
         // events then have no stream to enqueue into or retain bytes for.
-        return finish_fetch_response_object_with_body_stream(scope, obj, &head, None, filter);
+        return finish_fetch_response_object_with_body_stream(scope, obj, head, None, filter);
     }
     if !filtered_response_exposes_body(filter) {
         set_filtered_response_internal_body_from_pending_stream(scope, obj, body_source_id);
-        return finish_fetch_response_object_with_body_stream(scope, obj, &head, None, filter);
+        return finish_fetch_response_object_with_body_stream(scope, obj, head, None, filter);
     }
     let stream = pending_network_body_stream(scope, obj, body_source_id);
-    finish_fetch_response_object_with_body_stream(scope, obj, &head, Some(stream), filter)
+    finish_fetch_response_object_with_body_stream(scope, obj, head, Some(stream), filter)
 }
 
 fn build_fetch_response_object_head<'s>(

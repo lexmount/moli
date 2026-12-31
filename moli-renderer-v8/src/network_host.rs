@@ -160,7 +160,7 @@ pub(crate) use self::response::{
     build_fetch_response_object_from_body_source_with_metadata,
     build_fetch_response_object_from_stream_with_metadata, build_filtered_cached_response_object,
     build_navigation_preload_response_object_from_stream_with_metadata,
-    cors_preflight_request_headers, filter_cors_exposed_response_headers,
+    cors_preflight_request_headers, cors_response_head, filter_cors_exposed_response_headers,
     is_cors_policy_failure_message, materialize_response_object_body_with_chunk_sink,
     materialize_response_object_head,
     materialize_response_object_head_for_service_worker_respond_with,

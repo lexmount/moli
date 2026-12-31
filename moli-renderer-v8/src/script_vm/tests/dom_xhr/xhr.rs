@@ -3468,7 +3468,7 @@ fn install_streaming_fetch_response_fixture(
                 crate::network_host::build_fetch_response_object_from_stream_with_metadata(
                     scope,
                     "GET",
-                    head.clone(),
+                    &head,
                     body_source_id,
                     &metadata,
                 );
