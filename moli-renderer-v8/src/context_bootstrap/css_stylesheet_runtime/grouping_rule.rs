@@ -19,7 +19,6 @@ pub(crate) fn css_grouping_rule_rules_array<'s>(
     if let Some(existing) = get_private_value(scope, rule, slot)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
-        install_css_rule_list_surface(scope, existing);
         return existing;
     }
     let rules = new_css_rule_list_object(scope);
