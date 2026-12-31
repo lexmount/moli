@@ -1109,3 +1109,51 @@ fn meter_and_progress_borrow_only_the_current_html_attributes() {
     "##).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn anchor_rel_list_forwarding_keeps_the_live_token_list() {
+    let mut vm = new_parsed_test_vm(
+        "https://anchor-rel-list-forwarding.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const a = document.createElementNS('http://www.w3.org/2000/svg', 'a');
+          const tokens = a.relList;
+          a.relList = 'one two';
+          const before = a.getAttribute('rel');
+          a.setAttribute('rel', 'three');
+          return [a.relList === tokens, before, tokens.value];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"[true,"one two","three"]"#);
+}
+
+#[test]
+fn area_metadata_follows_the_live_attribute_across_adoption() {
+    let mut vm = new_parsed_test_vm(
+        "https://area-metadata-follows-the.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const other = document.implementation.createHTMLDocument('');
+          const area = other.createElement('area');
+          area.hreflang = 'fr';
+          area.setAttribute('type', 'text/plain');
+          document.adoptNode(area);
+          const initial = [area.getAttribute('hreflang'), area.type];
+          area.removeAttribute('type');
+          return [...initial, area.type];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["fr","text/plain",""]"#);
+}

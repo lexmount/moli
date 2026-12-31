@@ -6360,3 +6360,58 @@ async fn display_p3_bitmap_survives_a_canvas_round_trip() {
     .await;
     assert_eq!(vm.eval("bitmapColor").unwrap(), "true");
 }
+
+#[test]
+fn offscreen_canvas_resets_the_propagation_flag_between_dispatches() {
+    let mut vm = new_parsed_test_vm(
+        "https://offscreen-canvas-resets-the.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const canvas = new OffscreenCanvas(2, 2);
+          const calls = [];
+          canvas.addEventListener('probe', () => calls.push('bubble'));
+          canvas.addEventListener('probe', () => calls.push('capture'), true);
+          const event = new Event('probe');
+          event.stopPropagation();
+          canvas.dispatchEvent(event);
+          const stopped = calls.length === 0;
+          canvas.dispatchEvent(event);
+          return [stopped, calls.join(), event.target === canvas];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"[true,"capture,bubble",true]"#);
+}
+
+#[test]
+fn canvas_transfer_during_context_options_conversion_reserves_the_canvas() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-transfer-during-context.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 3;
+          let surface;
+          const results = [];
+          try {
+            canvas.getContext('2d', {
+              get alpha() { surface = canvas.transferControlToOffscreen(); return true; }
+            });
+          } catch (error) { results.push(error.name); }
+          try { canvas.width = 9; } catch (error) { results.push(error.name); }
+          return [...results, canvas.width, surface.width];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["InvalidStateError","InvalidStateError",3,3]"#);
+}

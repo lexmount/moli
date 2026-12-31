@@ -5138,6 +5138,59 @@ fn button_invoker_properties_reflect_the_host_even_when_its_reference_target_is_
 }
 
 #[test]
+fn invoker_properties_reflect_the_host_even_when_its_reference_target_is_missing() {
+    let mut vm = new_parsed_test_vm(
+        "https://shadow-invoker-reflection.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement('div');
+  host.id = 'host';
+  host.popover = 'auto';
+  const root = host.attachShadow({ mode: 'closed', referenceTarget: 'missing' });
+  const target = document.createElement('div');
+  target.id = 'target';
+  target.popover = 'auto';
+  root.append(target);
+  document.body.append(host);
+  const button = document.createElement('button');
+  const input = document.createElement('input');
+  input.type = 'button';
+  document.body.append(button, input);
+
+  for (const [source, attr, prop] of [
+    [button, 'commandfor', 'commandForElement'],
+    [button, 'interestfor', 'interestForElement'],
+    [button, 'popovertarget', 'popoverTargetElement'],
+    [input, 'popovertarget', 'popoverTargetElement'],
+  ]) {
+    source.setAttribute(attr, host.id);
+    if (source[prop] !== host) return prop + ' via ID';
+    source[prop] = host;
+    if (source[prop] !== host) return prop + ' via setter';
+    host.remove();
+    if (source[prop] !== null) return prop + ' outside scope';
+    document.body.append(host);
+    if (source[prop] !== host) return prop + ' after reinsertion';
+  }
+
+  input.click();
+  if (host.matches(':popover-open') || target.matches(':popover-open')) return 'invalid action';
+  root.referenceTarget = 'target';
+  input.click();
+  if (!target.matches(':popover-open') || input.popoverTargetElement !== host) return 'valid action';
+  return 'ok';
+})()
+"#,
+        )
+        .expect("invoker reflection and activation should resolve references separately");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn command_events_follow_reference_target_source_path() {
     let mut vm = new_streamed_parser_test_vm(
         "https://shadow-reference-target-command-events.test/",
@@ -7058,4 +7111,82 @@ fn slot_attribute_mutation_apis_preserve_assignment_and_microtask_order() {
         );
         assert_eq!(vm.eval("__slotApis.log.join('|')").unwrap(), "title");
     }
+}
+
+#[test]
+fn has_slotted_follows_manual_assignment_without_tree_mutation() {
+    let mut vm = new_parsed_test_vm(
+        "https://has-slotted-follows-manual.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const host = document.body.appendChild(document.createElement('div'));
+          const root = host.attachShadow({mode: 'open', slotAssignment: 'manual'});
+          const slot = root.appendChild(document.createElement('slot'));
+          const child = host.appendChild(document.createElement('i'));
+          const assigned = () => slot.matches(':has-slotted');
+          const before = assigned();
+          slot.assign(child);
+          const during = assigned();
+          slot.assign();
+          return [before, during, assigned()];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[false,true,false]");
+}
+
+#[test]
+fn a_shadow_stylesheet_has_no_title_after_attribute_updates() {
+    let mut vm = new_parsed_test_vm(
+        "https://a-shadow-stylesheet-has.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const host = document.body.appendChild(document.createElement('div'));
+          const root = host.attachShadow({mode: 'open'});
+          const style = document.createElement('style');
+          style.title = 'first';
+          root.append(style);
+          const sheet = style.sheet;
+          const before = sheet.title;
+          style.title = 'second';
+          const renamed = sheet.title;
+          style.removeAttribute('title');
+          return [before, renamed, sheet.title];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[null,null,null]");
+}
+
+#[test]
+fn cloned_template_reference_targets_remain_independent() {
+    let mut vm = new_parsed_test_vm(
+        "https://cloned-template-reference-targets.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const template = document.createElement('template');
+          template.shadowRootReferenceTarget = 'a&"b';
+          const copy = template.cloneNode(true);
+          const initial = copy.shadowRootReferenceTarget;
+          template.shadowRootReferenceTarget = null;
+          return [initial, copy.getAttribute('shadowrootreferencetarget'), template.shadowRootReferenceTarget];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["a&\"b","a&\"b",null]"#);
 }

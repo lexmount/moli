@@ -1226,3 +1226,30 @@ fn dialog_close_methods_have_no_required_arguments_and_accept_an_optional_return
         r#"[[0,"initial","initial","null","","result"],[0,"initial","initial","null","","result"]]"#
     );
 }
+
+#[test]
+fn removing_open_prevents_a_stale_dialog_close_request() {
+    let mut vm = new_parsed_test_vm(
+        "https://removing-open-prevents-a.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const dialog = document.body.appendChild(document.createElement('dialog'));
+          const seen = [];
+          dialog.oncancel = () => seen.push('cancel');
+          dialog.show();
+          dialog.removeAttribute('open');
+          dialog.requestClose('stale');
+          const stale = dialog.returnValue !== '';
+          dialog.show();
+          dialog.requestClose('current');
+          return [...seen, stale, dialog.open];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["cancel",false,false]"#);
+}

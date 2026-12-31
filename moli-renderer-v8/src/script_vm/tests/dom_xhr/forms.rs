@@ -8084,3 +8084,130 @@ fn arrow_down_dirties_only_the_newly_selected_option() {
         "three"
     );
 }
+
+#[test]
+fn invalid_controls_stop_affecting_forms_when_disabled() {
+    let mut vm = new_parsed_test_vm(
+        "https://invalid-controls-stop-affecting.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const form = document.body.appendChild(document.createElement('form'));
+          form.innerHTML = '<fieldset><input required></fieldset>';
+          const fieldset = form.firstChild;
+          const control = fieldset.firstChild;
+          const initial = form.matches(':invalid');
+          fieldset.disabled = true;
+          const barred = control.matches(':valid, :invalid');
+          const skipped = form.matches(':valid');
+          fieldset.disabled = false;
+          return [initial, barred, skipped, form.matches(':invalid')];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,false,true,true]");
+}
+
+#[test]
+fn named_item_updates_after_name_changes_without_replacing_the_collection() {
+    let mut vm = new_parsed_test_vm(
+        "https://named-item-updates-after.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const select = document.createElement('select');
+          select.innerHTML = '<option name=k>a<option id=k>b';
+          const items = select.options;
+          const read = () => items.namedItem('k').text;
+          const first = read();
+          items[0].removeAttribute('name');
+          const second = read();
+          items[0].id = 'k';
+          return [first, second, read()];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["a","b","a"]"#);
+}
+
+#[test]
+fn form_controls_named_item_retains_a_live_duplicate_name_list() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-controls-named-item.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const doc = document.implementation.createHTMLDocument('');
+          const form = doc.body.appendChild(doc.createElement('form'));
+          form.innerHTML = '<input name=x><input id=x>';
+          const list = form.elements.namedItem('x');
+          const other = form.elements.namedItem('x');
+          const distinct = list !== other;
+          form.firstChild.name = 'y';
+          return [distinct, form.elements.namedItem('x') === form.lastChild, list[0] === form.lastChild, list.length];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,true,true,1]");
+}
+
+#[test]
+fn customized_selectedcontent_uses_the_registered_constructor_only_with_is() {
+    let mut vm = new_parsed_test_vm(
+        "https://customized-selectedcontent-uses-the.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          class Custom extends HTMLSelectedContentElement {}
+          customElements.define('x-choice', Custom, {extends: 'selectedcontent'});
+          const custom = document.createElement('selectedcontent', {is: 'x-choice'});
+          const plain = document.createElement('selectedcontent');
+          return [custom instanceof Custom, plain instanceof HTMLSelectedContentElement, !(plain instanceof Custom)];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,true,true]");
+}
+
+#[test]
+fn select_fallback_ignores_disabled_options_after_reset() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-fallback-ignores-disabled.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const form = document.body.appendChild(document.createElement('form'));
+          form.innerHTML = '<select><option disabled>a<option>b</select>';
+          const select = form.firstChild;
+          const before = select.value;
+          select.options[0].disabled = false;
+          form.reset();
+          const enabled = select.value;
+          select.options[0].disabled = true;
+          form.reset();
+          return [before, enabled, select.value];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["b","a","b"]"#);
+}

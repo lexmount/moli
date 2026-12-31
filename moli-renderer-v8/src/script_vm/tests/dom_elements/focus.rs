@@ -1733,3 +1733,39 @@ fn shadow_root_active_element_tracks_focus_event_phases() {
         "blur:false:null:true|focusout:false:null:true|focus:true:b:true|focusin:true:b:true"
     );
 }
+
+#[test]
+fn focus_options_are_read_before_dispatch_and_fail_before_moving_focus() {
+    let mut vm = new_parsed_test_vm(
+        "https://focus-options-are-read.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const a = document.body.appendChild(document.createElement('input'));
+          const b = document.body.appendChild(document.createElement('input'));
+          const log = [];
+          a.onfocus = () => log.push('focus');
+          a.focus({
+            get preventScroll() { log.push('preventScroll'); return true; },
+            get focusVisible() { log.push('focusVisible'); return true; }
+          });
+          const marker = {};
+          try {
+            b.focus({
+              get focusVisible() { throw marker; },
+              get preventScroll() { log.push('unexpected'); }
+            });
+          } catch (error) { log.push(error === marker); }
+          return [...log, document.activeElement === a];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"["focusVisible","preventScroll","focus",true,true]"#
+    );
+}

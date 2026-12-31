@@ -3951,3 +3951,51 @@ fn registered_stylesheet_header_rules_keep_import_media_and_namespace_values() {
     })()"###).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn counter_style_prefix_and_suffix_ignore_extra_symbols() {
+    let mut vm = new_parsed_test_vm(
+        "https://counter-style-prefix-and.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync('@counter-style foo { system: cyclic; symbols: "x"; prefix: "("; suffix: ")"; }');
+          const rule = sheet.cssRules[0];
+          const before = [rule.prefix, rule.suffix];
+          rule.prefix = '"a" "b"';
+          rule.suffix = '"a" "b"';
+          return [...before, rule.prefix, rule.suffix];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["\"(\"","\")\"","\"(\"","\")\""]"#);
+}
+
+#[test]
+fn invalid_function_parameters_leave_the_rule_list_intact() {
+    let mut vm = new_parsed_test_vm(
+        "https://invalid-function-parameters-leave.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const sheet = new CSSStyleSheet();
+          sheet.insertRule('@function --double(--size <length>: 1px) returns <length> { result: calc(var(--size) * 2); }');
+          const count = sheet.cssRules.length;
+          let rejected = false;
+          try { sheet.insertRule('@function --bad(--size <length>: red) {}'); }
+          catch (error) { rejected = error.name === 'SyntaxError'; }
+          return [count, rejected, sheet.cssRules.length];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[1,true,1]");
+}

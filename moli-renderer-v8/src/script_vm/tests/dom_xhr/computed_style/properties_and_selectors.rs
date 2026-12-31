@@ -1450,6 +1450,38 @@ fn registered_custom_ident_accepts_ident_function() {
 }
 
 #[test]
+fn ident_substitution_resolves_font_relative_arguments() {
+    let mut vm = new_storage_test_vm("https://ident-substitution.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const target = document.createElement('div');
+  root.appendChild(target);
+  target.style.cssText = [
+    '--length: 1em',
+    '--name: ident("section" sign(var(--length) - 1px))',
+    'container-name: var(--name)',
+    'font-size: 1px'
+  ].join(';');
+  const initial = getComputedStyle(target).containerName;
+  target.style.fontSize = '3px';
+  const updated = getComputedStyle(target).containerName;
+  target.style.containerName = 'ident(5px)';
+  const invalid = getComputedStyle(target).containerName;
+  target.remove();
+  return [initial, updated, invalid].join('|');
+})()
+"#,
+        )
+        .expect("ident() should substitute and resolve with the current font size");
+
+    assert_eq!(result, "section0|section1|none");
+}
+
+#[test]
 fn registered_color_resolves_tree_counting_math() {
     let mut vm = new_storage_test_vm("https://registered-color-tree-counting.test/");
 
@@ -2347,4 +2379,151 @@ fn inline_css_conditions_substitute_the_selected_branch() {
         .expect("inline CSS conditions should follow changes to tested custom properties");
 
     assert_eq!(result, "20px|wide||true|12px|narrow");
+}
+
+#[test]
+fn typed_attr_units_require_the_entire_number_token() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-attr-units-require.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const box = document.body.appendChild(document.createElement('div'));
+          box.style.marginLeft = 'attr(data-n px, 7px)';
+          return ['25', '25px', '2.5foo', '.25'].map(value => {
+            box.setAttribute('data-n', value);
+            return getComputedStyle(box).marginLeft;
+          });
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["25px","7px","7px","0.25px"]"#);
+}
+
+#[test]
+fn ordinary_declarations_recompute_when_a_css_function_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://ordinary-declarations-recompute-when.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const sheet = document.head.appendChild(document.createElement('style'));
+          const target = document.body.appendChild(document.createElement('p'));
+          target.style.color = '--shade()';
+          return ['green', 'blue'].map(color => {
+            sheet.textContent = '@function --shade() { result: ' + color + '; }';
+            return getComputedStyle(target).color;
+          });
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["rgb(0, 128, 0)","rgb(0, 0, 255)"]"#);
+}
+
+#[test]
+fn css_function_defaults_are_used_only_for_omitted_arguments() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-function-defaults-are.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const sheet = document.head.appendChild(document.createElement('style'));
+          sheet.textContent = '@function --gap(--x <length>, --y <length>: 2px) returns <length> { result: calc(var(--x) + var(--y)); }';
+          const node = document.body.appendChild(document.createElement('div'));
+          return ['--gap(1px)', '--gap(1px, 10px)'].map(input => {
+            node.style.marginLeft = input;
+            return getComputedStyle(node).marginLeft;
+          });
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["3px","11px"]"#);
+}
+
+#[test]
+fn nested_css_functions_keep_the_callers_parameter_binding() {
+    let mut vm = new_parsed_test_vm(
+        "https://nested-css-functions-keep.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const style = document.head.appendChild(document.createElement('style'));
+          style.textContent = '@function --twice(--n) { result: calc(var(--n) * 2); }' +
+                              '@function --add(--n) { result: calc(--twice(var(--n)) + var(--n)); }';
+          const node = document.body.appendChild(document.createElement('div'));
+          return ['--twice(4px)', '--add(4px)'].map(input => {
+            node.style.marginLeft = input;
+            return getComputedStyle(node).marginLeft;
+          });
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["8px","12px"]"#);
+}
+
+#[test]
+fn disabling_a_sheet_exposes_the_previous_function_definition() {
+    let mut vm = new_parsed_test_vm(
+        "https://disabling-a-sheet-exposes.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const base = document.head.appendChild(document.createElement('style'));
+          const overriding = document.head.appendChild(document.createElement('style'));
+          base.textContent = '@function --ink() { result: red; }';
+          overriding.textContent = '@function --ink() { result: green; }';
+          const node = document.body.appendChild(document.createElement('div'));
+          node.style.color = '--ink()';
+          const before = getComputedStyle(node).color;
+          overriding.sheet.disabled = true;
+          return [before, getComputedStyle(node).color];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["rgb(0, 128, 0)","rgb(255, 0, 0)"]"#);
+}
+
+#[test]
+fn typed_attributes_in_function_arguments_follow_attribute_mutation() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-attributes-in-function.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const sheet = document.head.appendChild(document.createElement('style'));
+          sheet.textContent = '@function --echo(--x <length>) { result: var(--x); }';
+          const node = document.body.appendChild(document.createElement('span'));
+          node.style.marginLeft = '--echo(attr(data-gap px, 4px))';
+          node.setAttribute('data-gap', '13');
+          const first = getComputedStyle(node).marginLeft;
+          node.removeAttribute('data-gap');
+          return [first, getComputedStyle(node).marginLeft];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["13px","4px"]"#);
 }

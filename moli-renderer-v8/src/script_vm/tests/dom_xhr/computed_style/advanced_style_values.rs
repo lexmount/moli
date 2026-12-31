@@ -2832,3 +2832,96 @@ fn cssom_preserves_unresolved_math_while_recomputing_its_operands() {
         )
     );
 }
+
+#[test]
+fn custom_function_locals_shadow_registrations_and_resolve_cycles() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-locals.test/",
+        r#"<!doctype html>
+        <style>
+          @property --choice { syntax: '<length>'; inherits: false; initial-value: 1px; }
+          @function --scoped() {
+            --choice: before;
+            result: var(--choice) var(--inherited) var(--unaffected);
+            @supports (display: grid) {
+              --choice: after;
+              --inherited: var(--missing, inherit);
+            }
+          }
+          @function --cyclic() {
+            --choice: var(--other);
+            --other: var(--choice);
+            result: var(--choice, cycle);
+          }
+          @function --invalid-result() {
+            result: earlier;
+            @supports (display: grid) { result: var(--missing); }
+          }
+          #target {
+            --choice: 20px;
+            --inherited: base;
+            --unaffected: caller;
+            --scoped-value: --scoped();
+            --cycle-value: --cyclic();
+            --invalid-value: --invalid-result();
+          }
+        </style>
+        <div id="target"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = getComputedStyle(document.getElementById('target'));
+  return ['--scoped-value', '--cycle-value', '--invalid-value', '--choice']
+    .map(name => style.getPropertyValue(name)).join('|');
+})()
+"#,
+        )
+        .expect("custom function locals should use a separate cascade");
+    assert_eq!(result, "after base caller|cycle||20px");
+}
+
+#[test]
+fn font_stretch_and_font_width_share_a_declaration() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-stretch-and-font.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const style = document.createElement('div').style;
+          style.setProperty('font-stretch', 'condensed');
+          const first = style.getPropertyValue('font-width');
+          style.setProperty('font-width', 'expanded');
+          return [first, style.getPropertyValue('font-stretch'), style.length];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["condensed","expanded",1]"#);
+}
+
+#[test]
+fn unquoted_font_family_lists_round_trip_across_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://unquoted-font-family-lists.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const style = document.createElement('div').style;
+          style.fontFamily = 'A  B, serif';
+          const other = document.createElement('div').style;
+          other.cssText = style.cssText;
+          return [style.fontFamily, other.fontFamily];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["A B, serif","A B, serif"]"#);
+}

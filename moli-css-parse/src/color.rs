@@ -180,6 +180,7 @@ mod tests {
         assert_eq!(absolute_srgb_bytes(mix), [128, 0, 128, 255]);
         for value in [
             "CanvasText",
+            "rgb(from AccentColor r g b)",
             "light-dark(red, blue)",
             "oklch(invalid)",
             "rgb(1, 2, 3, 1, 0)",

@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn paint_order_style_maps_retain_explicit_components() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-paint-order.test/",
+        "<!doctype html><style>div { paint-order: fill stroke }</style><div></div><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            JSON.stringify((() => {
+                const property = 'paint-order';
+                const [first, second] = document.querySelectorAll('div');
+                const rule = document.styleSheets[0].cssRules[0];
+                const opaque = value => value.constructor === CSSStyleValue && String(value) === 'fill';
+                const keyword = value => value instanceof CSSKeywordValue && value.value === 'fill';
+                const ruleValue = rule.styleMap.get(property);
+                const fromRule = opaque(ruleValue) && opaque(first.computedStyleMap().get(property));
+
+                first.attributeStyleMap.set(property, new CSSKeywordValue('fill'));
+                const scalar = keyword(first.attributeStyleMap.get(property)) &&
+                    keyword(first.computedStyleMap().get(property));
+                first.attributeStyleMap.set(property, ruleValue);
+                const list = first.attributeStyleMap.get(property);
+                const compound = opaque(list) && opaque(first.computedStyleMap().get(property));
+
+                second.attributeStyleMap.set(property, list);
+                const copied = opaque(second.attributeStyleMap.get(property));
+                const serialized = rule.style.getPropertyValue(property) === 'fill' &&
+                    first.style.getPropertyValue(property) === 'fill' &&
+                    getComputedStyle(first).getPropertyValue(property) === 'fill';
+                first.style.setProperty(property, 'fill');
+                const restored = keyword(first.attributeStyleMap.get(property)) &&
+                    keyword(first.computedStyleMap().get(property));
+                return {fromRule, scalar, compound, copied, serialized, restored};
+            })());
+            "#,
+        )
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!({
+            "fromRule": true, "scalar": true, "compound": true,
+            "copied": true, "serialized": true, "restored": true,
+        })
+    );
+}
+
+#[test]
 fn image_rendering_keywords_survive_typed_om_and_inheritance() {
     let mut vm = new_parsed_test_vm(
         "https://image-rendering.test/",
@@ -705,4 +753,48 @@ fn css_style_property_maps_preserve_angle_operands_until_computation() {
         .unwrap(),
         "true"
     );
+}
+
+#[test]
+fn column_count_map_tracks_transitions_between_keywords_and_numbers() {
+    let mut vm = new_parsed_test_vm(
+        "https://column-count-map-tracks.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const node = document.createElement('div');
+          const map = node.attributeStyleMap;
+          node.style.columnCount = 'auto';
+          const initial = map.get('column-count');
+          node.style.columnCount = '4';
+          const number = map.get('column-count');
+          node.style.columnCount = 'auto';
+          return [initial.value, number.value, number.unit, map.get('column-count').value];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["auto",4,"number","auto"]"#);
+}
+
+#[test]
+fn numeric_subtraction_preserves_unresolved_comparison_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://numeric-subtraction-preserves-unresolved.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        JSON.stringify((() => {
+          const term = CSSNumericValue.parse('calc(10px - min(1em, 5px))');
+          return [String(term), term instanceof CSSMathSum];
+        })())
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["calc(10px - min(1em, 5px))",true]"#);
 }
