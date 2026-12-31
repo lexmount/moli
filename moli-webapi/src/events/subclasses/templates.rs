@@ -85,7 +85,10 @@ struct HashChangeEventTemplateAccessorsDeclaration {
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CustomEvent, enumerable, signature)]
-struct CustomEventTemplateMethodsDeclaration {
+struct CustomEventTemplateDeclaration {
+    #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "detail"))]
+    detail: (),
+
     #[webapi(method = "initCustomEvent", length = 1, callback = custom_event_init_callback)]
     init_custom_event: (),
 }
@@ -228,7 +231,7 @@ pub fn template_declaration(interface: &str) -> Option<EventTemplateDeclaration>
         "BeforeUnloadEvent" => {
             EventTemplateDeclaration::new::<BeforeUnloadEventTemplateAccessorsDeclaration>()
         }
-        "CustomEvent" => EventTemplateDeclaration::new::<CustomEventTemplateMethodsDeclaration>(),
+        "CustomEvent" => EventTemplateDeclaration::new::<CustomEventTemplateDeclaration>(),
         "CommandEvent" => {
             EventTemplateDeclaration::new::<CommandEventTemplateAccessorsDeclaration>()
         }

@@ -673,3 +673,30 @@ fn empty_native_event_targets_preserve_dispatch_lifecycle_with_or_without_regist
     }
     assert_eq!(vm.eval("(() => { const target = new EventTarget(); const event = new Event('empty'); return target.dispatchEvent(event) && event.target === target && event.currentTarget === null && event.composedPath().length === 0; })()").unwrap(), "true");
 }
+
+#[test]
+fn custom_event_detail_getter_reads_legacy_and_cross_realm_payloads() {
+    let mut vm = new_storage_html_test_vm("https://custom-event-detail.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const other = document.body.appendChild(document.createElement('iframe')).contentWindow;
+    const get = Object.getOwnPropertyDescriptor(CustomEvent.prototype, 'detail').get;
+    const payload = {};
+    const legacy = other.document.createEvent('CustomEvent');
+    if (get.call(legacy) !== null) return 'default';
+    CustomEvent.prototype.initCustomEvent.call(legacy, 'ready', false, false, payload);
+    if (Object.hasOwn(legacy, 'detail') || get.call(legacy) !== payload) return 'legacy';
+    const event = new other.CustomEvent('ready', {detail: payload});
+    if (Object.hasOwn(event, 'detail') || get.call(event) !== payload) return 'constructed';
+    try { get.call(new other.Event('ready')); } catch (error) {
+        return error instanceof TypeError ? 'ok' : error.name;
+    }
+    return 'wrong receiver';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
