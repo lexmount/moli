@@ -2,7 +2,7 @@ use moli_webapi_declare::WebApiInstance;
 use std::{cell::Cell, ptr::NonNull};
 
 use super::super::image_data::new_uint8_clamped_array_from_bytes;
-use super::{OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT};
+use super::{CanvasContextKind, OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT};
 use crate::util::{get_private_object, get_private_value, set_private_value};
 use crate::webidl;
 use crate::{
@@ -13,29 +13,27 @@ use moli_canvas::{
     byte_len as canvas_byte_len, encode_data_url, encode_jpeg_data_url, encode_jpeg_rgba8,
 };
 
-use moli_webapi::canvas_context_values::CANVAS_BACKING_STORE_SLOT;
+use moli_webapi::canvas_context_values::{CANVAS_2D_CONTEXT_SLOT, CANVAS_BACKING_STORE_SLOT};
 const CANVAS_ORIGIN_CLEAN_SLOT: &str = "__moliCanvasOriginClean";
 const CANVAS_OWNER_SLOT: &str = "__moliCanvasOwner";
 const CANVAS_HAS_CONTEXT_SLOT: &str = "__moliCanvasHasContext";
-const CANVAS_2D_CONTEXT_SLOT: &str = "__moliCanvas2DContext";
 
 pub(crate) fn attach_canvas_like_context_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
     context: v8::Local<'s, v8::Object>,
+    kind: CanvasContextKind,
 ) {
-    if !super::native_webgl_enabled()
+    // Both callers just created this context from the selected kind. Reuse it
+    // instead of resolving the receiver again for every supported interface.
+    if matches!(kind, CanvasContextKind::WebGl | CanvasContextKind::WebGl2)
+        && !super::native_webgl_enabled()
         && canvas_owner_from_context(scope, context).is_none()
-        && (moli_webapi::interfaces::WebGLRenderingContext::is_instance(scope, context)
-            || moli_webapi::interfaces::WebGL2RenderingContext::is_instance(scope, context))
     {
         let dimensions = canvas_like_dimensions(scope, canvas);
         moli_webapi::webgl::initialize_viewport(scope, dimensions, context);
     }
     set_private_value(scope, context, CANVAS_OWNER_SLOT, canvas.into());
-    if super::context2d::is_canvas_context_receiver(scope, context) {
-        set_private_value(scope, canvas, CANVAS_2D_CONTEXT_SLOT, context.into());
-    }
     set_private_value(
         scope,
         canvas,
@@ -43,11 +41,13 @@ pub(crate) fn attach_canvas_like_context_object<'s>(
         v8::Boolean::new(scope, true).into(),
     );
     #[cfg(feature = "webgl")]
-    if super::webgl::for_canvas(scope, canvas).is_some() {
+    if matches!(kind, CanvasContextKind::WebGl | CanvasContextKind::WebGl2)
+        && super::webgl::for_canvas(scope, canvas).is_some()
+    {
         return;
     }
     // An unconfigured GPU canvas has no pixel buffer.
-    if !moli_webapi::webgpu::GPUCanvasContext::is_instance(scope, context) {
+    if kind != CanvasContextKind::WebGpu {
         let _ = ensure_canvas_like_backing_store(scope, canvas);
     }
 }

@@ -258,6 +258,26 @@ fn repeated_html_canvas_context_requests_still_convert_object_options() {
 }
 
 #[test]
+fn resizing_resets_the_same_2d_context_for_both_canvas_types() {
+    check(
+        r#"
+        const fake = canvas.__moliCanvas2DContext = {};
+        ctx.fillStyle = '#0F0';
+        ctx.fillRect(0, 0, 1, 1);
+        if (ctx.getImageData(0, 0, 1, 1).data[1] !== 255) return 'draw';
+        canvas.width = 4;
+        if (canvas.getContext('2d') !== ctx || ctx.canvas !== canvas) return 'identity';
+        if (canvas.getContext('webgl') !== null) return 'mode';
+        if (canvas.__moliCanvas2DContext !== fake) return 'expando';
+        if (ctx.fillStyle !== '#000000') return 'color';
+        if (ctx.getImageData(0, 0, 1, 1).data[3] !== 0) return 'pixels';
+        return 'ok';
+        "#,
+        "ok",
+    );
+}
+
+#[test]
 fn canvas_context_identity_ignores_expandos_and_nested_acquisition() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"

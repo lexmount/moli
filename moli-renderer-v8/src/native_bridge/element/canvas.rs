@@ -17,7 +17,6 @@ use super::set_reflected_attribute;
 
 const CANVAS_CONTEXT_KIND_SLOT: &str = "__moliCanvasContextKind";
 const PLACEHOLDER_MODE: &str = "placeholder";
-const CANVAS_CONTEXT_2D_SLOT: &str = "__moliCanvasContext2D";
 const CANVAS_CONTEXT_WEBGL_SLOT: &str = "__moliCanvasContextWebGL";
 const CANVAS_CONTEXT_WEBGL2_SLOT: &str = "__moliCanvasContextWebGL2";
 
@@ -46,7 +45,7 @@ struct CanvasToDataUrlArgs {
 
 fn canvas_context_slot(kind: CanvasContextKind) -> Option<&'static str> {
     Some(match kind {
-        CanvasContextKind::TwoD => CANVAS_CONTEXT_2D_SLOT,
+        CanvasContextKind::TwoD => moli_webapi::canvas_context_values::CANVAS_2D_CONTEXT_SLOT,
         CanvasContextKind::WebGl => CANVAS_CONTEXT_WEBGL_SLOT,
         CanvasContextKind::WebGl2 => CANVAS_CONTEXT_WEBGL2_SLOT,
         CanvasContextKind::WebGpu => "__moliCanvasContextWebGPU",
@@ -224,16 +223,14 @@ pub(crate) fn canvas_get_context_callback<'s>(
     let mut mode = canvas_context_mode(scope, canvas);
     // Even when reusing a context, object options can run getters or throw.
     let options = args.get(1);
-    let settings = if kind == Some(CanvasContextKind::TwoD)
-        && (mode.is_none() || options.is_object())
-    {
+    let settings = if kind == Some(CanvasContextKind::TwoD) && options.is_object() {
         let Some(settings) =
             moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(scope, options)
         else {
             return;
         };
         // Parsing a dictionary can run script that acquires or transfers the canvas.
-        if mode.is_none() && options.is_object() {
+        if mode.is_none() {
             mode = canvas_context_mode(scope, canvas);
         }
         Some(settings)
@@ -301,7 +298,7 @@ pub(crate) fn canvas_get_context_callback<'s>(
         if let Some(settings) = settings {
             settings.initialize(target_scope, context);
         }
-        attach_canvas_like_context_object(target_scope, canvas, context);
+        attach_canvas_like_context_object(target_scope, canvas, context, kind);
     }
     rv.set(value);
 }
