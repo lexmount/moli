@@ -774,6 +774,7 @@ impl PageScriptHost {
         removed_child: DomHandle,
         index: u32,
         previous_sibling: Option<DomHandle>,
+        state_preserving_move: bool,
     ) {
         let runtime = self.document_runtime;
         let dom_host = unsafe { &*runtime }.dom_host();
@@ -798,13 +799,17 @@ impl PageScriptHost {
             &self.range_record_registry,
             selection_links,
         );
-        self.selection_record_registry.update_for_child_removal(
+        let detached_carets = self.selection_record_registry.update_for_child_removal(
             dom_host,
             parent,
             removed_child,
             index,
             previous_sibling,
+            state_preserving_move,
         );
+        for handle in detached_carets {
+            crate::context_bootstrap::clear_detached_shadow_caret(scope, self, handle);
+        }
     }
 
     pub(crate) fn update_live_range_records_for_text_split(
