@@ -106,6 +106,8 @@ impl Element {
         }
     }
 
+    /// Candidates for disabled state invalidation. A plain menu item also
+    /// needs a menu owner when resolving its current state.
     pub fn supports_disabled(&self) -> bool {
         self.is_form_associated_custom_element()
             || (self.namespace() == HTML_NS
@@ -119,6 +121,7 @@ impl Element {
                         | "optgroup"
                         | "fieldset"
                         | "rangegroup"
+                        | "menuitem"
                         | "menuitemcheckbox"
                         | "menuitemradio"
                 ))
@@ -244,6 +247,7 @@ impl NativeDom {
                 "button" | "input" | "select" | "textarea" | "frame" | "iframe" | "dialog"
                 | "object" | "menuitemcheckbox" | "menuitemradio",
             ) => true,
+            (HTML_NS, "menuitem") => self.menu_item_owner(node_id).is_some(),
             (HTML_NS, "audio" | "video") => element.has_attribute_ns("", "controls"),
             (HTML_NS, "summary") => self.details_for_main_summary(node_id).is_some(),
             ("http://www.w3.org/1998/Math/MathML", "a") => element.has_attribute_ns("", "href"),
@@ -256,18 +260,33 @@ impl NativeDom {
                 && self.contenteditable_editing_host(node_id) == Some(node_id))
     }
 
-    /// Native disabled state for built-in controls and upgraded custom controls.
+    fn menu_item_owner(&self, item: NativeNodeId) -> Option<NativeNodeId> {
+        std::iter::successors(self.parent_node(item), |&id| self.parent_node(id)).find(|&id| {
+            self.is_html_element_named(id, "menubar") || self.is_html_element_named(id, "menulist")
+        })
+    }
+
+    /// None means that neither :enabled nor :disabled applies. The historical
+    /// `<menu>` element does not give its descendants native menu item behavior.
+    pub fn form_control_disabled_state(&self, node_id: NativeNodeId) -> Option<bool> {
+        let element = self.node(node_id)?.as_element()?;
+        if !element.supports_disabled() {
+            return None;
+        }
+        if element.is_html_element("menuitem") {
+            self.menu_item_owner(node_id)?;
+        }
+        Some(
+            element.has_attribute("disabled")
+                || (element.is_html_option() && self.option_is_disabled(node_id))
+                || self.disabled_form_group_ancestor(node_id).is_some()
+                || (element.is_html_element("rangegroup")
+                    && self.range_group_participants_disabled(node_id)),
+        )
+    }
+
     pub fn is_disabled_form_control(&self, node_id: NativeNodeId) -> bool {
-        self.node(node_id)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.supports_disabled()
-                    && (element.has_attribute("disabled")
-                        || (element.is_html_option() && self.option_is_disabled(node_id))
-                        || self.disabled_form_group_ancestor(node_id).is_some()
-                        || (element.is_html_element("rangegroup")
-                            && self.range_group_participants_disabled(node_id)))
-            })
+        self.form_control_disabled_state(node_id) == Some(true)
     }
 
     // Only range inputs belonging to this group participate. An aggregate

@@ -881,6 +881,62 @@ fn dispatched_bubbling_child_click_uses_ancestor_button_activation_behavior() {
 }
 
 #[test]
+fn menu_item_disabled_state_follows_its_owner_and_the_first_legend() {
+    let mut vm = new_parsed_test_vm(
+        "https://menu.test/",
+        r#"<!doctype html><style>
+             menuitem:disabled { color: red }
+             menuitem:enabled { color: green }
+           </style>
+           <menubar><fieldset disabled>
+             <legend><menuitem id="a">A</menuitem></legend>
+             <legend><menuitem id="b">B</menuitem></legend>
+             <menuitem id="c">C</menuitem>
+           </fieldset></menubar><menu></menu>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+    (() => {
+      const group = document.querySelector('fieldset');
+      const items = [...group.querySelectorAll('menuitem')];
+      const [a, b, c] = items;
+      const clicks = [];
+      group.onclick = e => clicks.push(e.target.id);
+      function check(enabled) {
+        for (const item of items) {
+          const active = enabled.includes(item.id);
+          if (item.matches(':enabled') !== active || item.matches(':disabled') === active)
+            throw new Error('selector ' + item.id);
+          const color = active ? 'rgb(0, 128, 0)' : 'rgb(255, 0, 0)';
+          if (getComputedStyle(item).color !== color) throw new Error('style ' + item.id);
+          item.click();
+        }
+        if (clicks.splice(0).join('') !== enabled) throw new Error('clicks ' + enabled);
+      }
+      check('a');
+      a.focus();
+      b.focus();
+      if (document.activeElement !== a) return 'focus';
+      group.prepend(b.parentNode);
+      check('b');
+      group.disabled = false;
+      check('abc');
+      c.setAttribute('disabled', '');
+      check('ab');
+      const legacy = document.querySelector('menu');
+      legacy.append(a, c);
+      if (legacy.querySelector(':enabled, :disabled')) return 'historical menu';
+      group.append(a, c);
+      return a.matches(':enabled') && c.matches(':disabled') ? 'ok' : 'reparent';
+    })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn checkable_menu_items_track_defaults_and_live_radio_groups() {
     let mut vm = new_parsed_test_vm(
         "https://menu.test/",

@@ -35,12 +35,10 @@ impl<'a> QueryElement<'a> {
         if mask.intersects(S::INDETERMINATE) && self.matches_indeterminate_pseudo() {
             state |= S::INDETERMINATE;
         }
-        if mask.intersects(S::DISABLED | S::ENABLED) {
-            if self.matches_disabled_pseudo() {
-                state |= S::DISABLED;
-            } else if self.is_disableable_element() {
-                state |= S::ENABLED;
-            }
+        if mask.intersects(S::DISABLED | S::ENABLED)
+            && let Some(disabled) = self.disabled_state()
+        {
+            state |= if disabled { S::DISABLED } else { S::ENABLED };
         }
         if mask.intersects(S::REQUIRED | S::OPTIONAL_) {
             if self.matches_required_pseudo() {
@@ -246,15 +244,9 @@ impl<'a> QueryElement<'a> {
         self.element().input_type()
     }
 
-    pub(super) fn is_disableable_element(self) -> bool {
-        self.element().supports_disabled()
-    }
-
-    pub(super) fn matches_disabled_pseudo(self) -> bool {
-        self.is_disableable_element()
-            && (self.host.dom().is_disabled_form_control(self.handle)
-                || (matches!(self.element().local_name(), "option" | "optgroup")
-                    && self.disabled_associated_select().is_some()))
+    pub(super) fn disabled_state(self) -> Option<bool> {
+        let disabled = self.host.dom().form_control_disabled_state(self.handle)?;
+        Some(disabled || self.disabled_associated_select().is_some())
     }
 
     pub(super) fn disabled_associated_select(self) -> Option<NodeId> {
@@ -298,7 +290,7 @@ impl<'a> QueryElement<'a> {
             // The author controls whether a custom element is editable.
             return self.is_editable();
         }
-        if self.matches_disabled_pseudo() {
+        if self.disabled_state() == Some(true) {
             return false;
         }
         match self.element().local_name() {

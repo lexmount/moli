@@ -640,10 +640,8 @@ impl SelectorsElement for QueryElement<'_> {
             NonTSPseudoClass::FocusWithin => self.host.element_matches_focus_within(self.handle),
             NonTSPseudoClass::Defined => self.matches_defined_pseudo(),
             NonTSPseudoClass::Checked => self.matches_checked_pseudo(),
-            NonTSPseudoClass::Disabled => self.matches_disabled_pseudo(),
-            NonTSPseudoClass::Enabled => {
-                self.is_disableable_element() && !self.matches_disabled_pseudo()
-            }
+            NonTSPseudoClass::Disabled => self.disabled_state() == Some(true),
+            NonTSPseudoClass::Enabled => self.disabled_state() == Some(false),
             NonTSPseudoClass::Required => self.matches_required_pseudo(),
             NonTSPseudoClass::Optional => self.matches_optional_pseudo(),
             NonTSPseudoClass::ReadOnly => self.matches_read_only_pseudo(),
