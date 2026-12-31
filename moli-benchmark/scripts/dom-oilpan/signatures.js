@@ -301,6 +301,8 @@
     visualViewportWidth: stable(() => visualViewport, v => v.width),
     pluginArrayLength: stable(() => navigator.plugins, v => v.length),
     pluginItem: stable(() => navigator.plugins, v => v.item(0), 'calls'),
+    customStateCount: stable(() => { const name = 'x-bench-state'; if (!customElements.get(name)) customElements.define(name, class extends HTMLElement {}); return document.createElement(name).attachInternals().states; }, v => v.size),
+    transitionTypeCount: stable(() => { const vt = document.startViewTransition(() => {}); vt.ready.catch(() => {}); const types = vt.types; vt.skipTransition(); return types; }, v => v.size),
     fileSize: stable(() => new File(['x'], 'file.txt'), v => v.size),
     readerState: stable(() => new FileReader(), v => v.readyState),
     registryMiss: stable(() => customElements, v => v.get('x-does-not-exist')),

@@ -208,6 +208,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
     if matches!(
         owner.name(),
         api::CSSFontFeatureValuesMapIterator::NAME
+            | api::CustomStateSet::NAME
+            | api::ViewTransitionTypeSet::NAME
             | api::CustomStateSetIterator::NAME
             | api::EventCountsIterator::NAME
             | api::FontFaceSetIterator::NAME
