@@ -1,8 +1,4 @@
-use std::{
-    cell::Cell,
-    fmt,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, fmt, time::Instant};
 
 use crate::dom::native::NativeNodeId;
 

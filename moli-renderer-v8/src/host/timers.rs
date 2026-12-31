@@ -219,8 +219,6 @@ impl ScheduledTimerTask {
     }
 }
 
-const TIMER_CALLBACK_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(8);
-
 #[derive(Default)]
 pub(crate) struct HostTimeoutScheduler {
     scheduler: TimerScheduler<ScheduledTimerTask>,
@@ -1141,12 +1139,9 @@ fn run_window_timer_callback(
     if moli_v8_util::js::is_stopping(scope) {
         return Ok(HostTimeoutRunResult::Consumed);
     }
-    V8ExecutionWatchdog::with_budget(
-        scope,
-        V8ExecutionWatchdogKind::TimerCallback,
-        TIMER_CALLBACK_WATCHDOG_TIMEOUT,
-        |scope| dispatch_window_timer_callback(scope, callback, extra_args),
-    )
+    V8ExecutionWatchdog::with_budget(scope, V8ExecutionWatchdogKind::TimerCallback, |scope| {
+        dispatch_window_timer_callback(scope, callback, extra_args)
+    })
     .map_err(|timeout| {
         HostTimeoutRunResult::CallbackError(format!(
             "timer callback exceeded {timeout:?} and was terminated"
