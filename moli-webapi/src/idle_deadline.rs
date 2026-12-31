@@ -14,7 +14,7 @@ struct IdleDeadlineDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IdleDeadline, enumerable)]
+#[webapi(interface = web_api_interfaces::IdleDeadline, enumerable, signature)]
 struct IdleDeadlinePrototypeDeclaration {
     #[webapi(
         accessor_property = "didTimeout",

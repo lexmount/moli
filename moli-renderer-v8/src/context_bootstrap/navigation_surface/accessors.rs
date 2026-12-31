@@ -46,7 +46,7 @@ pub(super) struct HistoryPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Navigation)]
+#[webapi(interface = web_api_interfaces::Navigation, signature)]
 pub(super) struct NavigationPrototypeAccessorsDeclaration {
     #[webapi(accessor_property = "canGoBack", getter = navigation_can_go_back_getter_function, enumerable)]
     can_go_back: (),

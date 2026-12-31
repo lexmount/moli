@@ -14,7 +14,7 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MutationObserver, enumerable)]
+#[webapi(interface = web_api_interfaces::MutationObserver, enumerable, signature)]
 struct MutationObserverTemplateMethodsDeclaration {
     #[webapi(method, length = 1, resolved_callback = observer_runtime::mutation_observer_observe_callback)]
     observe: (),
@@ -35,7 +35,7 @@ struct MutationObserverTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IntersectionObserver, enumerable)]
+#[webapi(interface = web_api_interfaces::IntersectionObserver, enumerable, signature)]
 struct IntersectionObserverTemplateMethodsDeclaration {
     #[webapi(
         method,
@@ -77,7 +77,7 @@ struct MediaQueryListTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ResizeObserver, enumerable)]
+#[webapi(interface = web_api_interfaces::ResizeObserver, enumerable, signature)]
 struct ResizeObserverTemplateMethodsDeclaration {
     #[webapi(method, length = 1, resolved_callback = resize_observer_observe_callback)]
     observe: (),

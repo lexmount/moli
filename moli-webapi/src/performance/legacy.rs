@@ -32,7 +32,7 @@ struct PerformanceNavigationConstantsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PerformanceNavigation, enumerable)]
+#[webapi(interface = web_api_interfaces::PerformanceNavigation, enumerable, signature)]
 struct PerformanceNavigationPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
@@ -62,7 +62,7 @@ pub struct PerformanceTimingObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PerformanceTiming, enumerable)]
+#[webapi(interface = web_api_interfaces::PerformanceTiming, enumerable, signature)]
 struct PerformanceTimingPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = performance_timing_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
     navigation_start: (),
@@ -136,7 +136,7 @@ pub struct PerformanceNavigationTimingSlotDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PerformanceNavigationTiming, enumerable)]
+#[webapi(interface = web_api_interfaces::PerformanceNavigationTiming, enumerable, signature)]
 struct PerformanceNavigationTimingPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,

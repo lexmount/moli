@@ -81,7 +81,7 @@ const ROOTLESS_IO_CONTENT_FLOW_STEP_PX: f64 = 80.0;
 const ROOTLESS_IO_FLOW_COUNT_LIMIT: usize = 4096;
 const ROOTLESS_IO_SUBTREE_SCAN_LIMIT: usize = 256;
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IntersectionObserver, enumerable)]
+#[webapi(interface = web_api_interfaces::IntersectionObserver, enumerable, signature)]
 struct IntersectionObserverPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
     root: (),

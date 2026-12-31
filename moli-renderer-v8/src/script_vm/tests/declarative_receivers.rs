@@ -48,6 +48,29 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::DOMRect::DESCRIPTOR, true),
             (api::DOMRectReadOnly::DESCRIPTOR, true),
             (api::TextMetrics::DESCRIPTOR, true),
+            (api::BarProp::DESCRIPTOR, true),
+            (api::IdleDeadline::DESCRIPTOR, true),
+            (api::IntersectionObserver::DESCRIPTOR, true),
+            (api::IntersectionObserverEntry::DESCRIPTOR, true),
+            (api::MutationObserver::DESCRIPTOR, true),
+            (api::MutationRecord::DESCRIPTOR, true),
+            (api::Navigation::DESCRIPTOR, true),
+            (api::PerformanceNavigation::DESCRIPTOR, true),
+            (api::PerformanceNavigationTiming::DESCRIPTOR, true),
+            (api::PerformanceTiming::DESCRIPTOR, true),
+            (api::ResizeObserver::DESCRIPTOR, true),
+            (api::ResizeObserverEntry::DESCRIPTOR, true),
+            (api::ResizeObserverSize::DESCRIPTOR, true),
+            (api::CSPViolationReportBody::DESCRIPTOR, true),
+            (api::Performance::DESCRIPTOR, true),
+            (api::PerformanceEntry::DESCRIPTOR, true),
+            (api::PerformanceMark::DESCRIPTOR, true),
+            (api::PerformanceMeasure::DESCRIPTOR, true),
+            (api::PerformanceObserver::DESCRIPTOR, true),
+            (api::PerformanceObserverEntryList::DESCRIPTOR, true),
+            (api::PerformanceResourceTiming::DESCRIPTOR, true),
+            (api::ReportBody::DESCRIPTOR, true),
+            (api::ReportingObserver::DESCRIPTOR, true),
             (api::EventCounts::DESCRIPTOR, true),
             (api::ReadableStream::DESCRIPTOR, true),
             (api::TransformStream::DESCRIPTOR, true),
@@ -390,6 +413,116 @@ fn window_event_getters_work_on_constructed_and_dispatched_wrappers() {
           Object.setPrototypeOf(event, null);
           target.dispatchEvent(event);
           assert(called.length === 2 && called.every(value => value === expected), name + '.' + property);
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_page_timing_navigation_and_browser_bars_accept_foreign_receivers() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const perf = other.performance;
+        getters(realm, 'PerformanceTiming', perf.timing, ['navigationStart', 'domComplete']);
+        getters(realm, 'PerformanceNavigation', perf.navigation, ['type', 'redirectCount']);
+        getters(realm, 'BarProp', other.menubar, ['visible']);
+        getters(realm, 'Navigation', other.navigation, ['canGoBack', 'canGoForward']);
+        const entry = perf.getEntriesByType('navigation')[0];
+        getters(realm, 'PerformanceNavigationTiming', entry, ['domComplete', 'type']);
+        const read = Object.getOwnPropertyDescriptor(realm.PerformanceNavigationTiming.prototype, 'type').get;
+        const expected = entry.type;
+        Object.setPrototypeOf(entry, null);
+        assert(read.call(entry) === expected, 'navigation type');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_dom_observers_and_records_check_real_receivers_across_realms() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const node = other.document.createElement('div');
+        const observer = new other.MutationObserver(() => {});
+        const observe = realm.MutationObserver.prototype.observe;
+        const take = realm.MutationObserver.prototype.takeRecords;
+        check(realm, observer, observe);
+        check(realm, observer, take);
+        observe.call(observer, node, {attributes: true});
+        node.setAttribute('title', 'changed');
+        Object.setPrototypeOf(observer, null);
+        const [record] = take.call(observer);
+        getters(realm, 'MutationRecord', record, ['target', 'type', 'attributeName']);
+        assert(record.target === node && record.attributeName === 'title', 'observed attribute');
+        realm.MutationObserver.prototype.disconnect.call(observer);
+        const intersection = new other.IntersectionObserver(() => {});
+        getters(realm, 'IntersectionObserver', intersection, ['root', 'rootMargin']);
+        for (const [type, object] of [
+          ['IntersectionObserver', intersection], ['ResizeObserver', new other.ResizeObserver(() => {})],
+        ]) {
+          const disconnect = realm[type].prototype.disconnect;
+          check(realm, object, realm[type].prototype.observe);
+          check(realm, object, disconnect);
+          Object.setPrototypeOf(object, null);
+          disconnect.call(object);
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_performance_entries_and_observers_use_their_creation_templates() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const clock = other.performance;
+        const mark = clock.mark('example', {detail: 17});
+        const measure = clock.measure('span', {start: 'example', detail: 12});
+        for (const [name, property, value] of [
+            ['Performance', 'timeOrigin', clock],
+            ['PerformanceEntry', 'name', mark],
+            ['PerformanceEntry', 'entryType', measure],
+            ['PerformanceMark', 'detail', mark],
+            ['PerformanceMeasure', 'detail', measure],
+        ]) {
+          const getter = Object.getOwnPropertyDescriptor(realm[name].prototype, property).get;
+          const expected = value[property];
+          check(realm, value, getter);
+          const proto = Object.getPrototypeOf(value);
+          try {
+            Object.setPrototypeOf(value, null);
+            assert(getter.call(value) === expected, name + '.' + property);
+          } finally {
+            Object.setPrototypeOf(value, proto);
+          }
+        }
+        for (const name of ['PerformanceObserver', 'ReportingObserver']) {
+          const observer = new other[name](() => {});
+          const disconnect = realm[name].prototype.disconnect;
+          check(realm, observer, disconnect);
+          Object.setPrototypeOf(observer, null);
+          assert(disconnect.call(observer) === undefined, name);
         }
       }
     })()"#,

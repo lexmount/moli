@@ -22,7 +22,7 @@ const POPUP_SLOT: &str = "__moliBarPropPopup";
 const POPUP_WINDOW_SLOT: &str = "__moliBarPropPopupWindow";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::BarProp, enumerable)]
+#[webapi(interface = web_api_interfaces::BarProp, enumerable, signature)]
 struct BarPropPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = visible_getter)]
     visible: (),

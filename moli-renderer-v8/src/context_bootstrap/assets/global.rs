@@ -312,9 +312,32 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::Path2D::NAME
             | api::PaymentRequest::NAME
             | api::PermissionStatus::NAME
+            | api::BarProp::NAME
+            | api::IdleDeadline::NAME
+            | api::IntersectionObserver::NAME
+            | api::IntersectionObserverEntry::NAME
+            | api::MutationObserver::NAME
+            | api::MutationRecord::NAME
+            | api::Navigation::NAME
+            | api::Performance::NAME
+            | api::PerformanceEntry::NAME
+            | api::PerformanceMark::NAME
+            | api::PerformanceMeasure::NAME
+            | api::PerformanceNavigation::NAME
+            | api::PerformanceNavigationTiming::NAME
+            | api::PerformanceObserver::NAME
+            | api::PerformanceObserverEntryList::NAME
+            | api::PerformanceResourceTiming::NAME
+            | api::PerformanceTiming::NAME
+            | api::ResizeObserver::NAME
+            | api::ResizeObserverEntry::NAME
+            | api::ResizeObserverSize::NAME
             | api::PermissionsPolicyViolationReportBody::NAME
             | api::Plugin::NAME
             | api::PluginArray::NAME
+            | api::CSPViolationReportBody::NAME
+            | api::ReportBody::NAME
+            | api::ReportingObserver::NAME
             | api::ReadableByteStreamController::NAME
             | api::ReadableStream::NAME
             | api::ReadableStreamBYOBReader::NAME
