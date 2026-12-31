@@ -2511,6 +2511,7 @@ async fn worker_offscreen_canvas_exposes_webgl_identity_consistently() {
         const canvas = new OffscreenCanvas(1, 1);
         const gl = canvas.getContext("webgl");
         const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
+        const loss = gl.getExtension("WEBGL_lose_context");
         const twoDimensional = new OffscreenCanvas(1, 1).getContext("2d");
         const metrics = twoDimensional.measureText("Hello");
         const width = Object.getOwnPropertyDescriptor(TextMetrics.prototype, "width").get;
@@ -2525,6 +2526,10 @@ async fn worker_offscreen_canvas_exposes_webgl_identity_consistently() {
             webgl: typeof WebGLRenderingContext,
             webgl2: typeof WebGL2RenderingContext,
             extensionGlobal: typeof WEBGL_debug_renderer_info,
+            extensionPrototypes: !('WEBGL_lose_context' in self) &&
+                loss.constructor === Object && debugInfo.constructor === Object &&
+                Object.prototype.toString.call(loss) === '[object WEBGL_lose_context]' &&
+                Object.prototype.toString.call(debugInfo) === '[object WEBGL_debug_renderer_info]',
             contextInstance: gl instanceof WebGLRenderingContext,
             twoDimensionalInstance:
                 twoDimensional instanceof OffscreenCanvasRenderingContext2D,
@@ -2554,7 +2559,7 @@ async fn worker_offscreen_canvas_exposes_webgl_identity_consistently() {
         serde_json::json!({
             "offscreenCanvas":"function", "offscreen2d":"function", "webgl":"function",
             "webgl2":"function", "extensionGlobal":"undefined", "contextInstance":true,
-            "twoDimensionalInstance":true, "textMetrics":true
+            "twoDimensionalInstance":true, "textMetrics":true, "extensionPrototypes":true
         })
     );
 }

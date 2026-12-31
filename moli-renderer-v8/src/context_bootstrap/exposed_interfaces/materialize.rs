@@ -4,7 +4,9 @@ use anyhow::{Result, anyhow};
 use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup};
 
 use super::finalize::finalize_materialized_interface;
-use super::metadata::{ExposedInterfaceMetadata, InterfaceId, ResolvedPrototypeProperty};
+use super::metadata::{
+    ExposedInterfaceMetadata, GlobalInstallation, InterfaceId, ResolvedPrototypeProperty,
+};
 use super::realm_registry::{IntrinsicInterfaceRegistry, RealmInterfaceEntry};
 use super::template_registry::ExposedInterfaceTemplateRegistry;
 use crate::context_bootstrap::constructors::html_element_constructor_with_early_sanity_trap;
@@ -396,6 +398,16 @@ fn finish_materialized_interface<'s>(
         constructor_prototype,
         realm.realm_kind(),
     )?;
+    // V8 supplies a constructor property on every FunctionTemplate prototype.
+    // A LegacyNoInterfaceObject prototype must inherit Object's constructor.
+    if metadata.installation == GlobalInstallation::LegacyNoInterfaceObject
+        && constructor_prototype.delete(scope, v8str(scope, "constructor").into()) != Some(true)
+    {
+        return Err(anyhow!(
+            "failed to hide {}.prototype.constructor",
+            metadata.name
+        ));
+    }
     realm.publish_ready(
         scope,
         id,

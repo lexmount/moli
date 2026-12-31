@@ -369,6 +369,7 @@ pub(super) enum GlobalInstallation {
     Lazy,
     Eager,
     NotExposed,
+    LegacyNoInterfaceObject,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -391,12 +392,19 @@ pub(super) struct ExposedInterfaceMetadata {
 
 impl ExposedInterfaceMetadata {
     pub(super) fn is_exposed(self, realm: RealmKind, secure_context: bool) -> bool {
-        self.installation != GlobalInstallation::NotExposed
-            && self.exposure.contains(realm)
+        matches!(
+            self.installation,
+            GlobalInstallation::Lazy | GlobalInstallation::Eager
+        ) && self.exposure.contains(realm)
             && (!self.secure_context_only || secure_context)
     }
 
     pub(super) fn is_supported_by(self, profile: TemplateBuildProfile) -> bool {
+        // Extension factories still need the interface template in both
+        // Window and Worker, even with no global constructor binding.
+        if self.installation == GlobalInstallation::LegacyNoInterfaceObject {
+            return true;
+        }
         // WorkerNavigator factories and reports use intrinsic prototypes even
         // in Worker realms that omit the corresponding global constructor.
         let worker_factory_intrinsic = profile != TemplateBuildProfile::Window
@@ -500,7 +508,12 @@ impl ExposedInterfaceMetadataTable {
 }
 
 pub(super) fn installation_for_spec(spec: ConstructorSpec) -> GlobalInstallation {
-    if NON_EXPOSED_INTERFACE_NAMES.contains(&spec.interface.name()) {
+    if matches!(
+        spec.interface.name(),
+        "WEBGL_debug_renderer_info" | "WEBGL_lose_context"
+    ) {
+        GlobalInstallation::LegacyNoInterfaceObject
+    } else if NON_EXPOSED_INTERFACE_NAMES.contains(&spec.interface.name()) {
         GlobalInstallation::NotExposed
     } else if EAGER_INTERFACE_NAMES.contains(&spec.interface.name()) {
         GlobalInstallation::Eager

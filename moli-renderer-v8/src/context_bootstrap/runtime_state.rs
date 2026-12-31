@@ -1672,8 +1672,6 @@ pub(crate) fn finish_context_bootstrap(
         ("WebGLRenderbuffer", "WebGLRenderbuffer"),
         ("WebGLShader", "WebGLShader"),
         ("WebGLUniformLocation", "WebGLUniformLocation"),
-        ("WEBGL_debug_renderer_info", "WEBGL_debug_renderer_info"),
-        ("WEBGL_lose_context", "WEBGL_lose_context"),
         ("FileList", "FileList"),
         ("FileReader", "FileReader"),
         ("DOMRect", "DOMRect"),

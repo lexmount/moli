@@ -55,7 +55,9 @@ pub(in crate::context_bootstrap) fn install_window_exposed_interfaces<'s>(
             GlobalInstallation::Lazy => {
                 v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter)
             }
-            GlobalInstallation::NotExposed => continue,
+            GlobalInstallation::NotExposed | GlobalInstallation::LegacyNoInterfaceObject => {
+                continue;
+            }
         };
         let data = v8::Integer::new_from_unsigned(scope, metadata.id.callback_data());
         global_template.set_lazy_data_property_with_configuration(
