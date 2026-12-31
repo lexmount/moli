@@ -2045,8 +2045,8 @@ pub(super) struct HtmlIFrameElementPrototypeDeclaration {
     referrer_policy: (),
     #[webapi(
         accessor_property,
-        getter = node_sandbox_getter_function,
-        setter = node_sandbox_setter_function
+        getter = class_list::iframe_sandbox_getter_function,
+        setter = class_list::iframe_sandbox_setter_function
     )]
     sandbox: (),
     #[webapi(

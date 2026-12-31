@@ -305,7 +305,7 @@ pub(super) fn class_list_supports_callback<'s>(
         rv.set_bool(false);
         return;
     };
-    match kind {
+    let supported: &[&str] = match kind {
         DomTokenListKind::Class
         | DomTokenListKind::Part
         | DomTokenListKind::HtmlFor
@@ -313,25 +313,34 @@ pub(super) fn class_list_supports_callback<'s>(
             throw_type_error(scope, "DOMTokenList has no supported tokens.");
             return;
         }
-        DomTokenListKind::Controls => {
-            let supported = [
-                "nodownload",
-                "nofullscreen",
-                "noplaybackrate",
-                "noremoteplayback",
-            ];
-            rv.set_bool(
-                supported
-                    .iter()
-                    .any(|token| token_matches_ascii_case_insensitively(&parsed.token, token)),
-            );
+        DomTokenListKind::Controls => &[
+            "nodownload",
+            "nofullscreen",
+            "noplaybackrate",
+            "noremoteplayback",
+        ],
+        // HTML limits supports() to tokens implemented by this user agent.
+        // Keep this list in sync with document_sandbox_policy_from_attribute.
+        DomTokenListKind::Sandbox => &[
+            "allow-downloads",
+            "allow-modals",
+            "allow-popups-to-escape-sandbox",
+            "allow-same-origin",
+            "allow-scripts",
+            "allow-top-navigation",
+        ],
+        DomTokenListKind::Rel => {
+            rv.set_bool(rel_list_supports_token(
+                unsafe { &*runtime_ptr },
+                handle,
+                &parsed.token,
+            ));
             return;
         }
-        DomTokenListKind::Rel => {}
-    }
-    rv.set_bool(rel_list_supports_token(
-        unsafe { &*runtime_ptr },
-        handle,
-        &parsed.token,
-    ));
+    };
+    rv.set_bool(
+        supported
+            .iter()
+            .any(|token| token_matches_ascii_case_insensitively(&parsed.token, token)),
+    );
 }
