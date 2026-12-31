@@ -26,7 +26,7 @@ struct DocumentRangePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Range, enumerable)]
+#[webapi(interface = web_api_interfaces::Range, enumerable, signature)]
 struct RangePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -97,7 +97,7 @@ struct OpaqueRangePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AbstractRange)]
+#[webapi(interface = web_api_interfaces::AbstractRange, signature)]
 struct AbstractRangePrototypeDeclaration {
     #[webapi(
         accessor_property,

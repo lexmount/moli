@@ -260,6 +260,15 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::ByteLengthQueuingStrategy::NAME
             | api::BroadcastChannel::NAME
             | api::CSSColor::NAME
+            | api::AbstractRange::NAME
+            | api::Animation::NAME
+            | api::CSSAnimation::NAME
+            | api::CSSTransition::NAME
+            | api::CaretPosition::NAME
+            | api::KeyframeEffect::NAME
+            | api::Range::NAME
+            | api::ViewTransition::NAME
+            | api::XPathResult::NAME
             | api::CSSHSL::NAME
             | api::CSSHWB::NAME
             | api::CSSKeywordValue::NAME
