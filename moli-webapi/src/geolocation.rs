@@ -50,7 +50,7 @@ struct PositionDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::GeolocationCoordinates, enumerable)]
+#[webapi(interface = web_api_interfaces::GeolocationCoordinates, enumerable, signature)]
 struct CoordinatesPrototype {
     #[webapi(accessor_property, resolved_getter = coordinate_getter, data = callback_data_index_value(scope, 0))]
     latitude: (),
@@ -71,7 +71,7 @@ struct CoordinatesPrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::GeolocationPosition, enumerable)]
+#[webapi(interface = web_api_interfaces::GeolocationPosition, enumerable, signature)]
 struct PositionPrototype {
     #[webapi(accessor_property, resolved_getter = position_getter, data = callback_data_index_value(scope, 0))]
     coords: (),
@@ -253,7 +253,7 @@ struct GeolocationPositionErrorObjectDeclaration {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::GeolocationPositionError, enumerable)]
+#[webapi(interface = web_api_interfaces::GeolocationPositionError, enumerable, signature)]
 struct GeolocationPositionErrorPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = geolocation_position_error_code_getter_callback)]
     code: (),

@@ -20,7 +20,7 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 const SCREEN_ORIENTATION_SLOT: &str = "__moliScreenOrientation";
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Screen)]
+#[webapi(interface = web_api_interfaces::Screen, signature)]
 struct ScreenPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = screen_attribute_getter_callback, data = callback_data_index_value(scope, 0), enumerable)]
     avail_width: (),
@@ -43,7 +43,7 @@ struct ScreenPrototypeAccessorsDeclaration {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ScreenOrientation)]
+#[webapi(interface = web_api_interfaces::ScreenOrientation, signature)]
 struct ScreenOrientationPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, name = "type", resolved_getter = screen_orientation_attribute_getter_callback, data = callback_data_index_value(scope, 0), enumerable)]
     orientation_type: (),
@@ -54,7 +54,7 @@ struct ScreenOrientationPrototypeAccessorsDeclaration {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ScreenOrientation)]
+#[webapi(interface = web_api_interfaces::ScreenOrientation, signature)]
 struct ScreenOrientationPrototypeMethodsDeclaration {
     #[webapi(returns_promise, method, enumerable, length = 1, callback = screen_orientation_lock_callback)]
     lock: (),

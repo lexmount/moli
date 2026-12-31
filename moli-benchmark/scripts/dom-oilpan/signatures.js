@@ -243,6 +243,13 @@
     classListIndex: stable(classTokens, v => v[1]),
     detachedClassListLength: stable(
       () => classTokens(document.implementation.createHTMLDocument('')), v => v.length),
+    navigatorLanguage: stable(() => navigator, v => v.language),
+    signalAborted: stable(() => new AbortController().signal, v => v.aborted),
+    controllerSignal: stable(() => new AbortController(), v => v.signal),
+    screenWidth: stable(() => screen, v => v.width),
+    screenAngle: stable(() => screen.orientation, v => v.angle),
+    taskPriority: stable(() => new TaskController().signal, v => v.priority),
+    portOnMessage: stable(() => new MessageChannel().port1, v => v.onmessage),
     messageData: stable(() => new MessageEvent('message', {data: 'x'}), v => v.data),
     timingStart: stable(() => performance.timing, v => v.navigationStart),
     navigationType: stable(() => performance.navigation, v => v.type),

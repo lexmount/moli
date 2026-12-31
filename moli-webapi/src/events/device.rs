@@ -51,7 +51,7 @@ struct MotionPrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DeviceMotionEventAcceleration, enumerable)]
+#[webapi(interface = web_api_interfaces::DeviceMotionEventAcceleration, enumerable, signature)]
 struct AccelerationPrototype {
     #[webapi(accessor_property, resolved_getter = vector_getter, data = v8str(scope, X))]
     x: (),
@@ -62,7 +62,7 @@ struct AccelerationPrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DeviceMotionEventRotationRate, enumerable)]
+#[webapi(interface = web_api_interfaces::DeviceMotionEventRotationRate, enumerable, signature)]
 struct RotationRatePrototype {
     #[webapi(accessor_property, resolved_getter = vector_getter, data = v8str(scope, ALPHA))]
     alpha: (),

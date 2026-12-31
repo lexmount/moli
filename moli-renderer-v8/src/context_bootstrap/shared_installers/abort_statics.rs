@@ -30,7 +30,7 @@ struct AbortSignalConstructorDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AbortSignal, enumerable)]
+#[webapi(interface = web_api_interfaces::AbortSignal, enumerable, signature)]
 struct AbortSignalPrototypeDeclaration {
     #[webapi(
         method,
@@ -60,7 +60,7 @@ struct AbortSignalPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AbortController, enumerable)]
+#[webapi(interface = web_api_interfaces::AbortController, enumerable, signature)]
 struct AbortControllerPrototypeDeclaration {
     #[webapi(method, length = 0, resolved_callback = abort::abort_controller_abort_callback)]
     abort: (),

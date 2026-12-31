@@ -210,10 +210,13 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
     matches!(
         owner.name(),
         api::AnimationTimeline::NAME
+            | api::AbortController::NAME
+            | api::AbortSignal::NAME
             | api::AudioData::NAME
             | api::AudioWorkletNode::NAME
             | api::Blob::NAME
             | api::ByteLengthQueuingStrategy::NAME
+            | api::BroadcastChannel::NAME
             | api::CSSColor::NAME
             | api::CSSHSL::NAME
             | api::CSSHWB::NAME
@@ -273,6 +276,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DOMRect::NAME
             | api::DOMRectReadOnly::NAME
             | api::DecompressionStream::NAME
+            | api::DeviceMotionEventAcceleration::NAME
+            | api::DeviceMotionEventRotationRate::NAME
             | api::DynamicsCompressorNode::NAME
             | api::ElementInternals::NAME
             | api::EncodedAudioChunk::NAME
@@ -302,6 +307,9 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::Request::NAME
             | api::Response::NAME
             | api::Geolocation::NAME
+            | api::GeolocationCoordinates::NAME
+            | api::GeolocationPosition::NAME
+            | api::GeolocationPositionError::NAME
             | api::History::NAME
             | api::IDBCursor::NAME
             | api::IDBCursorWithValue::NAME
@@ -320,9 +328,12 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::MediaMetadata::NAME
             | api::MediaSource::NAME
             | api::MessageChannel::NAME
+            | api::MessagePort::NAME
             | api::MimeTypeArray::NAME
             | api::NavigationDestination::NAME
+            | api::Navigator::NAME
             | api::NavigatorUAData::NAME
+            | api::Notification::NAME
             | api::OffscreenCanvas::NAME
             | api::OpaqueRange::NAME
             | api::Path2D::NAME
@@ -371,11 +382,15 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::SVGNumber::NAME
             | api::SVGPreserveAspectRatio::NAME
             | api::SecurityPolicyViolationEvent::NAME
+            | api::Screen::NAME
+            | api::ScreenOrientation::NAME
             | api::SourceBuffer::NAME
             | api::SourceBufferList::NAME
             | api::StorageBucket::NAME
             | api::StylePropertyMap::NAME
+            | api::TaskController::NAME
             | api::TaskPriorityChangeEvent::NAME
+            | api::TaskSignal::NAME
             | api::TextDecoder::NAME
             | api::TextDecoderStream::NAME
             | api::TextEncoder::NAME
