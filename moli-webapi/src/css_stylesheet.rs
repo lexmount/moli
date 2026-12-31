@@ -111,7 +111,7 @@ pub struct MediaListDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(prototype = "Object", interface = web_api_interfaces::CSSFontFeatureValuesMap)]
+#[webapi(interface = web_api_interfaces::CSSFontFeatureValuesMap, require_prototype)]
 struct CssFontFeatureValuesMapObjectDeclaration<'s> {
     #[webapi(slot = CSS_FONT_FEATURE_VALUES_MAP_BACKING_SLOT)]
     backing: v8::Local<'s, v8::Map>,
@@ -120,12 +120,10 @@ struct CssFontFeatureValuesMapObjectDeclaration<'s> {
 pub fn new_css_font_feature_values_map<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     backing: v8::Local<'s, v8::Map>,
-    prototype: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let map = CssFontFeatureValuesMapObjectDeclaration::new(backing)
+    CssFontFeatureValuesMapObjectDeclaration::new(backing)
         .bind(scope)
-        .ok()?;
-    (map.set_prototype(scope, prototype.into()) == Some(true)).then_some(map)
+        .ok()
 }
 
 pub fn css_font_feature_values_map_backing<'s>(
