@@ -197,6 +197,60 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::EventTarget::DESCRIPTOR, false),
             (api::Event::DESCRIPTOR, true),
             (api::CloseEvent::DESCRIPTOR, true),
+            (api::AnimationEvent::DESCRIPTOR, true),
+            (api::AnimationPlaybackEvent::DESCRIPTOR, true),
+            (api::AudioProcessingEvent::DESCRIPTOR, true),
+            (api::BeforeUnloadEvent::DESCRIPTOR, true),
+            (api::BlobEvent::DESCRIPTOR, true),
+            (api::ClipboardChangeEvent::DESCRIPTOR, true),
+            (api::ClipboardEvent::DESCRIPTOR, true),
+            (api::ClipboardItem::DESCRIPTOR, true),
+            (api::CommandEvent::DESCRIPTOR, true),
+            (api::CompositionEvent::DESCRIPTOR, true),
+            (api::ContentVisibilityAutoStateChangeEvent::DESCRIPTOR, true),
+            (api::DataTransfer::DESCRIPTOR, true),
+            (api::DataTransferItem::DESCRIPTOR, true),
+            (api::DeviceMotionEvent::DESCRIPTOR, true),
+            (api::DeviceOrientationEvent::DESCRIPTOR, true),
+            (api::DragEvent::DESCRIPTOR, true),
+            (api::FocusEvent::DESCRIPTOR, true),
+            (api::FormDataEvent::DESCRIPTOR, true),
+            (api::GamepadEvent::DESCRIPTOR, true),
+            (api::HashChangeEvent::DESCRIPTOR, true),
+            (api::InputEvent::DESCRIPTOR, true),
+            (api::InterestEvent::DESCRIPTOR, true),
+            (api::KeyboardEvent::DESCRIPTOR, true),
+            (api::MIDIConnectionEvent::DESCRIPTOR, true),
+            (api::MIDIMessageEvent::DESCRIPTOR, true),
+            (api::MediaQueryListEvent::DESCRIPTOR, true),
+            (api::MediaStreamTrackEvent::DESCRIPTOR, true),
+            (api::MouseEvent::DESCRIPTOR, true),
+            (api::OfflineAudioCompletionEvent::DESCRIPTOR, true),
+            (api::PageRevealEvent::DESCRIPTOR, true),
+            (api::PageSwapEvent::DESCRIPTOR, true),
+            (api::PageTransitionEvent::DESCRIPTOR, true),
+            (api::PaymentMethodChangeEvent::DESCRIPTOR, true),
+            (api::PaymentRequestUpdateEvent::DESCRIPTOR, true),
+            (api::PictureInPictureEvent::DESCRIPTOR, true),
+            (api::PointerEvent::DESCRIPTOR, true),
+            (api::PopStateEvent::DESCRIPTOR, true),
+            (api::RTCDataChannelEvent::DESCRIPTOR, true),
+            (api::RTCErrorEvent::DESCRIPTOR, true),
+            (api::RTCPeerConnectionIceErrorEvent::DESCRIPTOR, true),
+            (api::RTCPeerConnectionIceEvent::DESCRIPTOR, true),
+            (api::SpeechSynthesisErrorEvent::DESCRIPTOR, true),
+            (api::SpeechSynthesisEvent::DESCRIPTOR, true),
+            (api::StorageEvent::DESCRIPTOR, true),
+            (api::SubmitEvent::DESCRIPTOR, true),
+            (api::TextEvent::DESCRIPTOR, true),
+            (api::ToggleEvent::DESCRIPTOR, true),
+            (api::ToolActivatedEvent::DESCRIPTOR, true),
+            (api::ToolCancelEvent::DESCRIPTOR, true),
+            (api::TouchEvent::DESCRIPTOR, true),
+            (api::TrackEvent::DESCRIPTOR, true),
+            (api::TransitionEvent::DESCRIPTOR, true),
+            (api::UIEvent::DESCRIPTOR, true),
+            (api::WheelEvent::DESCRIPTOR, true),
             (api::ErrorEvent::DESCRIPTOR, true),
             (api::MessageEvent::DESCRIPTOR, true),
             (api::ProgressEvent::DESCRIPTOR, true),
@@ -642,6 +696,107 @@ fn canvas_declarations_check_setters_before_conversion_and_keep_foreign_backing_
       return 'ok';
     })().then(result => {globalThis.receiverSetup = result;}, error => {globalThis.receiverSetup = String(error);})"#).unwrap();
     assert_eq!(vm.eval("receiverSetup").unwrap(), "ok");
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_ui_event_members_keep_inherited_brands_after_prototype_changes() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const pointer = new other.PointerEvent('pointerdown', {pointerId: 7, clientX: 12});
+        const wheel = new other.WheelEvent('wheel', {deltaY: 5, clientX: 11});
+        for (const event of [pointer, wheel, new other.MouseEvent('mousedown')]) {
+          getters(realm, 'UIEvent', event, ['detail']);
+          getters(realm, 'MouseEvent', event, ['clientX', 'button']);
+        }
+        getters(realm, 'WheelEvent', wheel, ['deltaY']);
+        getters(realm, 'KeyboardEvent', new other.KeyboardEvent('keydown', {key: 'q'}), ['key']);
+        getters(realm, 'InputEvent', new other.InputEvent('input', {data: 'A'}), ['data']);
+        getters(realm, 'FocusEvent', new other.FocusEvent('focus'), ['relatedTarget']);
+        getters(realm, 'CompositionEvent', new other.CompositionEvent('compositionend'), ['data']);
+        const read = Object.getOwnPropertyDescriptor(realm.PointerEvent.prototype, 'pointerId').get;
+        check(realm, pointer, read);
+        Object.setPrototypeOf(pointer, null);
+        assert(read.call(pointer) === 7, 'detached pointer event');
+        let error;
+        try {read.call(wheel);} catch (caught) {error = caught;}
+        assert(error instanceof realm.TypeError, 'wheel must not implement PointerEvent');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_platform_events_keep_their_declaring_interface_across_realms() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        for (const [name, key, init] of [
+          ['HashChangeEvent', 'newURL', {newURL: '#after'}],
+          ['StorageEvent', 'key', {key: 'changed'}],
+          ['TransitionEvent', 'propertyName', {propertyName: 'color'}],
+          ['AnimationEvent', 'elapsedTime', {elapsedTime: 3}],
+          ['PageTransitionEvent', 'persisted', {persisted: true}],
+          ['SubmitEvent', 'submitter', {submitter: other.document.createElement('button')}],
+          ['FormDataEvent', 'formData', {formData: new other.FormData()}],
+          ['MediaQueryListEvent', 'matches', {matches: true}],
+          ['ToggleEvent', 'newState', {newState: 'open'}],
+          ['BlobEvent', 'data', {data: new other.Blob(['a'])}],
+        ]) {
+          const event = new other[name]('test', init);
+          getters(realm, name, event, [key]);
+          const read = Object.getOwnPropertyDescriptor(realm[name].prototype, key).get;
+          Object.setPrototypeOf(event, null);
+          assert(read.call(event) === init[key], name + ' payload');
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_data_transfer_members_use_real_store_objects_across_realms() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const transfer = new other.DataTransfer();
+        const items = transfer.items;
+        const entry = items.add('value', 'text/plain');
+        const {getters} = receiverChecks;
+        getters(realm, 'DataTransfer', transfer, ['dropEffect']);
+        getters(realm, 'DataTransferItemList', items, ['length']);
+        getters(realm, 'DataTransferItem', entry, ['kind', 'type']);
+        const read = realm.DataTransfer.prototype.getData;
+        check(realm, transfer, read);
+        check(realm, items, realm.DataTransferItemList.prototype.add);
+        check(realm, entry, realm.DataTransferItem.prototype.getAsString);
+        Object.setPrototypeOf(transfer, null);
+        assert(read.call(transfer, 'text/plain') === 'value', 'data store');
+        const item = new other.ClipboardItem({'text/plain': new other.Blob(['abc'], {type: 'text/plain'})});
+        check(realm, item, realm.ClipboardItem.prototype.getType, true);
+        const types = Object.getOwnPropertyDescriptor(realm.ClipboardItem.prototype, 'types').get;
+        check(realm, item, types);
+        assert(types.call(item)[0] === 'text/plain', 'clipboard type');
+      }
+    })()"#,
+    )
+    .unwrap();
     finish_receiver_checks(&mut vm);
 }
 

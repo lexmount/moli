@@ -12,7 +12,7 @@ const MATCHES_SLOT: &str = "__moliMediaQueryListEventMatches";
 const SOURCE_LIST_SLOT: &str = "__moliMediaQueryListEventSource";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaQueryListEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaQueryListEvent, enumerable, signature)]
 struct MediaQueryListEventPrototype {
     #[webapi(accessor_property, getter = media_getter)]
     media: (),

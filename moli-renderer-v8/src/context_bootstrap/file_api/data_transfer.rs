@@ -92,7 +92,7 @@ fn item_data_transfer_mode<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DataTransfer)]
+#[webapi(interface = web_api_interfaces::DataTransfer, signature)]
 struct DataTransferPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = data_transfer_files_getter, enumerable)]
     files: (),
@@ -136,7 +136,7 @@ struct DataTransferItemListPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DataTransferItem)]
+#[webapi(interface = web_api_interfaces::DataTransferItem, signature)]
 struct DataTransferItemPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = data_transfer_item_kind_getter, enumerable)]
     kind: (),
