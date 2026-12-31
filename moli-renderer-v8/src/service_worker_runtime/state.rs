@@ -155,6 +155,9 @@ pub(super) struct ServiceWorkerRuntimeInner {
     pub(super) restored_worker_context_runtime: RendererWorkerContextRuntime,
     pub(super) browser_resource_runtime: crate::network::BrowserResourceRuntimeBinding,
     #[cfg(test)]
+    pub(super) registration_work_for_test:
+        std::sync::OnceLock<std::sync::mpsc::Sender<LifecycleProgress>>,
+    #[cfg(test)]
     pub(super) target_output_test_rx:
         Mutex<Option<crate::runtime::RendererOutputTransportReceiver>>,
 }
@@ -186,6 +189,8 @@ impl ServiceWorkerRuntimeInner {
             resource_store,
             restored_worker_context_runtime,
             browser_resource_runtime,
+            #[cfg(test)]
+            registration_work_for_test: Default::default(),
             #[cfg(test)]
             target_output_test_rx: Mutex::new(None),
         }
