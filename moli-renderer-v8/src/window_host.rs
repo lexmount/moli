@@ -154,7 +154,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
         registry.add_event_listener(scope, &args);
         return;
     }
-    let Some(host_ptr) = event_target_host(scope, owner) else {
+    let Some(host_ptr) = event_target_host(scope, owner, receiver) else {
         return;
     };
     let host = unsafe { &mut *host_ptr };
@@ -174,7 +174,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     {
         return;
     }
-    let child_window_target = child_window_handle(scope, owner);
+    let child_window_target = event_child_window_handle(scope, owner, receiver);
     let target = if let Some(handle) = child_window_target {
         let Some(target) = host.current_child_window_event_target(handle) else {
             // Detachment clears the Window's listeners and execution context,
@@ -279,7 +279,7 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
         registry.remove_event_listener(scope, &args);
         return;
     }
-    let Some(host_ptr) = event_target_host(scope, owner) else {
+    let Some(host_ptr) = event_target_host(scope, owner, receiver) else {
         return;
     };
     let host = unsafe { &mut *host_ptr };
@@ -292,7 +292,7 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
         return;
     };
     let capture = call.options.capture;
-    let target = if let Some(handle) = child_window_handle(scope, owner) {
+    let target = if let Some(handle) = event_child_window_handle(scope, owner, receiver) {
         let Some(target) = host.current_child_window_event_target(handle) else {
             // The listeners were already removed when this Window detached.
             return;
@@ -342,12 +342,12 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         target.dispatch_event(scope, &args, &mut rv);
         return;
     }
-    let Some(host_ptr) = event_target_host(scope, identity.listener_owner) else {
+    let Some(host_ptr) = event_target_host(scope, identity.listener_owner, receiver) else {
         rv.set_bool(false);
         return;
     };
     let host = unsafe { &mut *host_ptr };
-    let child_window_target = child_window_handle(scope, identity.listener_owner);
+    let child_window_target = event_child_window_handle(scope, identity.listener_owner, receiver);
     let target = if child_window_target.is_none() {
         event_target_handle_from_receiver(scope, identity.listener_owner, host_ptr, host)
     } else {
@@ -1980,8 +1980,16 @@ fn dom_handle_from_marker_value(
 fn event_target_host<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
+    verified: moli_webapi_declare::WebApiInstance<'s>,
 ) -> Option<*mut PageScriptHost> {
-    if crate::web_api_interfaces::Node::is_instance(scope, receiver)
+    // Shared wrappers can store listeners on another object. Only reuse the
+    // callback's native type for the exact object that passed its brand check.
+    let is_node = if receiver == verified.target() {
+        verified.implements(scope, web_api_interfaces::Node::DESCRIPTOR)
+    } else {
+        web_api_interfaces::Node::is_instance(scope, receiver)
+    };
+    if is_node
         && let Ok((host, _)) = node_runtime_and_handle_from_object_or_detached(scope, receiver)
     {
         return Some(host);
@@ -2014,6 +2022,20 @@ fn event_target_handle_from_receiver<'s>(
     }
 
     None
+}
+
+fn event_child_window_handle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    verified: moli_webapi_declare::WebApiInstance<'s>,
+) -> Option<crate::document_runtime::DomHandle> {
+    if owner != verified.target() {
+        return child_window_handle(scope, owner);
+    }
+    if !verified.implements(scope, web_api_interfaces::Window::DESCRIPTOR) {
+        return None;
+    }
+    object_child_window_handle(scope, owner)
 }
 
 fn child_window_handle<'s>(
