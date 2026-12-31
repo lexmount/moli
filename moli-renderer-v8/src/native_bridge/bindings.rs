@@ -95,7 +95,7 @@ impl std::ops::DerefMut for NativeBridgeBindings {
 struct NodeWrapperTemplates {
     by_name: HashMap<&'static str, usize>,
     entries: Box<[NodeWrapperTemplate]>,
-    last_inline: Cell<Option<usize>>,
+    inline_hints: [Cell<Option<(&'static str, usize)>>; 8],
 }
 
 impl NodeWrapperTemplates {
@@ -119,7 +119,7 @@ impl NodeWrapperTemplates {
         let templates = Rc::new(Self {
             by_name,
             entries,
-            last_inline: Cell::new(None),
+            inline_hints: [const { Cell::new(None) }; 8],
         });
         scope.set_slot(templates.clone());
         templates
@@ -129,16 +129,19 @@ impl NodeWrapperTemplates {
         Some(&self.entries[*self.by_name.get(name)?])
     }
 
-    /// Adjacent nodes often share a Web IDL interface. Only remember a
-    /// successful template choice. Never reuse a realm or an instance.
+    /// Nested elements often alternate between a few interfaces.
+    /// Only store successful template choices, never a realm or instance.
     #[inline]
-    fn inline(&self, name: &str) -> Option<&NodeWrapperTemplate> {
+    fn inline(&self, name: &'static str) -> Option<&NodeWrapperTemplate> {
         use crate::context_bootstrap::bridge_descriptor::InstanceCleanup;
-        if let Some(index) = self.last_inline.get() {
-            let entry = &self.entries[index];
-            if entry.descriptor.interface.name() == name {
-                return Some(entry);
-            }
+        // Length just selects a bucket. Only the exact same static string
+        // hits. Other names and equal strings at different addresses take
+        // the ordinary lookup and eligibility checks below.
+        let hint = &self.inline_hints[name.len() % self.inline_hints.len()];
+        if let Some((cached, index)) = hint.get()
+            && std::ptr::eq(cached, name)
+        {
+            return Some(&self.entries[index]);
         }
         let entry = self.get(name)?;
         if entry.has_interceptors()
@@ -146,7 +149,7 @@ impl NodeWrapperTemplates {
         {
             return None;
         }
-        self.last_inline.set(Some(entry.index));
+        hint.set(Some((name, entry.index)));
         Some(entry)
     }
 }
@@ -705,16 +708,28 @@ mod tests {
                 .iter()
                 .all(|slot| slot.factory.get().is_none())
         );
-        for name in ["HTMLElement", "HTMLElement", "Text", "HTMLElement"] {
-            let template = templates.inline(name).unwrap();
+        // Span and head share a bucket with body (instance cleanup)
+        // and form (interceptors), both excluded from inline allocation.
+        // Replacements must preserve both identity and eligibility.
+        for name in [
+            "HTMLElement",
+            "HTMLElement",
+            "Text",
+            "HTMLSpanElement",
+            "HTMLHeadElement",
+            "HTMLSpanElement",
+            "HTMLElement",
+        ] {
+            let template = templates.inline(name).unwrap_or_else(|| panic!("{name}"));
             assert!(std::ptr::eq(template, templates.get(name).unwrap()));
             for excluded in [
+                "HTMLBodyElement",
                 "HTMLFormElement",
                 "HTMLSelectElement",
                 "HTMLDocument",
                 "Unknown",
             ] {
-                assert!(templates.inline(excluded).is_none());
+                assert!(templates.inline(excluded).is_none(), "{excluded}");
             }
         }
         for _ in 0..2 {

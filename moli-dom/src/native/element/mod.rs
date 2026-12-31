@@ -590,13 +590,14 @@ impl Element {
     }
 
     pub fn wrapper_prototype_name(&self) -> &'static str {
-        match (self.namespace.as_ref(), self.local_name.as_ref()) {
-            ("http://www.w3.org/2000/svg", local_name) => svg_element_interface_name(local_name),
-            ("http://www.w3.org/1999/xhtml", local_name) => html_element_interface_name(local_name),
-            (namespace, local_name) if is_mathml_namespace(namespace) => {
-                mathml_element_interface_name(local_name)
-            }
-            _ => "Element",
+        if self.namespace == html5ever::ns!(html) {
+            html_element_interface_name(self.local_name())
+        } else if self.namespace == html5ever::ns!(svg) {
+            svg_element_interface_name(self.local_name())
+        } else if is_mathml_namespace(self.namespace()) {
+            mathml_element_interface_name(self.local_name())
+        } else {
+            "Element"
         }
     }
 
