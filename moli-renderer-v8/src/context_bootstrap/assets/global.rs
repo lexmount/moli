@@ -327,6 +327,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::ImageCapture::NAME
             | api::MediaMetadata::NAME
             | api::MediaSource::NAME
+            | api::ModelContext::NAME
             | api::MessageChannel::NAME
             | api::MessagePort::NAME
             | api::MimeTypeArray::NAME

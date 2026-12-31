@@ -4,6 +4,46 @@ mod discovery;
 mod review_regressions;
 
 #[test]
+fn borrowed_model_context_getter_materializes_in_the_document_realm() {
+    let mut vm = new_storage_html_test_vm("https://tools.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const get = w => Object.getOwnPropertyDescriptor(w.Document.prototype, 'modelContext').get;
+        const local = get(child).call(document);
+        const foreign = get(window).call(child.document);
+        if (local !== document.modelContext || foreign !== child.document.modelContext ||
+            local === foreign) return 'identity';
+        if (Object.getPrototypeOf(local) !== ModelContext.prototype ||
+            Object.getPrototypeOf(foreign) !== child.ModelContext.prototype) return 'realm';
+        let calls = 0;
+        EventTarget.prototype.addEventListener.call(foreign, 'test', () => ++calls);
+        child.EventTarget.prototype.dispatchEvent.call(foreign, new child.Event('test'));
+        globalThis.foreignContext = foreign;
+        return calls === 1 ? 'ok' : 'dispatch';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let key = crate::util::v8str(scope, "foreignContext");
+        let object = scope
+            .get_current_context()
+            .global(scope)
+            .get(scope, key.into())
+            .unwrap();
+        for name in ["ModelContext", "EventTarget"] {
+            let (owner, _) =
+                crate::context_bootstrap::IntrinsicInterface::constructor_template(scope, name)?;
+            assert!(owner.has_instance(object), "{name}");
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn web_mcp_get_tools_completes_after_the_current_microtasks() {
     let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
     vm.eval(

@@ -115,6 +115,7 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::FileSystemDirectoryReader::DESCRIPTOR, true),
             (api::FileSystemEntry::DESCRIPTOR, true),
             (api::PluginArray::DESCRIPTOR, true),
+            (api::ModelContext::DESCRIPTOR, true),
             (api::DOMParser::DESCRIPTOR, true),
             (api::SVGAnimatedLength::DESCRIPTOR, true),
             (api::VTTRegion::DESCRIPTOR, true),
@@ -759,6 +760,33 @@ fn shared_value_and_event_declarations_keep_native_brands_across_realms() {
         assert(realm.CSSStyleValue.prototype.toString.call(keyword) === 'auto', 'foreign Typed OM value');
       }
     })()"#).unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_model_context_members_check_owners_and_promise_receivers() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const context = other.document.modelContext;
+        const proto = realm.ModelContext.prototype;
+        check(realm, context, proto.registerTool, true);
+        check(realm, context, proto.getTools, true);
+        check(realm, context, proto.executeTool, true);
+        const descriptor = Object.getOwnPropertyDescriptor(proto, 'ontoolactivated');
+        check(realm, context, descriptor.get);
+        check(realm, context, descriptor.set);
+        const listener = () => {};
+        descriptor.set.call(context, listener);
+        assert(descriptor.get.call(context) === listener, 'foreign tool handler');
+        descriptor.set.call(context, null);
+      }
+    })()"#,
+    )
+    .unwrap();
     finish_receiver_checks(&mut vm);
 }
 
