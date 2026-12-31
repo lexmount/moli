@@ -119,15 +119,27 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::SVGEllipseElement::DESCRIPTOR, true),
             (api::SVGFEBlendElement::DESCRIPTOR, true),
             (api::SVGFEColorMatrixElement::DESCRIPTOR, true),
+            (api::SVGFEComponentTransferElement::DESCRIPTOR, true),
             (api::SVGFECompositeElement::DESCRIPTOR, true),
             (api::SVGFEConvolveMatrixElement::DESCRIPTOR, true),
+            (api::SVGFEDiffuseLightingElement::DESCRIPTOR, true),
             (api::SVGFEDisplacementMapElement::DESCRIPTOR, true),
+            (api::SVGFEDistantLightElement::DESCRIPTOR, true),
             (api::SVGFEDropShadowElement::DESCRIPTOR, true),
+            (api::SVGFEFloodElement::DESCRIPTOR, true),
             (api::SVGFEGaussianBlurElement::DESCRIPTOR, true),
+            (api::SVGFEImageElement::DESCRIPTOR, true),
+            (api::SVGFEMergeElement::DESCRIPTOR, true),
             (api::SVGFEMergeNodeElement::DESCRIPTOR, true),
             (api::SVGFEMorphologyElement::DESCRIPTOR, true),
+            (api::SVGFEOffsetElement::DESCRIPTOR, true),
+            (api::SVGFEPointLightElement::DESCRIPTOR, true),
+            (api::SVGFESpecularLightingElement::DESCRIPTOR, true),
+            (api::SVGFESpotLightElement::DESCRIPTOR, true),
+            (api::SVGFETileElement::DESCRIPTOR, true),
             (api::SVGFETurbulenceElement::DESCRIPTOR, true),
             (api::SVGFilterElement::DESCRIPTOR, true),
+            (api::SVGForeignObjectElement::DESCRIPTOR, true),
             (api::SVGGeometryElement::DESCRIPTOR, true),
             (api::SVGGradientElement::DESCRIPTOR, true),
             (api::SVGGraphicsElement::DESCRIPTOR, true),
@@ -140,13 +152,19 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::SVGMaskElement::DESCRIPTOR, true),
             (api::SVGMatrix::DESCRIPTOR, true),
             (api::SVGPatternElement::DESCRIPTOR, true),
+            (api::SVGPolygonElement::DESCRIPTOR, true),
+            (api::SVGPolylineElement::DESCRIPTOR, true),
             (api::SVGRadialGradientElement::DESCRIPTOR, true),
             (api::SVGRect::DESCRIPTOR, true),
             (api::SVGRectElement::DESCRIPTOR, true),
             (api::SVGSVGElement::DESCRIPTOR, true),
+            (api::SVGStopElement::DESCRIPTOR, true),
+            (api::SVGSymbolElement::DESCRIPTOR, true),
             (api::SVGTextContentElement::DESCRIPTOR, true),
             (api::SVGTextPathElement::DESCRIPTOR, true),
             (api::SVGTextPositioningElement::DESCRIPTOR, true),
+            (api::SVGUseElement::DESCRIPTOR, true),
+            (api::SVGViewElement::DESCRIPTOR, true),
             (api::SVGTransform::DESCRIPTOR, true),
             (api::SVGAnimatedLength::DESCRIPTOR, true),
             (api::VTTRegion::DESCRIPTOR, true),
@@ -211,6 +229,54 @@ fn window_svg_values_support_created_and_attribute_backed_receivers() {
           set.call(length, 25);
           assert(get.call(length) === 25, 'SVG length');
         }
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_svg_mixins_validate_geometry_and_filter_owners() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const create = tag => other.document.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const tag of ['polygon', 'polyline']) {
+          const element = create(tag);
+          getters(realm, 'SVG' + (tag === 'polygon' ? 'Polygon' : 'Polyline') + 'Element', element,
+                  ['points', 'animatedPoints']);
+        }
+        for (const tag of ['svg', 'symbol', 'marker', 'pattern', 'view']) {
+          const target = create(tag);
+          const name = tag === 'svg' ? 'SVG' : tag[0].toUpperCase() + tag.slice(1);
+          getters(realm, 'SVG' + name + 'Element', target, ['viewBox', 'preserveAspectRatio']);
+        }
+        getters(realm, 'SVGForeignObjectElement', create('foreignObject'), ['x', 'height']);
+        getters(realm, 'SVGImageElement', create('image'), ['width']);
+        getters(realm, 'SVGUseElement', create('use'), ['y']);
+        for (const kind of ['Blend', 'ColorMatrix', 'ComponentTransfer', 'Composite', 'ConvolveMatrix',
+                            'DiffuseLighting', 'DisplacementMap', 'DropShadow', 'Flood', 'GaussianBlur',
+                            'Image', 'Merge', 'Morphology', 'Offset', 'SpecularLighting', 'Tile', 'Turbulence']) {
+          getters(realm, 'SVGFE' + kind + 'Element', create('fe' + kind), ['x', 'result']);
+        }
+        getters(realm, 'SVGComponentTransferFunctionElement', create('feFuncR'), ['slope']);
+        getters(realm, 'SVGFEDistantLightElement', create('feDistantLight'), ['azimuth']);
+        getters(realm, 'SVGFEPointLightElement', create('fePointLight'), ['x']);
+        getters(realm, 'SVGFESpotLightElement', create('feSpotLight'), ['x']);
+        getters(realm, 'SVGStopElement', create('stop'), ['offset']);
+        const getter = Object.getOwnPropertyDescriptor(realm.SVGFEFloodElement.prototype, 'result').get;
+        const flood = create('feFlood');
+        const result = flood.result;
+        Object.setPrototypeOf(flood, null);
+        assert(getter.call(flood) === result, 'detached filter');
+        let error;
+        try { getter.call(create('feTile')); } catch (e) { error = e; }
+        assert(error instanceof realm.TypeError, 'other filter type');
       }
     })()"#,
     )

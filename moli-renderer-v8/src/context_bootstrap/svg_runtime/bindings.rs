@@ -1068,7 +1068,7 @@ macro_rules! define_svg_animated_number_accessors {
         $(($field:ident, $name:literal, $index:literal)),+ $(,)?
     ) => {
         #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+        #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
         struct $declaration {
             $(
                 #[webapi(
@@ -1251,7 +1251,7 @@ macro_rules! declare_animated_points {
     ($($declaration:ident => $owner:ident),+ $(,)?) => {
         $(
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
             struct $declaration {
                 #[webapi(
                     accessor_property = "points",
@@ -1280,7 +1280,7 @@ macro_rules! declare_fit_to_view_box {
     ($($declaration:ident => $owner:ident),+ $(,)?) => {
         $(
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
             struct $declaration {
                 #[webapi(
                     accessor_property = "viewBox",
@@ -1791,7 +1791,7 @@ struct SvgLineElementPrototypeAccessorsDeclaration {
 macro_rules! define_svg_box_length_accessors {
     ($declaration:ident, $interface:ident) => {
         #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+        #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
         struct $declaration {
             #[webapi(accessor_property = "x", resolved_getter = svg_box_animated_length_getter, data = callback_data_index_value(scope, 0))]
             x: (),

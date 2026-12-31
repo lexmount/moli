@@ -363,15 +363,27 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::SVGEllipseElement::NAME
             | api::SVGFEBlendElement::NAME
             | api::SVGFEColorMatrixElement::NAME
+            | api::SVGFEComponentTransferElement::NAME
             | api::SVGFECompositeElement::NAME
             | api::SVGFEConvolveMatrixElement::NAME
+            | api::SVGFEDiffuseLightingElement::NAME
             | api::SVGFEDisplacementMapElement::NAME
+            | api::SVGFEDistantLightElement::NAME
             | api::SVGFEDropShadowElement::NAME
+            | api::SVGFEFloodElement::NAME
             | api::SVGFEGaussianBlurElement::NAME
+            | api::SVGFEImageElement::NAME
+            | api::SVGFEMergeElement::NAME
             | api::SVGFEMergeNodeElement::NAME
             | api::SVGFEMorphologyElement::NAME
+            | api::SVGFEOffsetElement::NAME
+            | api::SVGFEPointLightElement::NAME
+            | api::SVGFESpecularLightingElement::NAME
+            | api::SVGFESpotLightElement::NAME
+            | api::SVGFETileElement::NAME
             | api::SVGFETurbulenceElement::NAME
             | api::SVGFilterElement::NAME
+            | api::SVGForeignObjectElement::NAME
             | api::SVGGeometryElement::NAME
             | api::SVGGradientElement::NAME
             | api::SVGGraphicsElement::NAME
@@ -384,13 +396,19 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::SVGMaskElement::NAME
             | api::SVGMatrix::NAME
             | api::SVGPatternElement::NAME
+            | api::SVGPolygonElement::NAME
+            | api::SVGPolylineElement::NAME
             | api::SVGRadialGradientElement::NAME
             | api::SVGRect::NAME
             | api::SVGRectElement::NAME
             | api::SVGSVGElement::NAME
+            | api::SVGStopElement::NAME
+            | api::SVGSymbolElement::NAME
             | api::SVGTextContentElement::NAME
             | api::SVGTextPathElement::NAME
             | api::SVGTextPositioningElement::NAME
+            | api::SVGUseElement::NAME
+            | api::SVGViewElement::NAME
             | api::SVGTransform::NAME
             | api::SVGAnimatedBoolean::NAME
             | api::SVGAnimatedInteger::NAME
