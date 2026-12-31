@@ -1,4 +1,3 @@
-use super::shared::*;
 use crate::{
     custom_elements,
     native_bridge::{
@@ -42,8 +41,8 @@ pub(crate) use dom_exception::{
     throw_dom_exception_value, web_transport_error_clone_payload_from_object,
     web_transport_error_constructor_callback, websocket_error_close_info,
 };
-pub(crate) use dom_implementation::ensure_dom_implementation_singleton;
 pub(super) use dom_implementation::install_dom_implementation_template_bindings;
+pub(crate) use dom_implementation::new_dom_implementation;
 pub(super) use elements::{
     audio_constructor_callback, image_constructor_callback, option_constructor_callback,
 };

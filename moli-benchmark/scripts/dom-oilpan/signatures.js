@@ -257,6 +257,8 @@
     markDuration: stable(() => performance.mark('moli-signature'), v => v.duration),
     timeOrigin: stable(() => performance, v => v.timeOrigin),
     historyLength: stable(() => history, v => v.length),
+    implementationFeature: stable(() => document.implementation, v => v.hasFeature()),
+    documentImplementation: stable(() => document, v => v.implementation),
     emptyStreamTracks: stable(() => new MediaStream(), s => s.getTracks().length, 'calls'),
     canvasVideoTracks: stable(
       () => document.createElement('canvas').captureStream(0), s => s.getVideoTracks().length, 'calls'),

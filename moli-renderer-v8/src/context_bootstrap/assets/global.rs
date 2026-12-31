@@ -265,6 +265,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CryptoKey::NAME
             | api::CustomEvent::NAME
             | api::DOMException::NAME
+            | api::DOMImplementation::NAME
             | api::DOMMatrix::NAME
             | api::DOMMatrixReadOnly::NAME
             | api::DOMParser::NAME

@@ -3,23 +3,11 @@ use crate::detached_event_target::dispatch_detached_focus_event;
 use crate::native_bridge::document::{
     DocumentCreateElementArgs, DocumentCreateElementNsArgs, create_detached_element_for_document,
 };
-use crate::util::{
-    context_host_ptr_from_global_bridge, get_private_object, get_private_value, set_private_value,
-};
-use crate::web_api_interfaces;
+use crate::util::{context_host_ptr_from_global_bridge, get_private_object, set_private_value};
 use crate::webidl;
-use moli_webapi_declare::WebApiObject;
 
 const DETACHED_DOCUMENT_IMPLEMENTATION_SLOT: &str = "__moliDetachedDOMImplementation";
-const DOM_IMPLEMENTATION_SINGLETON_SLOT: &str = "__moliDOMImplementationSingleton";
-const DOM_IMPLEMENTATION_OWNER_DOCUMENT_SLOT: &str = "__moliDOMImplementationOwnerDocument";
 const DETACHED_ACTIVE_ELEMENT_SLOT: &str = "__moliDetachedActiveElement";
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::DOMImplementation, prototype = "Object")]
-struct DetachedDomImplementationDeclaration<'scope> {
-    #[webapi(slot = DOM_IMPLEMENTATION_OWNER_DOCUMENT_SLOT)]
-    owner_document: v8::Local<'scope, v8::Object>,
-}
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Document.createCDATASection")]
@@ -534,15 +522,13 @@ pub(in crate::native_bridge::document) fn detached_document_implementation_gette
     let relevant_context = crate::native_bridge::node_relevant_context(scope, document)
         .unwrap_or_else(|| scope.get_current_context());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
-    let global = relevant_context.global(target_scope);
-    let _ = crate::context_bootstrap::ensure_dom_implementation_singleton(target_scope, global);
     match ensure_detached_document_implementation(target_scope, document) {
         Some(implementation) => rv.set(implementation.into()),
         None => rv.set_null(),
     }
 }
 
-pub(crate) fn ensure_detached_document_implementation<'s>(
+fn ensure_detached_document_implementation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     document: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
@@ -553,18 +539,7 @@ pub(crate) fn ensure_detached_document_implementation<'s>(
         return Some(cached);
     }
 
-    let global = scope.get_current_context().global(scope);
-    let singleton = get_private_value(scope, global, DOM_IMPLEMENTATION_SINGLETON_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
-
-    let implementation = DetachedDomImplementationDeclaration::new(document)
-        .bind(scope)
-        .ok()?;
-    if let Some(prototype) = singleton.get_prototype(scope) {
-        implementation
-            .set_prototype(scope, prototype)?
-            .then_some(())?;
-    }
+    let implementation = crate::context_bootstrap::new_dom_implementation(scope, document)?;
     set_private_value(
         scope,
         backing,
