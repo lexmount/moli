@@ -1297,7 +1297,7 @@ fn webgl_extension_and_parameter_methods_parse_webidl_arguments() {
   };
 
   return JSON.stringify({
-    extensionObject: debugInfo instanceof WEBGL_debug_renderer_info,
+    extensionObject: Object.prototype.toString.call(debugInfo) === '[object WEBGL_debug_renderer_info]',
     vendorConstantOwn: descriptor(debugInfo, 'UNMASKED_VENDOR_WEBGL'),
     rendererConstantOwn: descriptor(debugInfo, 'UNMASKED_RENDERER_WEBGL'),
     extensionMissing: probe(() => gl.getExtension()),

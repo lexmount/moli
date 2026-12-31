@@ -734,8 +734,6 @@ fn context_constructors_are_illegal_while_getcontext_still_builds_instances() {
     'WebGL2RenderingContext',
     'CanvasRenderingContext2D',
     'OffscreenCanvasRenderingContext2D',
-    'WEBGL_debug_renderer_info',
-    'WEBGL_lose_context',
   ];
   return names.flatMap(name => [
     name,
@@ -754,8 +752,6 @@ fn context_constructors_are_illegal_while_getcontext_still_builds_instances() {
         "WebGL2RenderingContext",
         "CanvasRenderingContext2D",
         "OffscreenCanvasRenderingContext2D",
-        "WEBGL_debug_renderer_info",
-        "WEBGL_lose_context",
     ] {
         expected.push_str(&format!(
             "{name}\n\
@@ -779,7 +775,8 @@ fn context_constructors_are_illegal_while_getcontext_still_builds_instances() {
     Object.prototype.toString.call(gl),
     gl.getParameter(gl.VERSION).startsWith('WebGL 1.0'),
     Object.prototype.toString.call(rendererInfo),
-    rendererInfo instanceof WEBGL_debug_renderer_info,
+    !('WEBGL_debug_renderer_info' in window) && !('WEBGL_lose_context' in window) &&
+      rendererInfo.constructor === Object && loseContext.constructor === Object,
     rendererInfo.UNMASKED_VENDOR_WEBGL,
     Object.prototype.toString.call(loseContext),
     typeof loseContext.restoreContext,
