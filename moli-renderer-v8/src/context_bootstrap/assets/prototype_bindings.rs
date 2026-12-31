@@ -46,7 +46,6 @@ use super::super::{
     shared::{
         install_abort_template_bindings, install_attr_template_bindings,
         install_constructor_constant_template_bindings,
-        install_css_style_declaration_template_accessors,
     },
     specs::ConstructorSpec,
     speech_synthesis::install_speech_synthesis_template_bindings,
@@ -81,37 +80,6 @@ use crate::{
 };
 use moli_webapi::rtc::install_template_bindings as install_webrtc_template_bindings;
 use moli_webapi_declare::WebApiFunctionTemplate;
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSStyleDeclaration, enumerable)]
-struct CssStyleDeclarationTemplateMethodsDeclaration {
-    #[webapi(
-        method = "getPropertyPriority",
-        length = 1,
-        callback = element::style_get_property_priority_callback
-    )]
-    get_property_priority: (),
-
-    #[webapi(
-        method = "getPropertyValue",
-        length = 1,
-        callback = element::style_get_property_value_callback
-    )]
-    get_property_value: (),
-
-    #[webapi(method = "item", length = 1, callback = element::style_item_callback)]
-    item: (),
-
-    #[webapi(
-        method = "removeProperty",
-        length = 1,
-        callback = element::style_remove_property_callback
-    )]
-    remove_property: (),
-
-    #[webapi(method = "setProperty", length = 2, callback = element::style_set_property_callback)]
-    set_property: (),
-}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLDocument, enumerable, receiver = web_api_interfaces::Document::is_instance)]
@@ -406,7 +374,6 @@ pub(super) fn install_constructor_template_bindings<'s>(
 ) {
     install_node_mixin_unscopables(scope, template, spec.interface.name());
     install_constructor_constant_template_bindings(scope, template, spec.interface.name());
-    install_css_style_declaration_template_accessors(scope, template, spec.interface.name());
     install_abort_template_bindings(scope, template, spec.interface.name());
     match spec.interface.name() {
         "Scheduler" => crate::scheduling::scheduler_template(scope, template),
@@ -673,12 +640,6 @@ pub(super) fn install_constructor_template_bindings<'s>(
                 );
             }
             StorageBucketTemplateMethodsDeclaration::initialize_prototype_template(scope, proto);
-        }
-        "CSSStyleDeclaration" => {
-            let proto = template.prototype_template(scope);
-            CssStyleDeclarationTemplateMethodsDeclaration::initialize_prototype_template(
-                scope, proto,
-            );
         }
         "DOMTokenList" => {
             element::install_dom_token_list_prototype_bindings(scope, template);

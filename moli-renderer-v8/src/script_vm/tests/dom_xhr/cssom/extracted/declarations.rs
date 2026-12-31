@@ -862,7 +862,7 @@ fn lightweight_css_declarations_inherit_cssom_prototype_surface() {
 
     assert_eq!(
         result,
-        "true|true|true|false|false|false|false|true|true|true|false|true|true|false|true|true|true|true|false|true|true|1px|1px|margin-top: 1px;"
+        "true|true|true|false|false|false|false|true|true|true|false|true|false|false|true|true|true|true|false|true|false|1px|1px|margin-top: 1px;"
     );
 }
 #[test]
@@ -3684,4 +3684,57 @@ fn cssom_pending_declarations_survive_rejected_outline_offset_values() {
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(result["checks"], 700, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
+fn css_style_declaration_members_work_on_rule_styles_and_live_declarations() {
+    let mut vm = new_parsed_test_vm(
+        "https://declaration-members.test/",
+        "<!doctype html><body><div style='color: red'></div><iframe></iframe>",
+    );
+    let result = vm.eval(r#"
+(() => {
+    const proto = CSSStyleDeclaration.prototype;
+    const get = (name, style) => Object.getOwnPropertyDescriptor(proto, name).get.call(style);
+    const div = document.querySelector('div');
+    const parsed = new DOMParser().parseFromString('<p style="color:red"></p>', 'text/html');
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('div{color:red!important} @font-face{font-family:hello;src:url(hello.woff)} @page{margin-left:5px} @keyframes test{from{color:red}}');
+    const rules = sheet.cssRules;
+    const child = document.querySelector('iframe').contentWindow.CSSStyleDeclaration.prototype;
+    for (const [style, prop, parent = null] of [
+        [div.style, 'color'],
+        [getComputedStyle(div), 'color'],
+        [parsed.querySelector('p').style, 'color'],
+        [rules[0].style, 'color', rules[0]],
+        [rules[1].style, 'font-family', rules[1]],
+        [rules[2].style, 'margin-left', rules[2]],
+        [rules[3].cssRules[0].style, 'color', rules[3].cssRules[0]],
+    ]) {
+        const owner = Object.getPrototypeOf(style);
+        for (const name of ['length','cssText','parentRule','getPropertyPriority','getPropertyValue','item','setProperty','removeProperty']) {
+            if (Object.hasOwn(owner, name) || !Object.hasOwn(proto, name)) return 'owner ' + name;
+        }
+        if (get('length', style) !== style.length || get('cssText', style) !== style.cssText ||
+            get('parentRule', style) !== parent || proto.item.call(style, 0) !== style[0]) return 'access ' + prop;
+        if (!style.getPropertyValue(prop) || child.getPropertyValue.call(style, prop) !== style.getPropertyValue(prop)) return 'read ' + prop;
+    }
+    const style = rules[0].style;
+    if (get('parentRule', style) !== rules[0] || proto.getPropertyPriority.call(style, 'color') !== 'important') return 'rule';
+    proto.setProperty.call(style, 'margin-left', '12px');
+    if (child.removeProperty.call(style, 'margin-left') !== '12px') return 'write';
+    Object.getOwnPropertyDescriptor(proto, 'cssText').set.call(style, 'margin-left:8px');
+    if (proto.getPropertyValue.call(style, 'margin-left') !== '8px') return 'replace';
+    for (const receiver of [{}, Object.create(style), new Proxy(style, {})]) {
+        try {
+            proto.getPropertyValue.call(receiver, {toString() {throw new Error('converted');}});
+            return 'accepted';
+        } catch (e) {
+            if (!(e instanceof TypeError)) throw e;
+        }
+    }
+    return 'ok';
+})()
+"#).expect("the CSSStyleDeclaration prototype handles every declaration");
+    assert_eq!(result, "ok");
 }

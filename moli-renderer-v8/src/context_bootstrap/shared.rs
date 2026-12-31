@@ -37,7 +37,6 @@ pub(crate) use time::*;
 
 pub(in crate::context_bootstrap) use super::shared_installers::{
     install_abort_template_bindings, install_attr_template_bindings,
-    install_constructor_constant_template_bindings,
-    install_css_style_declaration_template_accessors, install_node_filter_constants,
+    install_constructor_constant_template_bindings, install_node_filter_constants,
     install_to_string_tag,
 };

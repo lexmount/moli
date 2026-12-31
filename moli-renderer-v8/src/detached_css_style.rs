@@ -7,7 +7,7 @@ use super::{
         CssStyleDeclarationItemArgs, CssStyleDeclarationPropertyArgs,
         CssStyleDeclarationSetPropertyArgs, camel_case_style_property_name,
     },
-    util::{set_private_value, throw_type_error, v8_string},
+    util::{throw_type_error, v8_string},
     webidl,
 };
 use moli_webapi::css_declarations::{
@@ -20,61 +20,61 @@ use crate::context_bootstrap::css_stylesheet_runtime::{
     with_cssom_declarations,
 };
 
-const STYLE_RULE_OWNER: &str = "__moliStyleRuleOwner";
+// After receiver validation, distinguish live styles (a numeric reflector)
+// from rule styles (the CSS rule itself) without a second host lookup.
+const STYLE_OWNER_FIELD: usize = 1;
 
 pub(crate) fn bind_style_declaration_to_rule<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
     rule: v8::Local<'s, v8::Object>,
 ) {
-    set_private_value(scope, style, STYLE_RULE_OWNER, rule.into());
+    assert!(style.set_internal_field(STYLE_OWNER_FIELD, rule.into()));
 }
 
 fn style_rule_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    crate::util::get_private_object(scope, style, STYLE_RULE_OWNER)
+    v8::Local::<v8::Object>::try_from(style.get_internal_field(scope, STYLE_OWNER_FIELD)?).ok()
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSStyleDeclaration)]
-struct LightweightCssStylePrototypeDeclaration {
-    #[webapi(
-        accessor_property,
-        getter = style_length_getter_callback,
-        enumerable
-    )]
-    length: (),
+#[webapi(interface = web_api_interfaces::CSSStyleDeclaration, enumerable)]
+struct CssStyleDeclarationPrototypeDeclaration {
     #[webapi(
         accessor_property = "cssText",
         getter = style_css_text_getter_callback,
-        setter = style_css_text_setter_callback,
-        enumerable
+        setter = style_css_text_setter_callback
     )]
     css_text: (),
-    #[webapi(method = "setProperty", length = 2, callback = style_set_property_callback)]
-    set_property: (),
-    #[webapi(
-        method = "getPropertyValue",
-        length = 1,
-        callback = style_get_property_value_callback
-    )]
-    get_property_value: (),
-    #[webapi(
-        method = "removeProperty",
-        length = 1,
-        callback = style_remove_property_callback
-    )]
-    remove_property: (),
+    #[webapi(accessor_property, getter = style_length_getter_callback)]
+    length: (),
+    #[webapi(accessor_property = "parentRule", resolved_getter = style_parent_rule_getter_callback)]
+    parent_rule: (),
     #[webapi(
         method = "getPropertyPriority",
         length = 1,
         callback = style_get_property_priority_callback
     )]
     get_property_priority: (),
+    #[webapi(
+        method = "getPropertyValue",
+        length = 1,
+        callback = style_get_property_value_callback
+    )]
+    get_property_value: (),
     #[webapi(method, length = 1, callback = style_item_callback)]
     item: (),
+    #[webapi(
+        method = "removeProperty",
+        length = 1,
+        callback = style_remove_property_callback
+    )]
+    remove_property: (),
+    #[webapi(method = "setProperty", length = 2, callback = style_set_property_callback)]
+    set_property: (),
+    #[webapi(intrinsic_data_property = v8::Intrinsic::ArrayProtoValues, symbol = "iterator")]
+    iterator: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -162,7 +162,7 @@ pub(crate) fn build_lightweight_css_rule_style_declaration<'s>(
 }
 
 fn new_rule_declaration_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-    let template = moli_webapi_declare::web_api_object_template(scope, 1);
+    let template = moli_webapi_declare::web_api_object_template(scope, 2);
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(rule_style_indexed_getter)
@@ -237,16 +237,18 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
     let prototype = template.prototype_template(scope);
     match interface_name {
         "CSSStyleDeclaration" => {
-            install_lightweight_style_template_getter(
-                scope,
-                prototype,
-                "parentRule",
-                None,
-                style_parent_rule_getter_callback,
+            // The common methods must also work when borrowed on a rule's
+            // declaration. Install the brand before the iterable symbol.
+            prototype.set_with_attr(
+                v8::Symbol::get_to_string_tag(scope).into(),
+                moli_v8_util::v8str(scope, "CSSStyleDeclaration").into(),
+                v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
+            );
+            CssStyleDeclarationPrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
             );
         }
         "CSSStyleProperties" => {
-            install_lightweight_css_style_prototype_template(scope, prototype, false);
             CssStylePropertiesPrototypeDeclaration::initialize_prototype_template(scope, prototype);
             for (name, css) in &*STYLE_ACCESSORS {
                 if name != "cssFloat" {
@@ -262,7 +264,7 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
             }
         }
         "CSSFontFaceDescriptors" => {
-            install_lightweight_css_style_prototype_template(scope, prototype, true);
+            install_lightweight_style_property_template_accessors(scope, prototype);
             install_descriptor_prototype_template_properties(
                 scope,
                 prototype,
@@ -270,7 +272,6 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
             );
         }
         "CSSPageDescriptors" => {
-            install_lightweight_css_style_prototype_template(scope, prototype, false);
             install_descriptor_prototype_template_properties(
                 scope,
                 prototype,
@@ -279,29 +280,6 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
         }
         _ => {}
     }
-}
-
-fn install_lightweight_css_style_prototype_template<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    install_standard_properties: bool,
-) {
-    LightweightCssStylePrototypeDeclaration::initialize_prototype_template(scope, prototype);
-    if install_standard_properties {
-        install_lightweight_style_property_template_accessors(scope, prototype);
-    }
-}
-
-fn install_lightweight_style_template_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    name: &str,
-    data: Option<v8::Local<'s, v8::Value>>,
-    getter: impl v8::MapFnTo<v8::FunctionCallback>,
-) {
-    let getter = build_lightweight_style_accessor_template(scope, getter, data, 0);
-    set_lightweight_style_accessor_template_name(scope, getter, &format!("get {name}"));
-    define_lightweight_style_template_accessor(scope, prototype, name, getter, None);
 }
 
 fn install_lightweight_style_template_accessor<'s>(
@@ -493,21 +471,17 @@ fn style_length_getter_callback<'s>(
 
 fn style_parent_rule_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    receiver: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if crate::native_bridge::element::is_live_style_declaration_object(scope, args.this()) {
-        rv.set_null();
-        return;
-    }
-    let Some(_) = lightweight_style_receiver(scope, args.this()) else {
-        return;
-    };
-    if let Some(rule) = style_rule_owner(scope, args.this()) {
+    // Only declarations from CSS rules have a parent. A validated element
+    // style needs no renderer or layout lookup to return null.
+    if let Some(rule) = style_rule_owner(scope, receiver.target()) {
         rv.set(rule.into());
-        return;
+    } else {
+        rv.set_null();
     }
-    rv.set_null();
 }
 
 fn style_css_text_getter_callback<'s>(
