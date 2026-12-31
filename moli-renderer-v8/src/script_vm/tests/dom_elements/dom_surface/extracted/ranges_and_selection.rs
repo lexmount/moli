@@ -10928,6 +10928,48 @@ fn exec_command_background_reuses_ancestor_color_without_repainting_other_text()
 }
 
 #[test]
+fn exec_command_forecolor_isolates_nested_runs_in_css_mode() {
+    let mut vm = new_parsed_test_vm(
+        "https://forecolor-nested.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const exec = (command, value) => document.execCommand(command, false, value);
+  for (const css of [true, false]) {
+    editor.innerHTML = '<font color="blue">ab<font color="brown">cd</font>ef</font>';
+    const original = editor.innerHTML;
+    const text = editor.firstChild.children[0].firstChild;
+    selection.setBaseAndExtent(text, 2, text, 0);
+    const range = selection.getRangeAt(0);
+    exec("styleWithCSS", String(css));
+    if (!exec("foreColor", "#0000ff") || selection.getRangeAt(0) !== range ||
+        selection.direction !== "backward" || selection.toString() !== "cd" ||
+        document.queryCommandValue("foreColor") !== "rgb(0, 0, 255)" ||
+        document.queryCommandIndeterm("foreColor")) return "selection " + editor.innerHTML;
+    const after = editor.innerHTML;
+    if (css) {
+      const [left, middle, right] = editor.children;
+      if (editor.childNodes.length !== 3 || left.outerHTML !== '<font color="blue">ab</font>' ||
+          middle.localName !== "span" || !middle.style.color || middle.textContent !== "cd" ||
+          right.outerHTML !== '<font color="blue">ef</font>') return after;
+    } else if (after !== '<font color="blue">abcdef</font>') return after;
+    if (!exec("undo") || editor.innerHTML !== original || !exec("redo") ||
+        editor.innerHTML !== after || selection.toString() !== "cd") return "history " + editor.innerHTML;
+  }
+  return "ok";
+})()
+"##,
+        )
+        .expect("a nested foreground color should respect the requested styling mode");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_forecolor_joins_compatible_runs_across_selection_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://forecolor-runs.test/",

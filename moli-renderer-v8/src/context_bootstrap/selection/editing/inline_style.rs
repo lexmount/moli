@@ -2018,9 +2018,8 @@ impl InlineStyleEdit<'_, '_, '_> {
         }
     }
 
-    // When a selection crosses into a run in the other styling mode, isolate
-    // its selected text so it can join the new wrapper. Leave an inherited
-    // color surrounding the entire selection in place.
+    // Isolate text crossing into a run in the other styling mode so it can
+    // join the new wrapper.
     fn should_split_color_run(&self, node: DomHandle) -> bool {
         if !matches!(
             self.change,
@@ -2042,13 +2041,22 @@ impl InlineStyleEdit<'_, '_, '_> {
         } else {
             element.is_html_element("font") && element.has_attribute("color")
         };
-        other_mode
-            && self.subtree_is_editable(node)
-            && self.bounds().is_some_and(|bounds| {
-                bounds
-                    .iter()
-                    .any(|point| !self.dom().dom().contains(node, point.container))
-            })
+        if !other_mode || !self.subtree_is_editable(node) {
+            return false;
+        }
+        let Some([start, end]) = self.bounds() else {
+            return false;
+        };
+        let dom = self.dom();
+        if !dom.dom().contains(node, start.container) || !dom.dom().contains(node, end.container) {
+            return true;
+        }
+        // CSS mode also replaces a legacy font color around whole selected
+        // children. Otherwise clearing a nested color would leave the text
+        // inheriting the outer <font> instead of applying an explicit style.
+        self.css
+            && lift_editing_boundary(dom, node, start, false).container == node
+            && lift_editing_boundary(dom, node, end, true).container == node
     }
 
     fn can_split_font_ancestor(&self, node: DomHandle) -> bool {
