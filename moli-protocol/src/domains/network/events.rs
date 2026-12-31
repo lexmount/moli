@@ -472,7 +472,7 @@ pub(crate) fn emit_response_received_extra_info(
 ) {
     // CDP represents repeated raw response fields under one key, with their
     // values joined by newlines in the order they were received.
-    let mut headers = serde_json::Map::new();
+    let mut headers = serde_json::Map::with_capacity(response_headers.len());
     for (name, value) in response_headers {
         let value = moli_fetch::decode_header_value(value);
         match headers.entry(name) {
@@ -901,6 +901,17 @@ pub(crate) fn emit_loading_failed(
     );
 }
 
+// These objects contain fixed fields plus optional metadata appended by
+// the caller. Allocate the map once and move prepared subtrees directly
+// into their original positions, including request and response headers.
+macro_rules! event_fields {
+    ($extra:expr; $($key:literal: $value:expr),+ $(,)?) => {{
+        let mut fields = serde_json::Map::with_capacity([$($key),+].len() + $extra);
+        $(fields.insert($key.to_owned(), Value::from($value));)+
+        Value::Object(fields)
+    }};
+}
+
 pub(crate) fn emit_cdp_network_automation_event(
     out: &mut impl CdpNetworkAutomationEventSink,
     event: AutomationEvent,
@@ -928,7 +939,34 @@ pub(crate) fn emit_cdp_network_automation_event(
                             .map(|url| response_protocol_for_url(&url).to_owned())
                             .unwrap_or_default()
                     });
-                let mut params = json!({
+                let connection = network_event.response_connection.as_deref();
+                let status = network_event.status.unwrap_or_default();
+                let connection_fields = connection.map_or(0, |conn| {
+                    usize::from(conn.timing.is_some())
+                        + usize::from(conn.tls.is_some())
+                        + 2 * usize::from(conn.peer.is_some())
+                });
+                let mut response = event_fields!(connection_fields;
+                    "url": network_event.url.as_str(),
+                    "status": status,
+                    "statusText": network_event
+                        .status_text
+                        .as_deref()
+                        .unwrap_or_else(|| http_status_text(status)),
+                    "headers": Value::Object(headers_as_json_object(&network_event.response_headers)),
+                    "mimeType": response_mime_type,
+                    "charset": charset,
+                    "connectionReused": false,
+                    "connectionId": 0,
+                    "encodedDataLength": network_event.encoded_data_length.unwrap_or_default(),
+                    "fromDiskCache": network_event.from_cache,
+                    "securityState": "secure",
+                    "protocol": response_protocol,
+                );
+                apply_connection_metadata(&mut response, connection);
+                let extra = usize::from(network_event.frame_id.is_some())
+                    + usize::from(network_event.fetch_request_id.is_some());
+                let mut params = event_fields!(extra;
                     "requestId": network_event.request_id.as_str(),
                     "loaderId": network_event.loader_id.as_ref().map(|id| id.as_str()).unwrap_or(""),
                     "timestamp": network_event.timestamp.unwrap_or_default(),
@@ -936,32 +974,8 @@ pub(crate) fn emit_cdp_network_automation_event(
                         .resource_type
                         .map(DevToolsNetworkResourceType::as_cdp_type)
                         .unwrap_or_default(),
-                    "response": {
-                        "url": network_event.url.as_str(),
-                        "status": network_event.status.unwrap_or_default(),
-                        "statusText": network_event
-                            .status_text
-                            .as_deref()
-                            .unwrap_or_else(|| http_status_text(network_event.status.unwrap_or_default())),
-                        "headers": null,
-                        "mimeType": response_mime_type,
-                        "charset": charset,
-                        "connectionReused": false,
-                        "connectionId": 0,
-                        "encodedDataLength": network_event.encoded_data_length.unwrap_or_default(),
-                        "fromDiskCache": network_event.from_cache,
-                        "securityState": "secure",
-                        "protocol": response_protocol,
-                    },
+                    "response": response,
                     "hasExtraInfo": network_event.has_extra_info,
-                });
-                // Fill the reserved field with the owned map. Interpolation
-                // into json! would rebuild all header names and values.
-                params["response"]["headers"] =
-                    Value::Object(headers_as_json_object(&network_event.response_headers));
-                apply_connection_metadata(
-                    &mut params["response"],
-                    network_event.response_connection.as_deref(),
                 );
                 if let Some(frame_id) = network_event.frame_id.as_ref() {
                     params["frameId"] = json!(frame_id.as_str());
@@ -1043,26 +1057,7 @@ pub(super) fn emit_network_before_request_sent(
     let resource_type = network_event
         .resource_type
         .unwrap_or(DevToolsNetworkResourceType::Other);
-    let mut params = json!({
-        "requestId": network_event.request_id.as_str(),
-        "loaderId": network_event.loader_id.as_ref().map(|id| id.as_str()).unwrap_or(""),
-        "documentURL": network_event.document_url.as_deref().unwrap_or_default(),
-        "request": null,
-        "timestamp": network_event.timestamp.unwrap_or_default(),
-        "wallTime": network_event.wall_time.unwrap_or_default(),
-        "initiator": {
-            "type": network_event
-                .request_initiator_type
-                .as_deref()
-                .unwrap_or("other")
-        },
-        "redirectHasExtraInfo": network_event.redirect_has_extra_info,
-        "type": resource_type.as_cdp_type(),
-        "hasUserGesture": false,
-    });
-    // Preserve field order and move the request, including any body,
-    // directly into the event instead of serializing the subtree twice.
-    params["request"] = cdp_request_payload(
+    let request = cdp_request_payload(
         &network_event.url,
         network_event.method.as_deref().unwrap_or_default(),
         &network_event.request_headers,
@@ -1071,15 +1066,30 @@ pub(super) fn emit_network_before_request_sent(
         resource_type,
         network_event.load_metadata,
     );
+    let extra = usize::from(network_event.frame_id.is_some())
+        + usize::from(network_event.redirect_response.is_some())
+        + usize::from(cookie_header_report.is_some())
+        + usize::from(network_event.bidi_request_initiator_type.is_some())
+        + usize::from(network_event.fetch_request_id.is_some());
+    let mut params = event_fields!(extra;
+        "requestId": network_event.request_id.as_str(),
+        "loaderId": network_event.loader_id.as_ref().map(|id| id.as_str()).unwrap_or(""),
+        "documentURL": network_event.document_url.as_deref().unwrap_or_default(),
+        "request": request,
+        "timestamp": network_event.timestamp.unwrap_or_default(),
+        "wallTime": network_event.wall_time.unwrap_or_default(),
+        "initiator": json!({"type": network_event.request_initiator_type.as_deref().unwrap_or("other")}),
+        "redirectHasExtraInfo": network_event.redirect_has_extra_info,
+        "type": resource_type.as_cdp_type(),
+        "hasUserGesture": false,
+    );
     if let Some(frame_id) = network_event.frame_id.as_ref() {
         params["frameId"] = json!(frame_id.as_str());
     }
     if let Some(redirect_response) = network_event.redirect_response.as_ref() {
         params["redirectResponse"] = network_redirect_response_payload(redirect_response);
     }
-    if include_cookie_header_from_access_report
-        && let Some(cookie_access_report) = network_event.request_cookie_report.as_ref()
-    {
+    if let Some(cookie_access_report) = cookie_header_report {
         params["cookieAccessReport"] = cookie_query_report_to_json(cookie_access_report);
     }
     if let Some(bidi_request_initiator_type) = network_event.bidi_request_initiator_type.as_ref() {
@@ -1181,16 +1191,14 @@ pub(crate) fn cdp_request_payload(
         ResourceLoadPriority::High => "High",
         ResourceLoadPriority::VeryHigh => "VeryHigh",
     };
-    let mut request = json!({
+    let mut request = event_fields!(usize::from(body.is_some());
         "url": url,
         "method": method,
-        "headers": null,
+        "headers": Value::Object(request_headers_as_json_object(headers, cookie_report)),
         "hasPostData": body.is_some(),
         "initialPriority": initial_priority,
         "referrerPolicy": load_metadata.referrer_policy,
-    });
-    // Keep the existing header map, as for responseReceived.
-    request["headers"] = Value::Object(request_headers_as_json_object(headers, cookie_report));
+    );
     if let Some(body) = body {
         request["postData"] = json!(body);
     }
@@ -1457,7 +1465,7 @@ fn apply_connection_metadata(
             std::net::IpAddr::V4(ip) => ip.to_string(),
             std::net::IpAddr::V6(ip) => format!("[{ip}]"),
         };
-        response["remoteIPAddress"] = json!(address);
+        response["remoteIPAddress"] = Value::String(address);
         response["remotePort"] = json!(peer.port());
     }
 }
@@ -1473,7 +1481,7 @@ fn resource_timing(timing: &moli_fetch::NetworkResponseTiming, reused: bool) -> 
     let dns = !reused && timing.dns_end_us != 0;
     let connect = !reused && timing.connect_end_us != 0;
     let tls = connect && timing.tls_end_us != 0;
-    json!({
+    event_fields!(0;
         "requestTime": event_time_seconds(timing.request_start),
         "proxyStart": -1,
         "proxyEnd": -1,
@@ -1493,7 +1501,7 @@ fn resource_timing(timing: &moli_fetch::NetworkResponseTiming, reused: bool) -> 
         "pushEnd": 0,
         "receiveHeadersStart": ms(timing.headers_start_us),
         "receiveHeadersEnd": ms(timing.headers_end_us),
-    })
+    )
 }
 
 fn network_redirect_response_payload(response: &NetworkRedirectResponseEvent) -> Value {
