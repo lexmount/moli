@@ -1,5 +1,6 @@
 //! Native MediaStream track sets and track lifecycle.
 
+use moli_v8_util::CachedPrivateSlot;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiObjectDeclaration};
 
 use super::media_queries;
@@ -31,6 +32,12 @@ const HANDLER_SLOTS: &[&str] = &[
     "__moliMediaHandlerOnunmute",
     "__moliMediaHandlerOnended",
 ];
+
+struct StreamTracks;
+
+impl CachedPrivateSlot for StreamTracks {
+    const NAME: &'static str = TRACKS;
+}
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::MediaStream, require_prototype)]
@@ -81,7 +88,7 @@ struct StreamPrototype {
     get_audio_tracks: (),
     #[webapi(method, length = 0, resolved_callback = tracks_getter, data = v8str(scope, "video"))]
     get_video_tracks: (),
-    #[webapi(method, length = 0, resolved_callback = tracks_getter, data = v8str(scope, ""))]
+    #[webapi(method, length = 0, resolved_callback = tracks_getter)]
     get_tracks: (),
     #[webapi(method, length = 1, resolved_callback = track_by_id)]
     get_track_by_id: (),
@@ -287,7 +294,7 @@ fn track_set<'s>(
     stream: v8::Local<'s, v8::Object>,
 ) -> Vec<v8::Local<'s, v8::Object>> {
     let array = v8::Local::<v8::Array>::try_from(
-        get_private_value(scope, stream, TRACKS).expect("MediaStream tracks"),
+        StreamTracks::get(scope, stream).expect("MediaStream tracks"),
     )
     .expect("private track set array");
     (0..array.length())
@@ -439,12 +446,12 @@ fn tracks_getter<'s>(
         .get_creation_context(scope)
         .expect("MediaStream realm");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let kind = args.data().to_rust_string_lossy(scope);
+    // Only getAudioTracks and getVideoTracks supply a kind filter.
+    let kind = args.data();
+    let all = kind.is_undefined();
     let tracks: Vec<v8::Local<v8::Value>> = track_set(scope, stream)
         .into_iter()
-        .filter(|track| {
-            kind.is_empty() || source_value(scope, *track, KIND).strict_equals(args.data())
-        })
+        .filter(|track| all || source_value(scope, *track, KIND).strict_equals(kind))
         .map(Into::into)
         .collect();
     rv.set(v8::Array::new_with_elements(scope, &tracks).into());
@@ -482,7 +489,7 @@ fn replace_tracks<'s>(
 ) {
     let values: Vec<v8::Local<v8::Value>> = tracks.iter().copied().map(Into::into).collect();
     let array = v8::Array::new_with_elements(scope, &values);
-    set_private_value(scope, stream, TRACKS, array.into());
+    StreamTracks::set(scope, stream, array.into());
 }
 
 fn add_track<'s>(

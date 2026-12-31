@@ -80,6 +80,16 @@ fn native_media_track_sets_snapshots_clones_and_stop_use_private_identity() {
       assert(stream.getTrackById(id) === audio && stream.getAudioTracks()[0] === audio && stream.active, 'private metadata');
       const snapshot = stream.getTracks(); snapshot.length = 0;
       assert(stream.getTracks().length === 2, 'fresh track set snapshot');
+      for (const [name, expected] of [
+        ['getTracks', [audio, video]], ['getAudioTracks', [audio]], ['getVideoTracks', [video]],
+      ]) {
+        const read = other.MediaStream.prototype[name];
+        const list = read.call(stream);
+        assert(Object.getPrototypeOf(list) === Array.prototype, name + ' result realm');
+        assert(list.length === expected.length && list.every((track, i) => track === expected[i]), name);
+        list.pop();
+        assert(read.call(stream).length === expected.length, name + ' fresh result');
+      }
       const copied = new other.MediaStream(stream);
       assert(copied instanceof other.MediaStream && copied.id !== stream.id && copied.getAudioTracks()[0] === audio, 'copy shares original tracks');
       Object.defineProperty(stream, Symbol.iterator, {get() {throw Error('stream overload consulted iterator')}});
