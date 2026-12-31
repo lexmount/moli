@@ -815,29 +815,23 @@ fn constructed_css_stylesheets_reject_or_ignore_import_rules() {
     assert_eq!(async_result, "true,1,.next { color: green; }");
 }
 #[test]
-fn registered_stylesheet_methods_and_metadata_reach_one_sheet() {
+fn borrowed_stylesheet_methods_and_metadata_reach_one_sheet() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync("div {}");
-        globalThis.wrappedSheet = new Proxy(sheet, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["wrappedSheet"]);
-    let result = vm.eval(r###"(() => {
+        const proto = Object.getPrototypeOf(sheet);
         const rules = sheet.cssRules;
-        if (wrappedSheet.cssRules !== rules || wrappedSheet.rules !== rules) return 'list';
-        wrappedSheet.disabled = true;
-        wrappedSheet.media = 'print';
-        if (!sheet.disabled || wrappedSheet.media !== sheet.media || sheet.media.mediaText !== 'print')
+        if (Reflect.get(proto, 'cssRules', sheet) !== rules || Reflect.get(proto, 'rules', sheet) !== rules) return 'list';
+        Reflect.set(proto, 'disabled', true, sheet);
+        Reflect.set(proto, 'media', 'print', sheet);
+        if (!sheet.disabled || Reflect.get(proto, 'media', sheet) !== sheet.media || sheet.media.mediaText !== 'print')
             return 'metadata';
-        wrappedSheet.insertRule('p {}', 1);
+        proto.insertRule.call(sheet, 'p {}', 1);
         if (rules.length !== 2 || rules[1].selectorText !== 'p') return 'insert';
-        wrappedSheet.deleteRule(0);
+        proto.deleteRule.call(sheet, 0);
         if (rules.length !== 1 || rules[0].selectorText !== 'p') return 'delete';
-        wrappedSheet.replaceSync('a {}');
+        proto.replaceSync.call(sheet, 'a {}');
         if (sheet.cssRules[0].selectorText !== 'a') return 'replace';
         let touched = false;
         try {
@@ -847,7 +841,7 @@ fn registered_stylesheet_methods_and_metadata_reach_one_sheet() {
             if (!(error instanceof TypeError) || touched) return 'argument order';
         }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -1045,27 +1039,21 @@ fn constructed_stylesheet_replacement_retires_rule_wrappers_without_rebinding() 
     );
 }
 #[test]
-fn registered_css_rule_keeps_parent_links_and_native_serialization() {
+fn borrowed_css_rule_keeps_parent_links_and_native_serialization() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync("@media all { a { color: red; } }");
         const group = sheet.cssRules[0];
         const rule = group.cssRules[0];
-        globalThis.wrappedRule = new Proxy(rule, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["wrappedRule"]);
-    let result = vm.eval(r###"(() => {
-        if (wrappedRule.type !== CSSRule.STYLE_RULE || wrappedRule.parentRule !== group ||
-            wrappedRule.parentStyleSheet !== sheet) return 'metadata';
-        if (wrappedRule.cssText !== rule.cssText || !wrappedRule.cssText.includes('red')) return 'text';
-        wrappedRule.cssText = 'a { color: blue; }';
-        if (wrappedRule.cssText !== rule.cssText) return 'write';
+        const proto = Object.getPrototypeOf(rule);
+        if (Reflect.get(proto, 'type', rule) !== CSSRule.STYLE_RULE || Reflect.get(proto, 'parentRule', rule) !== group ||
+            Reflect.get(proto, 'parentStyleSheet', rule) !== sheet) return 'metadata';
+        if (Reflect.get(proto, 'cssText', rule) !== rule.cssText || !Reflect.get(proto, 'cssText', rule).includes('red')) return 'text';
+        Reflect.set(proto, 'cssText', 'a { color: blue; }', rule);
+        if (Reflect.get(proto, 'cssText', rule) !== rule.cssText) return 'write';
         group.deleteRule(0);
-        if (wrappedRule.parentRule !== null || wrappedRule.parentStyleSheet !== null) return 'removed';
+        if (Reflect.get(proto, 'parentRule', rule) !== null || Reflect.get(proto, 'parentStyleSheet', rule) !== null) return 'removed';
         try {
             Object.getOwnPropertyDescriptor(CSSRule.prototype, 'type').get.call(new Proxy(rule, {}));
             return 'incompatible receiver';
@@ -1073,7 +1061,7 @@ fn registered_css_rule_keeps_parent_links_and_native_serialization() {
             if (!(error instanceof TypeError)) throw error;
         }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -1113,32 +1101,26 @@ fn deleted_rule_subtree_becomes_independent_and_clears_stylesheet_parent() {
     );
 }
 #[test]
-fn registered_grouping_rule_edits_its_live_child_list() {
+fn borrowed_grouping_rule_edits_its_live_child_list() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm
+        .eval(
+            r#"(() => {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync("@media all { a {} }");
         const group = sheet.cssRules[0];
-        globalThis.wrappedGroup = new Proxy(group, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["wrappedGroup"]);
-    let result = vm
-        .eval(
-            r###"(() => {
+        const proto = Object.getPrototypeOf(group);
         const before = group.cssRules;
-        if (wrappedGroup.cssRules !== before) return 'identity';
-        if (wrappedGroup.insertRule('b {}', 1) !== 1 || before.length !== 2) return 'insert';
+        if (Reflect.get(proto, 'cssRules', group) !== before) return 'identity';
+        if (proto.insertRule.call(group, 'b {}', 1) !== 1 || before.length !== 2) return 'insert';
         const second = before[1];
         if (second.parentRule !== group) return 'parent';
-        try { wrappedGroup.deleteRule(2); return 'out of bounds'; }
+        try { proto.deleteRule.call(group, 2); return 'out of bounds'; }
         catch (error) { if (error.name !== 'IndexSizeError') throw error; }
-        wrappedGroup.deleteRule(0);
+        proto.deleteRule.call(group, 0);
         if (before.length !== 1 || before[0] !== second) return 'delete';
         return 'ok';
-    })()"###,
+    })()"#,
         )
         .unwrap();
     assert_eq!(result, "ok");
@@ -2436,43 +2418,39 @@ fn stylesheet_title_is_live_only_in_a_document_tree() {
 }
 
 #[test]
-fn registered_css_lists_follow_target_mutations_and_skip_proxy_index_traps() {
+fn borrowed_css_list_members_track_mutations_without_proxy_traps() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        const style = document.createElement('style');
-        style.textContent = '.one {}';
-        document.head.append(style);
-        const sheet = style.sheet;
-        const list = document.styleSheets;
-        const rules = sheet.cssRules;
-        const guarded = { get(target, key, receiver) {
-            if (key === '0') throw new Error('indexed trap');
-            return Reflect.get(target, key, receiver);
-        }};
-        globalThis.sheetsProxy = new Proxy(list, { ...guarded });
-        globalThis.rulesProxy = new Proxy(rules, { ...guarded });
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["sheetsProxy", "rulesProxy"]);
     let result = vm
         .eval(
-            r###"(() => {
-        if (sheetsProxy.length !== 1 || sheetsProxy.item(0) !== sheet) return 'sheets';
-        if (rulesProxy.item(0) !== rules[0] || rulesProxy.item(1) !== null) return 'item';
-        sheet.insertRule('.two {}', 1);
-        if (rulesProxy.length !== 2 || rulesProxy.item(1) !== rules[1]) return 'insert';
-        style.remove();
-        if (sheetsProxy.length !== 0 || sheetsProxy.item(0) !== null) return 'remove';
-        try {
-            CSSRuleList.prototype.item.call(sheetsProxy, 0);
-            return 'incompatible receiver';
-        } catch (error) {
-            if (!(error instanceof TypeError)) throw error;
-        }
-        return 'ok';
-    })()"###,
+            r#"(() => {
+                const style = document.createElement('style');
+                style.textContent = '.one {}';
+                document.head.append(style);
+                const sheet = style.sheet;
+                const list = document.styleSheets;
+                const rules = sheet.cssRules;
+                const sheets = StyleSheetList.prototype;
+                const entries = CSSRuleList.prototype;
+                Object.setPrototypeOf(list, null);
+                Object.setPrototypeOf(rules, null);
+                if (Reflect.get(sheets, 'length', list) !== 1 || sheets.item.call(list, 0) !== sheet)
+                    return 'sheets';
+                if (entries.item.call(rules, 0) !== rules[0] || entries.item.call(rules, 1) !== null)
+                    return 'item';
+                sheet.insertRule('.two {}', 1);
+                if (Reflect.get(entries, 'length', rules) !== 2 || entries.item.call(rules, 1) !== rules[1])
+                    return 'insert';
+                style.remove();
+                if (Reflect.get(sheets, 'length', list) !== 0 || sheets.item.call(list, 0) !== null)
+                    return 'remove';
+                let calls = 0;
+                const proxy = new Proxy(rules, {get() { calls++; }});
+                for (const bad of [list, proxy]) {
+                    try { entries.item.call(bad, {valueOf() { calls++; }}); return 'accepted'; }
+                    catch (e) { if (!(e instanceof TypeError)) throw e; }
+                }
+                return calls === 0 ? 'ok' : 'read or converted before brand check';
+            })()"#,
         )
         .unwrap();
     assert_eq!(result, "ok");
@@ -2899,34 +2877,31 @@ fn css_namespace_rule_serializes_css_text_with_quoted_url() {
     );
 }
 #[test]
-fn registered_descriptor_rules_forward_writes_to_the_matching_cached_style() {
+fn borrowed_descriptor_rules_forward_writes_to_the_matching_cached_style() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(r###"
+    let result = vm.eval(r#"(() => {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync("@page :first { @top-left { content: \"old\"; } } @font-face { font-family: Seed; src: local(Seed); }");
         const [page, face] = sheet.cssRules;
         const margin = page.cssRules[0];
-        globalThis.pageView = new Proxy(page, {});
-        globalThis.faceView = new Proxy(face, {});
-        globalThis.marginView = new Proxy(margin, {});
-    "###).unwrap();
-    register_test_web_api_proxies(&mut vm, &["pageView", "faceView", "marginView"]);
-    let result = vm.eval(r###"(() => {
-        if (pageView.style !== page.style || marginView.style !== margin.style ||
-            faceView.style !== face.style || marginView.name !== margin.name) return 'identity';
-        pageView.style = 'margin-top: 4px';
-        marginView.style = 'content: "new"';
-        faceView.style = 'font-family: Edited; src: local(Edited)';
+        const pageProto = Object.getPrototypeOf(page);
+        const faceProto = Object.getPrototypeOf(face);
+        const marginProto = Object.getPrototypeOf(margin);
+        if (Reflect.get(pageProto, 'style', page) !== page.style || Reflect.get(marginProto, 'style', margin) !== margin.style ||
+            Reflect.get(faceProto, 'style', face) !== face.style || Reflect.get(marginProto, 'name', margin) !== margin.name) return 'identity';
+        Reflect.set(pageProto, 'style', 'margin-top: 4px', page);
+        Reflect.set(marginProto, 'style', 'content: "new"', margin);
+        Reflect.set(faceProto, 'style', 'font-family: Edited; src: local(Edited)', face);
         if (page.style.marginTop !== '4px' || !margin.style.content.includes('new') ||
             !face.style.fontFamily.includes('Edited')) return 'setter';
         try {
-            Object.getOwnPropertyDescriptor(CSSPageRule.prototype, 'style').set.call(marginView, 'color:red');
+            Object.getOwnPropertyDescriptor(CSSPageRule.prototype, 'style').set.call(margin, 'color:red');
             return 'incompatible receiver';
         } catch (error) {
             if (!(error instanceof TypeError)) throw error;
         }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -3292,27 +3267,23 @@ fn css_page_rule_lazy_fields_use_attached_native_rule() {
     );
 }
 #[test]
-fn registered_property_rule_retains_descriptors_after_detachment() {
+fn borrowed_property_rule_retains_descriptors_after_detachment() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(r###"
+    let result = vm.eval(r#"(() => {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync("@property --depth { syntax: \"<length>\"; inherits: true; initial-value: 2px; } @property --any { syntax: \"*\"; inherits: false; }");
-        globalThis.depthRule = new Proxy(sheet.cssRules[0], {});
-        globalThis.anyRule = new Proxy(sheet.cssRules[1], {});
-    "###).unwrap();
-    register_test_web_api_proxies(&mut vm, &["depthRule", "anyRule"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        if (depthRule.name !== '--depth' || depthRule.syntax !== '<length>' ||
-            !depthRule.inherits || depthRule.initialValue !== '2px') return 'present';
-        if (anyRule.name !== '--any' || anyRule.inherits || anyRule.initialValue !== null)
+        const cssRules0Value = sheet.cssRules[0];
+        const cssRules0ValueProto = Object.getPrototypeOf(cssRules0Value);
+        const cssRules1Value = sheet.cssRules[1];
+        const cssRules1ValueProto = Object.getPrototypeOf(cssRules1Value);
+        if (Reflect.get(cssRules0ValueProto, 'name', cssRules0Value) !== '--depth' || Reflect.get(cssRules0ValueProto, 'syntax', cssRules0Value) !== '<length>' ||
+            !Reflect.get(cssRules0ValueProto, 'inherits', cssRules0Value) || Reflect.get(cssRules0ValueProto, 'initialValue', cssRules0Value) !== '2px') return 'present';
+        if (Reflect.get(cssRules1ValueProto, 'name', cssRules1Value) !== '--any' || Reflect.get(cssRules1ValueProto, 'inherits', cssRules1Value) || Reflect.get(cssRules1ValueProto, 'initialValue', cssRules1Value) !== null)
             return 'absent';
         sheet.deleteRule(0);
-        if (depthRule.name !== '--depth' || depthRule.initialValue !== '2px') return 'detached';
+        if (Reflect.get(cssRules0ValueProto, 'name', cssRules0Value) !== '--depth' || Reflect.get(cssRules0ValueProto, 'initialValue', cssRules0Value) !== '2px') return 'detached';
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }
@@ -3532,32 +3503,26 @@ fn cssom_stylesheet_text_uses_prior_namespace_rules_for_attribute_case_flags() {
     );
 }
 #[test]
-fn registered_style_and_nested_rules_keep_declarations_on_their_targets() {
+fn borrowed_style_and_nested_rules_keep_declarations_on_their_targets() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync("a { color: red; & b {} color: green; }");
         const rule = sheet.cssRules[0];
         const nested = rule.cssRules[1];
-        globalThis.wrappedStyle = new Proxy(rule, {});
-        globalThis.wrappedNested = new Proxy(nested, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["wrappedStyle", "wrappedNested"]);
-    let result = vm.eval(r###"(() => {
-        if (wrappedStyle.style !== rule.style || wrappedStyle.cssRules !== rule.cssRules)
+        const ruleProto = Object.getPrototypeOf(rule);
+        const nestedProto = Object.getPrototypeOf(nested);
+        if (Reflect.get(ruleProto, 'style', rule) !== rule.style || Reflect.get(ruleProto, 'cssRules', rule) !== rule.cssRules)
             return 'identity';
-        wrappedStyle.selectorText = 'section';
-        if (rule.selectorText !== 'section' || wrappedStyle.selectorText !== 'section') return 'selector';
-        wrappedStyle.style = 'color: blue';
+        Reflect.set(ruleProto, 'selectorText', 'section', rule);
+        if (rule.selectorText !== 'section' || Reflect.get(ruleProto, 'selectorText', rule) !== 'section') return 'selector';
+        Reflect.set(ruleProto, 'style', 'color: blue', rule);
         if (rule.style.color !== 'blue') return 'declarations';
-        if (wrappedNested.style !== nested.style) return 'nested style';
-        wrappedNested.style = 'color: purple';
+        if (Reflect.get(nestedProto, 'style', nested) !== nested.style) return 'nested style';
+        Reflect.set(nestedProto, 'style', 'color: purple', nested);
         if (nested.style.color !== 'purple') return 'nested declarations';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -3929,25 +3894,22 @@ fn stylesheet_link_disabled_reflection() {
 }
 
 #[test]
-fn registered_stylesheet_header_rules_keep_import_media_and_namespace_values() {
+fn borrowed_stylesheet_header_rules_keep_import_media_and_namespace_values() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(r###"
+    let result = vm.eval(r#"(() => {
         const style = document.createElement('style');
         style.textContent = '@import url("https://bindings.test/theme.css") screen; @namespace svg url("urn:svg");';
         document.head.append(style);
         const imp = style.sheet.cssRules[0], ns = style.sheet.cssRules[1];
-        globalThis.importView = new Proxy(imp, {});
-        globalThis.namespaceView = new Proxy(ns, {});
-    "###).unwrap();
-    register_test_web_api_proxies(&mut vm, &["importView", "namespaceView"]);
-    let result = vm.eval(r###"(() => {
-        if (importView.href !== imp.href || importView.media !== imp.media || importView.styleSheet !== imp.styleSheet) return 'import';
-        importView.media = 'print';
+        const impProto = Object.getPrototypeOf(imp);
+        const nsProto = Object.getPrototypeOf(ns);
+        if (Reflect.get(impProto, 'href', imp) !== imp.href || Reflect.get(impProto, 'media', imp) !== imp.media || Reflect.get(impProto, 'styleSheet', imp) !== imp.styleSheet) return 'import';
+        Reflect.set(impProto, 'media', 'print', imp);
         if (imp.media.mediaText !== 'print') return 'media';
-        if (namespaceView.namespaceURI !== 'urn:svg' || namespaceView.prefix !== 'svg') return 'namespace';
+        if (Reflect.get(nsProto, 'namespaceURI', ns) !== 'urn:svg' || Reflect.get(nsProto, 'prefix', ns) !== 'svg') return 'namespace';
         const href = Object.getOwnPropertyDescriptor(CSSImportRule.prototype,'href').get;
-        try { href.call(namespaceView); return 'wrong rule'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        try { href.call(ns); return 'wrong rule'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

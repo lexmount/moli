@@ -49,30 +49,24 @@ fn install_inert_media_tracks(vm: &mut ScriptVm) {
 }
 
 #[test]
-fn registered_media_streams_keep_membership_snapshots_and_clones_distinct() {
+fn borrowed_media_streams_keep_membership_snapshots_and_clones_distinct() {
     let mut vm = new_storage_page_task_executor_test_vm("https://tracks.test/");
-    vm.eval(
-        r###"
-        globalThis.stream = new MediaStream();
-        globalThis.track = document.createElement('canvas').captureStream(0).getVideoTracks()[0];
-        globalThis.streamView = new Proxy(stream, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["streamView"]);
-    let result = vm.eval(r###"(() => {
-        if (streamView.active || streamView.getTracks().length) return 'initial';
-        streamView.addTrack(track);
-        streamView.addTrack(track);
+    let result = vm.eval(r#"(() => {
+        const stream = new MediaStream();
+        const track = document.createElement('canvas').captureStream(0).getVideoTracks()[0];
+        const proto = Object.getPrototypeOf(stream);
+        if (Reflect.get(proto, 'active', stream) || proto.getTracks.call(stream).length) return 'initial';
+        proto.addTrack.call(stream, track);
+        proto.addTrack.call(stream, track);
         const tracks = stream.getTracks();
-        if (!streamView.active || tracks.length !== 1 || streamView.getTrackById(track.id) !== track) return 'lookup';
-        if (streamView.getVideoTracks()[0] !== track || streamView.getAudioTracks().length) return 'filter';
-        const copy = streamView.clone();
-        streamView.removeTrack(track);
-        if (stream.active || tracks[0] !== track || streamView.getTrackById(track.id) !== null) return 'removal';
+        if (!Reflect.get(proto, 'active', stream) || tracks.length !== 1 || proto.getTrackById.call(stream, track.id) !== track) return 'lookup';
+        if (proto.getVideoTracks.call(stream)[0] !== track || proto.getAudioTracks.call(stream).length) return 'filter';
+        const copy = proto.clone.call(stream);
+        proto.removeTrack.call(stream, track);
+        if (stream.active || tracks[0] !== track || proto.getTrackById.call(stream, track.id) !== null) return 'removal';
         if (!copy.active || copy.getTracks()[0] === track) return 'clone';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -170,28 +164,22 @@ fn native_media_track_sequences_and_events_reject_author_proxies_without_traps()
 }
 
 #[test]
-fn registered_media_tracks_share_hint_updates_but_not_clone_lifetimes() {
+fn borrowed_media_tracks_share_hint_updates_but_not_clone_lifetimes() {
     let mut vm = new_storage_page_task_executor_test_vm("https://tracks.test/");
-    vm.eval(
-        r###"
-        globalThis.track = document.createElement('canvas').captureStream(0).getVideoTracks()[0];
-        globalThis.trackView = new Proxy(track, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["trackView"]);
-    let result = vm.eval(r###"(() => {
-        trackView.contentHint = 'detail';
-        trackView.contentHint = 'speech';
-        trackView.enabled = false;
+    let result = vm.eval(r#"(() => {
+        const track = document.createElement('canvas').captureStream(0).getVideoTracks()[0];
+        const proto = Object.getPrototypeOf(track);
+        Reflect.set(proto, 'contentHint', 'detail', track);
+        Reflect.set(proto, 'contentHint', 'speech', track);
+        Reflect.set(proto, 'enabled', false, track);
         if (track.enabled || track.contentHint !== 'detail') return 'write';
-        const copy = trackView.clone();
+        const copy = proto.clone.call(track);
         if (copy.enabled || copy.contentHint !== 'detail' || copy.id === track.id) return 'clone';
-        trackView.enabled = true;
-        trackView.stop();
+        Reflect.set(proto, 'enabled', true, track);
+        proto.stop.call(track);
         if (copy.enabled || track.readyState !== 'ended' || copy.readyState !== 'live') return 'stop';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

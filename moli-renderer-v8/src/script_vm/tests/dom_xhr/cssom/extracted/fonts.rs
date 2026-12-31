@@ -286,28 +286,22 @@ fn css_font_face_descriptor_dot_accessors_cover_stylo_descriptors() {
     assert_eq!(result, "");
 }
 #[test]
-fn registered_font_feature_rules_share_family_changes_and_named_maps() {
+fn borrowed_font_feature_rules_share_family_changes_and_named_maps() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync("@font-feature-values Seed { @styleset { existing: 2; } }");
         const rule = sheet.cssRules[0];
-        globalThis.featureView = new Proxy(rule, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["featureView"]);
-    let result = vm.eval(r###"(() => {
+        const proto = Object.getPrototypeOf(rule);
         for (const group of ['annotation', 'ornaments', 'stylistic', 'styleset', 'characterVariant', 'swash']) {
-            if (!featureView[group] || featureView[group] !== rule[group]) return group;
+            if (!Reflect.get(proto, group, rule) || Reflect.get(proto, group, rule) !== rule[group]) return group;
         }
-        featureView.fontFamily = 'Edited';
-        if (rule.fontFamily !== 'Edited' || featureView.fontFamily !== rule.fontFamily) return 'family';
-        featureView.styleset.set('more', [3, 4]);
+        Reflect.set(proto, 'fontFamily', 'Edited', rule);
+        if (rule.fontFamily !== 'Edited' || Reflect.get(proto, 'fontFamily', rule) !== rule.fontFamily) return 'family';
+        Reflect.get(proto, 'styleset', rule).set('more', [3, 4]);
         if (rule.styleset.get('more').join() !== '3,4') return 'map';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

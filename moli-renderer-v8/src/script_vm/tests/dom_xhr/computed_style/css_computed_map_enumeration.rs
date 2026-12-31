@@ -105,29 +105,23 @@ fn css_computed_map_custom_names_follow_unicode_code_point_order() {
 }
 
 #[test]
-fn registered_style_map_uses_the_same_live_properties_for_reads_and_iteration() {
+fn borrowed_style_map_uses_the_same_live_properties_for_reads_and_iteration() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const el = document.createElement('div');
         document.body.appendChild(el);
         el.style.color = 'red';
         const map = el.computedStyleMap();
-        globalThis.mapView = new Proxy(map, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["mapView"]);
-    let result = vm.eval(r###"(() => {
-        if (mapView.size !== map.size || mapView.size === 0 || !mapView.has('color')) return 'shape';
-        if (String(mapView.get('color')) !== String(map.get('color')) || mapView.getAll('color').length !== 1) return 'value';
-        const before = String(mapView.get('color'));
+        const proto = Object.getPrototypeOf(map);
+        if (Reflect.get(proto, 'size', map) !== map.size || Reflect.get(proto, 'size', map) === 0 || !proto.has.call(map, 'color')) return 'shape';
+        if (String(proto.get.call(map, 'color')) !== String(map.get('color')) || proto.getAll.call(map, 'color').length !== 1) return 'value';
+        const before = String(proto.get.call(map, 'color'));
         el.style.color = 'blue';
-        if (String(mapView.get('color')) === before || String(mapView.get('color')) !== String(map.get('color'))) return 'live';
-        if (Array.from(mapView.keys()).join() !== Array.from(map.keys()).join()) return 'keys';
-        try { mapView.get('invalid !!!'); return 'invalid'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        if (String(proto.get.call(map, 'color')) === before || String(proto.get.call(map, 'color')) !== String(map.get('color'))) return 'live';
+        if (Array.from(proto.keys.call(map)).join() !== Array.from(map.keys()).join()) return 'keys';
+        try { proto.get.call(map, 'invalid !!!'); return 'invalid'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

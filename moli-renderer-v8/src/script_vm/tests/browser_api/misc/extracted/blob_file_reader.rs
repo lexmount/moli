@@ -1,30 +1,21 @@
 use super::*;
 
 #[test]
-fn registered_blobs_preserve_slice_ranges_types_and_independent_streams() {
+fn borrowed_blobs_preserve_slice_ranges_types_and_independent_streams() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const blob = new Blob(['abc', 'def'], {type:'text/plain'});
-        globalThis.blobView = new Proxy(blob, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["blobView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        const part = blobView.slice(-4, -1, 'TEXT/CSV');
+        const proto = Object.getPrototypeOf(blob);
+        const part = proto.slice.call(blob, -4, -1, 'TEXT/CSV');
         if (!(part instanceof Blob) || part.size !== 3 || part.type !== 'text/csv') return 'slice';
-        if (blobView.slice(5, 1).size !== 0 || blobView.size !== 6) return 'bounds';
-        const a = blobView.stream(), b = blob.stream();
+        if (proto.slice.call(blob, 5, 1).size !== 0 || Reflect.get(proto, 'size', blob) !== 6) return 'bounds';
+        const a = proto.stream.call(blob), b = blob.stream();
         if (a === b || a.locked || b.locked) return 'streams';
         const reader = a.getReader();
         if (!a.locked || b.locked) return 'lock';
         reader.releaseLock();
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }
@@ -1203,27 +1194,21 @@ fn blob_members_enforce_webidl_receiver_contracts() {
 }
 
 #[test]
-fn registered_file_reader_state_tracks_reads_and_abort_across_views() {
+fn file_reader_state_tracks_reads_and_abort_with_borrowed_methods() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const reader = new FileReader();
         const peer = new FileReader();
-        globalThis.readerView = new Proxy(reader, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["readerView"]);
-    let result = vm.eval(r###"(() => {
-        if (readerView.readyState !== FileReader.EMPTY || readerView.error !== null || readerView.result !== null) return 'initial';
+        const proto = Object.getPrototypeOf(reader);
+        if (Reflect.get(proto, 'readyState', reader) !== FileReader.EMPTY || Reflect.get(proto, 'error', reader) !== null || Reflect.get(proto, 'result', reader) !== null) return 'initial';
         reader.readAsText(new Blob(['payload']));
-        if (readerView.readyState !== FileReader.LOADING || readerView.result !== null) return 'loading';
-        readerView.abort();
-        if (readerView.readyState !== FileReader.DONE || reader.readyState !== readerView.readyState ||
-            readerView.result !== null || readerView.error !== reader.error) return 'abort';
+        if (Reflect.get(proto, 'readyState', reader) !== FileReader.LOADING || Reflect.get(proto, 'result', reader) !== null) return 'loading';
+        proto.abort.call(reader);
+        if (Reflect.get(proto, 'readyState', reader) !== FileReader.DONE || reader.readyState !== Reflect.get(proto, 'readyState', reader) ||
+            Reflect.get(proto, 'result', reader) !== null || Reflect.get(proto, 'error', reader) !== reader.error) return 'abort';
         if (peer.readyState !== FileReader.EMPTY) return 'peer';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

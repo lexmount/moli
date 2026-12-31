@@ -1,29 +1,23 @@
 use super::*;
 
 #[test]
-fn registered_byob_requests_lose_their_view_after_a_partial_response() {
+fn borrowed_byob_requests_lose_their_view_after_a_partial_response() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         let sourceController;
         const input = new ReadableStream({type:'bytes',start(c){sourceController=c}});
         const reader = input.getReader({mode:'byob'});
         const pending = reader.read(new Uint8Array(8));
         const request = sourceController.byobRequest;
-        globalThis.requestView = new Proxy(request, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["requestView"]);
-    let result = vm.eval(r###"(() => {
-        if (!requestView.view || requestView.view !== request.view || requestView.view.byteLength !== 8) return 'initial';
-        requestView.view[0] = 41;
-        requestView.respond(1);
-        if (request.view !== null || requestView.view !== null) return 'stale';
-        try { requestView.respond(1); return 'accepted'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        const proto = Object.getPrototypeOf(request);
+        if (!Reflect.get(proto, 'view', request) || Reflect.get(proto, 'view', request) !== request.view || Reflect.get(proto, 'view', request).byteLength !== 8) return 'initial';
+        Reflect.get(proto, 'view', request)[0] = 41;
+        proto.respond.call(request, 1);
+        if (request.view !== null || Reflect.get(proto, 'view', request) !== null) return 'stale';
+        try { proto.respond.call(request, 1); return 'accepted'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
         sourceController.close();
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -1746,38 +1740,28 @@ fn readable_byte_stream_release_hands_retained_descriptors_to_replacement_reader
 }
 
 #[test]
-fn registered_readers_preserve_closed_promises_and_release_both_kinds_of_lock() {
+fn borrowed_readers_preserve_closed_promises_and_release_both_kinds_of_lock() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const plain = new ReadableStream();
         const bytes = new ReadableStream({type:'bytes'});
         const reader = plain.getReader();
         const byob = bytes.getReader({mode:'byob'});
-        globalThis.readerView = new Proxy(reader, {});
-        globalThis.byobView = new Proxy(byob, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["readerView", "byobView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        for (const [source, actual, view] of [[plain,reader,readerView],[bytes,byob,byobView]]) {
-            if (!source.locked || view.closed !== actual.closed) return 'closed';
+        for (const [source, actual] of [[plain, reader], [bytes, byob]]) {
+            const proto = Object.getPrototypeOf(actual);
+            if (!source.locked || Reflect.get(proto, 'closed', actual) !== actual.closed) return 'closed';
             actual.closed.catch(() => {});
-            view.releaseLock();
+            proto.releaseLock.call(actual);
             if (source.locked) return 'release';
             actual.releaseLock();
             const next = source.getReader();
             next.closed.catch(() => {});
-            view.releaseLock();
+            proto.releaseLock.call(actual);
             if (!source.locked) return 'replacement';
             next.releaseLock();
         }
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }

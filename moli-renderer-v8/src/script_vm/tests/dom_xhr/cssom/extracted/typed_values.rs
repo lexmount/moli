@@ -74,26 +74,25 @@ fn typed_color_channels_preserve_owner_realm_and_independent_contents() {
 }
 
 #[test]
-fn typed_color_accessors_share_the_registered_proxy_target() {
+fn typed_color_accessors_use_the_native_color() {
     let mut vm = new_storage_test_vm("https://typed-colors.test/");
     vm.eval(
         r#"
         globalThis.color = new CSSColor('srgb', [0, 0, 0]);
-        void (globalThis.view = new Proxy(color, {}));
+        const proto = Object.getPrototypeOf(color);
     "#,
     )
     .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
     let result = vm
         .eval(
             r#"
-        const live = view.channels;
-        view.channels = [0.25, 0.5, 1];
-        view.alpha = 0.5;
-        view.colorSpace = 'display-p3';
+        const live = Reflect.get(proto, 'channels', color);
+        Reflect.set(proto, 'channels', [0.25, 0.5, 1], color);
+        Reflect.set(proto, 'alpha', 0.5, color);
+        Reflect.set(proto, 'colorSpace', 'display-p3', color);
         live === color.channels && live[1].value === 50 &&
-          view.alpha === color.alpha && color.alpha.value === 50 &&
-          view.colorSpace === color.colorSpace && color.colorSpace.value === 'display-p3'
+          Reflect.get(proto, 'alpha', color) === color.alpha && color.alpha.value === 50 &&
+          Reflect.get(proto, 'colorSpace', color) === color.colorSpace && color.colorSpace.value === 'display-p3'
     "#,
         )
         .unwrap();

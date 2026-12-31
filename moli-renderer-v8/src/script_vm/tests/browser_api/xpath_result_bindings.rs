@@ -150,36 +150,27 @@ fn xpath_result_registered_native_aliases_share_values_cursor_and_mutation_state
 }
 
 #[test]
-fn registered_xpath_results_keep_the_original_snapshot_and_cursor() {
+fn borrowed_xpath_results_keep_the_original_snapshot_and_cursor() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         document.body.innerHTML = '<p>a</p><p>b</p>';
         const evaluate = (source, type) => document.evaluate(source, document, null, type, null);
         const iter = evaluate('//p', XPathResult.ORDERED_NODE_ITERATOR_TYPE);
         const snap = evaluate('//p', XPathResult.ORDERED_NODE_SNAPSHOT_TYPE);
         const count = evaluate('count(//p)', XPathResult.NUMBER_TYPE);
         const single = evaluate('//p', XPathResult.FIRST_ORDERED_NODE_TYPE);
-        globalThis.iterView = new Proxy(iter, {});
-        globalThis.snapshotView = new Proxy(snap, {});
-        globalThis.countView = new Proxy(count, {});
-        globalThis.firstView = new Proxy(single, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(
-        &mut vm,
-        &["iterView", "snapshotView", "countView", "firstView"],
-    );
-    let result = vm.eval(r###"(() => {
-        if (countView.numberValue !== 2 || firstView.singleNodeValue !== document.querySelector('p')) return 'typed';
-        if (snapshotView.resultType !== 7 || snapshotView.snapshotLength !== 2 ||
-            snapshotView.snapshotItem(1) !== snap.snapshotItem(1) || snapshotView.snapshotItem(2) !== null) return 'snapshot';
-        if (iterView.iterateNext() !== snap.snapshotItem(0) || iter.iterateNext() !== snap.snapshotItem(1)) return 'cursor';
+        const iterProto = Object.getPrototypeOf(iter);
+        const snapProto = Object.getPrototypeOf(snap);
+        const countProto = Object.getPrototypeOf(count);
+        const singleProto = Object.getPrototypeOf(single);
+        if (Reflect.get(countProto, 'numberValue', count) !== 2 || Reflect.get(singleProto, 'singleNodeValue', single) !== document.querySelector('p')) return 'typed';
+        if (Reflect.get(snapProto, 'resultType', snap) !== 7 || Reflect.get(snapProto, 'snapshotLength', snap) !== 2 ||
+            snapProto.snapshotItem.call(snap, 1) !== snap.snapshotItem(1) || snapProto.snapshotItem.call(snap, 2) !== null) return 'snapshot';
+        if (iterProto.iterateNext.call(iter) !== snap.snapshotItem(0) || iter.iterateNext() !== snap.snapshotItem(1)) return 'cursor';
         document.body.appendChild(document.createElement('p'));
-        if (!iterView.invalidIteratorState || snapshotView.snapshotLength !== 2) return 'mutation';
-        try { iterView.iterateNext(); return 'stale'; } catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        if (!Reflect.get(iterProto, 'invalidIteratorState', iter) || Reflect.get(snapProto, 'snapshotLength', snap) !== 2) return 'mutation';
+        try { iterProto.iterateNext.call(iter); return 'stale'; } catch (e) { if (e.name !== 'InvalidStateError') throw e; }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

@@ -1815,32 +1815,26 @@ fn detached_document_selector_queries_share_order_and_preserve_snapshots() {
 }
 
 #[test]
-fn registered_node_iterator_follows_reference_removal_and_direction_changes() {
+fn borrowed_node_iterator_follows_reference_removal_and_direction_changes() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const root = document.body.appendChild(document.createElement('div'));
         root.innerHTML = '<a></a><b></b>';
         const iterator = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT);
-        globalThis.iteratorView = new Proxy(iterator, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["iteratorView"]);
-    let result = vm.eval(r###"(() => {
-        if (iteratorView.root !== root || iteratorView.filter !== null ||
-            iteratorView.whatToShow !== NodeFilter.SHOW_ELEMENT || !iteratorView.pointerBeforeReferenceNode)
+        const proto = Object.getPrototypeOf(iterator);
+        if (Reflect.get(proto, 'root', iterator) !== root || Reflect.get(proto, 'filter', iterator) !== null ||
+            Reflect.get(proto, 'whatToShow', iterator) !== NodeFilter.SHOW_ELEMENT || !Reflect.get(proto, 'pointerBeforeReferenceNode', iterator))
             return 'metadata';
-        if (iteratorView.nextNode() !== root || iterator.pointerBeforeReferenceNode) return 'advance';
-        if (iterator.nextNode() !== root.firstChild || iteratorView.referenceNode !== root.firstChild)
+        if (proto.nextNode.call(iterator) !== root || iterator.pointerBeforeReferenceNode) return 'advance';
+        if (iterator.nextNode() !== root.firstChild || Reflect.get(proto, 'referenceNode', iterator) !== root.firstChild)
             return 'reference';
         root.firstChild.remove();
-        if (iteratorView.referenceNode !== root || iteratorView.nextNode() !== root.lastChild)
+        if (Reflect.get(proto, 'referenceNode', iterator) !== root || proto.nextNode.call(iterator) !== root.lastChild)
             return 'removal';
-        if (iteratorView.previousNode() !== root.lastChild || !iterator.pointerBeforeReferenceNode)
+        if (proto.previousNode.call(iterator) !== root.lastChild || !iterator.pointerBeforeReferenceNode)
             return 'backward';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

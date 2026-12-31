@@ -1,35 +1,29 @@
 use super::*;
 
 #[test]
-fn registered_spatial_audio_writes_are_atomic_on_the_target() {
+fn borrowed_spatial_audio_writes_are_atomic_on_the_target() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const ctx = new OfflineAudioContext(2, 128, 48000);
         const panner = ctx.createPanner();
         const listener = ctx.listener;
-        globalThis.spatial = new Proxy(panner, {});
-        globalThis.ears = new Proxy(listener, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["spatial", "ears"]);
-    let result = vm.eval(r###"(() => {
-        for (const [view, original] of [[spatial, panner], [ears, listener]]) {
-            if (view.positionX !== original.positionX) return 'parameter';
-            view.setPosition(1, 2, 3);
-            try { view.setPosition(8, 9, NaN); return 'invalid'; }
+        const pannerProto = Object.getPrototypeOf(panner);
+        const listenerProto = Object.getPrototypeOf(listener);
+        for (const [proto, original] of [[pannerProto, panner], [listenerProto, listener]]) {
+            if (Reflect.get(proto, 'positionX', original) !== original.positionX) return 'parameter';
+            proto.setPosition.call(original, 1, 2, 3);
+            try { proto.setPosition.call(original, 8, 9, NaN); return 'invalid'; }
             catch (e) { if (!(e instanceof TypeError)) throw e; }
             if ([original.positionX.value, original.positionY.value, original.positionZ.value].join() !== '1,2,3')
                 return 'position';
         }
-        spatial.distanceModel = 'linear';
-        spatial.setOrientation(0, 1, 0);
-        ears.setOrientation(1, 0, 0, 0, 1, 0);
+        Reflect.set(pannerProto, 'distanceModel', 'linear', panner);
+        pannerProto.setOrientation.call(panner, 0, 1, 0);
+        listenerProto.setOrientation.call(listener, 1, 0, 0, 0, 1, 0);
         if (panner.distanceModel !== 'linear' || panner.orientationY.value !== 1 ||
             listener.forwardX.value !== 1) return 'orientation';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -70,63 +64,54 @@ fn audio_param_nodes_use_native_interfaces_options_and_receiver_checks() {
 }
 
 #[test]
-fn registered_parameter_factories_keep_the_graph_across_delay_conversion() {
+fn audio_factories_keep_their_context_during_delay_conversion() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.audio = new OfflineAudioContext(2, 256, 44100);
-        void (globalThis.view = new Proxy(audio, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm.eval(r###"(() => {
+    let result = vm.eval(r#"(() => {
+        const audio = new OfflineAudioContext(2, 256, 44100);
+        const proto = Object.getPrototypeOf(audio);
         let panner;
-        const delay = view.createDelay({valueOf() { panner = view.createStereoPanner(); return 2; }});
+        const delay = proto.createDelay.call(audio, {valueOf() { panner = proto.createStereoPanner.call(audio); return 2; }});
         if (delay.context !== audio || panner.context !== audio) return 'graph';
-        if (delay.delayTime !== delay.delayTime || panner.pan !== panner.pan) return 'parameters';
+        if (Reflect.get(DelayNode.prototype, 'delayTime', delay) !== delay.delayTime ||
+            Reflect.get(StereoPannerNode.prototype, 'pan', panner) !== panner.pan) return 'parameters';
         delay.delayTime.value = 1.5;
         panner.pan.value = -0.25;
         if (delay.delayTime.value !== 1.5 || panner.pan.value !== -0.25) return 'values';
         delay.connect(panner);
         panner.connect(audio.destination);
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
 #[test]
-fn registered_single_parameter_nodes_return_the_original_audio_param() {
+fn borrowed_single_parameter_nodes_return_the_original_audio_param() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm
+        .eval(
+            r#"(() => {
         const ctx = new OfflineAudioContext(2, 128, 48000);
         const gainNode = ctx.createGain();
         const delayNode = ctx.createDelay();
         const pannerNode = ctx.createStereoPanner();
-        globalThis.gainView = new Proxy(gainNode, {});
-        globalThis.delayView = new Proxy(delayNode, {});
-        globalThis.panView = new Proxy(pannerNode, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["gainView", "delayView", "panView"]);
-    let result = vm.eval(r###"(() => {
-        for (const [view, node, key] of [
-            [gainView, gainNode, 'gain'], [delayView, delayNode, 'delayTime'], [panView, pannerNode, 'pan']
+        for (const [node, key] of [
+            [gainNode, 'gain'], [delayNode, 'delayTime'], [pannerNode, 'pan']
         ]) {
-            if (!(view[key] instanceof AudioParam) || view[key] !== node[key]) return key;
-            view[key].value = 0.25;
+            const param = Reflect.get(Object.getPrototypeOf(node), key, node);
+            if (!(param instanceof AudioParam) || param !== node[key]) return key;
+            param.value = 0.25;
             if (node[key].value !== 0.25) return 'write';
         }
         try {
-            Object.getOwnPropertyDescriptor(DelayNode.prototype, 'delayTime').get.call(panView);
+            Object.getOwnPropertyDescriptor(DelayNode.prototype, 'delayTime').get.call(pannerNode);
             return 'incompatible receiver';
         } catch (error) {
             if (!(error instanceof TypeError)) throw error;
         }
         return 'ok';
-    })()"###).unwrap();
+    })()"#,
+        )
+        .unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -170,35 +155,26 @@ fn stereo_gain_holds_a_partial_ramp_until_the_next_scheduled_value() {
 }
 
 #[test]
-fn registered_convolver_preserves_the_previous_impulse_on_rejection() {
+fn borrowed_convolver_preserves_the_previous_impulse_on_rejection() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const ctx = new OfflineAudioContext(2, 128, 48000);
         const convolver = ctx.createConvolver();
-        globalThis.convolverView = new Proxy(convolver, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["convolverView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
+        const proto = Object.getPrototypeOf(convolver);
         const impulse = ctx.createBuffer(2, 64, 48000);
-        convolverView.buffer = impulse;
-        if (convolver.buffer !== impulse || convolverView.buffer !== impulse) return 'identity';
+        Reflect.set(proto, 'buffer', impulse, convolver);
+        if (convolver.buffer !== impulse || Reflect.get(proto, 'buffer', convolver) !== impulse) return 'identity';
         convolver.normalize = false;
-        if (convolverView.normalize !== false) return 'read';
-        convolverView.normalize = true;
+        if (Reflect.get(proto, 'normalize', convolver) !== false) return 'read';
+        Reflect.set(proto, 'normalize', true, convolver);
         if (!convolver.normalize) return 'write';
-        try { convolverView.buffer = ctx.createBuffer(3, 32, 48000); return 'channels'; }
+        try { Reflect.set(proto, 'buffer', ctx.createBuffer(3, 32, 48000), convolver); return 'channels'; }
         catch (e) { if (e.name !== 'NotSupportedError') throw e; }
         if (convolver.buffer !== impulse) return 'lost response';
-        convolverView.buffer = null;
+        Reflect.set(proto, 'buffer', null, convolver);
         if (convolver.buffer !== null) return 'clear';
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }

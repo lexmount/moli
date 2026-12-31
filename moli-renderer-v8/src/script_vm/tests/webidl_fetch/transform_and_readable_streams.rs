@@ -890,31 +890,22 @@ fn readable_stream_bad_strategy_size_errors_stream() {
 }
 
 #[test]
-fn registered_stream_strategies_keep_size_algorithms_and_limits() {
+fn borrowed_stream_strategies_keep_size_algorithms_and_limits() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.count = new CountQueuingStrategy({highWaterMark: 3});
-        globalThis.bytes = new ByteLengthQueuingStrategy({highWaterMark: 2.5});
-        globalThis.countView = new Proxy(count, {});
-        void (globalThis.bytesView = new Proxy(bytes, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["countView", "bytesView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        if (countView.highWaterMark !== 3 || bytesView.highWaterMark !== 2.5) return 'mark';
-        if (countView.size !== count.size || bytesView.size !== bytes.size) return 'identity';
+    let result = vm.eval(r#"(() => {
+        const count = new CountQueuingStrategy({highWaterMark: 3});
+        const bytes = new ByteLengthQueuingStrategy({highWaterMark: 2.5});
+        const countProto = Object.getPrototypeOf(count);
+        const bytesProto = Object.getPrototypeOf(bytes);
+        if (Reflect.get(countProto, 'highWaterMark', count) !== 3 || Reflect.get(bytesProto, 'highWaterMark', bytes) !== 2.5) return 'mark';
+        if (Reflect.get(countProto, 'size', count) !== count.size || Reflect.get(bytesProto, 'size', bytes) !== bytes.size) return 'identity';
         const data = new Uint16Array(3);
-        if (bytesView.size(data) !== 6 || countView.size(data) !== 1) return 'sizes';
+        if (Reflect.get(bytesProto, 'size', bytes)(data) !== 6 || Reflect.get(countProto, 'size', count)(data) !== 1) return 'sizes';
         const get = Object.getOwnPropertyDescriptor(CountQueuingStrategy.prototype, 'size').get;
-        try { get.call(bytesView); return 'brand'; }
+        try { get.call(bytes); return 'brand'; }
         catch (e) { if (!(e instanceof TypeError)) throw e; }
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }
@@ -1584,32 +1575,26 @@ fn readable_stream_cancel_follows_underlying_source_result() {
 }
 
 #[test]
-fn registered_readable_stream_acquires_one_lock_for_readers_and_iterators() {
+fn borrowed_readable_stream_acquires_one_lock_for_readers_and_iterators() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const source = new ReadableStream();
         const split = new ReadableStream({start(c) { c.close(); }});
-        globalThis.sourceView = new Proxy(source, {});
-        globalThis.splitView = new Proxy(split, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["sourceView", "splitView"]);
-    let result = vm.eval(r###"(() => {
-        if (sourceView.locked) return 'initial';
-        const reader = sourceView.getReader();
+        const sourceProto = Object.getPrototypeOf(source);
+        const splitProto = Object.getPrototypeOf(split);
+        if (Reflect.get(sourceProto, 'locked', source)) return 'initial';
+        const reader = sourceProto.getReader.call(source);
         reader.closed.catch(() => {});
-        if (!source.locked || !sourceView.locked) return 'reader';
+        if (!source.locked || !Reflect.get(sourceProto, 'locked', source)) return 'reader';
         try { source.getReader(); return 'duplicate'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
         reader.releaseLock();
-        if (sourceView.locked) return 'release';
-        const iter = sourceView.values({preventCancel:true});
+        if (Reflect.get(sourceProto, 'locked', source)) return 'release';
+        const iter = sourceProto.values.call(source, {preventCancel:true});
         if (!source.locked) return 'iterator';
         iter.return().catch(() => {});
-        const branches = splitView.tee();
+        const branches = splitProto.tee.call(split);
         if (branches.length !== 2 || !split.locked) return 'tee';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

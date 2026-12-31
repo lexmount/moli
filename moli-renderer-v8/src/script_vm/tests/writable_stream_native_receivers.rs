@@ -80,32 +80,26 @@ globalThis.aborting = new WritableStream();
 }
 
 #[test]
-fn registered_writers_observe_backpressure_and_release_only_their_own_lock() {
+fn borrowed_writers_observe_backpressure_and_release_only_their_own_lock() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const sink = new WritableStream({}, {highWaterMark:3});
         const writer = sink.getWriter();
-        globalThis.writerView = new Proxy(writer, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["writerView"]);
-    let result = vm.eval(r###"(() => {
-        if (writerView.ready !== writer.ready || writerView.closed !== writer.closed) return 'promises';
-        if (writerView.desiredSize !== 3) return 'desiredSize';
-        writerView.write('chunk').catch(() => {});
-        if (writer.desiredSize !== 2 || writerView.desiredSize !== 2) return 'pressure';
+        const proto = Object.getPrototypeOf(writer);
+        if (Reflect.get(proto, 'ready', writer) !== writer.ready || Reflect.get(proto, 'closed', writer) !== writer.closed) return 'promises';
+        if (Reflect.get(proto, 'desiredSize', writer) !== 3) return 'desiredSize';
+        proto.write.call(writer, 'chunk').catch(() => {});
+        if (writer.desiredSize !== 2 || Reflect.get(proto, 'desiredSize', writer) !== 2) return 'pressure';
         writer.closed.catch(() => {});
-        writerView.releaseLock();
+        proto.releaseLock.call(writer);
         if (sink.locked) return 'release';
         const next = sink.getWriter();
         next.closed.catch(() => {});
-        writerView.releaseLock();
+        proto.releaseLock.call(writer);
         if (!sink.locked) return 'replacement';
-        try { void writerView.desiredSize; return 'size'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        try { void Reflect.get(proto, 'desiredSize', writer); return 'size'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
         next.releaseLock();
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

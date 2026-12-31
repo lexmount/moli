@@ -90,13 +90,12 @@ fn supported_entry_types_is_a_frozen_same_object_attribute_per_realm() {
 }
 
 #[test]
-fn registered_performance_entry_lists_preserve_delivery_order_and_filters() {
+fn borrowed_performance_entry_lists_preserve_delivery_order_and_filters() {
     let mut vm = new_storage_test_vm("https://observer-batch.test/");
     vm.eval(
         r###"
         globalThis.observer = new PerformanceObserver(list => {
             globalThis.batch = list;
-            globalThis.listView = new Proxy(list, {});
         });
         observer.observe({entryTypes: ['mark', 'measure']});
         performance.mark('sample', {startTime: 1});
@@ -105,20 +104,20 @@ fn registered_performance_entry_lists_preserve_delivery_order_and_filters() {
     "###,
     )
     .unwrap();
-    register_test_web_api_proxies(&mut vm, &["listView"]);
     let result = vm
         .eval(
-            r###"(() => {
+            r#"(() => {
         observer.disconnect();
         performance.clearMeasures();
         performance.clearMarks();
-        const entries = listView.getEntries();
+        const proto = Object.getPrototypeOf(batch);
+        const entries = proto.getEntries.call(batch);
         if (entries.length !== 2 || entries[0] !== batch.getEntries()[0]) return 'batch';
-        if (listView.getEntriesByType('measure')[0] !== entries[1]) return 'measure';
-        if (listView.getEntriesByName('sample', 'mark')[0] !== entries[0]) return 'mark';
-        if (listView.getEntriesByName('sample').length !== 2) return 'name';
+        if (proto.getEntriesByType.call(batch, 'measure')[0] !== entries[1]) return 'measure';
+        if (proto.getEntriesByName.call(batch, 'sample', 'mark')[0] !== entries[0]) return 'mark';
+        if (proto.getEntriesByName.call(batch, 'sample').length !== 2) return 'name';
         return 'ok';
-    })()"###,
+    })()"#,
         )
         .unwrap();
     assert_eq!(result, "ok");
@@ -139,35 +138,29 @@ fn performance_observer_delivery_follows_registration_order_after_reobserve() {
 }
 
 #[test]
-fn registered_performance_observers_drain_and_disconnect_the_same_queue() {
+fn borrowed_performance_observers_drain_and_disconnect_the_same_queue() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.observer = new PerformanceObserver(() => {});
-        void (globalThis.observerView = new Proxy(observer, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["observerView"]);
     let result = vm
         .eval(
-            r###"(() => {
-        observerView.observe({type: 'mark'});
+            r#"(() => {
+        const observer = new PerformanceObserver(() => {});
+        const proto = Object.getPrototypeOf(observer);
+        proto.observe.call(observer, {type: 'mark'});
         performance.mark('first');
         const batch = observer.takeRecords();
         if (batch.length !== 1 || batch[0].name !== 'first') return 'registration';
-        if (observerView.takeRecords().length !== 0) return 'duplicate';
+        if (proto.takeRecords.call(observer).length !== 0) return 'duplicate';
         performance.mark('second');
-        if (observerView.takeRecords()[0].name !== 'second') return 'drain';
-        observerView.disconnect();
+        if (proto.takeRecords.call(observer)[0].name !== 'second') return 'drain';
+        proto.disconnect.call(observer);
         performance.mark('ignored');
         if (observer.takeRecords().length !== 0) return 'disconnect';
         observer.observe({type: 'mark'});
         performance.mark('third');
-        if (observerView.takeRecords()[0].name !== 'third') return 'reobserve';
+        if (proto.takeRecords.call(observer)[0].name !== 'third') return 'reobserve';
         observer.disconnect();
         return 'ok';
-    })()"###,
+    })()"#,
         )
         .unwrap();
     assert_eq!(result, "ok");

@@ -126,31 +126,25 @@ fn named_node_map_receivers_and_attr_arguments_accept_registered_native_proxies(
 }
 
 #[test]
-fn registered_attribute_maps_keep_owner_identity_during_replacement() {
+fn borrowed_attribute_maps_keep_owner_identity_during_replacement() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const element = document.createElement('div');
         element.id = 'old';
         const map = element.attributes;
-        globalThis.mapView = new Proxy(map, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["mapView"]);
-    let result = vm.eval(r###"(() => {
+        const proto = Object.getPrototypeOf(map);
         const id = element.getAttributeNode('id');
-        if (mapView.length !== 1 || mapView.item(0) !== id || mapView.getNamedItem('id') !== id) return 'initial';
+        if (Reflect.get(proto, 'length', map) !== 1 || proto.item.call(map, 0) !== id || proto.getNamedItem.call(map, 'id') !== id) return 'initial';
         const replacement = document.createAttribute('id');
         replacement.value = 'new';
-        if (mapView.setNamedItem(replacement) !== id || element.id !== 'new' || id.ownerElement) return 'replace';
+        if (proto.setNamedItem.call(map, replacement) !== id || element.id !== 'new' || id.ownerElement) return 'replace';
         const ns = 'urn:test';
         const attr = document.createAttributeNS(ns, 'x:key');
-        if (mapView.setNamedItemNS(attr) !== null || attr.ownerElement !== element ||
-            mapView.getNamedItemNS(ns, 'key') !== attr) return 'namespace';
-        if (mapView.removeNamedItemNS(ns, 'key') !== attr || attr.ownerElement !== null) return 'detach';
-        if (mapView.removeNamedItem('id') !== replacement || map.length !== 0) return 'empty';
+        if (proto.setNamedItemNS.call(map, attr) !== null || attr.ownerElement !== element ||
+            proto.getNamedItemNS.call(map, ns, 'key') !== attr) return 'namespace';
+        if (proto.removeNamedItemNS.call(map, ns, 'key') !== attr || attr.ownerElement !== null) return 'detach';
+        if (proto.removeNamedItem.call(map, 'id') !== replacement || map.length !== 0) return 'empty';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

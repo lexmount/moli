@@ -77,10 +77,16 @@ fn legacy_mouse_initializer_converts_nullable_interfaces_and_short_before_mutati
         "https://legacy-mouse-init.test/",
         "<!doctype html><iframe id=child></iframe>",
     );
-    install_test_element_proxy(&mut vm, "legacyMouseNativeRelatedTarget");
     assert_eq!(
         vm.eval(
-            "(() => { const event = new MouseEvent('before'); event.initMouseEvent('after', false, false, null, 0, 0, 0, 0, 0, false, false, false, false, 0, legacyMouseNativeRelatedTarget); return event.relatedTarget === legacyMouseNativeRelatedTarget; })()",
+            r#"(() => {
+                const target = document.implementation.createHTMLDocument('').createElement('select');
+                Object.setPrototypeOf(target, null);
+                const event = new MouseEvent('before');
+                event.initMouseEvent('after', false, false, null, 0, 0, 0, 0, 0,
+                    false, false, false, false, 0, target);
+                return event.relatedTarget === target;
+            })()"#,
         )
         .unwrap(),
         "true",

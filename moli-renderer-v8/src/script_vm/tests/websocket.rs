@@ -2828,24 +2828,18 @@ fn websocket_error_messages_preserve_utf16_code_units() {
 }
 
 #[test]
-fn registered_close_events_preserve_reason_code_and_clean_status() {
+fn borrowed_close_events_preserve_reason_code_and_clean_status() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const closed = new CloseEvent('close',{wasClean:true,code:1001,reason:'leaving 🚪'});
         const other = new CloseEvent('close');
-        globalThis.closedView = new Proxy(closed, {});
-        globalThis.otherView = new Proxy(other, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["closedView", "otherView"]);
-    let result = vm.eval(r###"(() => {
-        if (!closedView.wasClean || closedView.code !== 1001 || closedView.reason !== closed.reason) return 'payload';
-        if (otherView.wasClean || otherView.reason !== '' || otherView.code !== 0) return 'other';
+        const closedProto = Object.getPrototypeOf(closed);
+        const otherProto = Object.getPrototypeOf(other);
+        if (!Reflect.get(closedProto, 'wasClean', closed) || Reflect.get(closedProto, 'code', closed) !== 1001 || Reflect.get(closedProto, 'reason', closed) !== closed.reason) return 'payload';
+        if (Reflect.get(otherProto, 'wasClean', other) || Reflect.get(otherProto, 'reason', other) !== '' || Reflect.get(otherProto, 'code', other) !== 0) return 'other';
         const reason = Object.getOwnPropertyDescriptor(CloseEvent.prototype,'reason').get;
         try { reason.call(new Event('close')); return 'receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

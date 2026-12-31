@@ -1538,37 +1538,29 @@ fn custom_state_set_fallback_uses_declared_surface_when_set_is_missing() {
 }
 
 #[test]
-fn registered_custom_state_sets_update_the_original_element_and_iterators() {
+fn borrowed_custom_state_sets_update_the_original_element_and_iterators() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         class Stateful extends HTMLElement {
             constructor() { super(); this.states = this.attachInternals().states; }
         }
         customElements.define('x-stateful', Stateful);
         const el = document.body.appendChild(document.createElement('x-stateful'));
-        globalThis.statesView = new Proxy(el.states, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["statesView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        statesView.add('chosen');
+        const states = el.states;
+        const proto = Object.getPrototypeOf(states);
+        proto.add.call(states, 'chosen');
         el.states.add('next');
-        if (!el.matches(':state(chosen)') || !statesView.has('next') || statesView.size !== 2)
+        if (!el.matches(':state(chosen)') || !proto.has.call(states, 'next') || Reflect.get(proto, 'size', states) !== 2)
             return 'state';
         const seen = [];
-        statesView.forEach((v, k) => seen.push(k + ':' + v));
+        proto.forEach.call(states, (v, k) => seen.push(k + ':' + v));
         if (seen.join() !== 'chosen:chosen,next:next' ||
-            Array.from(statesView.values()).join() !== 'chosen,next') return 'iteration';
-        if (!statesView.delete('chosen') || el.matches(':state(chosen)')) return 'delete';
-        statesView.clear();
+            Array.from(proto.values.call(states)).join() !== 'chosen,next') return 'iteration';
+        if (!proto.delete.call(states, 'chosen') || el.matches(':state(chosen)')) return 'delete';
+        proto.clear.call(states);
         if (el.states.size !== 0 || el.matches(':state(next)')) return 'clear';
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }

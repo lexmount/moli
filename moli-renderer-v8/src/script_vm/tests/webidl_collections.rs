@@ -1,10 +1,11 @@
 use super::*;
 
 #[test]
-fn registered_setlike_iterators_observe_live_state_mutations() {
+fn borrowed_setlike_iterators_observe_live_state_mutations() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm
+        .eval(
+            r#"(() => {
         class StateHost extends HTMLElement {
             constructor() {
                 super();
@@ -12,26 +13,19 @@ fn registered_setlike_iterators_observe_live_state_mutations() {
             }
         }
         customElements.define('state-host', StateHost);
-        globalThis.states = new StateHost().states;
+        const states = new StateHost().states;
         states.add('--a');
         states.add('--b');
-        globalThis.steps = states.entries();
-        void (globalThis.stepView = new Proxy(steps, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["stepView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
-        const first = stepView.next().value;
+        const steps = states.entries();
+        const proto = Object.getPrototypeOf(steps);
+        const first = proto.next.call(steps).value;
         if (first[0] !== '--a' || first[1] !== '--a') return 'first';
         states.delete('--b');
         states.add('--c');
         if (steps.next().value[0] !== '--c') return 'mutation';
-        if (!stepView.next().done || !steps.next().done) return 'completion';
+        if (!proto.next.call(steps).done || !steps.next().done) return 'completion';
         return 'ok';
-    })()"###,
+    })()"#,
         )
         .unwrap();
     assert_eq!(result, "ok");
@@ -361,35 +355,29 @@ fn highlight_collection_mutations_validate_native_values_and_keep_previous_entri
 }
 
 #[test]
-fn registered_highlight_iterators_preserve_range_and_registry_entries() {
+fn borrowed_highlight_iterators_preserve_range_and_registry_entries() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.a = document.createRange();
-        globalThis.b = document.createRange();
-        globalThis.c = document.createRange();
-        globalThis.mark = new Highlight(a, b, c);
-        CSS.highlights.set('one', mark);
-        CSS.highlights.set('two', new Highlight(b));
-        globalThis.ranges = mark.values();
-        globalThis.items = CSS.highlights.entries();
-        globalThis.rangeView = new Proxy(ranges, {});
-        void (globalThis.itemView = new Proxy(items, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["rangeView", "itemView"]);
     let result = vm
         .eval(
-            r###"(() => {
-        if (rangeView.next().value !== a) return 'first';
+            r#"(() => {
+        const a = document.createRange();
+        const b = document.createRange();
+        const c = document.createRange();
+        const mark = new Highlight(a, b, c);
+        CSS.highlights.set('one', mark);
+        CSS.highlights.set('two', new Highlight(b));
+        const ranges = mark.values();
+        const items = CSS.highlights.entries();
+        const rangesProto = Object.getPrototypeOf(ranges);
+        const itemsProto = Object.getPrototypeOf(items);
+        if (rangesProto.next.call(ranges).value !== a) return 'first';
         mark.delete(b);
-        if (ranges.next().value !== c || !rangeView.next().done) return 'deletion';
-        const [key, value] = itemView.next().value;
+        if (ranges.next().value !== c || !rangesProto.next.call(ranges).done) return 'deletion';
+        const [key, value] = itemsProto.next.call(items).value;
         if (key !== 'one' || value !== mark) return 'entry';
-        if (items.next().value[0] !== 'two' || !itemView.next().done) return 'registry';
+        if (items.next().value[0] !== 'two' || !itemsProto.next.call(items).done) return 'registry';
         return 'ok';
-    })()"###,
+    })()"#,
         )
         .unwrap();
     assert_eq!(result, "ok");
@@ -727,29 +715,23 @@ async fn explicit_collection_for_each_uses_callback_relevant_realm() {
 }
 
 #[test]
-fn registered_snapshot_iterators_advance_the_same_font_cursor() {
+fn borrowed_snapshot_iterators_advance_the_same_font_cursor() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.a = new FontFace('CursorA', 'local(Arial)');
-        globalThis.b = new FontFace('CursorB', 'local(Arial)');
+    let result = vm.eval(r#"(() => {
+        const a = new FontFace('CursorA', 'local(Arial)');
+        const b = new FontFace('CursorB', 'local(Arial)');
         document.fonts.add(a);
         document.fonts.add(b);
-        globalThis.pairs = document.fonts.entries();
-        globalThis.fonts = document.fonts.values();
-        globalThis.pairView = new Proxy(pairs, {});
-        void (globalThis.fontView = new Proxy(fonts, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["pairView", "fontView"]);
-    let result = vm.eval(r###"(() => {
-        const head = pairView.next().value;
+        const pairs = document.fonts.entries();
+        const fonts = document.fonts.values();
+        const pairsProto = Object.getPrototypeOf(pairs);
+        const fontsProto = Object.getPrototypeOf(fonts);
+        const head = pairsProto.next.call(pairs).value;
         if (head[0] !== a || head[1] !== a) return 'pair';
-        if (pairs.next().value[1] !== b || !pairView.next().done) return 'tail';
-        if (fonts.next().value !== a || fontView.next().value !== b || !fonts.next().done) return 'values';
+        if (pairs.next().value[1] !== b || !pairsProto.next.call(pairs).done) return 'tail';
+        if (fonts.next().value !== a || fontsProto.next.call(fonts).value !== b || !fonts.next().done) return 'values';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

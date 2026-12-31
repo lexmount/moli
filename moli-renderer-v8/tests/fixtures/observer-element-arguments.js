@@ -15,6 +15,8 @@
   document.body.appendChild(frame);
   const other = frame.contentWindow;
   const detached = document.implementation.createHTMLDocument('');
+  const selectTarget = detached.createElement('select');
+  const bareSelect = Object.setPrototypeOf(detached.createElement('select'), null);
   const element = document.createElement('div');
   const foreign = other.document.createElement('div');
   let propertyReads = 0;
@@ -35,7 +37,7 @@
     ['cross-realm element with poisoned nodeType', foreign],
     ['windowless div', detached.createElement('div')],
     ['windowless select with poisoned nodeType', selectTarget],
-    ['registered alias of windowless select', selectAlias],
+    ['windowless select without a prototype', bareSelect],
     ['SVG element', document.createElementNS('http://www.w3.org/2000/svg', 'svg')],
   ];
   const invalid = [
@@ -46,7 +48,7 @@
     ['interface prototype', Element.prototype], ['spoofed Text', text],
     ['Document', document], ['DocumentFragment', document.createDocumentFragment()],
     ['author Proxy', authorProxy], ['revoked Proxy', revoked.proxy],
-    ['author Proxy around native select', new Proxy(selectAlias, {get: poison})],
+    ['author Proxy around bare select', new Proxy(bareSelect, {get: poison})],
   ];
   for (const [realmName, realm] of [['main', window], ['child', other]]) {
     for (const api of ['ResizeObserver', 'IntersectionObserver']) {
@@ -85,9 +87,7 @@
                                 ['windowless document', detached], ['null', null]]) {
       check(`${realmName} IntersectionObserver.root: ${name}`, () => {
         const observer = new realm.IntersectionObserver(() => {}, {root});
-        // Observers expose the canonical wrapper for the underlying node.
-        const expected = root === selectAlias ? selectTarget : root;
-        try { assert(observer.root === expected, 'root identity must be preserved'); }
+        try { assert(observer.root === root, 'root identity must be preserved'); }
         finally { observer.disconnect(); }
       });
     }

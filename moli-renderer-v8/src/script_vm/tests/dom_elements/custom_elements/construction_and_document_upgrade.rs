@@ -1750,31 +1750,25 @@ fn child_failed_custom_element_creation_preserves_original_and_fallback_prototyp
 }
 
 #[test]
-fn registered_custom_element_registries_keep_same_name_definitions_separate() {
+fn borrowed_custom_element_registries_keep_same_name_definitions_separate() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const a = new CustomElementRegistry();
         const b = new CustomElementRegistry();
         const name = 'x-registry-view';
         class A extends HTMLElement {}
         class B extends HTMLElement {}
-        globalThis.aView = new Proxy(a, {});
-        globalThis.bView = new Proxy(b, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["aView", "bView"]);
-    let result = vm.eval(r###"(() => {
-        aView.define(name, A);
+        const aProto = Object.getPrototypeOf(a);
+        const bProto = Object.getPrototypeOf(b);
+        aProto.define.call(a, name, A);
         b.define(name, B);
-        if (a.get(name) !== A || aView.get(name) !== A || bView.get(name) !== B) return 'definitions';
-        if (customElements.get(name) !== undefined || aView.getName(B) !== null) return 'leaked';
-        if (aView.getName(A) !== name || bView.getName(B) !== name) return 'lookup';
+        if (a.get(name) !== A || aProto.get.call(a, name) !== A || bProto.get.call(b, name) !== B) return 'definitions';
+        if (customElements.get(name) !== undefined || aProto.getName.call(a, B) !== null) return 'leaked';
+        if (aProto.getName.call(a, A) !== name || bProto.getName.call(b, B) !== name) return 'lookup';
         const element = document.createElement(name, {customElementRegistry:a});
-        aView.upgrade(element);
+        aProto.upgrade.call(a, element);
         if (!(element instanceof A) || element instanceof B) return 'upgrade';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

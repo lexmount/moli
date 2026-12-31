@@ -35,68 +35,52 @@ fn scheduled_buffer_loops_wrap_at_the_exclusive_end_until_stop() {
 }
 
 #[test]
-fn borrowed_scheduled_source_factories_use_the_registered_child_context() {
+fn borrowed_scheduled_source_factories_use_the_child_context() {
     let mut vm = new_storage_page_task_executor_test_vm("https://audio-sources.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         document.body.innerHTML = '<iframe></iframe>';
-        globalThis.child = document.querySelector('iframe').contentWindow;
-        globalThis.audio = new child.OfflineAudioContext(1, 64, 44100);
-        void (globalThis.view = new Proxy(audio, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm.eval(r###"(() => {
+        const child = document.querySelector('iframe').contentWindow;
+        const audio = new child.OfflineAudioContext(1, 64, 44100);
         for (const [method, type] of [['createBufferSource', 'AudioBufferSourceNode'], ['createConstantSource', 'ConstantSourceNode']]) {
-            const node = BaseAudioContext.prototype[method].call(view);
+            const node = BaseAudioContext.prototype[method].call(audio);
             if (Object.getPrototypeOf(node) !== child[type].prototype) return type;
             if (node.context !== audio) return 'owner';
             node.connect(audio.destination);
             node.disconnect();
         }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
 #[test]
-fn registered_scheduled_sources_share_one_start_and_ended_handler() {
+fn borrowed_scheduled_sources_share_one_start_and_ended_handler() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const ctx = new OfflineAudioContext(2, 128, 48000);
         const source = ctx.createBufferSource();
         const constant = ctx.createConstantSource();
-        globalThis.sourceView = new Proxy(source, {});
-        globalThis.constantView = new Proxy(constant, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["sourceView", "constantView"]);
-    let result = vm
-        .eval(
-            r###"(() => {
+        const sourceProto = Object.getPrototypeOf(source);
+        const constantProto = Object.getPrototypeOf(constant);
         const buffer = ctx.createBuffer(1, 32, 48000);
-        sourceView.buffer = buffer;
-        sourceView.loop = true;
-        sourceView.loopStart = 0.125;
-        sourceView.loopEnd = 0.25;
+        Reflect.set(sourceProto, 'buffer', buffer, source);
+        Reflect.set(sourceProto, 'loop', true, source);
+        Reflect.set(sourceProto, 'loopStart', 0.125, source);
+        Reflect.set(sourceProto, 'loopEnd', 0.25, source);
         if (source.buffer !== buffer || !source.loop || source.loopStart !== 0.125 ||
-            source.loopEnd !== 0.25 || sourceView.playbackRate !== source.playbackRate ||
-            constantView.offset !== constant.offset) return 'properties';
-        for (const [view, node] of [[sourceView, source], [constantView, constant]]) {
+            source.loopEnd !== 0.25 || Reflect.get(sourceProto, 'playbackRate', source) !== source.playbackRate ||
+            Reflect.get(constantProto, 'offset', constant) !== constant.offset) return 'properties';
+        for (const [proto, node] of [[sourceProto, source], [constantProto, constant]]) {
             const ended = () => {};
-            view.onended = ended;
+            Reflect.set(proto, 'onended', ended, node);
             if (node.onended !== ended) return 'handler';
-            view.start();
+            proto.start.call(node);
             try { node.start(); return 'double start'; }
             catch (e) { if (e.name !== 'InvalidStateError') throw e; }
-            view.stop(1);
+            proto.stop.call(node, 1);
         }
         return 'ok';
-    })()"###,
-        )
+    })()"#)
         .unwrap();
     assert_eq!(result, "ok");
 }
@@ -116,31 +100,25 @@ fn scheduled_sources_have_native_interfaces_conversion_and_receiver_validation()
 }
 
 #[test]
-fn registered_oscillator_updates_the_native_periodic_wave_and_type() {
+fn borrowed_oscillator_updates_the_native_periodic_wave_and_type() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const ctx = new OfflineAudioContext(2, 128, 48000);
         const osc = ctx.createOscillator();
         const wave = ctx.createPeriodicWave(new Float32Array([0, 1]), new Float32Array([0, 0]));
-        globalThis.oscView = new Proxy(osc, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["oscView"]);
-    let result = vm.eval(r###"(() => {
-        oscView.type = 'square';
-        if (osc.type !== 'square' || oscView.frequency !== osc.frequency || oscView.detune !== osc.detune)
+        const proto = Object.getPrototypeOf(osc);
+        Reflect.set(proto, 'type', 'square', osc);
+        if (osc.type !== 'square' || Reflect.get(proto, 'frequency', osc) !== osc.frequency || Reflect.get(proto, 'detune', osc) !== osc.detune)
             return 'properties';
-        oscView.setPeriodicWave(wave);
+        proto.setPeriodicWave.call(osc, wave);
         if (osc.type !== 'custom') return 'wave';
-        try { oscView.setPeriodicWave({}); return 'invalid'; }
+        try { proto.setPeriodicWave.call(osc, {}); return 'invalid'; }
         catch (e) { if (!(e instanceof TypeError)) throw e; }
         if (osc.type !== 'custom') return 'changed';
         osc.type = 'sine';
-        if (oscView.type !== 'sine') return 'read';
+        if (Reflect.get(proto, 'type', osc) !== 'sine') return 'read';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

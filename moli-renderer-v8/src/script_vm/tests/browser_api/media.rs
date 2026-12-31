@@ -1159,7 +1159,7 @@ fn media_play_returns_a_fulfilled_promise() {
 }
 
 #[test]
-fn registered_media_errors_read_the_native_decode_failure() {
+fn borrowed_media_errors_read_the_native_decode_failure() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
     let context = &vm.current_main_world().unwrap().context as *const _;
     vm.with_context_scope_by_ptr_and_checkpoint_for_test(context, |scope, _| {
@@ -1174,26 +1174,19 @@ fn registered_media_errors_read_the_native_decode_failure() {
         Ok(())
     })
     .unwrap();
-    vm.eval(
-        r###"
-
-        void (globalThis.view = new Proxy(sample, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm.eval(r###"(() => {
-        if (view.code !== MediaError.MEDIA_ERR_DECODE || view.message !== 'bad sample') return 'error';
+    let result = vm.eval(r#"(() => {
+        const proto = Object.getPrototypeOf(sample);
+        if (Reflect.get(proto, 'code', sample) !== MediaError.MEDIA_ERR_DECODE || Reflect.get(proto, 'message', sample) !== 'bad sample') return 'error';
         for (const name of ['code', 'message']) {
-            const original = view[name];
+            const original = Reflect.get(proto, name, sample);
             Object.defineProperty(sample, name, {value: 'shadow'});
             const get = Object.getOwnPropertyDescriptor(MediaError.prototype, name).get;
-            if (get.call(view) !== original) return name;
+            if (get.call(sample) !== original) return name;
             try { get.call({}); return 'receiver'; }
             catch (e) { if (!(e instanceof TypeError)) throw e; }
         }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -3843,29 +3836,23 @@ fn text_track_id_and_cue_order_follow_wpt_edges() {
     target_pointer_width = "64"
 ))]
 #[test]
-fn registered_media_sources_preserve_list_identity_and_closed_state() {
+fn borrowed_media_sources_preserve_list_identity_and_closed_state() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.source = new MediaSource();
-        globalThis.sourceView = new Proxy(source, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["sourceView"]);
-    let result = vm.eval(r###"(() => {
-        if (sourceView.readyState !== 'closed' || !Number.isNaN(sourceView.duration)) return 'state';
-        if (sourceView.sourceBuffers !== source.sourceBuffers ||
-            sourceView.activeSourceBuffers !== source.activeSourceBuffers ||
-            sourceView.sourceBuffers === source.activeSourceBuffers) return 'lists';
-        for (const action of [() => sourceView.endOfStream(), () => { sourceView.duration = 1; }]) {
+    let result = vm.eval(r#"(() => {
+        const source = new MediaSource();
+        const proto = Object.getPrototypeOf(source);
+        if (Reflect.get(proto, 'readyState', source) !== 'closed' || !Number.isNaN(Reflect.get(proto, 'duration', source))) return 'state';
+        if (Reflect.get(proto, 'sourceBuffers', source) !== source.sourceBuffers ||
+            Reflect.get(proto, 'activeSourceBuffers', source) !== source.activeSourceBuffers ||
+            Reflect.get(proto, 'sourceBuffers', source) === source.activeSourceBuffers) return 'lists';
+        for (const action of [() => proto.endOfStream.call(source), () => { Reflect.set(proto, 'duration', 1, source); }]) {
             try { action(); return 'open'; }
             catch (e) { if (e.name !== 'InvalidStateError') throw e; }
         }
-        try { sourceView.duration = -1; return 'duration'; }
+        try { Reflect.set(proto, 'duration', -1, source); return 'duration'; }
         catch (e) { if (!(e instanceof TypeError)) throw e; }
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -3920,7 +3907,7 @@ fn media_source_constructor_preserves_prototype_chain_and_static_surface() {
     target_pointer_width = "64"
 ))]
 #[tokio::test]
-async fn registered_source_buffers_apply_offsets_to_the_attached_buffer() {
+async fn borrowed_source_buffers_apply_offsets_to_the_attached_buffer() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm =
         new_storage_page_task_executor_test_vm_with_loader("https://buffer.test/", &loader);
@@ -3949,20 +3936,19 @@ async fn registered_source_buffers_apply_offsets_to_the_attached_buffer() {
     vm.eval(
         r#"
         globalThis.buffer = source.addSourceBuffer('video/mp4; codecs="avc1.64000a"');
-        globalThis.bufferView = new Proxy(buffer, {});
+        const proto = Object.getPrototypeOf(buffer);
     "#,
     )
     .unwrap();
-    register_test_web_api_proxies(&mut vm, &["bufferView"]);
     let result = vm
         .eval(
             r#"(() => {
-        if (bufferView.updating || bufferView.buffered.length !== 0) return 'state';
-        bufferView.timestampOffset = -1.25;
+        if (Reflect.get(proto, 'updating', buffer) || Reflect.get(proto, 'buffered', buffer).length !== 0) return 'state';
+        Reflect.set(proto, 'timestampOffset', -1.25, buffer);
         if (buffer.timestampOffset !== -1.25) return 'write';
-        try { bufferView.timestampOffset = Infinity; return 'infinity'; }
+        try { Reflect.set(proto, 'timestampOffset', Infinity, buffer); return 'infinity'; }
         catch (e) { if (!(e instanceof TypeError)) throw e; }
-        return bufferView.timestampOffset;
+        return Reflect.get(proto, 'timestampOffset', buffer);
     })()"#,
         )
         .unwrap();

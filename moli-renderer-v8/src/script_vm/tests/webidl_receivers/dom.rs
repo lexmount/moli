@@ -180,12 +180,12 @@ body.appendChild(document.createElement('iframe')).id = 'receiver-frame';
 }
 
 #[test]
-fn dom_receiver_templates_allow_registered_native_proxy_event_targets() {
-    let mut vm = new_storage_test_vm("https://native-proxy-event-target.test/");
-    install_test_element_proxy(&mut vm, "nativeReceiver");
+fn dom_receiver_templates_accept_windowless_event_targets_without_a_prototype() {
+    let mut vm = new_storage_test_vm("https://windowless-event-target.test/");
     let result = vm.eval(r#"
 (() => {
-  const receiver = nativeReceiver;
+  const receiver = document.implementation.createHTMLDocument('').createElement('select');
+  Object.setPrototypeOf(receiver, null);
   const failures = [];
   const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} = EventTarget.prototype;
   let calls = 0;
@@ -350,25 +350,19 @@ fn comment_factory_preserves_dom_string_utf16() {
 }
 
 #[test]
-fn registered_dom_implementations_preserve_document_type_ownership() {
+fn borrowed_dom_implementations_preserve_document_type_ownership() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
+    let result = vm.eval(r#"(() => {
         const other = document.implementation.createHTMLDocument('Owner');
         const impl = other.implementation;
-        globalThis.implView = new Proxy(impl, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["implView"]);
-    let result = vm.eval(r###"(() => {
-        const type = implView.createDocumentType('record','','');
+        const proto = Object.getPrototypeOf(impl);
+        const type = proto.createDocumentType.call(impl, 'record','','');
         if (type.ownerDocument !== other) return 'owner';
-        const xml = implView.createDocument('urn:doc','record',type);
+        const xml = proto.createDocument.call(impl, 'urn:doc','record',type);
         if (xml.doctype !== type || type.ownerDocument !== xml || xml.documentElement.namespaceURI !== 'urn:doc') return 'xml';
-        const html = implView.createHTMLDocument('new title');
+        const html = proto.createHTMLDocument.call(impl, 'new title');
         if (html === other || html.title !== 'new title' || other.title !== 'Owner') return 'html';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

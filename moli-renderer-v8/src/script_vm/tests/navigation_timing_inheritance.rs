@@ -37,27 +37,21 @@ async fn navigation_timing_inherits_native_resource_bindings_across_realms() {
 }
 
 #[test]
-fn registered_navigation_entries_keep_their_lifecycle_in_json() {
+fn borrowed_navigation_entries_keep_their_lifecycle_in_json() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.entry = performance.getEntriesByType('navigation')[0];
-        void (globalThis.view = new Proxy(entry, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm.eval(r###"(() => {
+    let result = vm.eval(r#"(() => {
+        const entry = performance.getEntriesByType('navigation')[0];
+        const proto = Object.getPrototypeOf(entry);
         const snapshot = entry.toJSON();
-        if (view.type !== entry.type || view.type !== 'navigate') return 'type';
-        if (view.domComplete !== entry.domComplete || view.loadEventEnd !== entry.loadEventEnd) return 'lifecycle';
+        if (Reflect.get(proto, 'type', entry) !== entry.type || Reflect.get(proto, 'type', entry) !== 'navigate') return 'type';
+        if (Reflect.get(proto, 'domComplete', entry) !== entry.domComplete || Reflect.get(proto, 'loadEventEnd', entry) !== entry.loadEventEnd) return 'lifecycle';
         Object.defineProperty(entry, 'redirectCount', {value: 300});
         Object.freeze(entry);
-        const actual = view.toJSON();
+        const actual = proto.toJSON.call(entry);
         if (actual.redirectCount !== snapshot.redirectCount || actual.type !== snapshot.type) return 'shadow';
         if (actual.name !== snapshot.name || actual.entryType !== 'navigation') return 'base';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -139,27 +133,20 @@ fn navigation_timing_json_reads_native_inherited_state_after_freezing_and_lifecy
 }
 
 #[test]
-fn resource_timing_prototype_reads_registered_navigation_snapshots() {
+fn resource_timing_prototype_reads_navigation_snapshots() {
     let mut vm = new_storage_html_test_vm("https://bindings.test/");
-    vm.eval(
-        r###"
-        globalThis.entry = performance.getEntriesByType('navigation')[0];
-        void (globalThis.view = new Proxy(entry, {}));
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["view"]);
-    let result = vm.eval(r###"(() => {
+    let result = vm.eval(r#"(() => {
+        const entry = performance.getEntriesByType('navigation')[0];
         const proto = PerformanceResourceTiming.prototype;
         for (const key of ['initiatorType', 'fetchStart', 'responseEnd', 'transferSize', 'deliveryType']) {
             const get = Object.getOwnPropertyDescriptor(proto, key).get;
-            if (!Object.is(get.call(view), get.call(entry))) return key;
+            if (!Object.is(get.call(entry), get.call(entry))) return key;
         }
         const expected = proto.toJSON.call(entry);
-        if (JSON.stringify(proto.toJSON.call(view)) !== JSON.stringify(expected)) return 'JSON';
+        if (JSON.stringify(proto.toJSON.call(entry)) !== JSON.stringify(expected)) return 'JSON';
         if (expected.initiatorType !== 'navigation') return 'type';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

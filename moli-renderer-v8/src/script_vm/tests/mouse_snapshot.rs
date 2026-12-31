@@ -332,24 +332,18 @@ fn realtime_mouse_preserves_only_ranges_created_during_focus() {
 }
 
 #[test]
-fn registered_caret_positions_retain_hit_test_coordinates() {
+fn borrowed_caret_positions_retain_hit_test_coordinates() {
     let mut vm = focused_mouse_editor();
-    vm.eval(
-        r###"
-        globalThis.position = document.caretPositionFromPoint(60, 60);
-        globalThis.positionView = new Proxy(position, {});
-    "###,
-    )
-    .unwrap();
-    register_test_web_api_proxies(&mut vm, &["positionView"]);
-    let result = vm.eval(r###"(() => {
-        if (position.offsetNode !== editor.firstChild || positionView.offsetNode !== position.offsetNode ||
-            positionView.offset !== position.offset) return 'boundary';
+    let result = vm.eval(r#"(() => {
+        const position = document.caretPositionFromPoint(60, 60);
+        const proto = Object.getPrototypeOf(position);
+        if (position.offsetNode !== editor.firstChild || Reflect.get(proto, 'offsetNode', position) !== position.offsetNode ||
+            Reflect.get(proto, 'offset', position) !== position.offset) return 'boundary';
         const a = position.getClientRect();
-        const b = positionView.getClientRect();
+        const b = proto.getClientRect.call(position);
         if (a === b || a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height) return 'rect';
         return 'ok';
-    })()"###).unwrap();
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }
 

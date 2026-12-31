@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn registered_index_cursors_retain_the_request_and_both_keys() {
+async fn borrowed_index_cursors_retain_the_request_and_both_keys() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
@@ -25,15 +25,14 @@ async fn registered_index_cursors_retain_the_request_and_both_keys() {
     .await;
     page.eval(
         r#"
-        globalThis.cursorView = new Proxy(cursor, {});
+        const proto = Object.getPrototypeOf(cursor);
     "#,
     )
     .unwrap();
-    register_test_web_api_proxies(&mut page, &["cursorView"]);
     let result = run(&mut page, &loader, r#"
-        if (cursorView.source !== idx || cursorView.request !== req || cursorView.direction !== 'prev') return 'origin';
-        if (cursorView.key !== 'first' || cursorView.primaryKey !== 41 || cursorView.value !== cursor.value) return 'position';
-        try { cursorView.continue(); return 'continued'; }
+        if (Reflect.get(proto, 'source', cursor) !== idx || Reflect.get(proto, 'request', cursor) !== req || Reflect.get(proto, 'direction', cursor) !== 'prev') return 'origin';
+        if (Reflect.get(proto, 'key', cursor) !== 'first' || Reflect.get(proto, 'primaryKey', cursor) !== 41 || Reflect.get(proto, 'value', cursor) !== cursor.value) return 'position';
+        try { proto.continue.call(cursor); return 'continued'; }
         catch (e) { if (e.name !== 'TransactionInactiveError') throw e; }
         db.close();
         return true;
@@ -96,7 +95,7 @@ async fn idb_sqlite_get_all_batches_preserve_web_index_records_keys_and_request_
 }
 
 #[tokio::test]
-async fn registered_index_records_reuse_both_key_caches_and_the_value() {
+async fn borrowed_index_records_reuse_both_key_caches_and_the_value() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut page = page(&manager, &loader);
@@ -118,15 +117,14 @@ async fn registered_index_records_reuse_both_key_caches_and_the_value() {
     .await;
     page.eval(
         r#"
-        globalThis.recordView = new Proxy(record, {});
+        const proto = Object.getPrototypeOf(record);
     "#,
     )
     .unwrap();
-    register_test_web_api_proxies(&mut page, &["recordView"]);
     let result = run(&mut page, &loader, r#"
-        if (recordView.key.join() !== 'a,3' || recordView.primaryKey.join() !== 'key,17') return 'keys';
-        if (recordView.key !== record.key || record.primaryKey !== recordView.primaryKey) return 'cache';
-        if (recordView.value !== record.value || recordView.value.sub !== 3) return 'value';
+        if (Reflect.get(proto, 'key', record).join() !== 'a,3' || Reflect.get(proto, 'primaryKey', record).join() !== 'key,17') return 'keys';
+        if (Reflect.get(proto, 'key', record) !== record.key || record.primaryKey !== Reflect.get(proto, 'primaryKey', record)) return 'cache';
+        if (Reflect.get(proto, 'value', record) !== record.value || Reflect.get(proto, 'value', record).sub !== 3) return 'value';
         db.close();
         return true;
     "#).await;
