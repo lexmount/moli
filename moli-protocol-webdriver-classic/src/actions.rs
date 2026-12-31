@@ -494,49 +494,149 @@ pub fn perform_actions_ticks_with_state_and_viewport(
     viewport_bounds: Option<ClassicViewportBounds>,
     action_state: &mut ClassicActionState,
 ) -> Result<Vec<ClassicActionTick>, ClassicError> {
-    let actions = params
-        .get("actions")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            ClassicError::new(
-                ClassicErrorCode::InvalidArgument,
-                "actions must be an array",
-            )
-        })?;
-    let mut source_ids = BTreeSet::new();
-    let mut sources = Vec::new();
-    for action in actions {
-        let source = ClassicActionSource::parse(action, action_state)?;
-        if !source_ids.insert(source.id().to_owned()) {
-            return Err(ClassicError::new(
-                ClassicErrorCode::InvalidArgument,
-                "action source id must be unique",
-            ));
-        }
-        sources.push(source);
-    }
-    assign_touch_identifiers(&mut sources, action_state);
-    let max_ticks = sources
-        .iter()
-        .map(ClassicActionSource::action_count)
-        .max()
-        .unwrap_or(0);
+    let mut sequence = ClassicActionSequence::new(params, action_state)?;
     let mut ticks = Vec::new();
-    let mut cancel_list = Vec::new();
+    while !sequence.finished() {
+        ticks.push(sequence.build_tick(context, element_origins, viewport_bounds)?);
+    }
+    sequence.commit(action_state);
+    Ok(ticks)
+}
 
-    // A request may omit keyboards that still have keys held. For keyboards
-    // present in this request, read their live state in dispatch order.
-    let held = action_state
-        .key_sources
-        .iter()
-        .filter(|(id, _)| !source_ids.contains(*id))
-        .fold(0, |mask, (_, source)| mask | source.modifiers);
-    for tick in 0..max_ticks {
+/// Parsed sources retain pointer positions, pressed keys and contact IDs as
+/// ticks run. Resolve element origins just before the tick that uses them.
+pub struct ClassicActionSequence {
+    sources: Vec<ClassicActionSource>,
+    tick: usize,
+    max_ticks: usize,
+    held: u8,
+    cancel_list: Vec<ClassicActionCancel>,
+}
+
+impl ClassicActionSequence {
+    pub fn prepare(
+        context: &ClassicDevToolsCommandContext,
+        params: &Value,
+        state: &ClassicActionState,
+    ) -> Result<Self, ClassicError> {
+        // Reject malformed actions anywhere in the request before sending input.
+        // The command parser needs an origin for offsets, but only dispatch
+        // resolves live elements and checks the resulting viewport coordinates.
+        let mut validation = Self::new(params, state)?;
+        if validation.max_ticks <= 1 {
+            return Ok(validation);
+        }
+        let origins = action_element_origin_ids(params)?
+            .into_iter()
+            .map(|id| (id, ClassicViewportPoint { x: 0.0, y: 0.0 }))
+            .collect();
+        while !validation.finished() {
+            validation.build_tick(context, &origins, None)?;
+        }
+        Self::new(params, state)
+    }
+
+    fn new(params: &Value, action_state: &ClassicActionState) -> Result<Self, ClassicError> {
+        let actions = params
+            .get("actions")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                ClassicError::new(
+                    ClassicErrorCode::InvalidArgument,
+                    "actions must be an array",
+                )
+            })?;
+        let mut source_ids = BTreeSet::new();
+        let mut sources = Vec::new();
+        for action in actions {
+            let source = ClassicActionSource::parse(action, action_state)?;
+            if !source_ids.insert(source.id().to_owned()) {
+                return Err(ClassicError::new(
+                    ClassicErrorCode::InvalidArgument,
+                    "action source id must be unique",
+                ));
+            }
+            sources.push(source);
+        }
+        assign_touch_identifiers(&mut sources, action_state);
+        let max_ticks = sources
+            .iter()
+            .map(ClassicActionSource::action_count)
+            .max()
+            .unwrap_or(0);
+        // A request may omit keyboards that still have keys held. For keyboards
+        // present in this request, read their live state in dispatch order.
+        let held = action_state
+            .key_sources
+            .iter()
+            .filter(|(id, _)| !source_ids.contains(*id))
+            .fold(0, |mask, (_, source)| mask | source.modifiers);
+
+        Ok(Self {
+            sources,
+            tick: 0,
+            max_ticks,
+            held,
+            cancel_list: Vec::new(),
+        })
+    }
+
+    pub fn finished(&self) -> bool {
+        self.tick == self.max_ticks
+    }
+
+    pub fn element_origin_ids(&self) -> Result<BTreeSet<String>, ClassicError> {
+        let mut ids = BTreeSet::new();
+        for source in &self.sources {
+            let (actions, kind) = match source {
+                ClassicActionSource::Pointer(pointer) => (&pointer.actions, "pointerMove"),
+                ClassicActionSource::Wheel(wheel) => (&wheel.actions, "scroll"),
+                _ => continue,
+            };
+            if let Some(action) = actions.get(self.tick)
+                && action.get("type").and_then(Value::as_str) == Some(kind)
+                && let Some(Value::Object(origin)) = action.get("origin")
+            {
+                ids.insert(element_origin_reference(origin)?);
+            }
+        }
+        Ok(ids)
+    }
+
+    pub fn next_tick(
+        &mut self,
+        context: &ClassicDevToolsCommandContext,
+        element_origins: &ClassicElementOriginViewportPoints,
+        viewport_bounds: ClassicViewportBounds,
+        state: &mut ClassicActionState,
+    ) -> Result<ClassicActionTick, ClassicError> {
+        let tick = self.build_tick(context, element_origins, Some(viewport_bounds))?;
+        // Later references may have gone stale. releaseActions must still
+        // be able to release any keys and buttons held by earlier ticks.
+        self.commit(state);
+        Ok(tick)
+    }
+
+    fn commit(&mut self, state: &mut ClassicActionState) {
+        state.cancel_list.append(&mut self.cancel_list);
+        for source in &self.sources {
+            source.commit_state(state);
+        }
+    }
+
+    fn build_tick(
+        &mut self,
+        context: &ClassicDevToolsCommandContext,
+        element_origins: &ClassicElementOriginViewportPoints,
+        viewport_bounds: Option<ClassicViewportBounds>,
+    ) -> Result<ClassicActionTick, ClassicError> {
+        let sources = &mut self.sources;
+        let mut cancel_list = Vec::new();
         let mut commands = Vec::new();
         let mut duration_ms = 0;
         for index in 0..sources.len() {
             let source = &mut sources[index];
-            let Some(action) = source.action_at(tick) else {
+            let Some(action) = source.action_at(self.tick) else {
                 continue;
             };
             duration_ms = duration_ms.max(source.action_duration_ms(&action)?);
@@ -551,25 +651,21 @@ pub fn perform_actions_ticks_with_state_and_viewport(
             )?;
             for command in &mut commands[first..] {
                 if let AutomationCommand::DispatchMouseEvent(event) = command {
-                    event.modifiers = sources.iter().fold(held, |mask, source| match source {
+                    event.modifiers = sources.iter().fold(self.held, |mask, source| match source {
                         ClassicActionSource::Key(key) => mask | key.modifiers,
                         _ => mask,
                     });
                 }
             }
         }
-        ticks.push(ClassicActionTick {
+
+        self.tick += 1;
+        self.cancel_list.extend(cancel_list);
+        Ok(ClassicActionTick {
             commands: coalesce_tick_touch_dispatch_commands(commands),
             duration_ms,
-        });
+        })
     }
-
-    action_state.cancel_list.extend(cancel_list);
-    for source in sources {
-        source.commit_state(action_state);
-    }
-
-    Ok(ticks)
 }
 
 fn assign_touch_identifiers(
@@ -878,13 +974,13 @@ impl ClassicActionSource {
         }
     }
 
-    fn commit_state(self, action_state: &mut ClassicActionState) {
+    fn commit_state(&self, action_state: &mut ClassicActionState) {
         match self {
             Self::Pointer(source) => {
                 action_state.pointer_sources.insert(
-                    source.id,
+                    source.id.clone(),
                     ClassicPointerInputState {
-                        pointer_type: source.pointer_type,
+                        pointer_type: source.pointer_type.clone(),
                         x: source.x,
                         y: source.y,
                         buttons: source.buttons,
@@ -896,18 +992,18 @@ impl ClassicActionSource {
             }
             Self::Key(source) => {
                 action_state.key_sources.insert(
-                    source.id,
+                    source.id.clone(),
                     ClassicKeyInputState {
-                        pressed: source.pressed,
+                        pressed: source.pressed.clone(),
                         modifiers: source.modifiers,
                     },
                 );
             }
             Self::Wheel(source) => {
-                action_state.wheel_sources.insert(source.id);
+                action_state.wheel_sources.insert(source.id.clone());
             }
             Self::None(source) => {
-                action_state.none_sources.insert(source.id);
+                action_state.none_sources.insert(source.id.clone());
             }
         }
     }

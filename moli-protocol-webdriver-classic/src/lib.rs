@@ -23,9 +23,9 @@ fn geometry_border_quad(
 pub(crate) use commands::required_object_string;
 
 pub use actions::{
-    ClassicActionState, ClassicActionTick, ClassicElementOriginViewportPoints,
-    ClassicViewportBounds, ClassicViewportPoint, action_element_origin_ids,
-    element_center_from_geometry, element_click_input_commands,
+    ClassicActionSequence, ClassicActionState, ClassicActionTick,
+    ClassicElementOriginViewportPoints, ClassicViewportBounds, ClassicViewportPoint,
+    action_element_origin_ids, element_center_from_geometry, element_click_input_commands,
     element_send_keys_focus_viewport_command, element_send_keys_input_commands,
     element_send_keys_prepare_target_command, element_send_keys_text, perform_actions_commands,
     perform_actions_commands_with_element_origins, perform_actions_commands_with_state,

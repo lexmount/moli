@@ -2510,6 +2510,80 @@ async fn webdriver_classic_actions_active_capture_move_handles_removed_target() 
     .await;
 }
 #[tokio::test]
+async fn webdriver_classic_recomputes_element_origins_after_previous_ticks() {
+    // Use the same live geometry as wptrunner. Lazy mode retains the initial
+    // frame while the touch listener removes the preceding sibling.
+    let state = AppState::new_with_storage_partition_and_runtime_config(
+        "127.0.0.1:9222".parse().unwrap(),
+        Arc::new(StoragePartitionState::open(None).unwrap()),
+        NavigationRuntimeConfig::new(
+            protocol_server_test_fetch_config(FetchConfig::default()),
+            OptionalResourceFetchMask::NONE,
+            true,
+            LayoutPolicy::Realtime,
+        ),
+        crate::config::DEFAULT_SCREENCAST_INTERVAL_MS,
+        BrowserInstanceControl::new(),
+    )
+    .unwrap();
+    let app = build_router(state);
+    let session = classic_request_json(app.clone(), Method::POST, "/session").await;
+    let session_id = session["value"]["sessionId"].as_str().unwrap();
+    let url = r#"data:text/html,<!doctype html>
+        <style>body { margin:0 } div { width:100px; height:80px }</style>
+        <div id=first></div><div id=second></div>
+        <script>
+          window.hits = [];
+          document.addEventListener('touchstart', e => {
+            hits.push([e.target.id, e.changedTouches[0].clientY]);
+            if (e.target.id === 'first') e.target.remove();
+          });
+        </script>"#;
+    let response = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/url"),
+        json!({"url":url}),
+    )
+    .await;
+    assert_eq!(response, json!({"value":null}));
+    let element = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/element"),
+        json!({"using":"css selector","value":"#second"}),
+    )
+    .await;
+    let response = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/actions"),
+        json!({"actions":[
+          {"type":"pointer","id":"finger-a","parameters":{"pointerType":"touch"},"actions":[
+             {"type":"pointerMove","origin":"viewport","x":50,"y":40},
+             {"type":"pointerDown","button":0},
+             {"type":"pause"},{"type":"pause"},{"type":"pointerUp","button":0}
+          ]},
+          {"type":"pointer","id":"finger-b","parameters":{"pointerType":"touch"},"actions":[
+             {"type":"pause"},{"type":"pause"},
+             {"type":"pointerMove","origin":element["value"],"x":0,"y":0},
+             {"type":"pointerDown","button":0},{"type":"pointerUp","button":0}
+          ]}
+        ]}),
+    )
+    .await;
+    assert_eq!(response, json!({"value":null}));
+    let hits = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/execute/sync"),
+        json!({"script":"return window.hits","args":[]}),
+    )
+    .await;
+    assert_eq!(hits, json!({"value":[["first",40],["second",40]]}));
+    let _ = classic_request_json(app, Method::DELETE, &format!("/session/{session_id}")).await;
+}
+#[tokio::test]
 async fn webdriver_classic_coordinate_actions_dispatch_after_tick_delay() {
     let app = build_router(test_state());
 

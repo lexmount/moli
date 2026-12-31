@@ -34,22 +34,21 @@ use moli_protocol::{
 };
 use moli_protocol_webdriver_classic::{
     CLASSIC_ELEMENT_REFERENCE_KEY, CLASSIC_FRAME_REFERENCE_KEY, CLASSIC_SHADOW_ROOT_REFERENCE_KEY,
-    CLASSIC_WINDOW_REFERENCE_KEY, ClassicDevToolsCommandContext,
+    CLASSIC_WINDOW_REFERENCE_KEY, ClassicActionSequence, ClassicDevToolsCommandContext,
     ClassicElementOriginViewportPoints, ClassicError, ClassicErrorCode, ClassicPageLoadStrategy,
     ClassicPromptHandler, ClassicUnhandledPromptBehavior, ClassicViewportBounds,
-    action_element_origin_ids, active_element_command, alert_handle_command, alert_text_command,
-    classic_attribute_value, classic_error_from_devtools_error, classic_property_value,
-    classic_rect_from_geometry, classic_shadow_root_reference, classic_text_value,
-    clear_element_command, create_initial_target_command, current_url_command,
-    delete_session_response, describe_node_command, describe_node_reference_command,
-    element_center_from_geometry, element_click_command, element_geometry_prepare_commands,
-    element_screenshot_command, element_scroll_into_view_command,
-    element_send_keys_focus_viewport_command, element_send_keys_input_commands,
-    element_send_keys_prepare_target_command, element_send_keys_text, execute_async_command,
-    execute_sync_command, find_element_command, find_element_command_with_root,
-    get_element_attributes_reference_command, get_element_computed_label_command,
-    get_element_computed_role_command, get_element_css_value_command,
-    get_element_displayed_command, get_element_enabled_command,
+    active_element_command, alert_handle_command, alert_text_command, classic_attribute_value,
+    classic_error_from_devtools_error, classic_property_value, classic_rect_from_geometry,
+    classic_shadow_root_reference, classic_text_value, clear_element_command,
+    create_initial_target_command, current_url_command, delete_session_response,
+    describe_node_command, describe_node_reference_command, element_center_from_geometry,
+    element_click_command, element_geometry_prepare_commands, element_screenshot_command,
+    element_scroll_into_view_command, element_send_keys_focus_viewport_command,
+    element_send_keys_input_commands, element_send_keys_prepare_target_command,
+    element_send_keys_text, execute_async_command, execute_sync_command, find_element_command,
+    find_element_command_with_root, get_element_attributes_reference_command,
+    get_element_computed_label_command, get_element_computed_role_command,
+    get_element_css_value_command, get_element_displayed_command, get_element_enabled_command,
     get_element_property_reference_command, get_element_rect_reference_command,
     get_element_rendered_text_command, get_element_text_reference_command, history_traversal_entry,
     layout_metrics_command, matched_capabilities_from_new_session_params, navigate_command,
@@ -4765,9 +4764,9 @@ async fn webdriver_classic_element_geometry(
 async fn webdriver_classic_action_element_origin_points(
     binding: &ClassicSessionBinding,
     context: &ClassicDevToolsCommandContext,
-    params: &serde_json::Value,
+    sequence: &ClassicActionSequence,
 ) -> Result<ClassicElementOriginViewportPoints, ClassicError> {
-    let element_ids = action_element_origin_ids(params)?;
+    let element_ids = sequence.element_origin_ids()?;
     let mut origins = ClassicElementOriginViewportPoints::new();
     for element_id in element_ids {
         let geometry = webdriver_classic_element_geometry(binding, context, &element_id).await?;
@@ -4845,26 +4844,36 @@ pub(super) async fn webdriver_classic_perform_actions(
     };
     let context = classic_browsing_context(&binding);
     let input_context = classic_top_level_context(&binding);
-    let element_origins =
-        match webdriver_classic_action_element_origin_points(&binding, &context, &params).await {
-            Ok(element_origins) => element_origins,
-            Err(error) => return classic_error_into_response(error),
-        };
+    let mut sequence = match state.classic_session_registry.lock().action_sequence(
+        &session_id,
+        &input_context,
+        &params,
+    ) {
+        Ok(sequence) => sequence,
+        Err(error) => return classic_error_into_response(error),
+    };
     let viewport_bounds = match webdriver_classic_viewport_bounds(&binding, &input_context).await {
         Ok(viewport_bounds) => viewport_bounds,
         Err(error) => return classic_error_into_response(error),
     };
-    let ticks = match state.classic_session_registry.lock().perform_actions_ticks(
-        &session_id,
-        &input_context,
-        &params,
-        &element_origins,
-        viewport_bounds,
-    ) {
-        Ok(ticks) => ticks,
-        Err(error) => return classic_error_into_response(error),
-    };
-    for tick in ticks {
+    while !sequence.finished() {
+        let element_origins =
+            match webdriver_classic_action_element_origin_points(&binding, &context, &sequence)
+                .await
+            {
+                Ok(element_origins) => element_origins,
+                Err(error) => return classic_error_into_response(error),
+            };
+        let tick = match state.classic_session_registry.lock().next_action_tick(
+            &session_id,
+            &input_context,
+            &mut sequence,
+            &element_origins,
+            viewport_bounds,
+        ) {
+            Ok(tick) => tick,
+            Err(error) => return classic_error_into_response(error),
+        };
         if let Err(error) = webdriver_classic_execute_empty_commands(
             &binding,
             tick.commands,

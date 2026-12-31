@@ -18,11 +18,10 @@ use moli_protocol::{
     },
 };
 use moli_protocol_webdriver_classic::{
-    ClassicActionTick, ClassicDevToolsCommandContext, ClassicElementOriginViewportPoints,
-    ClassicError, ClassicErrorCode, ClassicPageLoadStrategy, ClassicSessionRegistry,
-    ClassicTimeouts, ClassicUnhandledPromptBehavior, ClassicViewportBounds, ClassicWindowPosition,
-    perform_actions_ticks_with_state_and_viewport,
-    release_actions_commands as build_release_actions_commands,
+    ClassicActionSequence, ClassicActionTick, ClassicDevToolsCommandContext,
+    ClassicElementOriginViewportPoints, ClassicError, ClassicErrorCode, ClassicPageLoadStrategy,
+    ClassicSessionRegistry, ClassicTimeouts, ClassicUnhandledPromptBehavior, ClassicViewportBounds,
+    ClassicWindowPosition, release_actions_commands as build_release_actions_commands,
 };
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
@@ -242,27 +241,38 @@ impl ClassicSessionManager {
         self.registry.set_timeouts(session_id, timeouts)
     }
 
-    pub(super) fn perform_actions_ticks(
+    pub(super) fn action_sequence(
         &mut self,
         session_id: &str,
         context: &ClassicDevToolsCommandContext,
         params: &serde_json::Value,
+    ) -> Result<ClassicActionSequence, ClassicError> {
+        ClassicActionSequence::prepare(context, params, self.action_state(session_id)?)
+    }
+
+    pub(super) fn next_action_tick(
+        &mut self,
+        session_id: &str,
+        context: &ClassicDevToolsCommandContext,
+        sequence: &mut ClassicActionSequence,
         element_origins: &ClassicElementOriginViewportPoints,
         viewport_bounds: ClassicViewportBounds,
-    ) -> Result<Vec<ClassicActionTick>, ClassicError> {
-        let Some(action_state) = self.registry.action_state_mut(session_id) else {
-            return Err(ClassicError::new(
-                ClassicErrorCode::InvalidSessionId,
-                "session not found",
-            ));
-        };
-        perform_actions_ticks_with_state_and_viewport(
+    ) -> Result<ClassicActionTick, ClassicError> {
+        sequence.next_tick(
             context,
-            params,
             element_origins,
-            Some(viewport_bounds),
-            action_state,
+            viewport_bounds,
+            self.action_state(session_id)?,
         )
+    }
+
+    fn action_state(
+        &mut self,
+        session_id: &str,
+    ) -> Result<&mut moli_protocol_webdriver_classic::ClassicActionState, ClassicError> {
+        self.registry.action_state_mut(session_id).ok_or_else(|| {
+            ClassicError::new(ClassicErrorCode::InvalidSessionId, "session not found")
+        })
     }
 
     pub(super) fn release_actions_commands(
@@ -270,12 +280,7 @@ impl ClassicSessionManager {
         session_id: &str,
         context: &ClassicDevToolsCommandContext,
     ) -> Result<Vec<AutomationCommand>, ClassicError> {
-        let Some(action_state) = self.registry.action_state_mut(session_id) else {
-            return Err(ClassicError::new(
-                ClassicErrorCode::InvalidSessionId,
-                "session not found",
-            ));
-        };
+        let action_state = self.action_state(session_id)?;
         Ok(build_release_actions_commands(context, action_state))
     }
 

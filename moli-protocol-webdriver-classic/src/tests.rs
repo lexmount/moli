@@ -2392,6 +2392,56 @@ fn collects_action_element_origins_for_pointer_and_wheel_sources() {
 }
 
 #[test]
+fn action_sequence_looks_up_only_current_origins_and_keeps_completed_input() {
+    let context = ClassicDevToolsCommandContext::with_target_id("classic-session-1", "TID-1");
+    let mut state = ClassicActionState::default();
+    let params = json!({"actions": [{
+        "type":"pointer", "id":"mouse",
+        "actions":[
+            {"type":"pointerDown","button":0},
+            {"type":"pointerMove","origin":{"element-6066-11e4-a52e-4f735466cecf":"later"},"x":1,"y":5}
+        ]
+    }]});
+    let mut sequence = ClassicActionSequence::prepare(&context, &params, &state).unwrap();
+    assert!(sequence.element_origin_ids().unwrap().is_empty());
+    let viewport = ClassicViewportBounds::new(100, 100);
+    let mut origins = ClassicElementOriginViewportPoints::new();
+    sequence
+        .next_tick(&context, &origins, viewport, &mut state)
+        .unwrap();
+    assert_eq!(
+        sequence
+            .element_origin_ids()
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["later"]
+    );
+    origins.insert(
+        "later".to_owned(),
+        ClassicViewportPoint::new(50.0, 98.0).unwrap(),
+    );
+    assert_eq!(
+        sequence
+            .next_tick(&context, &origins, viewport, &mut state)
+            .unwrap_err()
+            .code,
+        ClassicErrorCode::MoveTargetOutOfBounds
+    );
+    let commands = release_actions_commands(&context, &mut state);
+    let [AutomationCommand::DispatchMouseEvent(release)] = commands.as_slice() else {
+        panic!("the first button must be released after the invalid move")
+    };
+    assert_eq!(release.event_type, DevToolsMouseEventType::Released);
+
+    let mut invalid = params;
+    invalid["actions"][0]["actions"][1]["x"] = json!("bad offset");
+    assert!(
+        matches!(ClassicActionSequence::prepare(&context, &invalid, &state), Err(error) if error.code == ClassicErrorCode::InvalidArgument)
+    );
+}
+
+#[test]
 fn maps_pointer_actions_with_element_origin_to_shared_input_commands() {
     let context = ClassicDevToolsCommandContext::with_target_id("classic-session-1", "TID-1");
     let mut origins = ClassicElementOriginViewportPoints::new();
