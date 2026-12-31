@@ -1107,6 +1107,12 @@ const TOUCH_POINTER_ID: i32 = 2;
 // this radius cannot become a tap, even if it returns to its starting point.
 const TOUCH_TAP_SLOP: f64 = 16.0;
 
+struct TouchTapRelease {
+    position: InputPosition,
+    target: DomHandle,
+    captured: bool,
+}
+
 pub(crate) enum MouseDispatchCompletion {
     FinishTurn,
     DeferToBatch,
@@ -3808,6 +3814,7 @@ impl ScriptVm {
         let document = self.document_runtime.document_handle();
         let sampled = self._context_host.borrow().published_frame_geometry();
         let result = self.with_default_context_scope(|scope, runtime_ptr| {
+            let mut tap_release = None;
             for (point, contact, _) in &changed_points {
                 let target = contact.target;
                 let pointer_id = touch_pointer_id(point.id);
@@ -3844,19 +3851,19 @@ impl ScriptVm {
                 // Capture callbacks can disconnect the target or release capture.
                 // Resolve the pointer destination afterwards; Touch.target stays fixed.
                 let runtime = unsafe { &*runtime_ptr };
-                let pointer_handle =
-                    if let Some(captured) = runtime.active_pointer_capture_target(pointer_id) {
-                        captured
-                    } else if event_name == "touchstart" {
-                        target
-                    } else {
-                        observable_input_hit_test(
-                            runtime,
-                            document,
-                            moli_layout::LayoutPoint::new(point.x as f32, point.y as f32),
-                        )?
-                        .map_or(target, |hit| hit.handle)
-                    };
+                let capture = runtime.active_pointer_capture_target(pointer_id);
+                let pointer_handle = if let Some(captured) = capture {
+                    captured
+                } else if event_name == "touchstart" {
+                    target
+                } else {
+                    observable_input_hit_test(
+                        runtime,
+                        document,
+                        moli_layout::LayoutPoint::new(point.x as f32, point.y as f32),
+                    )?
+                    .map_or(target, |hit| hit.handle)
+                };
                 let root_to_frame = runtime
                     .dom_host()
                     .owner_document_handle(pointer_handle)
@@ -3892,6 +3899,15 @@ impl ScriptVm {
                 {
                     inherit_pointer_input_timestamp(scope, event, &mut pointer_trigger);
                     if pointer_event_name == "pointerup" {
+                        // A pointerup listener can release capture before the tap
+                        // generates click. Keep the target used for this dispatch.
+                        if tap.is_some_and(|candidate| candidate.id == point.id) {
+                            tap_release = Some(TouchTapRelease {
+                                position: touch.position,
+                                target: pointer_handle,
+                                captured: capture.is_some(),
+                            });
+                        }
                         unsafe { &mut *runtime_ptr }.notify_input_user_activation(pointer_handle);
                     }
                     let dispatched = dispatch_native_pointer_event(
@@ -3983,13 +3999,11 @@ impl ScriptVm {
             {
                 candidate.schedule_long_press(scope, unsafe { &mut *runtime_ptr }, *source);
             }
-            if event_name == "touchend"
+            if let Some(release) = tap_release
                 && let Some(candidate) = tap.take()
-                && let Some((point, ..)) =
-                    changed_points.iter().find(|(p, ..)| p.id == candidate.id)
             {
                 let (outcome, click) =
-                    dispatch_touch_tap_activation(scope, runtime_ptr, candidate, point.x, point.y)?;
+                    dispatch_touch_tap_activation(scope, runtime_ptr, candidate, release)?;
                 completed_tap = click;
                 return Ok(outcome);
             }
