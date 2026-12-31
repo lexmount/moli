@@ -90,17 +90,19 @@ pub(super) fn dispatch_download_navigation_event<'s>(
     if outcome.abort_error.is_some() {
         return false;
     }
-    if !outcome.proceed || !navigation_document_is_live(scope, owner) {
-        let error = navigation_dom_exception(scope, "Navigation was canceled", "AbortError");
-        finish_download_navigation_error(scope, navigation, &outcome, error, &current_href);
-        return false;
+    let proceed = outcome.proceed && navigation_document_is_live(scope, owner);
+    if !proceed || !outcome.intercepted {
+        // Even when the download proceeds, its navigate event ends synchronously
+        // with an abort. An initial empty document may have skipped dispatch.
+        if outcome.signal.is_some() {
+            let error = navigation_dom_exception(scope, "Navigation was canceled", "AbortError");
+            finish_download_navigation_error(scope, navigation, &outcome, error, &current_href);
+        }
+        return proceed;
     }
     if let Some(error) = outcome.precommit_error {
         finish_download_navigation_error(scope, navigation, &outcome, error, &current_href);
         return false;
-    }
-    if !outcome.intercepted {
-        return true;
     }
     cancel_pending_same_document_navigation_finishes(scope, navigation);
     let effective_href = outcome.redirected_url.as_deref().unwrap_or(href).to_owned();

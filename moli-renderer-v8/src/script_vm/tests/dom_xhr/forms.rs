@@ -5709,6 +5709,42 @@ fn anchor_download_click_returns_pending_download_without_navigation() {
 }
 
 #[test]
+fn download_aborts_navigation_before_click_returns_even_when_download_proceeds() {
+    let mut vm = new_parsed_test_vm(
+        "https://download.test/",
+        r#"<!doctype html><a href="/file.txt" download>download</a>"#,
+    );
+    for cancel in [false, true] {
+        let result = vm
+            .eval(&format!(
+                r#"
+(() => {{
+  const events = [];
+  let signal;
+  navigation.onnavigate = e => {{
+    events.push(e.type);
+    signal = e.signal;
+    signal.onabort = () => events.push('abort');
+    if ({cancel}) e.preventDefault();
+  }};
+  navigation.onnavigateerror = e => events.push(e.type, e.error.name, e.error === signal.reason);
+  navigation.onnavigatesuccess = e => events.push(e.type);
+  document.querySelector('a').click();
+  return events.join('|');
+}})()
+"#
+            ))
+            .unwrap();
+        assert_eq!(result, "navigate|abort|navigateerror|AbortError|true");
+        assert_eq!(
+            vm.take_pending_download_activations().len(),
+            usize::from(!cancel)
+        );
+        assert!(vm.take_pending_location_navigation_with_seed().is_none());
+    }
+}
+
+#[test]
 fn download_navigate_event_preserves_the_url_and_distinguishes_empty_fragments() {
     let mut vm = new_parsed_test_vm(
         "https://download.test/file%23name",
