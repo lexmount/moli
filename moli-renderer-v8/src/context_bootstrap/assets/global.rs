@@ -336,6 +336,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CSSFontFeatureValuesMap::NAME
             | api::CanvasGradient::NAME
             | api::CanvasPattern::NAME
+            | api::CanvasRenderingContext2D::NAME
             | api::ChapterInformation::NAME
             | api::CloseWatcher::NAME
             | api::CompressionStream::NAME

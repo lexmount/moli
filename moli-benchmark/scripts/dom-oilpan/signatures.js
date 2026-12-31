@@ -262,6 +262,8 @@
     buttonType: stable(() => document.createElement('button'), v => v.type),
     htmlTitle: stable(() => document.createElement('div'), v => v.title),
     classListLength: stable(classTokens, v => v.length),
+    canvasGlobalAlpha: stable(() => document.createElement('canvas').getContext('2d'), v => v.globalAlpha),
+    canvasLineWidth: stable(() => document.createElement('canvas').getContext('2d'), v => v.lineWidth),
     classListValue: stable(classTokens, v => v.value),
     textLength: stable(() => document.createTextNode('hello'), v => v.length),
     attrName: stable(() => document.createAttribute('name'), v => v.name),
