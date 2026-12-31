@@ -10166,6 +10166,57 @@ fn exec_command_inline_decorations_preserve_unselected_text_and_other_lines() {
 }
 
 #[test]
+fn exec_command_rebuilds_the_explicit_decoration_of_a_selected_span() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-decoration.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  document.execCommand("styleWithCSS", false, "true");
+  for (const [command, original, expected] of [
+    ["underline", "line-through dotted blue", "underline line-through"],
+    ["strikeThrough", "blink underline overline", "underline overline line-through"],
+    ["underline", "blink underline overline line-through", "overline line-through"],
+    ["strikeThrough", "underline line-through wavy red 2px", "underline"],
+  ]) {
+    box.innerHTML = 'a<span style="color:green; text-decoration:' + original + '">bcd</span>e';
+    const before = box.innerHTML;
+    const span = box.firstElementChild;
+    selection.setBaseAndExtent(span.firstChild, 3, span.firstChild, 0);
+    if (!document.execCommand(command) || box.firstElementChild !== span ||
+        span.style.textDecoration !== expected || span.style.color !== "green" ||
+        selection.direction !== "backward" || selection.toString() !== "bcd")
+      return [command, original, box.innerHTML].join("|");
+    const after = box.innerHTML;
+    if (!document.execCommand("undo") || box.innerHTML !== before ||
+        !document.execCommand("redo") || box.innerHTML !== after)
+      return "history: " + original;
+  }
+
+  box.innerHTML = '<span style="text-decoration:underline line-through dotted blue">abc</span>';
+  const span = box.firstChild;
+  selection.setBaseAndExtent(span.firstChild, 1, span.firstChild, 2);
+  if (!document.execCommand("underline") || span.style.textDecorationLine !== "line-through" ||
+      span.style.textDecorationStyle !== "dotted" || span.style.textDecorationColor !== "blue" ||
+      selection.toString() !== "b")
+    return box.innerHTML;
+
+  box.innerHTML = '<span style="text-decoration:underline blink red">abc</span>';
+  selection.selectAllChildren(box.firstChild);
+  return document.execCommand("underline") && box.innerHTML === "abc" ? "ok" : box.innerHTML;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_inline_decorations_join_selected_runs() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-decoration.test/",

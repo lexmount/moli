@@ -2362,7 +2362,13 @@ impl InlineStyleEdit<'_, '_, '_> {
             let remove_tag = originally_presentational
                 && !element.has_attribute("is")
                 && (style.is_semantic(self.dom().node(node)?) || remaining.is_empty());
-            if let Some(declared) = &declared {
+            if let Some(declared) = &declared
+                && self.css
+                && element.is_html_element("span")
+                && outside.is_empty()
+            {
+                self.rewrite_span_decoration(node, remaining, declared)?;
+            } else if let Some(declared) = &declared {
                 let property = if declared.simple_shorthand {
                     TEXT_DECORATION
                 } else {
@@ -2559,6 +2565,12 @@ impl InlineStyleEdit<'_, '_, '_> {
         if !self.css {
             return Some(false);
         }
+        if element.is_html_element("span")
+            && let Some(declared) = &declared
+        {
+            self.rewrite_span_decoration(node, lines | line, declared)?;
+            return Some(true);
+        }
         let node = if replace {
             self.replace_inline_tag(node, "span")?
         } else {
@@ -2566,6 +2578,28 @@ impl InlineStyleEdit<'_, '_, '_> {
         };
         self.write_decoration_lines(node, lines | line, &style, declared)?;
         Some(true)
+    }
+
+    fn rewrite_span_decoration(
+        &mut self,
+        node: DomHandle,
+        lines: TextDecorationLine,
+        declared: &DeclaredDecoration,
+    ) -> Option<()> {
+        // CSS editing rebuilds a fully selected span's explicit decoration from
+        // its visible lines. Reset the old appearance only on that run.
+        let lines = lines - TextDecorationLine::BLINK;
+        let property = if declared.simple_shorthand || !declared.appearance.is_empty() {
+            TEXT_DECORATION
+        } else {
+            TEXT_DECORATION_LINE
+        };
+        let value = if lines.is_empty() {
+            String::new()
+        } else {
+            lines.to_css_string()
+        };
+        self.write_style(node, property, &value, declared.important)
     }
 
     fn decorate_existing_span(
