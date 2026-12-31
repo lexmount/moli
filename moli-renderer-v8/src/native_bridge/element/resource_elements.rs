@@ -1517,7 +1517,7 @@ pub(super) struct SvgScriptElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGImageElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGImageElement, enumerable, signature)]
 pub(super) struct SvgImageElementPrototypeDeclaration {
     #[webapi(
         accessor_property = "decoding",
@@ -2625,7 +2625,7 @@ pub(super) struct SvgAElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGMarkerElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGMarkerElement, enumerable, signature)]
 pub(super) struct SvgMarkerElementPrototypeDeclaration {
     #[webapi(
         accessor_property,

@@ -479,6 +479,47 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::RTCEncodedAudioFrame::NAME
             | api::RTCEncodedVideoFrame::NAME
             | api::SVGAnimatedAngle::NAME
+            | api::SVGAngle::NAME
+            | api::SVGAnimatedEnumeration::NAME
+            | api::SVGAnimatedNumber::NAME
+            | api::SVGAnimatedRect::NAME
+            | api::SVGAnimatedString::NAME
+            | api::SVGAnimationElement::NAME
+            | api::SVGCircleElement::NAME
+            | api::SVGClipPathElement::NAME
+            | api::SVGComponentTransferFunctionElement::NAME
+            | api::SVGEllipseElement::NAME
+            | api::SVGFEBlendElement::NAME
+            | api::SVGFEColorMatrixElement::NAME
+            | api::SVGFECompositeElement::NAME
+            | api::SVGFEConvolveMatrixElement::NAME
+            | api::SVGFEDisplacementMapElement::NAME
+            | api::SVGFEDropShadowElement::NAME
+            | api::SVGFEGaussianBlurElement::NAME
+            | api::SVGFEMergeNodeElement::NAME
+            | api::SVGFEMorphologyElement::NAME
+            | api::SVGFETurbulenceElement::NAME
+            | api::SVGFilterElement::NAME
+            | api::SVGGeometryElement::NAME
+            | api::SVGGradientElement::NAME
+            | api::SVGGraphicsElement::NAME
+            | api::SVGImageElement::NAME
+            | api::SVGLength::NAME
+            | api::SVGLineElement::NAME
+            | api::SVGLinearGradientElement::NAME
+            | api::SVGMPathElement::NAME
+            | api::SVGMarkerElement::NAME
+            | api::SVGMaskElement::NAME
+            | api::SVGMatrix::NAME
+            | api::SVGPatternElement::NAME
+            | api::SVGRadialGradientElement::NAME
+            | api::SVGRect::NAME
+            | api::SVGRectElement::NAME
+            | api::SVGSVGElement::NAME
+            | api::SVGTextContentElement::NAME
+            | api::SVGTextPathElement::NAME
+            | api::SVGTextPositioningElement::NAME
+            | api::SVGTransform::NAME
             | api::SVGAnimatedBoolean::NAME
             | api::SVGAnimatedInteger::NAME
             | api::SVGAnimatedLength::NAME

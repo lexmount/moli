@@ -171,6 +171,47 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::PluginArray::DESCRIPTOR, true),
             (api::ModelContext::DESCRIPTOR, true),
             (api::DOMParser::DESCRIPTOR, true),
+            (api::SVGAngle::DESCRIPTOR, true),
+            (api::SVGAnimatedEnumeration::DESCRIPTOR, true),
+            (api::SVGAnimatedNumber::DESCRIPTOR, true),
+            (api::SVGAnimatedRect::DESCRIPTOR, true),
+            (api::SVGAnimatedString::DESCRIPTOR, true),
+            (api::SVGAnimationElement::DESCRIPTOR, true),
+            (api::SVGCircleElement::DESCRIPTOR, true),
+            (api::SVGClipPathElement::DESCRIPTOR, true),
+            (api::SVGComponentTransferFunctionElement::DESCRIPTOR, true),
+            (api::SVGEllipseElement::DESCRIPTOR, true),
+            (api::SVGFEBlendElement::DESCRIPTOR, true),
+            (api::SVGFEColorMatrixElement::DESCRIPTOR, true),
+            (api::SVGFECompositeElement::DESCRIPTOR, true),
+            (api::SVGFEConvolveMatrixElement::DESCRIPTOR, true),
+            (api::SVGFEDisplacementMapElement::DESCRIPTOR, true),
+            (api::SVGFEDropShadowElement::DESCRIPTOR, true),
+            (api::SVGFEGaussianBlurElement::DESCRIPTOR, true),
+            (api::SVGFEMergeNodeElement::DESCRIPTOR, true),
+            (api::SVGFEMorphologyElement::DESCRIPTOR, true),
+            (api::SVGFETurbulenceElement::DESCRIPTOR, true),
+            (api::SVGFilterElement::DESCRIPTOR, true),
+            (api::SVGGeometryElement::DESCRIPTOR, true),
+            (api::SVGGradientElement::DESCRIPTOR, true),
+            (api::SVGGraphicsElement::DESCRIPTOR, true),
+            (api::SVGImageElement::DESCRIPTOR, true),
+            (api::SVGLength::DESCRIPTOR, true),
+            (api::SVGLineElement::DESCRIPTOR, true),
+            (api::SVGLinearGradientElement::DESCRIPTOR, true),
+            (api::SVGMPathElement::DESCRIPTOR, true),
+            (api::SVGMarkerElement::DESCRIPTOR, true),
+            (api::SVGMaskElement::DESCRIPTOR, true),
+            (api::SVGMatrix::DESCRIPTOR, true),
+            (api::SVGPatternElement::DESCRIPTOR, true),
+            (api::SVGRadialGradientElement::DESCRIPTOR, true),
+            (api::SVGRect::DESCRIPTOR, true),
+            (api::SVGRectElement::DESCRIPTOR, true),
+            (api::SVGSVGElement::DESCRIPTOR, true),
+            (api::SVGTextContentElement::DESCRIPTOR, true),
+            (api::SVGTextPathElement::DESCRIPTOR, true),
+            (api::SVGTextPositioningElement::DESCRIPTOR, true),
+            (api::SVGTransform::DESCRIPTOR, true),
             (api::SVGAnimatedLength::DESCRIPTOR, true),
             (api::SVGNumberList::DESCRIPTOR, true),
             (api::SVGPointList::DESCRIPTOR, true),
@@ -275,6 +316,77 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn window_svg_values_support_created_and_attribute_backed_receivers() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = other.document.createElementNS(ns, 'svg');
+        svg.setAttribute("width", "10");
+        const transform = svg.createSVGTransform();
+        const matrix = transform.matrix;
+        const rect = svg.createSVGRect();
+        const angle = svg.createSVGAngle();
+        getters(realm, 'SVGTransform', transform, ['type', 'angle']);
+        getters(realm, 'SVGMatrix', matrix, ['a', 'd']);
+        getters(realm, 'SVGRect', rect, ['x', 'height']);
+        getters(realm, 'SVGAngle', angle, ['value', 'unitType']);
+        getters(realm, 'SVGAnimatedString', svg.className, ['baseVal']);
+        getters(realm, 'SVGAnimatedRect', svg.viewBox, ['baseVal']);
+        const {get, set} = Object.getOwnPropertyDescriptor(realm.SVGLength.prototype, 'value');
+        for (const length of [svg.createSVGLength(), svg.width.baseVal]) {
+          check(realm, length, get);
+          check(realm, length, set);
+          Object.setPrototypeOf(length, null);
+          set.call(length, 25);
+          assert(get.call(length) === 25, 'SVG length');
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_svg_members_accept_live_and_parsed_native_descendants() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const ns = 'http://www.w3.org/2000/svg';
+        const doc = new other.DOMParser().parseFromString(
+          '<svg xmlns="' + ns + '"><rect width="13"/><linearGradient/></svg>', 'image/svg+xml');
+        for (const svg of [doc.documentElement, other.document.createElementNS(ns, 'svg')]) {
+          const create = realm.SVGSVGElement.prototype.createSVGLength;
+          check(realm, svg, create);
+          assert(create.call(svg).value === 0, 'new SVG length');
+        }
+        const rect = doc.querySelector('rect');
+        const gradient = doc.querySelector('linearGradient');
+        getters(realm, 'SVGGraphicsElement', rect, ['transform']);
+        getters(realm, 'SVGRectElement', rect, ['width', 'height']);
+        getters(realm, 'SVGGradientElement', gradient, ['gradientTransform']);
+        getters(realm, 'SVGLinearGradientElement', gradient, ['x1']);
+        const read = Object.getOwnPropertyDescriptor(realm.SVGRectElement.prototype, 'width').get;
+        const width = rect.width;
+        Object.setPrototypeOf(rect, null);
+        assert(read.call(rect) === width && width.baseVal.value === 13, 'live SVG width');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
 }
 
 #[test]
