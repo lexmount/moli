@@ -475,7 +475,13 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
         );
         OWNERSHIP_CHECKS.set(0);
         assert!(eval(scope, "late.kind === 'Sibling'"));
-        assert_eq!(OWNERSHIP_CHECKS.take(), 1);
+        assert_eq!(OWNERSHIP_CHECKS.take(), usize::from(!enabled));
+        assert!(eval(
+            scope,
+            "Object.setPrototypeOf(late, null); desc('kind').get.call(late) === 'Sibling'"
+        ));
+        // Neither prior success nor an unchanged JS shape proves ownership
+        // of a different native ID on the next call.
         assert!(late.set_internal_field(0, sample_id));
         assert!(eval(
             scope,
