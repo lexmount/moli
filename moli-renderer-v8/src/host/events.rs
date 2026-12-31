@@ -1578,8 +1578,8 @@ fn event_source_target_handle<'s>(
     host_ptr: *mut PageScriptHost,
     state: EventState<'s>,
 ) -> Option<EventTargetHandle> {
-    // ToggleEvent/CommandEvent retain their original source and retarget it
-    // on every getter read, including outside dispatch and after tree changes.
+    // Leave the source intact for getters that retarget it on every read,
+    // including outside dispatch and after tree changes.
     let value = state.get(scope, "source")?;
     if !value.is_object()
         || crate::context_bootstrap::event_source_retargets_on_access(scope, state.event)

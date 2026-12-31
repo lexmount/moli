@@ -172,6 +172,13 @@ struct ToggleEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::InterestEvent, enumerable, signature)]
+struct InterestEventTemplateAccessorsDeclaration {
+    #[webapi(accessor_property, resolved_getter = interaction_event_source_getter)]
+    source: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::UIEvent, enumerable, signature)]
 struct UiEventTemplateMethodsDeclaration {
     #[webapi(accessor_property, getter = event_platform_attribute_getter, data = crate::util::v8str(scope, "sourceCapabilities"))]
@@ -496,6 +503,11 @@ fn event_template_declaration(interface: &str) -> Option<EventTemplateDeclaratio
         "CommandEvent" => {
             return Some(EventTemplateDeclaration::new::<
                 CommandEventTemplateAccessorsDeclaration,
+            >());
+        }
+        "InterestEvent" => {
+            return Some(EventTemplateDeclaration::new::<
+                InterestEventTemplateAccessorsDeclaration,
             >());
         }
         _ => {}

@@ -1211,7 +1211,11 @@ fn dispatch_interest_event(
     target: DomHandle,
     event_type: &str,
 ) -> bool {
-    let Some(source) = node_wrapper_from_handle(scope, source_handle) else {
+    // Capture the invoker visible to the target before a listener can detach it.
+    let event_source = unsafe { &*runtime_ptr }
+        .dom_host()
+        .retarget(source_handle, Some(target));
+    let Some(source) = node_wrapper_from_handle(scope, event_source) else {
         return false;
     };
     let Some(event) = construct_interest_event(scope, event_type, source.into()) else {
