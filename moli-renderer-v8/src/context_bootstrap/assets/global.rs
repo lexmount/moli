@@ -276,6 +276,60 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::ElementInternals::NAME
             | api::EncodedAudioChunk::NAME
             | api::Event::NAME
+            | api::AnimationEvent::NAME
+            | api::AnimationPlaybackEvent::NAME
+            | api::AudioProcessingEvent::NAME
+            | api::BeforeUnloadEvent::NAME
+            | api::BlobEvent::NAME
+            | api::ClipboardChangeEvent::NAME
+            | api::ClipboardEvent::NAME
+            | api::ClipboardItem::NAME
+            | api::CommandEvent::NAME
+            | api::CompositionEvent::NAME
+            | api::ContentVisibilityAutoStateChangeEvent::NAME
+            | api::DataTransfer::NAME
+            | api::DataTransferItem::NAME
+            | api::DeviceMotionEvent::NAME
+            | api::DeviceOrientationEvent::NAME
+            | api::DragEvent::NAME
+            | api::FocusEvent::NAME
+            | api::FormDataEvent::NAME
+            | api::GamepadEvent::NAME
+            | api::HashChangeEvent::NAME
+            | api::InputEvent::NAME
+            | api::InterestEvent::NAME
+            | api::KeyboardEvent::NAME
+            | api::MIDIConnectionEvent::NAME
+            | api::MIDIMessageEvent::NAME
+            | api::MediaQueryListEvent::NAME
+            | api::MediaStreamTrackEvent::NAME
+            | api::MouseEvent::NAME
+            | api::OfflineAudioCompletionEvent::NAME
+            | api::PageRevealEvent::NAME
+            | api::PageSwapEvent::NAME
+            | api::PageTransitionEvent::NAME
+            | api::PaymentMethodChangeEvent::NAME
+            | api::PaymentRequestUpdateEvent::NAME
+            | api::PictureInPictureEvent::NAME
+            | api::PointerEvent::NAME
+            | api::PopStateEvent::NAME
+            | api::RTCDataChannelEvent::NAME
+            | api::RTCErrorEvent::NAME
+            | api::RTCPeerConnectionIceErrorEvent::NAME
+            | api::RTCPeerConnectionIceEvent::NAME
+            | api::SpeechSynthesisErrorEvent::NAME
+            | api::SpeechSynthesisEvent::NAME
+            | api::StorageEvent::NAME
+            | api::SubmitEvent::NAME
+            | api::TextEvent::NAME
+            | api::ToggleEvent::NAME
+            | api::ToolActivatedEvent::NAME
+            | api::ToolCancelEvent::NAME
+            | api::TouchEvent::NAME
+            | api::TrackEvent::NAME
+            | api::TransitionEvent::NAME
+            | api::UIEvent::NAME
+            | api::WheelEvent::NAME
             | api::CloseEvent::NAME
             | api::ErrorEvent::NAME
             | api::File::NAME

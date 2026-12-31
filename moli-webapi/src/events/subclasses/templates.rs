@@ -39,21 +39,21 @@ struct CloseEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TrackEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::TrackEvent, enumerable, signature)]
 struct TrackEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property, getter = track_event_track_getter_function)]
     track: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::BeforeUnloadEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::BeforeUnloadEvent, enumerable, signature)]
 struct BeforeUnloadEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property, getter = before_unload_event_return_value_getter, setter = before_unload_event_return_value_setter)]
     return_value: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PopStateEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::PopStateEvent, enumerable, signature)]
 struct PopStateEventTemplateDeclaration {
     #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "state"))]
     state: (),
@@ -62,20 +62,20 @@ struct PopStateEventTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PageTransitionEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::PageTransitionEvent, enumerable, signature)]
 struct PageTransitionEventTemplateDeclaration {
     #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "persisted"))]
     persisted: (),
 }
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ContentVisibilityAutoStateChangeEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::ContentVisibilityAutoStateChangeEvent, enumerable, signature)]
 struct ContentVisibilityAutoStateChangeEventTemplateDeclaration {
     #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "skipped"))]
     skipped: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HashChangeEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::HashChangeEvent, enumerable, signature)]
 struct HashChangeEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "oldURL", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "oldURL"))]
     old_url: (),
@@ -153,7 +153,7 @@ struct ErrorEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CommandEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::CommandEvent, enumerable, signature)]
 struct CommandEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
     source: (),
@@ -163,7 +163,7 @@ struct CommandEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ToggleEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::ToggleEvent, enumerable, signature)]
 struct ToggleEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "oldState", resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "oldState"))]
     old_state: (),
@@ -176,7 +176,7 @@ struct ToggleEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ClipboardEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::ClipboardEvent, enumerable, signature)]
 struct ClipboardEventTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "clipboardData",
@@ -186,14 +186,14 @@ struct ClipboardEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::InterestEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::InterestEvent, enumerable, signature)]
 struct InterestEventTemplateDeclaration {
     #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
     source: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ClipboardChangeEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::ClipboardChangeEvent, enumerable, signature)]
 struct ClipboardChangeEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = clipboard_change_event_types_getter_function)]
     types: (),
@@ -265,7 +265,7 @@ struct MessageEventTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::StorageEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::StorageEvent, enumerable, signature)]
 struct StorageEventTemplateMethodsDeclaration {
     #[webapi(accessor_property, resolved_getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "key"))]
     key: (),
@@ -287,14 +287,14 @@ struct StorageEventTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PageRevealEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::PageRevealEvent, enumerable, signature)]
 struct PageRevealEventTemplateDeclaration {
     #[webapi(accessor_property = "viewTransition", getter = page_reveal_event_view_transition_getter)]
     view_transition: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PageSwapEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::PageSwapEvent, enumerable, signature)]
 struct PageSwapEventTemplateDeclaration {
     #[webapi(
         accessor_property,

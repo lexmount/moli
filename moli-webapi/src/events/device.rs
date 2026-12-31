@@ -25,7 +25,7 @@ const ROTATION_RATE: &str = "__moliDeviceRotationRate";
 const INTERVAL: &str = "__moliDeviceInterval";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DeviceOrientationEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::DeviceOrientationEvent, enumerable, signature)]
 struct OrientationPrototype {
     #[webapi(accessor_property, resolved_getter = event_payload_getter, data = v8str(scope, ALPHA))]
     alpha: (),
@@ -38,7 +38,7 @@ struct OrientationPrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DeviceMotionEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::DeviceMotionEvent, enumerable, signature)]
 struct MotionPrototype {
     #[webapi(accessor_property, resolved_getter = event_payload_getter, data = v8str(scope, ACCELERATION))]
     acceleration: (),
