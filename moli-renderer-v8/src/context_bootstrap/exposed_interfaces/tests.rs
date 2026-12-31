@@ -822,7 +822,11 @@ fn worker_factories_preserve_indexed_lists_and_plain_file_reader_events() {
         );
         let reader = v8::Object::new(scope);
         let event = moli_webapi::events::progress::file_reader_event_fallback(
-            scope, reader, "progress", 2.0, 3.0,
+            scope,
+            reader,
+            "progress",
+            2.0,
+            Some(3.0),
         )
         .unwrap();
         let registry =
