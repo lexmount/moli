@@ -14,6 +14,20 @@ fn slotchange_microtask_callback(
 }
 
 impl PageScriptHost {
+    pub(crate) fn frame_document_fetch_context(
+        &self,
+        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
+        document_url: Url,
+        base_url: Url,
+    ) -> crate::network::context::DocumentFetchContext {
+        crate::network::context::DocumentFetchContext::committed(
+            WindowDocumentOwner::Frame(owner),
+            document_url,
+            base_url,
+            self.frame_owner_store.committed_origin(owner),
+        )
+    }
+
     pub(crate) fn initialize_native_bridge_bindings(
         &mut self,
         scope: &mut v8::PinScope<'_, '_, ()>,
@@ -90,6 +104,7 @@ impl PageScriptHost {
         transition: crate::frame_owner_model::MainDocumentOwnerTransition,
         document_handle: DomHandle,
         url: Url,
+        security: crate::document_runtime::CommittedDocumentSecurity,
     ) -> Option<crate::frame_owner_model::MainDocumentOwnerTransition> {
         assert!(self.initial_empty_main_document);
         let transition = self.frame_owner_store.replace_initial_main_document(
@@ -97,6 +112,7 @@ impl PageScriptHost {
             document_handle,
             url.clone(),
             url,
+            security,
         )?;
         self.initial_empty_main_document = false;
         #[cfg(feature = "devtools")]

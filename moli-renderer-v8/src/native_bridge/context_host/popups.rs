@@ -937,7 +937,10 @@ impl PageScriptHost {
         };
         let initial_document_state =
             LightweightPopupDocumentState::new(initial_base_url.clone(), initial_policy_container);
-        let initial_resource_origin = initial_origin.serialized_origin();
+        let initial_resource_origin = crate::document_runtime::DocumentOrigin::resolve(
+            initial_document_state.policy_container.sandbox,
+            &initial_origin.serialized_origin(),
+        );
         let session_storage_store = match opener {
             Some(opener) => self.cloned_lightweight_popup_session_storage_store(
                 scope,
@@ -987,7 +990,7 @@ impl PageScriptHost {
         )
         .ok()?;
         self.register_committed_document_resource_loader(
-            crate::network::context::DocumentFetchContext::new(
+            crate::network::context::DocumentFetchContext::committed(
                 super::WindowDocumentOwner::LightweightPopup(initial_document_owner),
                 initial_url.clone(),
                 initial_base_url.clone(),
@@ -2077,7 +2080,10 @@ impl PageScriptHost {
                 }
             }
         };
-        let resource_context_origin = access_origin.serialized_origin();
+        let resource_context_origin = crate::document_runtime::DocumentOrigin::resolve(
+            commit.state.policy_container.sandbox,
+            &access_origin.serialized_origin(),
+        );
         let transition = {
             let Some(record) = self.lightweight_popup_record_mut(popup_id) else {
                 return false;
@@ -2145,7 +2151,7 @@ impl PageScriptHost {
                 ),
             };
             self.register_committed_document_resource_loader(
-                crate::network::context::DocumentFetchContext::new(
+                crate::network::context::DocumentFetchContext::committed(
                     super::WindowDocumentOwner::LightweightPopup(commit.owner),
                     committed_document_url,
                     committed_base_url,

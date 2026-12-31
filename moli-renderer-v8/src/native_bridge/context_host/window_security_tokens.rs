@@ -29,7 +29,12 @@ impl PageScriptHost {
     pub(in crate::native_bridge::context_host) fn main_document_security_origin(&self) -> String {
         self.current_main_document_resource_loader()
             .map(|loader| loader.fetch_context().origin().to_owned())
-            .unwrap_or_else(|| moli_url::origin_ascii_serialization(self.document_url()))
+            .or_else(|| {
+                self.frame_owner_store
+                    .current_main_owner_snapshot()
+                    .map(|owner| owner.settings.security.origin().serialized().to_owned())
+            })
+            .unwrap_or_else(|| "null".to_owned())
     }
 
     pub(crate) fn window_message_source_security(

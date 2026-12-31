@@ -1468,12 +1468,14 @@ impl PageVm {
                 )
                 .with_content_security_policy_bypass(bypass_content_security_policy)
             });
-        let origin = policy
-            .sandbox
-            .document_origin(final_url, inherited.map(|environment| environment.origin()));
+        let security = crate::document_runtime::CommittedDocumentSecurity::for_navigation(
+            final_url,
+            inherited.map(|environment| environment.origin()),
+            policy,
+        );
         let transition = self
             .vm()
-            .initial_window_transition_for_commit(&origin, &policy, inherited)?;
+            .initial_window_transition_for_commit(&security, inherited)?;
         // Prepare the ownership action while the source is live. The local-task
         // guard publishes Committed before detaching or transferring this Window.
         if page_id == self.page_id

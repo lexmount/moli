@@ -96,8 +96,6 @@ impl PageScriptHost {
                 Some(init.creator_base_url),
             );
         let document_base_url = self.document_base_url_for_handle(document_handle);
-        let document_origin = init.inherited_origin.clone();
-        let sandboxed_origin = init.policy_container.sandbox.forces_opaque_origin;
         let referrer_policy = init.policy_container.referrer_policy.clone();
         let subresource_policy_context =
             crate::types::SubresourcePolicyContext::from_document_policy(&init.policy_container);
@@ -123,13 +121,11 @@ impl PageScriptHost {
             .current_owner()
             .expect("initial-empty frame initialization must install an owner");
         self.register_committed_document_resource_loader(
-            crate::network::context::DocumentFetchContext::new(
-                crate::native_bridge::WindowDocumentOwner::Frame(current_owner),
+            self.frame_document_fetch_context(
+                current_owner,
                 self.document_url_for_handle(document_handle),
                 self.document_base_url_for_handle(document_handle),
-                document_origin,
-            )
-            .with_sandboxed_origin(sandboxed_origin),
+            ),
             crate::network::context::DocumentResourceAuthoritySource::Inherited(
                 init.resource_authority,
             ),

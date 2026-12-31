@@ -50,6 +50,7 @@ pub struct DocumentResourceLoaderDiagnostics {
 pub(crate) struct DocumentResourceLoaderAuthority {
     creation_url: url::Url,
     allows_local_files: bool,
+    web_security_disabled: bool,
     id: u64,
     lifecycle: Mutex<DocumentResourceLoaderLifecycle>,
     loads: ResourceLoadRegistry,
@@ -64,8 +65,10 @@ struct DocumentResourceLoaderLifecycle {
 
 impl DocumentResourceLoaderAuthority {
     pub(crate) fn allows_local_files(&self) -> bool {
+        let lifecycle = self.lifecycle.lock();
         self.allows_local_files
-            && self.lifecycle.lock().state == DocumentResourceLoaderState::Active
+            && lifecycle.state == DocumentResourceLoaderState::Active
+            && (self.web_security_disabled || !lifecycle.context.has_sandboxed_origin())
     }
 }
 
@@ -233,9 +236,8 @@ impl DocumentResourceLoader {
                 .with_top_frame_origin_url(context.document_url());
             request_client = request_client.with_browser_site_context(browser_site_context);
         }
-        let allows_local_files = allows_local_files
-            && !request_client.local_file_policy().blocks_host_file_access()
-            && (!context.has_sandboxed_origin() || request_client.web_security_disabled());
+        let allows_local_files =
+            allows_local_files && !request_client.local_file_policy().blocks_host_file_access();
         let loads = ResourceLoadRegistry::new(task_runner);
         let authority = Arc::new(DocumentResourceLoaderAuthority {
             creation_url: context.document_url().clone(),
@@ -250,6 +252,7 @@ impl DocumentResourceLoader {
             }),
             loads,
             allows_local_files,
+            web_security_disabled: request_client.web_security_disabled(),
         });
         Self {
             request_client: request_client.with_document_authority(&authority),
@@ -361,6 +364,18 @@ impl DocumentResourceLoader {
 
     pub(crate) fn fetch_context(&self) -> DocumentFetchContext {
         self.authority.lifecycle.lock().context.clone()
+    }
+
+    /// Existing requests keep their captured environment. Only future
+    /// requests from this exact Document observe the final navigation origin.
+    pub(crate) fn finalize_navigation_origin(
+        &self,
+        owner: crate::native_bridge::WindowDocumentOwner,
+        origin: crate::document_runtime::DocumentOrigin,
+    ) {
+        let mut lifecycle = self.authority.lifecycle.lock();
+        assert_eq!(lifecycle.context.owner(), owner);
+        lifecycle.context.set_committed_origin(origin);
     }
 
     #[cfg(test)]

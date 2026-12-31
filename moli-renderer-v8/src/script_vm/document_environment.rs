@@ -119,20 +119,16 @@ impl ScriptVm {
         &mut self,
         policy: crate::document_runtime::DocumentPolicyContainer,
     ) {
-        let was_opaque = self
-            .document_runtime
-            .document_sandbox_policy()
-            .forces_opaque_origin;
         self.document_runtime
             .set_main_navigation_policy_container(policy);
-        let is_opaque = self
-            .document_runtime
-            .document_sandbox_policy()
-            .forces_opaque_origin;
-        if was_opaque != is_opaque {
-            self._context_host
-                .borrow_mut()
-                .refresh_main_document_object_url_access();
+        let updated_origin = self
+            ._context_host
+            .borrow_mut()
+            .finalize_main_navigation_policy(
+                self.document_runtime.document_policy_container().clone(),
+            );
+        if updated_origin.is_some() {
+            self.document_runtime.invalidate_document_cookie_cache();
         }
         // A deferred Context reads the policy during bootstrap.
         let _ = self.with_current_main_world_scope(|scope, host_ptr| {
@@ -149,16 +145,11 @@ impl ScriptVm {
                 context.global(scope),
                 host.cross_origin_isolated(),
             );
-            if was_opaque != is_opaque {
-                let origin = if is_opaque {
-                    "null".into()
-                } else {
-                    moli_url::origin_ascii_serialization(host.document_url())
-                };
+            if let Some(origin) = &updated_origin {
                 crate::context_bootstrap::set_window_origin_runtime_state(
                     scope,
                     context.global(scope),
-                    &origin,
+                    origin.serialized(),
                 )?;
             }
             Ok(())

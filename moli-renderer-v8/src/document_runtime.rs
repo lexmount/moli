@@ -28,7 +28,9 @@ mod query_facade;
 mod runtime_core;
 mod script_lifecycle;
 mod script_scheduling;
+mod security_origin;
 mod security_policy;
+pub(crate) use security_origin::{CommittedDocumentSecurity, DocumentOrigin};
 #[path = "stylesheet_runtime/mod.rs"]
 mod stylesheet_runtime;
 mod svg_use;
@@ -711,15 +713,6 @@ impl Default for DocumentSandboxPolicy {
 }
 
 impl DocumentSandboxPolicy {
-    pub(crate) fn document_origin(self, url: &Url, inherited: Option<&str>) -> String {
-        if self.forces_opaque_origin {
-            return "null".to_owned();
-        }
-        inherited
-            .map(str::to_owned)
-            .unwrap_or_else(|| moli_url::origin_ascii_serialization(url))
-    }
-
     pub(crate) fn from_response_content_security_policies(
         policies: &[ContentSecurityPolicy],
     ) -> Self {

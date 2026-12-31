@@ -4,6 +4,12 @@ use super::*;
 fn network_document_cookie_rejects_opaque_origin_after_value_conversion() {
     for opaque in [false, true] {
         let mut vm = new_storage_test_vm("https://opaque-cookie.test/document");
+        let loader = vm
+            ._context_host
+            .borrow()
+            .current_main_document_resource_loader()
+            .unwrap();
+        let before = loader.fetch_context();
         if opaque {
             vm.set_main_navigation_policy_container(
                 crate::document_runtime::DocumentPolicyContainer {
@@ -28,6 +34,8 @@ fn network_document_cookie_rejects_opaque_origin_after_value_conversion() {
         })())"#,
             )
             .unwrap();
+        assert_eq!(before.origin(), "https://opaque-cookie.test");
+        assert_eq!(loader.fetch_context().request_origin().is_opaque(), opaque);
         let outcome = if opaque { "SecurityError" } else { "allowed" };
         let expected = serde_json::json!({
             "origin":if opaque {"null"} else {"https://opaque-cookie.test"},

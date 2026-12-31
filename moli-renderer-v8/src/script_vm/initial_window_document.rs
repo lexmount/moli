@@ -3,8 +3,7 @@ use super::*;
 impl ScriptVm {
     pub(crate) fn initial_window_transition_for_commit(
         &self,
-        origin: &str,
-        policy: &crate::document_runtime::DocumentPolicyContainer,
+        security: &crate::document_runtime::CommittedDocumentSecurity,
         inherited: Option<&ScriptVmInitialDocumentEnvironment>,
     ) -> Result<crate::frame_owner_model::FrameDocumentLocalWindowTransition> {
         // No WindowProxy or realm has been exposed, so there is no JS identity to retain.
@@ -16,7 +15,7 @@ impl ScriptVm {
         // Serialized opaque origins are all "null". Compare the inherited
         // identity instead, so a shared opaque origin can reuse its Window
         // without treating independently sandboxed documents as same-origin.
-        let inherited_opaque_origin_matches = if origin == "null"
+        let inherited_opaque_origin_matches = if security.origin().web_origin().is_opaque()
             && let Some(token) =
                 inherited.and_then(|environment| environment.security_token.as_ref())
         {
@@ -37,12 +36,12 @@ impl ScriptVm {
             ._context_host
             .borrow()
             .main_document_local_window_transition_for_commit(
-                origin,
+                security.origin().serialized(),
                 inherited_opaque_origin_matches,
                 inherited_domain
                     .as_ref()
                     .and_then(|domain| domain.as_deref()),
-                policy,
+                security.policy(),
             ))
     }
 
@@ -86,10 +85,10 @@ impl ScriptVm {
                 {
                     dom_host.set_document_fallback_base_url_for_handle(document_handle, Some(base));
                 }
-                let sandbox = env.document_policy_container.sandbox;
-                let origin = sandbox.document_origin(
+                let security = crate::document_runtime::CommittedDocumentSecurity::for_navigation(
                     &document_url,
                     inherited.as_ref().map(ScriptVmInitialDocumentEnvironment::origin),
+                    env.document_policy_container.clone(),
                 );
                 let base_url = dom_host
                     .document_base_url_for_handle(document_handle)
@@ -100,6 +99,7 @@ impl ScriptVm {
                         transition,
                         document_handle,
                         document_url.clone(),
+                        security,
                     )
                     .ok_or_else(|| anyhow!("initial main Document changed during commit"))?;
                 let author_styles_disabled = loader_bootstrap.author_styles_disabled();
@@ -145,14 +145,11 @@ impl ScriptVm {
                         ),
                     );
                     let loader = loader_bootstrap.commit(
-                        crate::network::context::DocumentFetchContext::new(
-                            crate::native_bridge::WindowDocumentOwner::Frame(
-                                transition.current_owner(),
-                            ),
+                        host.frame_document_fetch_context(
+                            transition.current_owner(),
                             document_url.clone(),
                             base_url,
-                            origin,
-                        ).with_sandboxed_origin(sandbox.forces_opaque_origin),
+                        ),
                     );
                     host.register_main_document_resource_loader(&loader);
                     vm.document_runtime

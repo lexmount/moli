@@ -142,16 +142,7 @@ impl ChildDefaultInspectorContextMetadata<'_> {
 
 impl<'a> ChildDefaultInspectorContextMetadata<'a> {
     pub(crate) fn from_committed(committed: &'a ChildFrameOwnerSnapshot) -> Self {
-        let security_origin = if committed
-            .settings
-            .document_policy_container
-            .sandbox
-            .forces_opaque_origin
-        {
-            "null"
-        } else {
-            &committed.settings.origin
-        };
+        let security_origin = committed.settings.security.origin().serialized();
         Self {
             document_url: &committed.document_url,
             security_origin,

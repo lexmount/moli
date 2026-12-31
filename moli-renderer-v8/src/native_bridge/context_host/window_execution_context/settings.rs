@@ -39,7 +39,7 @@ impl WindowEnvironmentSettings {
             )?;
         let document = host.child_browsing_context_document_handle(child_handle)?;
         let owner = host.frame_owner_current_child_snapshot(child_handle)?;
-        let origin = WebOrigin::from_serialized(&owner.settings.origin);
+        let origin = owner.settings.security.origin().web_origin().clone();
         let access_origin = host.child_window_access_origin(child_handle)?;
         let domain_owner_document = host
             .child_document_domain_owner_document(child_handle)

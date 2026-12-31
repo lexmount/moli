@@ -169,7 +169,16 @@ async fn admitted_load_can_start_after_its_document_authority_was_transferred_an
 #[test]
 fn sandboxed_fetch_context_keeps_urls_but_uses_an_opaque_origin() {
     let url = "https://example.test/document";
-    let context = context(1, url).with_sandboxed_origin(true);
+    let policy = crate::document_runtime::DocumentSandboxPolicy {
+        forces_opaque_origin: true,
+        ..Default::default()
+    };
+    let context = DocumentFetchContext::committed(
+        WindowDocumentOwner::Frame(owner(1)),
+        Url::parse(url).unwrap(),
+        Url::parse(url).unwrap(),
+        crate::document_runtime::DocumentOrigin::resolve(policy, url),
+    );
     assert_eq!(context.document_url().as_str(), url);
     assert_eq!(context.base_url().as_str(), url);
     assert_eq!(context.origin(), "null");
@@ -186,6 +195,20 @@ fn sandboxed_fetch_context_keeps_urls_but_uses_an_opaque_origin() {
         environment.base_url,
     );
     assert!(replacement.request_origin().is_opaque());
+    assert!(replacement.has_sandboxed_origin());
+}
+
+#[test]
+fn opaque_file_origin_does_not_imply_a_sandbox_policy() {
+    let url = Url::parse("file:///tmp/document.html").unwrap();
+    let context = DocumentFetchContext::new(
+        WindowDocumentOwner::Frame(owner(1)),
+        url.clone(),
+        url,
+        "null",
+    );
+    assert!(context.request_origin().is_opaque());
+    assert!(!context.has_sandboxed_origin());
 }
 
 #[test]
