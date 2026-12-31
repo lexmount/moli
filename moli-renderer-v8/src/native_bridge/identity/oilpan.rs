@@ -43,6 +43,56 @@ const NODE_TAG: u16 = 3;
 const PAGE: usize = 256;
 type TracedObject = v8::TracedReference<v8::Object>;
 
+/// A strong tree link has one writer (the document thread) and may
+/// concurrently be visited by cppgc. The pinned binding's Member::set
+/// needs an exclusive Rust reference, which would overlap the marker's
+/// shared reference. Use the same two binding functions on the raw slot
+/// for both operations. Neither side borrows its contents in Rust.
+///
+/// In cppgc/member.h, assignment of a pointer uses SetRawAtomic followed
+/// by AssigningWriteBarrier. In cppgc/visitor.h, Trace(Member) uses
+/// GetAtomic. This is cppgc's own per-edge publication protocol, including
+/// pointer compression and barriers at the actual slot address. It does
+/// not cover WeakMember, traced JS handles, or concurrent mutator reads.
+#[repr(transparent)]
+struct TreeEdge(UnsafeCell<Member<HeapNode>>);
+
+// These are the C shims used by v8::cppgc::Member. The pinned crate's
+// Member is transparent over the C++ storage. Erase the private binding
+// types only at the FFI boundary, never the Rust payload pointer.
+unsafe extern "C" {
+    #[link_name = "cppgc__Member__Assign"]
+    fn assign_tree_member(slot: *mut std::ffi::c_void, target: *mut std::ffi::c_void);
+
+    #[link_name = "cppgc__Visitor__Trace__Member"]
+    fn trace_tree_member(visitor: *mut cppgc::Visitor, slot: *const std::ffi::c_void);
+}
+
+impl TreeEdge {
+    fn new(member: Member<HeapNode>) -> Self {
+        Self(UnsafeCell::new(member))
+    }
+
+    #[inline]
+    fn set(&self, target: Option<&UnsafePtr<HeapNode>>) {
+        use cppgc::GetRustObj;
+        let ptr = target.map_or(std::ptr::null_mut(), |node| node.get_rust_obj().cast());
+        // SAFETY: Only the mutator updates the initialized, stationary
+        // slot. A target is a live stack handle from this graph. The null
+        // pointer follows the same assignment path as Member::set.
+        unsafe { assign_tree_member(self.0.get().cast(), ptr) }
+    }
+}
+
+impl cppgc::Traced for TreeEdge {
+    #[inline]
+    fn trace(&self, visitor: &mut cppgc::Visitor) {
+        // SAFETY: The member remains initialized throughout tracing. The
+        // concurrent visitor only reads the slot through GetAtomic.
+        unsafe { trace_tree_member(visitor, self.0.get().cast()) }
+    }
+}
+
 // Keep identity and tree links adjacent so following an edge need not
 // load the element payload or the JS wrapper.
 #[repr(C)]
@@ -54,22 +104,20 @@ struct HeapNode {
     // Closed, unnumbered branch size including this node. Only read by
     // the mutator, in the existing padding before the first traced field.
     pending_size: std::cell::Cell<u16>,
+    tree: [TreeEdge; LINKS.len()],
     edges: NodeEdgeLock,
     // Only the owning live store can borrow the payload. GC traces the
     // links separately, never reading the Rust data during an edit.
     payload: UnsafeCell<Node>,
 }
 
-// Only the DOM mutator and concurrent marker touch these fixed-size
-// slots. No GC allocation or JS entry while holding this lock. Yield on
-// contention and release with a single store on the ordinary path.
-// Keep the raw lock separate from the slots. A tracing guard must only
-// borrow them immutably, alongside strong-edge reads in HeapNode::edge.
+// Only the tree's strong Members participate in this protocol. Keep the
+// trace lock for Rust assignment of TracedReference and the auxiliary
+// chains. Never enter JS or allocate a GC object under the lock.
 type NodeEdgeLock = lock_api::Mutex<spin::mutex::SpinMutex<(), spin::Yield>, NodeEdges>;
 
 #[repr(C)]
 struct NodeEdges {
-    tree: [Member<HeapNode>; LINKS.len()],
     wrapper: TracedObject,
     attachments: Member<NodeAttachment>,
     views: Member<collections::CachedView>,
@@ -79,10 +127,10 @@ struct NodeEdges {
 // a Rust callback registry, or the JS execution context.
 unsafe impl GarbageCollected for HeapNode {
     fn trace(&self, visitor: &mut cppgc::Visitor) {
-        let edges = self.edges.lock();
-        for edge in &edges.tree {
+        for edge in &self.tree {
             visitor.trace(edge);
         }
+        let edges = self.edges.lock();
         visitor.trace(&edges.wrapper);
         visitor.trace(&edges.attachments);
         visitor.trace(&edges.views);
@@ -252,17 +300,19 @@ impl HeapNode {
             pending_wrapper: std::cell::Cell::new(false),
             pending_size: std::cell::Cell::new(1),
             payload: UnsafeCell::new(node),
-            edges: NodeEdgeLock::new(NodeEdges {
-                // The parser owns a rooted path to all initial targets.
-                // Construct the edges once, before publishing this object.
-                tree: LINKS.map(|link| match (fragment, link) {
+            // The parser owns a rooted path to all initial targets.
+            // Construct the edges once, before publishing this object.
+            tree: LINKS
+                .map(|link| match (fragment, link) {
                     (Some(links), Link::Document) => Member::new(&links.document.1),
                     (Some(links), Link::Parent) => Member::new(links.parent),
                     (Some(links), Link::Previous) => {
                         links.previous.map_or_else(Member::empty, Member::new)
                     }
                     _ => Member::empty(),
-                }),
+                })
+                .map(TreeEdge::new),
+            edges: NodeEdgeLock::new(NodeEdges {
                 wrapper: TracedObject::empty(),
                 attachments: Member::empty(),
                 views: Member::empty(),
@@ -281,19 +331,14 @@ impl HeapNode {
         self.edges.lock().attachments.set(&ptr);
     }
 
-    /// Read a strong slot on the sole mutator. Only the tracer can run
-    /// concurrently with this read. It takes the write/trace lock but
-    /// reads strong slots by shared reference. Keep weak slots separate:
-    /// cppgc can clear them.
-    ///
     /// # Safety
-    /// On the owner thread, with no edge write in progress. The caller
-    /// must finish reading the slot before reentry or any write.
+    /// On the sole mutator only. Finish reading before reentry or any
+    /// edge assignment. Member::get is a non-atomic mutator read.
     #[inline]
     unsafe fn edge(&self, link: Link) -> &Member<Self> {
-        // SAFETY: Writers and tracing still take the mutex. There is only
-        // one writer, on this thread, and neither reader changes the slot.
-        unsafe { &(*self.edges.data_ptr()).tree[link as usize] }
+        // SAFETY: Only the visitor can overlap this borrow and its
+        // operation on a strong Member is read-only.
+        unsafe { &*self.tree[link as usize].0.get() }
     }
 
     /// Recover cppgc's native handle from a traced neighbour. A Rust
@@ -337,9 +382,9 @@ impl HeapNode {
     }
 
     fn links(&self) -> [Option<DomHandle>; 6] {
-        let edges = self.edges.lock();
-        // SAFETY: each field is traced, and the caller holds the source live.
-        std::array::from_fn(|i| unsafe { edges.tree[i].get().map(HeapNode::issued) })
+        // SAFETY: On the sole mutator, with no writes or reentry. The
+        // caller holds the source live and each field is traced.
+        LINKS.map(|link| unsafe { self.edge(link).get().map(HeapNode::issued) })
     }
 }
 
@@ -487,7 +532,7 @@ impl Arena {
             {
                 // SAFETY: both stack handles have live roots. Publish the
                 // edge in its final location with the cppgc write barrier.
-                unsafe { record.as_ref() }.edges.lock().tree[Link::Document as usize].set(document);
+                unsafe { record.as_ref() }.tree[Link::Document as usize].set(Some(document));
                 *owner = None;
             }
             self.initialize(&record, links);
@@ -506,14 +551,8 @@ impl Arena {
     fn write(&self, ptr: &UnsafePtr<HeapNode>, link: Link, target: Option<DomHandle>) {
         let target = target.and_then(|id| self.lookup(id));
         // SAFETY: both pointers are on the owner stack, with no GC entry
-        // between lookup and the barriered store. Trace takes the same lock.
-        let mut edges = unsafe { ptr.as_ref() }.edges.lock();
-        let slot = &mut edges.tree[link as usize];
-        if let Some(target) = target {
-            slot.set(&target);
-        } else {
-            slot.set(&std::ptr::null_mut());
-        }
+        // between lookup and the barriered store.
+        unsafe { ptr.as_ref() }.tree[link as usize].set(target.as_ref());
     }
 
     fn associate(&mut self, source: DomHandle, target: DomHandle) {

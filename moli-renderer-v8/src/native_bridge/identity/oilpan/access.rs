@@ -215,7 +215,7 @@ impl OpenElement<'_> {
     }
 
     /// Only existing objects need updates. Publish the child through
-    /// barriered slots under their respective trace locks.
+    /// cppgc's barriered strong slots in the rooted staging tree.
     fn link_new(&mut self, child: Handle, descend: bool) {
         count_access!(link_document);
         // SAFETY: The staging tree protects the parent, the child is on
@@ -224,15 +224,12 @@ impl OpenElement<'_> {
         if let Some(previous) = &self.last {
             // SAFETY: Still linked from this parent.
             let previous = unsafe { previous.as_ref() };
-            previous.edges.lock().tree[Link::Next as usize].set(&child);
+            previous.tree[Link::Next as usize].set(Some(&child));
         }
-        {
-            let mut edges = parent.edges.lock();
-            if self.last.is_none() {
-                edges.tree[Link::First as usize].set(&child);
-            }
-            edges.tree[Link::Last as usize].set(&child);
+        if self.last.is_none() {
+            parent.tree[Link::First as usize].set(Some(&child));
         }
+        parent.tree[Link::Last as usize].set(Some(&child));
         self.advance(child, descend);
     }
 
@@ -541,13 +538,6 @@ struct Writer<'a> {
     detached: bool,
 }
 
-fn store(slot: &mut Member<HeapNode>, target: Option<&Handle>) {
-    match target {
-        Some(ptr) => slot.set(ptr),
-        None => slot.set(&std::ptr::null_mut()),
-    }
-}
-
 impl TreeWriter for Writer<'_> {
     type Handle = Handle;
     fn resolve(&mut self, id: DomHandle) -> Handle {
@@ -566,7 +556,7 @@ impl TreeWriter for Writer<'_> {
 
     fn set(&mut self, from: &Handle, link: Link, to: Option<&Handle>) -> DomHandle {
         // SAFETY: No allocation or JS during the splice. All writes use
-        // Member::set and the same lock as the tracing visitor.
+        // cppgc's barriered pointer assignment.
         let record = unsafe { from.as_ref() };
         if matches!(link, Link::Parent) {
             // Fragment children were reached through strong sibling links,
@@ -574,7 +564,7 @@ impl TreeWriter for Writer<'_> {
             // dropping the fragment's incoming links, even on disconnected moves.
             self.arena.borrow_mut().protect(record.issued(), true);
         }
-        store(&mut record.edges.lock().tree[link as usize], to);
+        record.tree[link as usize].set(to);
         record.issued()
     }
 
@@ -586,16 +576,16 @@ impl TreeWriter for Writer<'_> {
         next: Option<&Handle>,
     ) {
         // SAFETY: The child was protected before the splice. Only these
-        // three slots change together. Acquire the trace lock once.
-        let mut edges = unsafe { child.as_ref() }.edges.lock();
-        store(&mut edges.tree[Link::Parent as usize], parent);
+        // three slots change. No allocation or mutator read intervenes.
+        let record = unsafe { child.as_ref() };
+        record.tree[Link::Parent as usize].set(parent);
         // Insertions start with an unlinked child. No barrier is needed
         // for a sibling slot that remains empty.
         if !self.detached || prev.is_some() {
-            store(&mut edges.tree[Link::Previous as usize], prev);
+            record.tree[Link::Previous as usize].set(prev);
         }
         if !self.detached || next.is_some() {
-            store(&mut edges.tree[Link::Next as usize], next);
+            record.tree[Link::Next as usize].set(next);
         }
     }
 }
