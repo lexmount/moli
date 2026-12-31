@@ -129,6 +129,10 @@ struct TrackPrototype {
     get_settings: (),
     #[webapi(method, length = 0, resolved_callback = stop_track)]
     stop: (),
+    #[webapi(method, length = 0, callback = initial_track_dictionary)]
+    get_capabilities: (),
+    #[webapi(method, length = 0, callback = initial_track_dictionary)]
+    get_constraints: (),
 }
 
 pub(super) fn install<'s>(
@@ -420,6 +424,16 @@ fn content_hint_setter<'s>(
     {
         set_private_value(scope, track, CONTENT_HINT, v8str(scope, hint).into());
     }
+}
+
+fn initial_track_dictionary<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    // WebIDL dictionaries are fresh in the callee realm; modifying a returned
+    // object cannot invent source or track state.
+    rv.set(v8::Object::new(scope).into());
 }
 
 fn active_getter<'s>(
