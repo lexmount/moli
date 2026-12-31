@@ -286,6 +286,8 @@
     portOnMessage: stable(() => new MessageChannel().port1, v => v.onmessage),
     messageData: stable(() => new MessageEvent('message', {data: 'x'}), v => v.data),
     timingStart: stable(() => performance.timing, v => v.navigationStart),
+    attributeMapLength: stable(() => document.createElement('div').attributes, v => v.length),
+    attributeMapLookup: stable(() => document.createElement('div').attributes, v => v.getNamedItem('title')),
     navigationType: stable(() => performance.navigation, v => v.type),
     intersectionRoot: stable(() => new IntersectionObserver(() => {}), v => v.root),
     markDuration: stable(() => performance.mark('moli-signature'), v => v.duration),

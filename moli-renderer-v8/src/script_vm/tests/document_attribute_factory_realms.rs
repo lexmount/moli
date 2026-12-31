@@ -98,3 +98,28 @@ fn detached_document_attribute_factories_allocate_in_the_document_realm() {
         return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn window_named_node_map_keeps_named_and_indexed_handlers() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const el = other.document.createElement('div');
+        el.setAttribute('title', 'hello');
+        el.setAttribute('class', 'x');
+        const map = el.attributes;
+        const proto = realm.NamedNodeMap.prototype;
+        const length = Object.getOwnPropertyDescriptor(proto, 'length').get;
+        check(realm, map, length);
+        check(realm, map, proto.item);
+        check(realm, map, proto.getNamedItem);
+        Object.setPrototypeOf(map, null);
+        const title = el.getAttributeNode('title');
+        assert(length.call(map) === 2 && map[0] === title && map.title === title, 'attributes: handlers');
+        assert(proto.removeNamedItem.call(map, 'title') === title, 'attributes: removal');
+        assert(map.title === undefined && map[0] === el.getAttributeNode('class'), 'attributes: live');
+        assert(proto.setNamedItem.call(map, title) === null, 'attributes: reinsert');
+        assert(proto.item.call(map, 1) === title && map.title === title, 'attributes: readback');
+        assert(el.attributes === map && Object.getPrototypeOf(map) === null, 'attributes: identity');
+        "#,
+    );
+}
