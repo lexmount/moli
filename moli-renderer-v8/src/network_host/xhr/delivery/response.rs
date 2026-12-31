@@ -477,34 +477,13 @@ fn xhr_response_progress(head: &moli_fetch::ResponseHead, loaded: f64) -> XhrRes
         };
     }
 
-    let total = identity_encoded_content_length(&head.headers).map(|value| value as f64);
+    let total =
+        moli_fetch::identity_encoded_content_length(&head.headers).map(|value| value as f64);
     XhrResponseProgress {
         loaded,
         length_computable: total.is_some(),
         total: total.unwrap_or(0.0),
     }
-}
-
-fn identity_encoded_content_length(headers: &[(String, Vec<u8>)]) -> Option<u64> {
-    let headers = moli_fetch::headers_to_byte_strings(headers);
-    let cannot_compare_delivered_body_length = headers.iter().any(|(name, value)| {
-        (name.eq_ignore_ascii_case("content-encoding")
-            && !value.trim().eq_ignore_ascii_case("identity"))
-            || name.eq_ignore_ascii_case("transfer-encoding")
-    });
-    if cannot_compare_delivered_body_length {
-        return None;
-    }
-
-    let mut values = headers
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .flat_map(|(_, value)| value.split(','))
-        .map(|value| value.trim().parse::<u64>());
-    let first = values.next()?.ok()?;
-    values
-        .all(|value| value.ok() == Some(first))
-        .then_some(first)
 }
 
 fn xhr_response_type(
