@@ -1,6 +1,8 @@
 use crate::events::subclasses::InputEventCoordinates;
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{callback_data_index_value, get_private_value, v8str};
+use moli_v8_util::{
+    callback_data_index_value, get_private_object, get_private_value, set_private_value, v8str,
+};
 use moli_v8_util::{callback_data_item, throw_type_error};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
@@ -302,6 +304,90 @@ pub fn initialize_touch_event_lists<'s>(
     TouchEventObjectDeclaration::new(touches, target_touches, changed_touches)
         .initialize(scope, event)
         .expect("TouchEvent declaration should initialize object");
+}
+
+fn copy_touch_with_target<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    touch: v8::Local<'s, v8::Object>,
+    target: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let copy = TouchObjectDeclaration::new().bind(scope).ok()?;
+    for &slot in TOUCH_PROPERTY_SLOTS {
+        let value = if slot == TOUCH_TARGET_SLOT {
+            target.into()
+        } else {
+            get_private_value(scope, touch, slot)?
+        };
+        set_private_value(scope, copy, slot, value);
+    }
+    Some(copy)
+}
+
+/// A listener can retain a Touch or a TouchList after dispatch. Keep the
+/// objects immutable and switch all three lists together on the event.
+#[derive(Clone, Copy, PartialEq)]
+pub struct TouchEventLists<'s>([v8::Local<'s, v8::Object>; 3]);
+
+impl<'s> TouchEventLists<'s> {
+    pub fn read(
+        scope: &mut v8::PinScope<'s, '_>,
+        backing: v8::Local<'s, v8::Object>,
+    ) -> Option<Self> {
+        Some(Self([
+            get_private_object(scope, backing, TOUCH_EVENT_TOUCHES_SLOT)?,
+            get_private_object(scope, backing, TOUCH_EVENT_TARGET_TOUCHES_SLOT)?,
+            get_private_object(scope, backing, TOUCH_EVENT_CHANGED_TOUCHES_SLOT)?,
+        ]))
+    }
+
+    pub fn install(self, scope: &mut v8::PinScope<'s, '_>, backing: v8::Local<'s, v8::Object>) {
+        for (slot, list) in TOUCH_EVENT_PROPERTY_SLOTS.iter().zip(self.0) {
+            set_private_value(scope, backing, slot, list.into());
+        }
+    }
+
+    pub fn retarget(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        mut project: impl FnMut(
+            &mut v8::PinScope<'s, '_>,
+            v8::Local<'s, v8::Object>,
+        ) -> Option<v8::Local<'s, v8::Object>>,
+    ) -> Option<Self> {
+        // The same Touch can occur in both touches and targetTouches.
+        let mut mapped = Vec::new();
+        let mut lists = self;
+        for list in &mut lists.0 {
+            let values = list::values(scope, *list)?;
+            let mut touches = Vec::with_capacity(values.length() as usize);
+            let mut changed = false;
+            for index in 0..values.length() {
+                let touch =
+                    v8::Local::<v8::Object>::try_from(values.get_index(scope, index)?).ok()?;
+                let next = if let Some(&(_, next)) =
+                    mapped.iter().find(|(original, _)| *original == touch)
+                {
+                    next
+                } else {
+                    let target = get_private_object(scope, touch, TOUCH_TARGET_SLOT)?;
+                    let adjusted = project(scope, target)?;
+                    let next = if adjusted == target {
+                        touch
+                    } else {
+                        copy_touch_with_target(scope, touch, adjusted)?
+                    };
+                    mapped.push((touch, next));
+                    next
+                };
+                changed |= next != touch;
+                touches.push(next);
+            }
+            if changed {
+                *list = list::build(scope, &touches);
+            }
+        }
+        Some(lists)
+    }
 }
 
 pub fn install_touch_template_bindings<'s>(

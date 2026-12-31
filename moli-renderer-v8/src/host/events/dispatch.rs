@@ -1,4 +1,61 @@
 use super::*;
+use moli_webapi::touch::TouchEventLists;
+
+/// Freeze each contact's target for each tree on the path before any listener
+/// can move nodes. A second contact may be in a different shadow tree even
+/// when the event itself travels entirely through the light tree.
+fn touch_lists_for_path<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host: *mut PageScriptHost,
+    state: EventState<'s>,
+    targets: &[EventTargetHandle],
+) -> Result<Vec<TouchEventLists<'s>>, String> {
+    if !unsafe { &*host }.dom_host().has_shadow_roots()
+        || !moli_webapi::events::state::event_trusted(scope, state.event)
+    {
+        return Ok(Vec::new());
+    }
+    let Some(original) = TouchEventLists::read(scope, state.backing()) else {
+        return Ok(Vec::new());
+    };
+    let mut trees = Vec::new();
+    let mut path = Vec::with_capacity(targets.len());
+    for &current in targets {
+        let root = match current {
+            EventTargetHandle::Node(node) => {
+                unsafe { &*host }.dom_host().containing_shadow_root(node)
+            }
+            _ => None,
+        };
+        if let Some(&(_, lists)) = trees.iter().find(|(key, _)| *key == root) {
+            path.push(lists);
+            continue;
+        }
+        let lists = original
+            .retarget(scope, |scope, object| {
+                let (runtime, handle) =
+                    crate::native_bridge::node_runtime_and_handle_from_object(scope, object)
+                        .ok()?;
+                if runtime != host {
+                    return Some(object);
+                }
+                let target = EventTargetHandle::Node(handle);
+                let adjusted = retarget_event_target(host, target, current);
+                if adjusted == target {
+                    Some(object)
+                } else {
+                    event_target_object(scope, host, adjusted).ok()
+                }
+            })
+            .ok_or_else(|| "failed to retarget native touch lists".to_owned())?;
+        trees.push((root, lists));
+        path.push(lists);
+    }
+    if trees.iter().all(|&(_, lists)| lists == original) {
+        path.clear();
+    }
+    Ok(path)
+}
 
 fn has_blocking_scroll_listener(
     host: &PageScriptHost,
@@ -119,6 +176,12 @@ impl EventPath<'_> {
                 source,
             )
         };
+        let touches = match event_type.as_str() {
+            Some("touchstart" | "touchmove" | "touchend" | "touchcancel") => {
+                touch_lists_for_path(scope, host, state, targets)?
+            }
+            _ => Vec::new(),
+        };
         let mut propagation = Propagation {
             listeners,
             state,
@@ -129,6 +192,7 @@ impl EventPath<'_> {
             original_target: self.original_target,
             target_object,
             projection,
+            touches,
         };
         // A later target can fail to project. Clear transient state on every exit.
         let result = propagation.dispatch_and_apply_defaults(scope, bubbles, keyboard_document);
@@ -224,6 +288,7 @@ struct Propagation<'a, 's> {
     original_target: EventTargetHandle,
     target_object: v8::Local<'s, v8::Object>,
     projection: Projection<'s>,
+    touches: Vec<TouchEventLists<'s>>,
 }
 
 impl<'s> Propagation<'_, 's> {
@@ -247,6 +312,9 @@ impl<'s> Propagation<'_, 's> {
             let host = self.listeners.host;
             set_event_post_dispatch_targets(scope, host, self.state, final_target, final_related)?;
             set_event_post_dispatch_source(scope, host, self.state, final_source)?;
+        }
+        if let Some(lists) = self.touches.last() {
+            lists.install(scope, self.state.backing());
         }
         self.perform_default_actions(scope, keyboard_document);
         Ok(())
@@ -367,6 +435,9 @@ impl<'s> Propagation<'_, 's> {
         let host = self.listeners.host;
         let current = self.targets[index];
         let state = self.state;
+        if let Some(lists) = self.touches.get(index) {
+            lists.install(scope, state.backing());
+        }
         let in_shadow_tree = match &mut self.projection {
             Projection::Light { snapshot, .. } => {
                 // Materialize once, just before the first callback. Neither adoption

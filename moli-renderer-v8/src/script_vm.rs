@@ -1099,6 +1099,7 @@ pub(super) struct ActiveTouchPoint {
     pub x: f64,
     pub y: f64,
     pub target: DomHandle,
+    pub outer_target: DomHandle,
     pub is_primary: bool,
 }
 

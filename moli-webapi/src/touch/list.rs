@@ -66,7 +66,7 @@ pub fn build<'s>(
         .expect("TouchList declaration should bind")
 }
 
-fn values<'s>(
+pub(super) fn values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Array>> {

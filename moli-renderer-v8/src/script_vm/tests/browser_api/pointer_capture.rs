@@ -268,6 +268,72 @@ fn new_touch_contact_test_vm() -> StandaloneScriptVmHarness {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn native_touch_lists_follow_each_shadow_scope_and_survive_contact_removal() {
+    let mut vm = new_touch_contact_test_vm();
+    vm.eval(
+        r#"
+        const outer = document.querySelector('#first'), other = document.querySelector('#second');
+        const inner = outer.attachShadow({mode:'closed'}).appendChild(document.createElement('div'));
+        const leaf = inner.attachShadow({mode:'open'}).appendChild(document.createElement('div'));
+        inner.style.cssText = leaf.style.cssText = 'width:100%;height:100%';
+        const saved = [];
+        const remember = (e, node) => saved.push([e, node, e.touches, e.targetTouches, e.changedTouches]);
+        outer.addEventListener('touchstart', e => remember(e, outer), true);
+        inner.addEventListener('touchstart', e => remember(e, inner), true);
+        leaf.addEventListener('touchstart', e => {
+            remember(e, leaf);
+            inner.remove();
+            e.stopPropagation();
+        });
+        let secondStart;
+        other.addEventListener('touchstart', e => secondStart = e);
+        "#,
+    ).unwrap();
+    publish_layout_for_test(&mut vm);
+    let first = crate::runtime::RendererTouchPoint {
+        id: 7,
+        x: 80.0,
+        y: 80.0,
+    };
+    let second = crate::runtime::RendererTouchPoint {
+        id: 9,
+        x: 260.0,
+        y: 80.0,
+    };
+    vm.dispatch_touch_contact_updates(&[first], "touchstart")
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+        saved.length === 3 && saved.every(([e, node, active, targeted, changed]) =>
+            active[0] === targeted[0] && active[0].target === node &&
+            changed[0].target === node && active.item(0).identifier === 7 &&
+            active[0].clientX === 80 && e.target === outer &&
+            e.touches === saved[0][2] && e.targetTouches === saved[0][3] &&
+            e.changedTouches === saved[0][4])
+    "#
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.dispatch_touch_contact_updates(&[second], "touchstart")
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+        secondStart.touches.length === 2 && secondStart.touches[0].target === outer &&
+        secondStart.touches[1].target === other && secondStart.targetTouches.length === 1 &&
+        secondStart.targetTouches[0] === secondStart.touches[1] &&
+        secondStart.changedTouches[0].target === other
+    "#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn contact_updates_preserve_existing_touches_and_emit_only_changed_contacts() {
     for first_id in [0, 11] {
         let mut vm = new_touch_contact_test_vm();

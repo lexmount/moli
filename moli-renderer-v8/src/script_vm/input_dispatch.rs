@@ -1541,21 +1541,32 @@ fn prepare_touch_point<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     identifier: i32,
-    position: InputPosition,
-    handle: DomHandle,
+    point: ActiveTouchPoint,
     event_target: DomHandle,
     sampled: Option<&PublishedFrameGeometry>,
 ) -> Option<TouchEventPoint<'s>> {
     let runtime = unsafe { &mut *runtime_ptr };
-    let coordinates = position.for_target(runtime, handle, sampled);
+    let handle = point.target;
+    let coordinates =
+        InputPosition::headless(point.x, point.y).for_target(runtime, handle, sampled);
     let dom = runtime.dom_host();
     let (scroll_x, scroll_y) = dom
         .owner_document_handle(handle)
         .and_then(|document| dom.dom().document_element_handle_for_document(document))
         .map_or((0.0, 0.0), |root| runtime.scroll_position(root));
+    // A different contact may have lost its shadow ancestors since touchstart.
+    // The touch's coordinates and targetTouches membership still use the original.
+    let visible = if handle != event_target
+        && point.outer_target != handle
+        && !dom.is_connected_to_document(handle)
+    {
+        point.outer_target
+    } else {
+        handle
+    };
     let target = runtime
         .native_bridge_mut()
-        .wrap_handle(scope, runtime_ptr, handle)?;
+        .wrap_handle(scope, runtime_ptr, visible)?;
     Some(TouchEventPoint {
         identifier,
         coordinates,
@@ -3680,12 +3691,27 @@ impl ScriptVm {
                 _ => None,
             };
             if let Some(target) = target {
-                changed_points.push((
-                    *point,
+                // Snapshot the outer target before pointer or touch listeners
+                // can detach a node or an intermediate shadow host.
+                let contact = ActiveTouchPoint {
+                    x: point.x,
+                    y: point.y,
                     target,
-                    previous,
-                    document_selection::painted_text(surface),
-                ));
+                    outer_target: previous.map_or_else(
+                        || {
+                            self._context_host
+                                .borrow()
+                                .dom_host()
+                                .retarget(target, None)
+                        },
+                        |contact| contact.outer_target,
+                    ),
+                    is_primary: previous
+                        .map_or(was_empty && changed_points.is_empty(), |contact| {
+                            contact.is_primary
+                        }),
+                };
+                changed_points.push((*point, contact, document_selection::painted_text(surface)));
             }
         }
         if changed_points.is_empty() {
@@ -3699,7 +3725,7 @@ impl ScriptVm {
         };
         if event_name == "touchstart"
             && was_empty
-            && let [(point, target, ..)] = changed_points.as_slice()
+            && let [(point, ActiveTouchPoint { target, .. }, _)] = changed_points.as_slice()
             && let Some(document) = self
                 ._context_host
                 .borrow()
@@ -3738,20 +3764,8 @@ impl ScriptVm {
         }
         match event_name {
             "touchstart" | "touchmove" => {
-                for (point, target, previous_contact, _) in &changed_points {
-                    let is_primary = previous_contact
-                        .map_or(self.active_touch_points.is_empty(), |contact| {
-                            contact.is_primary
-                        });
-                    self.active_touch_points.insert(
-                        point.id,
-                        ActiveTouchPoint {
-                            x: point.x,
-                            y: point.y,
-                            target: *target,
-                            is_primary,
-                        },
-                    );
+                for (point, contact, _) in &changed_points {
+                    self.active_touch_points.insert(point.id, *contact);
                 }
                 if self.active_touch_points.len() > 1 {
                     tap = None;
@@ -3777,13 +3791,10 @@ impl ScriptVm {
         let document = self.document_runtime.document_handle();
         let sampled = self._context_host.borrow().published_frame_geometry();
         let result = self.with_default_context_scope(|scope, runtime_ptr| {
-            for (point, target, previous_contact, _) in &changed_points {
+            for (point, contact, _) in &changed_points {
+                let target = contact.target;
                 let pointer_id = touch_pointer_id(point.id);
-                let is_primary = previous_contact
-                    .map_or(was_empty && point.id == changed_points[0].0.id, |p| {
-                        p.is_primary
-                    });
-                let pointer = touch_pointer_properties(event_name, pointer_id, is_primary);
+                let pointer = touch_pointer_properties(event_name, pointer_id, contact.is_primary);
                 let runtime = move || unsafe { &*runtime_ptr };
                 if runtime().layout_policy().is_realtime() {
                     runtime().ensure_observable_layout()?;
@@ -3794,8 +3805,8 @@ impl ScriptVm {
                     runtime.update_pointer_input(pointer_id, buttons);
                     if event_name == "touchstart" {
                         // Implicit touch capture is installed before pointerdown.
-                        runtime.record_pointer_input_target(pointer_id, *target);
-                        runtime.set_pending_pointer_capture_target(pointer_id, *target);
+                        runtime.record_pointer_input_target(pointer_id, target);
+                        runtime.set_pending_pointer_capture_target(pointer_id, target);
                         Vec::new()
                     } else {
                         runtime.process_pending_pointer_capture(pointer_id)
@@ -3820,14 +3831,14 @@ impl ScriptVm {
                     if let Some(captured) = runtime.active_pointer_capture_target(pointer_id) {
                         captured
                     } else if event_name == "touchstart" {
-                        *target
+                        target
                     } else {
                         observable_input_hit_test(
                             runtime,
                             document,
                             moli_layout::LayoutPoint::new(point.x as f32, point.y as f32),
                         )?
-                        .map_or(*target, |hit| hit.handle)
+                        .map_or(target, |hit| hit.handle)
                     };
                 let touch = HoveringPointerInput {
                     position: InputPosition::headless(point.x, point.y),
@@ -3907,9 +3918,9 @@ impl ScriptVm {
                 unsafe { &*runtime_ptr }.ensure_observable_layout()?;
             }
             let mut event_targets = Vec::new();
-            for (_, target, ..) in &changed_points {
-                if !event_targets.contains(target) {
-                    event_targets.push(*target);
+            for (_, contact, _) in &changed_points {
+                if !event_targets.contains(&contact.target) {
+                    event_targets.push(contact.target);
                 }
             }
             for event_target in event_targets {
@@ -3919,8 +3930,7 @@ impl ScriptVm {
                         scope,
                         runtime_ptr,
                         *id,
-                        InputPosition::headless(point.x, point.y),
-                        point.target,
+                        *point,
                         event_target,
                         sampled.as_deref(),
                     ) else {
@@ -3929,13 +3939,12 @@ impl ScriptVm {
                     active_event_points.push(point);
                 }
                 let mut changed_event_points = Vec::with_capacity(changed_points.len());
-                for (point, target, ..) in &changed_points {
+                for (point, contact, _) in &changed_points {
                     let Some(point) = prepare_touch_point(
                         scope,
                         runtime_ptr,
                         point.id,
-                        InputPosition::headless(point.x, point.y),
-                        *target,
+                        *contact,
                         event_target,
                         sampled.as_deref(),
                     ) else {
@@ -3956,7 +3965,7 @@ impl ScriptVm {
                 }
             }
             if event_name == "touchstart"
-                && let [(_, _, None, Some(source))] = changed_points.as_slice()
+                && let [(_, _, Some(source))] = changed_points.as_slice()
                 && let Some(candidate) = &mut tap
                 && touch_tap_is_live(unsafe { &*runtime_ptr }, *candidate)
             {
