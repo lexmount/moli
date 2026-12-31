@@ -16,7 +16,6 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiObject;
 
 const SELECTION_RECORD_INTERNAL_FIELD_INDEX: usize = 1;
-const SELECTION_WRAPPER_INTERNAL_FIELD_COUNT: usize = 2;
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::Selection)]
@@ -43,15 +42,9 @@ pub(in crate::context_bootstrap) struct SelectionRangeUpdateState<'s> {
 pub(in crate::context_bootstrap) fn new_selection_runtime_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-    let object_template =
-        moli_webapi_declare::web_api_object_template(scope, SELECTION_WRAPPER_INTERNAL_FIELD_COUNT);
-    let selection = object_template
-        .new_instance(scope)
-        .expect("Selection wrapper template should instantiate");
     SelectionObjectDeclaration::empty()
-        .bind_into(scope, selection)
-        .expect("Selection declaration should bind");
-    selection
+        .bind(scope)
+        .expect("Selection declaration should bind")
 }
 
 pub(in crate::context_bootstrap) fn selection_clear<'s>(

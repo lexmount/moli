@@ -615,6 +615,21 @@ fn window_page_timing_navigation_and_browser_bars_accept_foreign_receivers() {
     finish_receiver_checks(&mut vm);
 }
 
+pub(super) fn check_window_members(body: &str) {
+    let mut vm = receiver_test_vm();
+    vm.eval(&format!(
+        r#"(() => {{
+          const {{child, assert, check}} = receiverChecks;
+          for (const realm of [window, child]) {{
+            const other = realm === window ? child : window;
+            {body}
+          }}
+        }})()"#
+    ))
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
 #[test]
 fn window_dom_observers_and_records_check_real_receivers_across_realms() {
     let mut vm = receiver_test_vm();

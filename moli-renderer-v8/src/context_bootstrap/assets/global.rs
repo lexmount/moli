@@ -386,6 +386,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::Screen::NAME
             | api::ScreenOrientation::NAME
             | api::SourceBuffer::NAME
+            | api::Selection::NAME
             | api::SourceBufferList::NAME
             | api::StorageBucket::NAME
             | api::StylePropertyMap::NAME
