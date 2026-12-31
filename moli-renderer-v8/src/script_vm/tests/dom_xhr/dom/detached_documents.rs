@@ -468,6 +468,29 @@ fn detached_document_can_append_dom_parser_snapshot_clone() {
 }
 
 #[test]
+fn dom_parser_uses_the_constructor_windows_document_url() {
+    let mut vm = new_storage_html_test_vm("https://parser-realm.test/parent");
+    let result = vm.eval(r#"(() => {
+        const frame = document.body.appendChild(document.createElement("iframe"));
+        const child = frame.contentWindow;
+        const childURL = child.document.URL;
+        if (childURL === document.URL) return "setup";
+        const parse = DOMParser.prototype.parseFromString;
+        const other = child.DOMParser.prototype.parseFromString;
+        const fromChild = Reflect.construct(child.DOMParser, [], DOMParser);
+        const fromParent = Reflect.construct(DOMParser, [], child.DOMParser);
+        for (const mime of ["text/html", "application/xml"]) {
+            const doc = parse.call(fromChild, "<root/>", mime);
+            if (doc.URL !== childURL || doc.documentURI !== childURL) return "child " + mime;
+            if (other.call(fromParent, "<root/>", mime).URL !== document.URL) return "parent " + mime;
+        }
+        frame.remove();
+        return parse.call(fromChild, "<p>", "text/html").URL === childURL ? "ok" : "retained";
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_parser_import_uses_native_children_after_child_nodes_tamper() {
     let mut vm = new_storage_test_vm("https://dom-parser-import-native-children.test/");
 
