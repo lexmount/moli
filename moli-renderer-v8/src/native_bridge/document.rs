@@ -56,6 +56,14 @@ pub(crate) const DETACHED_NATIVE_NODE_LIST_HANDLES_SLOT: &str =
     "__moliDetachedNativeNodeListHandles";
 const DOCUMENT_ASSOCIATED_WINDOW_SLOT: &str = "__moliDocumentAssociatedWindow";
 
+// Live nodes also probe this slot on every handle lookup. Cache only the
+// isolate's key so rebinding and clearing are visible on the next lookup.
+pub(super) struct DetachedLiveDelegate;
+
+impl moli_v8_util::CachedPrivateSlot for DetachedLiveDelegate {
+    const NAME: &'static str = DETACHED_LIVE_DELEGATE_SLOT;
+}
+
 pub(crate) fn node_document_design_mode_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
