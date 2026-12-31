@@ -18,7 +18,7 @@ macro_rules! filter_primitive {
         $(($field:ident, $name:literal, $getter:ident, $index:literal)),* $(,)?
     }) => {
         #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = web_api_interfaces::$interface, enumerable)]
+        #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
         struct $declaration {
             #[webapi(accessor_property = "x", resolved_getter = animated_length_getter, data = callback_data_index_value(scope, 0))]
             x: (),
