@@ -24,9 +24,6 @@ pub(crate) fn css_style_sheet_rules_array<'s>(
 ) -> v8::Local<'s, v8::Object> {
     get_private_value(scope, object, CSS_STYLE_SHEET_RULES_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .inspect(|&existing| {
-            install_css_rule_list_surface(scope, existing);
-        })
         .unwrap_or_else(|| {
             let array = new_css_rule_list_object(scope);
             set_private_value(scope, object, CSS_STYLE_SHEET_RULES_SLOT, array.into());

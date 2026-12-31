@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn css_rules_preserves_the_list_and_its_prototype_across_reads_and_mutations() {
+    let mut vm = new_parsed_test_vm("https://stylesheet-lists.test/", "<!doctype html><body>");
+    let result = vm.eval(r#"
+        (() => {
+            const sheet = new CSSStyleSheet();
+            sheet.replaceSync('@media all { div { color: red } }');
+            const group = sheet.cssRules[0];
+            const count = Object.getOwnPropertyDescriptor(CSSRuleList.prototype, 'length').get;
+            for (const owner of [sheet, group]) {
+                const list = owner.cssRules;
+                const first = list[0];
+                Object.setPrototypeOf(list, null);
+                if (owner.cssRules !== list || Object.getPrototypeOf(list) !== null) return 'read';
+                owner.insertRule('span {}', 1);
+                if (count.call(list) !== 2 || list[0] !== first || !Object.hasOwn(list, '1')) return 'insert';
+                owner.deleteRule(1);
+                if (count.call(list) !== 1 || Object.hasOwn(list, '1')) return 'delete';
+                if (owner.cssRules !== list || Object.getPrototypeOf(list) !== null) return 'mutation';
+            }
+            return 'ok';
+        })()
+        "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn stylesheet_title_reads_the_actual_owner_attribute() {
     let mut vm = new_parsed_test_vm(
         "https://stylesheet-title.test/",
