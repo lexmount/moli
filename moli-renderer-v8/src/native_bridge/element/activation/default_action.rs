@@ -30,8 +30,8 @@ use moli_page_types::NavigationHistoryMutation;
 use super::super::super::PageScriptHost;
 use super::super::forms::{
     FormAssociatedResetCallbackTiming, apply_input_step, dispatch_form_reset_event,
-    is_dialog_command, normalized_button_command, number_step_direction, popover_command_action,
-    reset_form_default_action,
+    is_dialog_command, label_control_handle, normalized_button_command, number_step_direction,
+    popover_command_action, reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -908,18 +908,24 @@ fn element_has_activation_behavior(runtime: &PageScriptHost, handle: DomHandle) 
         || (element.is_html_element("link") && element.has_attribute("href"))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct DispatchedClickActivation {
+    pub(crate) target: DomHandle,
+    enclosing_button: Option<DomHandle>,
+}
+
 pub(crate) fn dispatched_click_activation_target(
     runtime: &PageScriptHost,
     target: DomHandle,
     bubbles: bool,
     composed: bool,
-) -> Option<DomHandle> {
-    runtime
+) -> Option<DispatchedClickActivation> {
+    let mut candidates = runtime
         .build_propagation_path(EventTargetHandle::Node(target), composed)
         .into_iter()
         .enumerate()
         .take_while(|(index, _)| *index == 0 || bubbles)
-        .find_map(|(_, candidate)| match candidate {
+        .filter_map(|(_, candidate)| match candidate {
             EventTargetHandle::Node(handle) if element_has_activation_behavior(runtime, handle) => {
                 Some(handle)
             }
@@ -927,7 +933,21 @@ pub(crate) fn dispatched_click_activation_target(
             | EventTargetHandle::ChildWindow(_)
             | EventTargetHandle::PopupWindow(_)
             | EventTargetHandle::Node(_) => None,
-        })
+        });
+    let target = candidates.next()?;
+    // A listener may change the label's control. Keep the enclosing button
+    // from the original event path so that reparenting cannot redirect the click.
+    let enclosing_button = if runtime.dom_host().is_html_element_named(target, "label") {
+        candidates
+            .next()
+            .filter(|&handle| runtime.dom_host().is_html_element_named(handle, "button"))
+    } else {
+        None
+    };
+    Some(DispatchedClickActivation {
+        target,
+        enclosing_button,
+    })
 }
 
 fn synthetic_click_focuses_element(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -1077,10 +1097,14 @@ pub(crate) fn activate_handle_via_synthetic_click(
 pub(crate) fn perform_click_default_action_for_dispatched_event(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
+    activation: DispatchedClickActivation,
     event: v8::Local<'_, v8::Object>,
 ) {
     let runtime = unsafe { &*runtime_ptr };
+    let handle = match activation.enclosing_button {
+        Some(button) if label_control_handle(runtime, activation.target).is_none() => button,
+        _ => activation.target,
+    };
     if is_disabled_form_control(runtime, handle) {
         return;
     }
