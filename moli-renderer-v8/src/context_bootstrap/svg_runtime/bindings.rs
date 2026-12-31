@@ -96,7 +96,7 @@ struct SvgAngleTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGLengthList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGLengthList, enumerable, signature)]
 struct SvgLengthListTemplateMethodsDeclaration {
     #[webapi(method = "clear", length = 0, resolved_callback = svg_length_list_clear_callback)]
     clear: (),
@@ -141,7 +141,7 @@ struct SvgLengthListTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGNumberList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGNumberList, enumerable, signature)]
 struct SvgNumberListTemplateMethodsDeclaration {
     #[webapi(method = "clear", length = 0, resolved_callback = svg_number_list_clear_callback)]
     clear: (),
@@ -186,7 +186,7 @@ struct SvgNumberListTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGPointList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGPointList, enumerable, signature)]
 struct SvgPointListTemplateMethodsDeclaration {
     #[webapi(method = "clear", length = 0, resolved_callback = svg_point_list_clear_callback)]
     clear: (),
@@ -231,7 +231,7 @@ struct SvgPointListTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGStringList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGStringList, enumerable, signature)]
 struct SvgStringListTemplateMethodsDeclaration {
     #[webapi(method = "clear", length = 0, resolved_callback = svg_string_list_clear_callback)]
     clear: (),
@@ -276,7 +276,7 @@ struct SvgStringListTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGTransformList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGTransformList, enumerable, signature)]
 struct SvgTransformListTemplateMethodsDeclaration {
     #[webapi(method = "clear", length = 0, resolved_callback = svg_transform_list_clear_callback)]
     clear: (),
@@ -954,7 +954,7 @@ struct SvgAnimatedEnumerationTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGLengthList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGLengthList, enumerable, signature)]
 struct SvgLengthListTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "length", resolved_getter = svg_length_list_length_getter)]
     length: (),
@@ -967,7 +967,7 @@ struct SvgLengthListTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGNumberList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGNumberList, enumerable, signature)]
 struct SvgNumberListTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "length", resolved_getter = svg_number_list_length_getter)]
     length: (),
@@ -980,7 +980,7 @@ struct SvgNumberListTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGPointList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGPointList, enumerable, signature)]
 struct SvgPointListTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "length", resolved_getter = svg_point_list_length_getter)]
     length: (),
@@ -993,7 +993,7 @@ struct SvgPointListTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGStringList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGStringList, enumerable, signature)]
 struct SvgStringListTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "length", resolved_getter = svg_string_list_length_getter)]
     length: (),
@@ -1024,7 +1024,7 @@ struct SvgAnimatedTransformListTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGTransformList, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGTransformList, enumerable, signature)]
 struct SvgTransformListTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "length", resolved_getter = svg_transform_list_length_getter)]
     length: (),
@@ -2037,6 +2037,7 @@ pub(super) fn install_svg_string_list_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
+    configure_svg_string_list_indexed_property_handler(template.instance_template(scope));
     let proto = template.prototype_template(scope);
     SvgStringListTemplateAccessorsDeclaration::initialize_prototype_template(scope, proto);
     SvgStringListTemplateMethodsDeclaration::initialize_prototype_template(scope, proto);
@@ -2055,6 +2056,7 @@ pub(super) fn install_svg_value_list_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     kind: SvgListKind,
 ) {
+    configure_svg_value_list_indexed_property_handler(template.instance_template(scope));
     let proto = template.prototype_template(scope);
     match kind {
         SvgListKind::Length => {
@@ -2086,6 +2088,7 @@ pub(super) fn install_svg_transform_list_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
+    configure_svg_value_list_indexed_property_handler(template.instance_template(scope));
     let proto = template.prototype_template(scope);
     SvgTransformListTemplateAccessorsDeclaration::initialize_prototype_template(scope, proto);
     SvgTransformListTemplateMethodsDeclaration::initialize_prototype_template(scope, proto);
