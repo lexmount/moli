@@ -145,3 +145,36 @@ async fn activated_pointer_lock_reports_unsupported_after_observable_option_conv
         "error|NotSupportedError",
     );
 }
+
+#[test]
+fn pointer_lock_rejects_receiver_and_dictionary_errors_as_promises() {
+    let mut vm = new_storage_html_test_vm(
+        "https://pointer-lock-rejects-receiver-and-dictionary-errors-as-promises.test/",
+    );
+    let result = vm
+        .evaluate_expression_payload_with_await(
+            r#"
+(async () => {
+    const request = Element.prototype.requestPointerLock;
+    let reads = 0;
+    const options = { get unadjustedMovement() { reads++; return true; } };
+    const invalid = request.call(Object.create(document.body), options);
+    if (!(invalid instanceof Promise) ||
+        !await invalid.then(() => false, error => error instanceof TypeError)) {
+        return "receiver";
+    }
+    if (reads) return "converted before checking receiver";
+    const badOptions = request.call(document.body, 1);
+    if (!(badOptions instanceof Promise) ||
+        !await badOptions.then(() => false, error => error instanceof TypeError)) {
+        return "dictionary";
+    }
+    return "ok";
+})()
+"#,
+            true,
+            false,
+        )
+        .unwrap();
+    assert_eq!(result["value"], "ok");
+}

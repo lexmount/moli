@@ -143,7 +143,8 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
         method = "requestPointerLock",
         length = 0,
         enumerable,
-        callback = super::super::pointer_lock::element_request_pointer_lock_callback
+        callback = super::super::pointer_lock::element_request_pointer_lock_callback,
+        returns_promise
     )]
     request_pointer_lock: (),
     #[webapi(
