@@ -2839,7 +2839,7 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     // A settled block-only tree has no inline roles to restore or reset.
-    if world.ordinary_blocks {
+    if world.can_refresh_block_paths {
         return 0;
     }
     let profile_started = moli_trace::cpu_profile_enabled().then(std::time::Instant::now);

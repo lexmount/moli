@@ -4,9 +4,16 @@
 
 use super::*;
 
-pub(crate) fn ordinary_block<N>(item: &crate::LayoutBox<N>) -> bool {
-    item.kind == LayoutBoxKind::PrincipalBlock
-        && item.style.display() == LayoutDisplay::Block
+// A clean formatting context can keep its existing child stream. Only
+// ordinary block paths are eligible to receive edits below.
+pub(crate) fn supports_block_refresh<N>(item: &crate::LayoutBox<N>) -> bool {
+    matches!(
+        (item.kind, item.style.display()),
+        (LayoutBoxKind::PrincipalBlock, LayoutDisplay::Block)
+            | (LayoutBoxKind::PrincipalFlowRoot, LayoutDisplay::FlowRoot)
+            | (LayoutBoxKind::PrincipalFlex, LayoutDisplay::Flex)
+            | (LayoutBoxKind::PrincipalGrid, LayoutDisplay::Grid)
+    ) && !item.style.has_deferred_grid_template_mode()
         && item.source.is_some()
         && item.pseudo.is_none()
         && !item.inline_formatting_context
@@ -38,7 +45,7 @@ where
     let (Some(changes), Some(updates)) = (changes, updates) else {
         return Ok(None);
     };
-    if !world.ordinary_blocks
+    if !world.can_refresh_block_paths
         || changes.is_empty()
         || changes.len() >= world.len().div_ceil(2)
         || !world
@@ -80,6 +87,11 @@ where
         let mut owner = id;
         while paths.insert(owner) {
             let item = &world.boxes[owner];
+            // A change to a container or one of its items may need item
+            // style normalization or reordering. Leave it to the builder.
+            if item.kind != LayoutBoxKind::PrincipalBlock {
+                return Ok(None);
+            }
             let Some(source_id) = item.source else {
                 return Ok(None);
             };
@@ -118,7 +130,7 @@ where
         style.apply_principal_box_semantics(&semantics);
         let replacement =
             builder.principal_box(node, source.label(node), semantics, old.kind, style, None);
-        if !ordinary_block(&replacement)
+        if !supports_block_refresh(&replacement)
             || !builder.css_image_references.is_empty()
             || !crate::taffy_tree::same_numeric_box_role(old, &replacement, false)
         {

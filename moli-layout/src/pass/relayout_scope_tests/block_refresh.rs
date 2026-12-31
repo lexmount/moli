@@ -62,7 +62,7 @@ fn settled_block_styles_keep_source_ownership_across_panel_moves() {
             &[LayoutSourceChange::ElementStyle(1)],
             LayoutSourceUpdate::Node,
         );
-        assert!(prepared.world.ordinary_blocks);
+        assert!(prepared.world.can_refresh_block_paths);
         assert_eq!(prepared.retained_box_count, 102);
         assert_eq!(prepared.pruned_source_count, 101);
         pass = finish_prepared_layout_pass(prepared, &after, &mut services, &mut NoEmbeddedFrames)
@@ -102,7 +102,7 @@ fn block_refresh_rejects_incomplete_coverage_native_edits_and_new_pseudos() {
             after.pseudos.insert(1, "marker");
         }
         let prepared = prepare(&before, &after, &mut pass, &[change], scope);
-        assert!(!prepared.world.ordinary_blocks);
+        assert!(!prepared.world.can_refresh_block_paths);
         let pass =
             finish_prepared_layout_pass(prepared, &after, &mut services, &mut NoEmbeddedFrames)
                 .unwrap();
@@ -145,7 +145,7 @@ fn numeric_preparation_only_visits_replaced_block_styles() {
             ],
             LayoutSourceUpdate::Node,
         );
-        assert!(prepared.world.ordinary_blocks);
+        assert!(prepared.world.can_refresh_block_paths);
         let NumericLayoutPlan::Document(DocumentLayoutMode::Retained { invalidated }) =
             &prepared.numeric_plan
         else {
@@ -284,4 +284,95 @@ fn only_the_outermost_moving_branch_rounds_its_cached_descendants() {
     let cold = after.cold(&mut services, request);
     assert_eq!(actual.boxes, cold.boxes);
     assert_eq!(actual.fragments, cold.fragments);
+}
+
+#[test]
+fn clean_formatting_contexts_keep_their_boxes_but_follow_parent_constraints() {
+    let mut services = DocumentLayoutServices::default();
+    let request = request(true).with_screen_paint(true);
+    for display in [
+        LayoutDisplay::FlowRoot,
+        LayoutDisplay::Flex,
+        LayoutDisplay::Grid,
+    ] {
+        for dependent in [false, true] {
+            let mut before = panel(155.);
+            let (kind, style) = before.styles.get_mut(&2).unwrap();
+            *kind = display;
+            if dependent {
+                style.size.width = Dimension::percent(0.65);
+            }
+            if display == LayoutDisplay::Grid {
+                style.grid_template_columns = vec![taffy::style_helpers::fr(1.0); 4];
+                style.grid_template_column_names = vec![vec![]; 5];
+            }
+            let mut pass = before.cold(&mut services, request);
+            for width in [192.25, 155.] {
+                let mut after = before.clone();
+                after.set_size(1, width, 72.);
+                let prepared = prepare(
+                    &before,
+                    &after,
+                    &mut pass,
+                    &[LayoutSourceChange::ElementStyle(1)],
+                    LayoutSourceUpdate::Node,
+                );
+                assert!(prepared.world.can_refresh_block_paths, "{display:?}");
+                assert_eq!(prepared.retained_box_count, 102);
+                let cold = after.cold(&mut services, request);
+                assert_eq!(
+                    pass.used_size_for_source(2) != cold.used_size_for_source(2),
+                    dependent
+                );
+                pass = finish_prepared_layout_pass(
+                    prepared,
+                    &after,
+                    &mut services,
+                    &mut NoEmbeddedFrames,
+                )
+                .unwrap();
+                assert_eq!(pass.boxes, cold.boxes);
+                assert_eq!(pass.fragments, cold.fragments);
+                assert_eq!(
+                    pass.used_grid_tracks_for_source(2),
+                    cold.used_grid_tracks_for_source(2)
+                );
+                before = after;
+            }
+        }
+    }
+}
+
+#[test]
+fn restyling_a_formatting_context_or_its_items_rebuilds_the_whole_batch() {
+    let mut services = DocumentLayoutServices::default();
+    let request = request(true).with_screen_paint(true);
+    for display in [
+        LayoutDisplay::FlowRoot,
+        LayoutDisplay::Flex,
+        LayoutDisplay::Grid,
+    ] {
+        let mut before = panel(155.);
+        before.styles.get_mut(&2).unwrap().0 = display;
+        for changed in [2, 3] {
+            let mut pass = before.cold(&mut services, request);
+            let mut after = before.clone();
+            after.set_size(1, 172., 72.);
+            after.set_size(changed, 45., 17.);
+            let prepared = prepare(
+                &before,
+                &after,
+                &mut pass,
+                &[1, changed].map(LayoutSourceChange::ElementStyle),
+                LayoutSourceUpdate::Node,
+            );
+            assert!(!prepared.world.can_refresh_block_paths);
+            let pass =
+                finish_prepared_layout_pass(prepared, &after, &mut services, &mut NoEmbeddedFrames)
+                    .unwrap();
+            let cold = after.cold(&mut services, request);
+            assert_eq!(pass.boxes, cold.boxes);
+            assert_eq!(pass.fragments, cold.fragments);
+        }
+    }
 }
