@@ -84,7 +84,10 @@ pub(in crate::runtime) struct LivePageEntry {
     #[cfg(feature = "devtools")]
     pub(super) wheel_input:
         std::rc::Rc<std::cell::RefCell<crate::wheel_input::WheelInputController>>,
-    pub(in crate::runtime) vm: Option<PageVm>,
+    // Each turn transfers this entry through the scheduler, the local task
+    // guard and its reply channel. Keep the resident VM in one allocation
+    // across all of those moves, with the same exclusive ownership.
+    pub(in crate::runtime) vm: Option<Box<PageVm>>,
     pub(super) pending_phase_one_navigation: Option<PageVmPendingPhaseOneNavigation>,
     pub(super) last_published_replacement_document: Option<PublishedReplacementDocument>,
 }
@@ -157,7 +160,8 @@ impl CommittedNavigationEntry {
             metadata.complete_service_worker_follow(&mut page_vm);
             page_vm
         } else {
-            self.entry
+            *self
+                .entry
                 .vm
                 .take()
                 .expect("committed navigation must retain its source PageVm until retirement")
@@ -328,7 +332,7 @@ impl LivePageEntry {
             location_navigation: None,
             pending_document_lifecycle_turn: None,
             post_response_document_lifecycle: None,
-            vm: Some(vm),
+            vm: Some(Box::new(vm)),
             pending_phase_one_navigation: None,
             last_published_replacement_document: None,
         })
@@ -615,7 +619,7 @@ impl LivePageEntry {
         self.pending_phase_one_navigation
             .as_ref()
             .map(PageVmPendingPhaseOneNavigation::page_vm)
-            .or(self.vm.as_ref())
+            .or(self.vm.as_deref())
     }
 
     pub(in crate::runtime) fn page_vm_mut(&mut self) -> &mut PageVm {
@@ -624,7 +628,7 @@ impl LivePageEntry {
             pending.page_vm_mut()
         } else {
             self.vm
-                .as_mut()
+                .as_deref_mut()
                 .expect("resident renderer page entry must retain an active PageVm")
         };
         page_vm.bind_script_execution_control(control);
@@ -644,7 +648,7 @@ impl LivePageEntry {
         let page_vm = if let Some(pending) = pending_phase_one_navigation.as_mut() {
             pending.page_vm_mut()
         } else {
-            vm.as_mut()
+            vm.as_deref_mut()
                 .expect("resident renderer page entry must retain an active PageVm")
         };
         (page_vm, pending_document_lifecycle_turn)
@@ -800,7 +804,7 @@ impl LivePageEntry {
             Err(anyhow!(
                 "renderer page already owns a pending phase-one navigation"
             ))
-        } else if self.vm.as_ref().is_some_and(PageVm::has_live_script_vm) {
+        } else if self.vm.as_deref().is_some_and(PageVm::has_live_script_vm) {
             Err(anyhow!(
                 "phase-one-blocked replacement must be installed after the old document context is detached"
             ))
@@ -861,7 +865,7 @@ impl LivePageEntry {
         page_vm.bind_script_execution_control(self.slot.script_execution_control());
         #[cfg(feature = "devtools")]
         page_vm.bind_wheel_input_controller(std::rc::Rc::clone(&self.wheel_input));
-        self.vm = Some(page_vm);
+        self.vm = Some(Box::new(page_vm));
     }
 
     pub(super) fn reject_pending_phase_one_navigation_state(
