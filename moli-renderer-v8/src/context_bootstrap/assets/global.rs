@@ -337,6 +337,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::Notification::NAME
             | api::OffscreenCanvas::NAME
             | api::OpaqueRange::NAME
+            | api::NodeIterator::NAME
+            | api::TreeWalker::NAME
             | api::Path2D::NAME
             | api::PaymentRequest::NAME
             | api::PermissionStatus::NAME

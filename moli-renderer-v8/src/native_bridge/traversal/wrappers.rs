@@ -19,11 +19,10 @@ use super::{
     tree_walker_previous_node_callback, tree_walker_previous_sibling_callback,
     tree_walker_root_getter, tree_walker_what_to_show_getter,
 };
-use crate::native_bridge::bindings::set_named_constructor_prototype;
 use crate::webidl::WebIdlCallbackInterface;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::NodeIterator, enumerable)]
+#[webapi(interface = web_api_interfaces::NodeIterator, enumerable, signature)]
 struct NodeIteratorPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = node_iterator_root_getter)]
     root: (),
@@ -44,7 +43,7 @@ struct NodeIteratorPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TreeWalker, enumerable)]
+#[webapi(interface = web_api_interfaces::TreeWalker, enumerable, signature)]
 struct TreeWalkerPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = tree_walker_root_getter)]
     root: (),
@@ -74,23 +73,17 @@ struct TreeWalkerPrototypeDeclaration {
     previous_node: (),
 }
 
-pub(in crate::native_bridge) fn build_node_iterator_wrapper_template<'s, 'i>(
-    scope: &mut v8::PinScope<'s, 'i, ()>,
-) -> v8::Local<'s, v8::ObjectTemplate> {
-    moli_webapi_declare::web_api_object_template(scope, 3)
-}
-
-pub(in crate::native_bridge) fn build_tree_walker_wrapper_template<'s, 'i>(
-    scope: &mut v8::PinScope<'s, 'i, ()>,
-) -> v8::Local<'s, v8::ObjectTemplate> {
-    moli_webapi_declare::web_api_object_template(scope, 3)
-}
-
 pub(crate) fn install_traversal_template_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
+    if !matches!(interface_name, "NodeIterator" | "TreeWalker") {
+        return;
+    }
+    // Web IDL brand, traversal state ID and the page that owns that state.
+    let instance = template.instance_template(scope);
+    assert!(instance.set_internal_field_count(crate::native_bridge::WRAPPER_HOST_FIELD + 1));
     let prototype = template.prototype_template(scope);
     match interface_name {
         "NodeIterator" => {
@@ -111,8 +104,7 @@ pub(in crate::native_bridge) fn build_node_iterator_wrapper<'s>(
     what_to_show: u32,
     filter: Option<WebIdlCallbackInterface>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = bridge.node_iterator_wrapper_template();
-    let wrapper = template
+    let wrapper = web_api_interfaces::NodeIterator::DESCRIPTOR
         .new_instance(scope)
         .expect("failed to instantiate NodeIterator wrapper");
     let filter = filter.map(|filter| TraversalFilter::new(scope, runtime_ptr, wrapper, filter));
@@ -129,10 +121,6 @@ pub(in crate::native_bridge) fn build_node_iterator_wrapper<'s>(
         wrapper.set_internal_field(1, v8::Number::new(scope, id as f64).into()),
         "NodeIterator wrapper must expose its state id field"
     );
-    web_api_interfaces::NodeIterator::DESCRIPTOR
-        .initialize(scope, wrapper)
-        .expect("NodeIterator wrapper must have native identity");
-    set_named_constructor_prototype(scope, wrapper, "NodeIterator");
     wrapper
 }
 
@@ -144,8 +132,7 @@ pub(in crate::native_bridge) fn build_tree_walker_wrapper<'s>(
     what_to_show: u32,
     filter: Option<WebIdlCallbackInterface>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = bridge.tree_walker_wrapper_template();
-    let wrapper = template
+    let wrapper = web_api_interfaces::TreeWalker::DESCRIPTOR
         .new_instance(scope)
         .expect("failed to instantiate TreeWalker wrapper");
     let filter = filter.map(|filter| TraversalFilter::new(scope, runtime_ptr, wrapper, filter));
@@ -162,9 +149,5 @@ pub(in crate::native_bridge) fn build_tree_walker_wrapper<'s>(
         wrapper.set_internal_field(1, v8::Number::new(scope, id as f64).into()),
         "TreeWalker wrapper must expose its state id field"
     );
-    web_api_interfaces::TreeWalker::DESCRIPTOR
-        .initialize(scope, wrapper)
-        .expect("TreeWalker wrapper must have native identity");
-    set_named_constructor_prototype(scope, wrapper, "TreeWalker");
     wrapper
 }

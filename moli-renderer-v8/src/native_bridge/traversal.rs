@@ -51,10 +51,7 @@ pub(super) use state::{
     NodeIteratorPosition, NodeIteratorSnapshot, TraversalStore, TreeWalkerSnapshot,
 };
 pub(crate) use wrappers::install_traversal_template_bindings;
-pub(super) use wrappers::{
-    build_node_iterator_wrapper, build_node_iterator_wrapper_template, build_tree_walker_wrapper,
-    build_tree_walker_wrapper_template,
-};
+pub(super) use wrappers::{build_node_iterator_wrapper, build_tree_walker_wrapper};
 
 pub(in crate::native_bridge::traversal) use node_iterator::{
     node_iterator_detach_callback, node_iterator_filter_getter, node_iterator_next_node_callback,

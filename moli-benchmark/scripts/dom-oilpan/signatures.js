@@ -261,6 +261,8 @@
     canvasVideoTracks: stable(
       () => document.createElement('canvas').captureStream(0), s => s.getVideoTracks().length, 'calls'),
     visualViewportWidth: stable(() => visualViewport, v => v.width),
+    walkerRoot: stable(() => document.createTreeWalker(document.body), v => v.root),
+    iteratorMask: stable(() => document.createNodeIterator(document.body), v => v.whatToShow),
     pluginArrayLength: stable(() => navigator.plugins, v => v.length),
     pluginItem: stable(() => navigator.plugins, v => v.item(0), 'calls'),
     fileSize: stable(() => new File(['x'], 'file.txt'), v => v.size),
