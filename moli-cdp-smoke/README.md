@@ -693,13 +693,17 @@ emit DOMContentLoaded for the attempted loader. Attachments retain
 the current Document and starts a download. A 404 attachment reports both
 `isDownload=true` and `net::ERR_INVALID_RESPONSE`.
 
-The SVG matrix runs the same 15 cases on Moli and Chromium 156.0.8078.79.
+The SVG matrix runs the same 18 cases on Moli and Chromium 156.0.8078.79.
 Each of `Page.navigate`, link clicks and iframe navigations loads the same
 SVG directly and through response-stage interception. With
 `Fetch.continueResponse`, changing the exposed Content-Type to
 `application/octet-stream` preserves the SVG parser and Network MIME.
 With `Fetch.fulfillRequest`, that MIME triggers a download of the same bytes.
 Both paths run with and without an earlier `Fetch.getResponseBody` call.
+A second CDP session edits the headers of a request-stage fulfillment for
+each entry point. The SVG contains a Windows-1252 title so that the same
+cases check which charset the renderer and Network use. For network-backed
+top-level loads, the suite also reads and searches the original source.
 Each case checks the active Document, exposed headers, MIME and the Network
 terminal for the matching request. Download cases also check the saved bytes.
 

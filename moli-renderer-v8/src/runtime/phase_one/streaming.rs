@@ -3,7 +3,7 @@ use super::super::script_preloads::{ServiceWorkerScriptPreloadContext, admit_pen
 use super::parser_blocking_pending::main_parser_blocking_classic_script_item;
 use super::scaffold::continue_phase_one_until_streaming_boundary_on_execution_context;
 use super::*;
-use crate::document_response_decoder::{decode_document_response, new_document_response_decoder};
+use crate::document_response_decoder::{DecodedDocument, new_document_response_decoder};
 #[cfg(test)]
 use crate::types::SubresourceInterceptionClasses;
 use moli_encoding::DocumentStreamingDecoder;
@@ -225,7 +225,7 @@ impl ConcurrentParseTimeRuntime {
             .filter(|mime| moli_web_mime::is_xml_document_mime(mime))
         {
             let body = collect_streaming_raw_body(&mut body_source).await?;
-            let (source, character_set) = decode_document_response(
+            let document = DecodedDocument::decode(
                 &body,
                 &response_headers,
                 Some(content_type),
@@ -237,12 +237,13 @@ impl ConcurrentParseTimeRuntime {
                 local_executor,
                 loader,
                 &env,
+                #[cfg(feature = "molio")]
+                &mut body_source,
                 runtime_hooks,
                 final_url,
                 content_type.to_owned(),
-                character_set,
                 stage,
-                source,
+                document,
                 started,
             )
             .await?;
@@ -334,7 +335,7 @@ impl ConcurrentParseTimeRuntime {
     }
 
     #[cfg(feature = "molio")]
-    fn with_viewport_source(
+    pub(super) fn with_viewport_source(
         mut self,
         env: &PageVmEnvConfig,
         response: &mut RawDocumentBodySource,
@@ -394,30 +395,40 @@ impl ConcurrentParseTimeRuntime {
     }
 
     fn queue_document_chunk(&mut self, chunk: String) {
+        #[cfg(feature = "molio")]
+        self.capture_viewport_source_chunk(&chunk);
+        self.state.parser_session.queue_arrived_chunk(chunk);
+    }
+
+    #[cfg(feature = "molio")]
+    pub(super) fn capture_viewport_source_chunk(&mut self, chunk: &str) {
         // Capture the decoded response once, before parser insertions or DOM
         // mutations. Discard an oversized capture instead of showing a prefix.
-        #[cfg(feature = "molio")]
         if let Some(source) = &mut self.viewport_source {
             const MAX_VIEWPORT_SOURCE_BYTES: usize = 4 * 1024 * 1024;
             if self.page_vm.devtools.viewport_document_capture.is_some()
                 && source.len().saturating_add(chunk.len()) <= MAX_VIEWPORT_SOURCE_BYTES
             {
-                source.push_str(&chunk);
+                source.push_str(chunk);
             } else {
                 self.viewport_source = None;
             }
         }
-        self.state.parser_session.queue_arrived_chunk(chunk);
     }
 
-    pub(super) fn close_streaming_html_input(&mut self) {
-        #[cfg(feature = "molio")]
+    #[cfg(feature = "molio")]
+    pub(super) fn finish_viewport_source(&mut self) {
         if !self.page_vm.document_loading_was_stopped()
             && let Some(capture) = &self.page_vm.devtools.viewport_document_capture
             && let Some(source) = self.viewport_source.take()
         {
             let _ = capture.set(source);
         }
+    }
+
+    pub(super) fn close_streaming_html_input(&mut self) {
+        #[cfg(feature = "molio")]
+        self.finish_viewport_source();
         self.state.close_input();
     }
 

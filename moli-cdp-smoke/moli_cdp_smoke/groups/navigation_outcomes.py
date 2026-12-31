@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 from ..config import is_moli_browser
 from ..diagnostics import new_cdp_session
 from ..assertions import SmokeError, assert_equal, record_contract, wait_until
-from ..fixture import NAVIGATION_SVG
+from ..fixture import NAVIGATION_SVG, NAVIGATION_SVG_TYPE
 from ..helpers import attach_cdp_event_collector
 from ..navigation import navigate_cdp
 from ..state import SmokeState
@@ -49,8 +49,11 @@ async def run_navigation_outcomes_group(state: SmokeState) -> None:
         "Runtime.enable",
         "Network.enable",
         "Page.navigate",
+        "Page.getResourceContent",
+        "Page.searchInResource",
         "Runtime.evaluate",
         "Fetch.enable",
+        "Fetch.disable",
         "Fetch.continueRequest",
         "Fetch.getResponseBody",
         "Fetch.failRequest",
@@ -98,8 +101,8 @@ def _contracts() -> tuple[NavigationOutcomeContract, ...]:
                 partial(_svg_navigation, entry=entry, action=action, read=read),
             )
             for entry in ("page", "link", "frame")
-            for action in ("direct", "continue", "fulfill")
-            for read in ((False,) if action == "direct" else (False, True))
+            for action in ("direct", "continue", "fulfill", "chain")
+            for read in ((False,) if action in ("direct", "chain") else (False, True))
         ),
         NavigationOutcomeContract(
             "navigate_attachment_retains_active_document",
@@ -331,30 +334,50 @@ async def _svg_response(
     if action == "direct":
         return await _navigate_svg(probe, url, entry)
 
+    cdp = probe.cdp
+    if action == "chain":
+        # A second handler can change headers after the first supplied a new body.
+        initial = asyncio.get_running_loop().create_future()
+        cdp.once("Fetch.requestPaused", lambda event: initial.set_result(event))
+        await cdp.send(
+            "Fetch.enable", {"patterns": [{"urlPattern": url, "requestStage": "Request"}]}
+        )
+        cdp = await new_cdp_session(probe.page.context, probe.page)
     paused = asyncio.get_running_loop().create_future()
-    probe.cdp.once("Fetch.requestPaused", lambda event: paused.set_result(event))
-    await probe.cdp.send(
+    cdp.once("Fetch.requestPaused", lambda event: paused.set_result(event))
+    await cdp.send(
         "Fetch.enable",
         {"patterns": [{"urlPattern": url, "requestStage": "Response"}]},
     )
     async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
         navigation = tasks.create_task(_navigate_svg(probe, url, entry))
+        if action == "chain":
+            await probe.cdp.send("Fetch.fulfillRequest", {
+                "requestId": (await initial)["requestId"],
+                "responseCode": 200,
+                "responseHeaders": [{"name": "Content-Type", "value": NAVIGATION_SVG_TYPE}],
+                "body": base64.b64encode(NAVIGATION_SVG).decode(),
+            })
         request = await paused
         params = {"requestId": request["requestId"]}
         if read:
-            result = await probe.cdp.send("Fetch.getResponseBody", params)
+            result = await cdp.send("Fetch.getResponseBody", params)
             body = result["body"]
-            data = base64.b64decode(body) if result["base64Encoded"] else body.encode()
+            data = base64.b64decode(body) if result["base64Encoded"] else body.encode("windows-1252")
             assert_equal(data, NAVIGATION_SVG, "intercepted SVG bytes")
         params.update(
             responseCode=200,
             responseHeaders=[{"name": "Content-Type", "value": "application/octet-stream"}],
         )
-        if action == "continue":
-            await probe.cdp.send("Fetch.continueResponse", {**params, "responsePhrase": "OK"})
+        if action in ("continue", "chain"):
+            await cdp.send("Fetch.continueResponse", {**params, "responsePhrase": "OK"})
         else:
             params["body"] = base64.b64encode(NAVIGATION_SVG).decode()
-            await probe.cdp.send("Fetch.fulfillRequest", params)
+            await cdp.send("Fetch.fulfillRequest", params)
+    await cdp.send("Fetch.disable")
+    if cdp is not probe.cdp:
+        await cdp.detach()
+        await probe.cdp.send("Fetch.disable")
     return navigation.result()
 
 
@@ -366,7 +389,7 @@ async def _svg_navigation(
         if entry == "frame":
             await probe.page.evaluate("document.body.append(document.createElement('iframe'))")
         probe.events.clear()
-        url = f"{state.fixture}/navigation.svg"
+        url = f"{state.fixture}/navigation.svg?case={entry}-{action}-{int(read)}"
         download = action == "fulfill"
         if download:
             async with probe.page.expect_download(timeout=10_000) as info:
@@ -385,7 +408,7 @@ async def _svg_navigation(
         _assert_response(response, status=200, mime=mime, url=url)
         headers = response["params"]["response"]["headers"]
         content_type = {k.lower(): v for k, v in headers.items()}.get("content-type")
-        exposed = "image/svg+xml" if action == "direct" else "application/octet-stream"
+        exposed = NAVIGATION_SVG_TYPE if action == "direct" else "application/octet-stream"
         assert_equal(content_type, exposed, "exposed Content-Type")
         request_id = response["params"]["requestId"]
 
@@ -403,16 +426,31 @@ async def _svg_navigation(
             assert_equal(terminals()[0]["params"]["errorText"], "net::ERR_ABORTED", "download")
         else:
             await _wait_for_navigation_dcl(probe, response)
+            metadata = response["params"]["response"]
+            assert_equal(metadata["mimeType"], "image/svg+xml", "SVG MIME essence")
+            assert_equal(metadata["charset"], "windows-1252", "original SVG charset")
+            # Chromium does not cache a request-stage fulfillment for Page.getResourceContent.
+            if entry != "frame" and action != "chain":
+                resource = {"frameId": response["params"]["frameId"], "url": url}
+                source = await asyncio.wait_for(
+                    probe.cdp.send("Page.getResourceContent", resource), 5
+                )
+                assert_equal(source["base64Encoded"], False, "SVG source is text")
+                assert_equal(source["content"], NAVIGATION_SVG.decode("windows-1252"), "SVG source")
+                matches = await probe.cdp.send("Page.searchInResource", {**resource, "query": "svg"})
+                assert_equal([m["lineNumber"] for m in matches["result"]], [0], "SVG source search")
         document = await probe.page.evaluate(
             """child => {
                 const doc = child ? document.querySelector('iframe').contentDocument : document;
-                return [doc.contentType, doc.documentElement.localName];
+                return [doc.contentType, doc.documentElement.localName, doc.querySelector('title')?.textContent];
             }""",
             entry == "frame",
         )
         retained = "text/html" if entry == "frame" else "text/plain"
         expected_doc = [retained, "html"] if download else ["image/svg+xml", "svg"]
-        assert_equal(document, expected_doc, "active Document")
+        assert_equal(document[:2], expected_doc, "active Document")
+        if not download:
+            assert_equal(document[2], "café", "decoded SVG title")
         return {
             "mime": mime,
             "contentTypeHeader": content_type,

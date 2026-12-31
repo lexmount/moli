@@ -1,6 +1,7 @@
 //! Exercise the real loopback transport, renderer and GPUI-facing BGRA buffers.
 use super::*;
 use futures_util::{SinkExt, StreamExt};
+use moli_core::protocol_types::navigation::NETWORK_ERROR_PAGE_URL;
 use serde_json::{Value, json};
 use tokio_tungstenite::{
     connect_async,
@@ -243,6 +244,209 @@ async fn sources_reads_the_original_native_document_while_paused() -> Result<()>
             .to_string()
             .contains("No resource with given URL found"),
         "{error}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_error_documents_show_the_failed_destination_in_the_address_bar_and_history()
+-> Result<()> {
+    const EMPTY_404: &[u8] = b"HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+    )?;
+    let (port, _) = endpoint(&profile)?;
+    for (start, destination, reload_via_cdp) in [
+        ("/empty", "/empty", false),
+        ("/redirect", "/missing", false),
+        ("/empty", "/empty", true),
+        ("/redirect", "/missing", true),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let mut tab = host.open_tab()?;
+        let visible_url = format!("{origin}{destination}");
+        navigate(&tab, format!("{origin}{start}"))?;
+        let mut socket = accept_navigation(&listener, start).await?;
+        if start != destination {
+            socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: /missing\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+            socket.shutdown().await?;
+            socket = accept_navigation(&listener, destination).await?;
+        }
+        socket.write_all(EMPTY_404).await?;
+        socket.shutdown().await?;
+        let first_error = wait_for_navigation(&tab, &visible_url, "127.0.0.1").await?;
+        wait_for_address_bar_completion(&mut tab).await?;
+
+        let target = tab
+            .state
+            .borrow()
+            .target_id
+            .clone()
+            .context("missing target")?;
+        let mut client =
+            Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{target}")).await?;
+        assert_eq!(
+            client.eval("[location.href, location.origin]").await?,
+            json!([NETWORK_ERROR_PAGE_URL, "null"])
+        );
+        let tree = client.call("Page.getFrameTree", json!({})).await?;
+        let frame = &tree["frameTree"]["frame"];
+        assert_eq!(frame["url"], NETWORK_ERROR_PAGE_URL);
+        assert_eq!(frame["unreachableUrl"], visible_url);
+        let history = client.call("Page.getNavigationHistory", json!({})).await?;
+        let current = history["currentIndex"].as_u64().context("history index")? as usize;
+        assert_eq!(history["entries"][current]["url"], visible_url);
+
+        if reload_via_cdp {
+            // The second error has the same title and URL. Wait for its own
+            // Document before retrying it from the address bar.
+            tokio::try_join!(client.call("Page.reload", json!({})), async {
+                let mut socket = accept_navigation(&listener, destination).await?;
+                socket.write_all(EMPTY_404).await?;
+                socket.shutdown().await?;
+                Ok::<_, anyhow::Error>(())
+            })?;
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                tab.state.wait_for(|state| {
+                    state.error.is_some()
+                        || state
+                            .document
+                            .is_some_and(|document| document != first_error)
+                }),
+            )
+            .await??;
+            wait_for_navigation(&tab, &visible_url, "127.0.0.1").await?;
+            wait_for_address_bar_completion(&mut tab).await?;
+            let tree = client.call("Page.getFrameTree", json!({})).await?;
+            assert_eq!(tree["frameTree"]["frame"]["unreachableUrl"], visible_url);
+        }
+
+        // Retrying either failed Document must preserve the history item.
+        tab.commands.send(TabCommand::Navigate(None))?;
+        let socket = accept_navigation(&listener, destination).await?;
+        finish_navigation(socket, &tab, &visible_url).await?;
+        wait_for_address_bar_completion(&mut tab).await?;
+        assert_eq!(client.eval("location.href").await?, visible_url);
+        let tree = client.call("Page.getFrameTree", json!({})).await?;
+        assert!(tree["frameTree"]["frame"].get("unreachableUrl").is_none());
+        let retried = client.call("Page.getNavigationHistory", json!({})).await?;
+        assert_eq!(retried["currentIndex"], history["currentIndex"]);
+        assert_eq!(retried["entries"][current]["url"], visible_url);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sources_reads_native_svg_from_cache_and_inspected_response() -> Result<()> {
+    check_native_svg_sources(br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#, "svg").await
+}
+
+#[tokio::test]
+async fn sources_keeps_native_svg_source_when_invalid_bytes_produce_a_parser_error() -> Result<()> {
+    check_native_svg_sources(
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\">bad byte \xff</svg>",
+        "parsererror",
+    )
+    .await
+}
+
+async fn check_native_svg_sources(svg: &[u8], expected_root: &str) -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        Some(60),
+        None,
+        Some(0),
+        Default::default(),
+    )?;
+    let (port, _) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let load = async |tab: &mut TabConnection, path: &str, cache: &str| {
+        let url = format!("http://{}{path}", listener.local_addr()?);
+        let mut source =
+            format!("<?xml version=\"1.0\"?>\n<!-- Original 文档 {path} -->\n").into_bytes();
+        source.extend_from_slice(svg);
+        navigate(tab, &url)?;
+        let mut socket = accept_navigation(&listener, path).await?;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml; charset=utf-8\r\nCache-Control: {cache}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            source.len()
+        );
+        socket.write_all(response.as_bytes()).await?;
+        socket.write_all(&source).await?;
+        socket.shutdown().await?;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tab.state.wait_for(|state| {
+                state.error.is_some()
+                    || state
+                        .navigation
+                        .as_ref()
+                        .is_some_and(|nav| nav.url.as_str() == url)
+            }),
+        )
+        .await??;
+        wait_for_address_bar_completion(tab).await?;
+        Ok::<_, anyhow::Error>((url, String::from_utf8_lossy(&source).into_owned()))
+    };
+
+    let (url, cached) = load(&mut tab, "/cached.svg", "max-age=3600").await?;
+    let target = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut client =
+        Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{target}")).await?;
+    client.call("Page.enable", json!({})).await?;
+    let params = json!({"frameId":target,"url":url});
+    let result = client
+        .call("Page.getResourceContent", params.clone())
+        .await?;
+    assert_eq!(result["base64Encoded"], false);
+    assert_eq!(result["content"], cached);
+    assert_eq!(
+        client.eval("document.documentElement.localName").await?,
+        expected_root
+    );
+    client.call("Network.clearBrowserCache", json!({})).await?;
+    let error = client
+        .call("Page.getResourceContent", params)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Reload the page in DevTools"),
+        "{error}"
+    );
+
+    client.call("Runtime.enable", json!({})).await?;
+    let (url, inspected) = load(&mut tab, "/inspected.svg", "no-store").await?;
+    let params = json!({"frameId":target,"url":url});
+    let result = client.call("Page.getResourceContent", params).await?;
+    assert_eq!(result["base64Encoded"], false);
+    assert_eq!(result["content"], inspected);
+    assert_eq!(
+        client.eval("document.documentElement.localName").await?,
+        expected_root
+    );
+    let matches = client
+        .call(
+            "Page.searchInResource",
+            json!({"frameId":target,"url":url,"query":"Original"}),
+        )
+        .await?;
+    assert_eq!(
+        matches["result"],
+        json!([{"lineNumber":1,"lineContent":"<!-- Original 文档 /inspected.svg -->"}])
     );
     Ok(())
 }

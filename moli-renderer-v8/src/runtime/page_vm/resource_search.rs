@@ -80,13 +80,14 @@ impl ViewportDocumentSource {
         }
         let headers = &entry.metadata.headers;
         let content_type = moli_web_mime::response_document_content_type(headers);
-        let (source, _) = crate::document_response_decoder::decode_document_response(
+        let source = crate::document_response_decoder::DecodedDocument::decode(
             &entry.body,
             headers,
             content_type.as_deref(),
             url,
             None,
-        );
+        )
+        .source;
         Ok((source.len() <= limit).then_some(source))
     }
 }
@@ -289,14 +290,23 @@ fn decode_resource_content(
     headers: &[(String, Vec<u8>)],
     kind: ResourceContentKind,
 ) -> RendererResourceOutcome {
-    let mime = effective_response_mime_essence(headers, None).unwrap_or_default();
-    if matches!(kind, ResourceContentKind::MainDocument)
-        && (mime.is_empty() || is_html_document_mime(&mime))
-    {
-        return RendererResourceOutcome::text(
-            decode_html_document_with_fallback(bytes, headers, Some("utf-8")).0,
-        );
-    }
+    let mime = if matches!(kind, ResourceContentKind::MainDocument) {
+        let mime = moli_web_mime::response_document_content_type(headers).unwrap_or_default();
+        if mime.is_empty() || is_html_document_mime(&mime) {
+            return RendererResourceOutcome::text(
+                decode_html_document_with_fallback(bytes, headers, Some("utf-8")).0,
+            );
+        }
+        if moli_web_mime::is_xml_document_mime(&mime) {
+            let mut decoder = moli_encoding::DocumentStreamingDecoder::new_xml_document(headers);
+            return RendererResourceOutcome::text(
+                crate::document_response_decoder::decode_document_source(&mut decoder, bytes),
+            );
+        }
+        mime
+    } else {
+        effective_response_mime_essence(headers, None).unwrap_or_default()
+    };
     if matches!(
         kind,
         ResourceContentKind::Subresource(SubresourceResourceType::Script)
@@ -368,6 +378,32 @@ mod tests {
         assert_eq!(
             decode_resource_content(b"<p>\x80</p>", &headers, ResourceContentKind::MainDocument,),
             RendererResourceOutcome::text("<p>\u{20ac}</p>".into())
+        );
+    }
+
+    #[test]
+    fn xml_source_uses_the_selected_mime_and_declaration_before_parser_diagnostics() {
+        let headers = [
+            (
+                "Content-Type".to_owned(),
+                b"application/octet-stream".to_vec(),
+            ),
+            ("Content-Type".to_owned(), b"image/svg+xml".to_vec()),
+        ];
+        let source = b"<?xml version=\"1.0\" encoding=\"windows-1252\"?><svg>caf\xe9</svg>";
+        assert_eq!(
+            decode_resource_content(source, &headers, ResourceContentKind::MainDocument),
+            RendererResourceOutcome::text(
+                r#"<?xml version="1.0" encoding="windows-1252"?><svg>café</svg>"#.into()
+            )
+        );
+        assert_eq!(
+            decode_resource_content(
+                b"<svg>\xff</svg>",
+                &headers,
+                ResourceContentKind::MainDocument
+            ),
+            RendererResourceOutcome::text("<svg>\u{fffd}</svg>".into())
         );
     }
 
