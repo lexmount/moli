@@ -1407,15 +1407,6 @@ pub fn initialize_viewport<'s>(
     }
 }
 
-#[derive(WebApiObject)]
-#[webapi(fragment)]
-struct WebGlDebugRendererInfoObjectDeclaration {
-    #[webapi(data_property = "UNMASKED_VENDOR_WEBGL")]
-    unmasked_vendor_webgl: f64,
-    #[webapi(data_property = "UNMASKED_RENDERER_WEBGL")]
-    unmasked_renderer_webgl: f64,
-}
-
 /// Chromium's context constructors are `[IllegalConstructor]`: only
 /// `getContext` creates a context, never the public constructor.
 pub fn build_webgl_context_object<'s>(
@@ -1441,12 +1432,9 @@ pub fn build_webgl_debug_renderer_info_object<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let interface = web_api_interfaces::WEBGLDebugRendererInfo::DESCRIPTOR;
     if let Ok(object) = interface.new_instance(scope) {
-        WebGlDebugRendererInfoObjectDeclaration::new(0x9245 as f64, 0x9246 as f64)
-            .initialize(scope, object)
-            .ok()?;
         return Some(object);
     }
-    // Workers expose the constants without the extension's public interface.
+    // Standalone hosts without the extension template still need both constants.
     let object = moli_webapi_declare::web_api_object(scope);
     interface.initialize(scope, object).ok()?;
     for (name, value) in [
