@@ -148,3 +148,35 @@ fn borrowed_attribute_maps_keep_owner_identity_during_replacement() {
     })()"#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn borrowed_attributes_getter_creates_the_map_in_the_elements_realm() {
+    let mut vm = new_storage_html_test_vm("https://attribute-map-realm.test/");
+    let result = vm.eval(
+        r#"
+        (() => {
+            const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+            for (const owner of [window, child]) {
+                const caller = owner === window ? child : window;
+                const get = Object.getOwnPropertyDescriptor(caller.Element.prototype, 'attributes').get;
+                for (const doc of [owner.document, owner.document.implementation.createHTMLDocument(),
+                                   new owner.DOMParser().parseFromString('<r/>', 'application/xml')]) {
+                    const element = doc.createElement('b');
+                    element.setAttribute('title', 'first');
+                    const map = get.call(element);
+                    if (Object.getPrototypeOf(map) !== owner.NamedNodeMap.prototype) return 'prototype';
+                    if (map !== element.attributes || map.length !== 1) return 'identity';
+                    const attr = element.getAttributeNode('title');
+                    if (map[0] !== attr || map.title !== attr || map.item(0) !== attr) return 'attribute';
+                    caller.document.adoptNode(element);
+                    element.setAttribute('title', 'second');
+                    if (get.call(element) !== map || map[0] !== attr || map.title.value !== 'second') return 'adoption';
+                    if (Object.getPrototypeOf(map) !== owner.NamedNodeMap.prototype) return 'adopted prototype';
+                }
+            }
+            return 'ok';
+        })()
+        "#,
+    ).unwrap();
+    assert_eq!(result, "ok");
+}
