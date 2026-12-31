@@ -22,9 +22,11 @@ impl DynamicScriptItem for DynamicScriptEntry {
 impl DynamicScriptLanes<DynamicScriptEntry> {
     pub(super) fn take_next_eligible(
         &mut self,
+        ordered_task_pending: bool,
         predicate: &mut impl FnMut(&PreparedScript) -> bool,
     ) -> Option<DynamicScriptEntry> {
         self.take_ready(|entry| match entry.ready_state {
+            _ if ordered_task_pending && entry.script.mode != ScriptMode::Async => None,
             DynamicScriptReadyState::Ready { order, .. }
             | DynamicScriptReadyState::Failed { order, .. } => {
                 predicate(&entry.script).then_some(order)
@@ -101,13 +103,13 @@ mod tests {
 
         // Starting the graph discovers a dependency. Restore the selected
         // script while the other three completions are already available.
-        let mut head = lanes.take_next_eligible(&mut |_| true).unwrap();
+        let mut head = lanes.take_next_eligible(false, &mut |_| true).unwrap();
         assert_eq!(head.id, DynamicScriptOwnerId::from_u64(1));
         head.ready_state = DynamicScriptReadyState::Loading;
         lanes.insert(head);
         let next = |lanes: &mut DynamicScriptLanes<DynamicScriptEntry>| {
             lanes
-                .take_next_eligible(&mut |_| true)
+                .take_next_eligible(false, &mut |_| true)
                 .map(|entry| entry.id)
         };
         assert_eq!(next(&mut lanes), Some(DynamicScriptOwnerId::from_u64(2)));
@@ -129,7 +131,9 @@ mod tests {
         lanes.insert(ready_entry(2, 2, ScriptMode::Async, "eligible-async", 2));
 
         let selected = lanes
-            .take_next_eligible(&mut |script| script.host_script_handle.as_deref() != Some("gated"))
+            .take_next_eligible(false, &mut |script| {
+                script.host_script_handle.as_deref() != Some("gated")
+            })
             .expect("eligible async lane should remain selectable");
 
         assert_eq!(selected.id, DynamicScriptOwnerId::from_u64(2));
@@ -154,7 +158,7 @@ mod tests {
 
         assert!(
             lanes
-                .take_next_eligible(&mut |script| {
+                .take_next_eligible(false, &mut |script| {
                     script.host_script_handle.as_deref() != Some("gated")
                 })
                 .is_none(),
@@ -170,7 +174,9 @@ mod tests {
         lanes.insert(ready_entry(2, 2, ScriptMode::Async, "eligible-async", 2));
 
         let selected = lanes
-            .take_next_eligible(&mut |script| script.host_script_handle.as_deref() != Some("gated"))
+            .take_next_eligible(false, &mut |script| {
+                script.host_script_handle.as_deref() != Some("gated")
+            })
             .expect("second ready async entry should remain selectable");
 
         assert_eq!(selected.id, DynamicScriptOwnerId::from_u64(2));

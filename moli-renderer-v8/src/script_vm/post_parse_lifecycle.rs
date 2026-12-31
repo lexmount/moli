@@ -245,7 +245,7 @@ impl ScriptVm {
             .document_runtime
             .runtime_script_work_mut()
             .dynamic_scripts
-            .claim_page_owned_execution(id)
+            .claim_page_owned_execution(id, script.mode)
             .expect(
                 "an admitted runtime script must transfer its exact load-delay lease to the page-owned execution task",
             );
@@ -348,7 +348,7 @@ impl ScriptVm {
                     .document_runtime
                     .runtime_script_work_mut()
                     .dynamic_scripts
-                    .claim_page_owned_execution(id)
+                    .claim_page_owned_execution(id, script.mode)
                     .expect(
                         "an admitted runtime source failure must transfer its exact load-delay lease to the page-owned terminal task",
                     );
