@@ -194,9 +194,22 @@
     }, unit);
   }
 
+  function classTokens(doc = document) {
+    const el = doc.createElement('div');
+    el.className = 'a b c';
+    return el.classList;
+  }
+
   const svgX = () => document.createElementNS('http://www.w3.org/2000/svg', 'rect').x;
   const cases = {
     ...shared,
+    classListLength: stable(classTokens, v => v.length),
+    classListValue: stable(classTokens, v => v.value),
+    classListContains: stable(classTokens, v => v.contains('b'), 'calls'),
+    classListItem: stable(classTokens, v => v.item(1), 'calls'),
+    classListIndex: stable(classTokens, v => v[1]),
+    detachedClassListLength: stable(
+      () => classTokens(document.implementation.createHTMLDocument('')), v => v.length),
     historyLength: stable(() => history, v => v.length),
     visualViewportWidth: stable(() => visualViewport, v => v.width),
     pluginArrayLength: stable(() => navigator.plugins, v => v.length),

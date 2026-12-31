@@ -28,6 +28,7 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
         for (owner, signed) in [
             (api::DOMPointReadOnly::DESCRIPTOR, true),
             (api::DOMPoint::DESCRIPTOR, true),
+            (api::DOMTokenList::DESCRIPTOR, true),
             (api::CSSRGB::DESCRIPTOR, true),
             (api::WebGLRenderingContext::DESCRIPTOR, true),
             (api::WebGL2RenderingContext::DESCRIPTOR, true),

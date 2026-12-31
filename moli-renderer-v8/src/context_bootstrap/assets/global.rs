@@ -234,6 +234,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DOMParser::NAME
             | api::DOMPoint::NAME
             | api::DOMPointReadOnly::NAME
+            | api::DOMTokenList::NAME
             | api::DynamicsCompressorNode::NAME
             | api::ElementInternals::NAME
             | api::EncodedAudioChunk::NAME

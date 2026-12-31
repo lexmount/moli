@@ -289,3 +289,34 @@ fn ordered_token_lists_preserve_non_separators_and_atomic_updates() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn token_lists_use_the_intrinsic_indexed_template_across_documents() {
+    let mut vm = new_storage_html_test_vm("https://token-template.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+            const parentProto = DOMTokenList.prototype;
+            const get = Object.getOwnPropertyDescriptor(parentProto, 'length').get;
+            const childProto = child.DOMTokenList.prototype;
+            const parsed = new child.DOMParser().parseFromString('<link rel="a b">', 'text/html');
+            child.DOMTokenList = class Replacement {};
+            for (const [node, key] of [[parsed.querySelector('link'), 'relList'],
+                [child.document.createElement('div'), 'classList'],
+                [child.document.implementation.createHTMLDocument('').createElement('output'), 'htmlFor']]) {
+                const list = node[key];
+                if (Object.getPrototypeOf(list) !== childProto || node[key] !== list) return 'realm';
+                list.value = 'a b';
+                if (get.call(list) !== 2 || list[1] !== 'b' ||
+                    !Object.hasOwn(list, '1') || Reflect.deleteProperty(list, '0')) return 'index';
+                Object.setPrototypeOf(list, null);
+                parentProto.add.call(list, 'c');
+                if (list[2] !== 'c' || get.call(list) !== 3) return 'borrow';
+                try { get.call(new Proxy(list, {})); return 'proxy'; }
+                catch (error) { if (!(error instanceof TypeError)) throw error; }
+            }
+            return 'ok';
+        })()
+    "#).expect("DOMTokenList indexed wrappers");
+    assert_eq!(result, "ok");
+}

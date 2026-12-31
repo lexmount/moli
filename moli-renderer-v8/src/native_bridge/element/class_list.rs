@@ -20,5 +20,4 @@ pub(in crate::native_bridge) use self::accessors::{
     media_controls_list_getter_function, media_controls_list_setter_function,
     output_html_for_getter_function, output_html_for_setter_function,
 };
-pub(in crate::native_bridge) use self::template::build_dom_token_list_wrapper_template;
-pub(crate) use self::template::install_dom_token_list_prototype_bindings;
+pub(crate) use self::template::install_dom_token_list_template_bindings;
