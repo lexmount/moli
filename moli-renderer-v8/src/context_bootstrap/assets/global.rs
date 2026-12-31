@@ -200,6 +200,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::FormDataIterator::NAME
             | api::GPUSupportedFeaturesIterator::NAME
             | api::HeadersIterator::NAME
+            | api::HighlightIterator::NAME
+            | api::HighlightRegistryIterator::NAME
             | api::StylePropertyMapReadOnlyIterator::NAME
             | api::URLSearchParamsIterator::NAME
             | api::ViewTransitionTypeSetIterator::NAME

@@ -1,15 +1,13 @@
 //! Live iterators over V8-traced Highlight records. No native range or registry owner is retained.
 use crate::interfaces as web_api_interfaces;
+use crate::webidl_iterator::new_iterator;
 use moli_v8_util::{
-    get_private_object, get_private_value, materialize_hidden_function_template_prototype,
-    set_private_value, throw_type_error, v8str,
+    get_private_object, get_private_value, set_private_value, throw_type_error, v8str,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 const HIGHLIGHT_ITERATOR_RECORDS_SLOT: &str = "__moliHighlightIteratorRecords";
 const HIGHLIGHT_ITERATOR_MAPPER_SLOT: &str = "__moliHighlightIteratorMapper";
 const HIGHLIGHT_ITERATOR_INDEX_SLOT: &str = "__moliHighlightIteratorIndex";
-const HIGHLIGHT_ITERATOR_PROTOTYPE_SLOT: &str = "__moliHighlightIteratorPrototype";
-const HIGHLIGHT_REGISTRY_ITERATOR_PROTOTYPE_SLOT: &str = "__moliHighlightRegistryIteratorPrototype";
 
 #[derive(WebApiObject)]
 #[webapi(plain)]
@@ -32,6 +30,7 @@ struct HighlightIteratorResultDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::HighlightIterator,
+    signature,
     intrinsic_prototype_parent = v8::Intrinsic::SetIteratorPrototype,
     prototype_to_string_tag = "Highlight Iterator",
     readonly_prototype,
@@ -45,6 +44,7 @@ struct HighlightIteratorPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::HighlightRegistryIterator,
+    signature,
     intrinsic_prototype_parent = v8::Intrinsic::MapIteratorPrototype,
     prototype_to_string_tag = "HighlightRegistry Iterator",
     readonly_prototype,
@@ -59,25 +59,6 @@ struct HighlightRegistryIteratorPrototypeDeclaration {
 enum HighlightIteratorKind {
     Highlight,
     Registry,
-}
-
-impl HighlightIteratorKind {
-    const fn prototype_slot(self) -> &'static str {
-        match self {
-            Self::Highlight => HIGHLIGHT_ITERATOR_PROTOTYPE_SLOT,
-            Self::Registry => HIGHLIGHT_REGISTRY_ITERATOR_PROTOTYPE_SLOT,
-        }
-    }
-
-    fn build_template<'s>(
-        self,
-        scope: &mut v8::PinScope<'s, '_, ()>,
-    ) -> v8::Local<'s, v8::FunctionTemplate> {
-        match self {
-            Self::Highlight => HighlightIteratorPrototypeDeclaration::build(scope),
-            Self::Registry => HighlightRegistryIteratorPrototypeDeclaration::build(scope),
-        }
-    }
 }
 
 pub(super) fn highlight_iterator_factory_callback<'s>(
@@ -101,44 +82,26 @@ pub(super) fn highlight_iterator_factory_callback<'s>(
         throw_type_error(scope, "Invalid Highlight iterator mapper");
         return;
     };
-    let iterator = moli_webapi_declare::web_api_object(scope);
+    let iterator = match kind {
+        HighlightIteratorKind::Highlight => {
+            new_iterator::<HighlightIteratorPrototypeDeclaration>(scope)
+        }
+        HighlightIteratorKind::Registry => {
+            new_iterator::<HighlightRegistryIteratorPrototypeDeclaration>(scope)
+        }
+    };
+    let Some(iterator) = iterator else {
+        throw_type_error(scope, "Failed to create Highlight iterator");
+        return;
+    };
     if HighlightIteratorObjectDeclaration::new(records, mapper, 0)
         .bind_into(scope, iterator)
         .is_err()
     {
-        throw_type_error(scope, "Failed to create Highlight iterator");
-        return;
-    };
-    let Some(prototype) = highlight_iterator_prototype(scope, kind) else {
-        throw_type_error(scope, "Failed to create Highlight iterator prototype");
-        return;
-    };
-    if iterator.set_prototype(scope, prototype.into()) != Some(true) {
-        throw_type_error(scope, "Failed to bind Highlight iterator prototype");
-        return;
-    }
-    let interface = match kind {
-        HighlightIteratorKind::Highlight => "Highlight Iterator",
-        HighlightIteratorKind::Registry => "HighlightRegistry Iterator",
-    };
-    if web_api_interfaces::initialize(scope, iterator, interface).is_err() {
+        throw_type_error(scope, "Failed to initialize Highlight iterator");
         return;
     }
     rv.set(iterator.into());
-}
-
-fn highlight_iterator_prototype<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    kind: HighlightIteratorKind,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    if let Some(prototype) = get_private_object(scope, global, kind.prototype_slot()) {
-        return Some(prototype);
-    }
-    let template = kind.build_template(scope);
-    let prototype = materialize_hidden_function_template_prototype(scope, template)?;
-    set_private_value(scope, global, kind.prototype_slot(), prototype.into());
-    Some(prototype)
 }
 
 fn highlight_iterator_next_callback<'s>(
