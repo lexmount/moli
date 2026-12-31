@@ -2,6 +2,7 @@ use super::*;
 use crate::webidl_iterator::{
     MaplikeWebIdlIteratorMethod, call_maplike_webidl_for_each, new_maplike_webidl_iterator,
 };
+use moli_webapi::css_declarations::RuleStyle;
 
 use style::stylesheets::{
     PropertyRule,
@@ -833,8 +834,9 @@ pub(crate) fn css_font_face_rule_style_object<'s>(
         .get_creation_context(scope)
         .expect("CSSFontFaceRule has a creation context");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let style = build_lightweight_css_font_face_descriptors(scope);
-    crate::detached_css_style::bind_style_declaration_to_rule(style, rule);
+    let style = RuleStyle::FontFace
+        .bind(scope, rule)
+        .expect("CSSFontFaceDescriptors rule style should bind");
     set_private_value(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT, style.into());
     style
 }
@@ -850,8 +852,9 @@ pub(crate) fn css_page_rule_style_object<'s>(
         .get_creation_context(scope)
         .expect("CSSPageRule has a creation context");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let style = build_lightweight_css_page_descriptors(scope);
-    crate::detached_css_style::bind_style_declaration_to_rule(style, rule);
+    let style = RuleStyle::Page
+        .bind(scope, rule)
+        .expect("CSSPageDescriptors rule style should bind");
     set_private_value(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT, style.into());
     style
 }
@@ -880,8 +883,9 @@ pub(crate) fn css_margin_rule_style_object<'s>(
         .get_creation_context(scope)
         .expect("CSSMarginRule has a creation context");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let style = build_lightweight_css_rule_style_declaration(scope);
-    crate::detached_css_style::bind_style_declaration_to_rule(style, rule);
+    let style = RuleStyle::Properties
+        .bind(scope, rule)
+        .expect("CSSStyleProperties rule style should bind");
     set_private_value(scope, rule, CSS_MARGIN_RULE_STYLE_OBJECT_SLOT, style.into());
     style
 }
@@ -958,8 +962,9 @@ fn css_keyframe_rule_style_object_in_current_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    let style = build_lightweight_css_keyframe_style_declaration(scope);
-    crate::detached_css_style::bind_style_declaration_to_rule(style, rule);
+    let style = RuleStyle::Properties
+        .bind(scope, rule)
+        .expect("CSSStyleProperties rule style should bind");
     set_private_value(
         scope,
         rule,
@@ -1027,8 +1032,9 @@ pub(crate) fn css_style_rule_style_object<'s>(
         .get_creation_context(scope)
         .expect("CSSStyleRule has a creation context");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let style = build_lightweight_css_rule_style_declaration(scope);
-    crate::detached_css_style::bind_style_declaration_to_rule(style, rule);
+    let style = RuleStyle::Properties
+        .bind(scope, rule)
+        .expect("CSSStyleProperties rule style should bind");
     set_private_value(scope, rule, CSS_STYLE_RULE_STYLE_OBJECT_SLOT, style.into());
     style
 }
@@ -1072,8 +1078,9 @@ pub(crate) fn css_nested_declarations_style_object<'s>(
         .get_creation_context(scope)
         .expect("CSSNestedDeclarations has a creation context");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let style = build_lightweight_css_rule_style_declaration(scope);
-    crate::detached_css_style::bind_style_declaration_to_rule(style, rule);
+    let style = RuleStyle::Properties
+        .bind(scope, rule)
+        .expect("CSSStyleProperties rule style should bind");
     set_private_value(
         scope,
         rule,

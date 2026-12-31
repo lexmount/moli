@@ -1,90 +1,49 @@
-//! CSS declaration objects and their private declaration metadata.
+//! CSS declarations use field 0 for the Web IDL brand. Field 1 contains a
+//! numeric reflector for live styles or the owning CSS rule for rule styles.
 
 pub mod options;
 
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{get_private_value, set_private_value, v8_string};
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::BindError;
 
-const STYLE_INTERFACE_SLOT: &str = "__moliStyleInterface";
+const OWNER_FIELD: usize = 1;
 
-#[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::CSSStyleProperties,
-    own_to_string_tag = "CSSStyleProperties"
-)]
-struct LightweightCssStylePropertiesDeclaration {
-    #[webapi(slot = STYLE_INTERFACE_SLOT)]
-    interface: &'static str,
+pub enum RuleStyle {
+    Properties,
+    FontFace,
+    Page,
 }
 
-#[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::CSSFontFaceDescriptors,
-    own_to_string_tag = "CSSFontFaceDescriptors"
-)]
-struct LightweightCssFontFaceDescriptorsDeclaration {
-    #[webapi(slot = STYLE_INTERFACE_SLOT)]
-    interface: &'static str,
+impl RuleStyle {
+    pub fn bind<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        rule: v8::Local<'s, v8::Object>,
+    ) -> Result<v8::Local<'s, v8::Object>, BindError> {
+        let interface = match self {
+            Self::Properties => web_api_interfaces::CSSStyleProperties::DESCRIPTOR,
+            Self::FontFace => web_api_interfaces::CSSFontFaceDescriptors::DESCRIPTOR,
+            Self::Page => web_api_interfaces::CSSPageDescriptors::DESCRIPTOR,
+        };
+        let style = interface.new_instance(scope)?;
+        if !style.set_internal_field(OWNER_FIELD, rule.into()) {
+            return Err(BindError::new("missing CSS rule owner field"));
+        }
+        Ok(style)
+    }
 }
 
-#[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::CSSPageDescriptors,
-    own_to_string_tag = "CSSPageDescriptors"
-)]
-struct LightweightCssPageDescriptorsDeclaration {
-    #[webapi(slot = STYLE_INTERFACE_SLOT)]
-    interface: &'static str,
-}
-
-pub fn initialize_lightweight_css_style_declaration<'s>(
+/// Only inspect a validated CSS declaration or an indexed handler's holder.
+pub fn style_rule_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-) {
-    LightweightCssStylePropertiesDeclaration {
-        interface: "CSSStyleProperties",
-    }
-    .bind_into(scope, style)
-    .expect("CSSStyleProperties declaration should bind");
-}
-
-pub fn initialize_lightweight_css_font_face_descriptors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    LightweightCssFontFaceDescriptorsDeclaration {
-        interface: "CSSFontFaceDescriptors",
-    }
-    .bind_into(scope, style)
-    .expect("CSSFontFaceDescriptors declaration should bind");
-}
-
-pub fn initialize_lightweight_css_page_descriptors<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    style: v8::Local<'s, v8::Object>,
-) {
-    LightweightCssPageDescriptorsDeclaration {
-        interface: "CSSPageDescriptors",
-    }
-    .bind_into(scope, style)
-    .expect("CSSPageDescriptors declaration should bind");
-}
-
-pub fn set_style_interface(
-    scope: &mut v8::PinScope<'_, '_>,
-    style: v8::Local<'_, v8::Object>,
-    interface_name: &str,
-) {
-    let Some(interface_name) = v8_string(scope, interface_name) else {
-        return;
-    };
-    set_private_value(scope, style, STYLE_INTERFACE_SLOT, interface_name.into());
+) -> Option<v8::Local<'s, v8::Object>> {
+    v8::Local::<v8::Object>::try_from(style.get_internal_field(scope, OWNER_FIELD)?).ok()
 }
 
 pub fn is_lightweight_style_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
 ) -> bool {
-    get_private_value(scope, style, STYLE_INTERFACE_SLOT).is_some()
+    style_rule_owner(scope, style).is_some()
 }

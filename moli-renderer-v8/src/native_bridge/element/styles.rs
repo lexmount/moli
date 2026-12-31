@@ -1003,18 +1003,20 @@ fn html_non_negative_integer_prefix(value: &str) -> Option<u32> {
     had_digit.then_some(acc as u32)
 }
 
-pub(in crate::native_bridge) fn build_style_wrapper_template<'s, 'i>(
-    scope: &mut v8::PinScope<'s, 'i, ()>,
-) -> v8::Local<'s, v8::ObjectTemplate> {
-    // Reserve the host field for a foreign computed style's producer realm.
-    let template = moli_webapi_declare::web_api_object_template(scope, 3);
-    template.set_indexed_property_handler(
+pub(crate) fn install_style_indexed_handlers<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+) {
+    // Live styles use field 1 for the reflector and foreign computed
+    // styles also carry their producer realm in field 2.
+    let instance = template.instance_template(scope);
+    assert!(instance.set_internal_field_count(3));
+    instance.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(style_indexed_getter)
             .query(style_indexed_query)
             .enumerator(style_indexed_enumerator),
     );
-    template
 }
 
 pub(in crate::native_bridge) fn node_style_getter_function<'s>(
