@@ -764,12 +764,13 @@ where
         let world = &self.prepared.world;
         world
             .boxes
-            .values()
-            .enumerate()
-            .filter_map(|(index, layout_box)| {
+            .size_query_candidates()
+            .iter()
+            .filter_map(|&id| {
+                let layout_box = &world.boxes[id];
                 let source = layout_box.source()?;
                 let axes = layout_box.size_query_axes()?;
-                let size = crate::overflow::query_content_box_size(world, world.boxes.id_at(index));
+                let size = crate::overflow::query_content_box_size(world, id);
                 Some((
                     source,
                     [

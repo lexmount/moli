@@ -1111,6 +1111,11 @@ impl ResolvedLayoutStyle {
         self.numeric.computed_values()
     }
 
+    pub(crate) fn has_size_container_type(&self) -> bool {
+        self.stylo_computed_values()
+            .is_some_and(|style| style.clone_container_type().is_size_container_type())
+    }
+
     /// Physical content-box dimensions from an earlier rendering update.
     pub fn set_remembered_intrinsic_size(&mut self, [width, height]: [Option<f32>; 2]) {
         self.numeric
@@ -1658,6 +1663,7 @@ impl ResolvedLayoutStyle {
             || self.numeric().same_scalar_values(&next.numeric()))
             && self.display == next.display
             && old.clone_text_orientation() == new.clone_text_orientation()
+            && old.clone_container_type() == new.clone_container_type()
             && self.is_in_top_layer() == next.is_in_top_layer()
             && (!self.display.is_grid_container() || numeric::same_grid_tracks(old, new))
             && (old.clone_visibility() == StyloVisibility::Collapse)
