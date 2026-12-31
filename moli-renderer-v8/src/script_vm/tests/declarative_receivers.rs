@@ -26,6 +26,10 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
     let mut vm = new_storage_html_test_vm("https://window-signatures.test/");
     vm.with_default_context_scope(|scope, _| {
         for (owner, signed) in [
+            (api::CSSFontFaceDescriptors::DESCRIPTOR, true),
+            (api::CSSPageDescriptors::DESCRIPTOR, true),
+            (api::CSSStyleDeclaration::DESCRIPTOR, true),
+            (api::CSSStyleProperties::DESCRIPTOR, true),
             (api::DOMPointReadOnly::DESCRIPTOR, true),
             (api::MediaSource::DESCRIPTOR, true),
             (api::SourceBuffer::DESCRIPTOR, true),

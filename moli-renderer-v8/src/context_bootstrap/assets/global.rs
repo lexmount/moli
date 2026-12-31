@@ -231,6 +231,10 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CSSNumericArray::NAME
             | api::CSSOKLCH::NAME
             | api::CSSOKLab::NAME
+            | api::CSSFontFaceDescriptors::NAME
+            | api::CSSPageDescriptors::NAME
+            | api::CSSStyleDeclaration::NAME
+            | api::CSSStyleProperties::NAME
             | api::CSSPerspective::NAME
             | api::CSSRGB::NAME
             | api::CSSRotate::NAME

@@ -11,7 +11,10 @@ use super::{
     webidl,
 };
 use moli_webapi::css_declarations::{is_lightweight_style_object, style_rule_owner};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInterfaceDescriptor};
+use moli_webapi_declare::{
+    __private::{prototype_signature, signed_instance},
+    WebApiFunctionTemplate, WebApiInterfaceDescriptor,
+};
 
 use crate::context_bootstrap::css_stylesheet_runtime::{
     remove_rule_style_property, replace_rule_style_css_text, set_rule_style_property,
@@ -19,7 +22,7 @@ use crate::context_bootstrap::css_stylesheet_runtime::{
 };
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSStyleDeclaration, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSStyleDeclaration, enumerable, signature)]
 struct CssStyleDeclarationPrototypeDeclaration {
     #[webapi(
         accessor_property = "cssText",
@@ -58,7 +61,7 @@ struct CssStyleDeclarationPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSStyleProperties, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSStyleProperties, enumerable, signature)]
 struct CssStylePropertiesPrototypeDeclaration {
     #[webapi(
         accessor_property = "cssFloat",
@@ -249,35 +252,46 @@ fn install_property_accessors<'s, O: PropertyOwner>(
     prototype: v8::Local<'s, v8::ObjectTemplate>,
     descriptors: &[&str],
 ) {
-    let mut define = |name: &str, css: &str| {
-        // Preserve the IDL spelling and precompute the CSS alias at installation.
-        let Some(key) = v8_string(scope, name) else {
-            return;
+    // Share a single signature across all spellings on this prototype.
+    let signature = prototype_signature(scope, O::INTERFACE, prototype);
+    let mut define =
+        |name: &str, css: &str| {
+            // Preserve the IDL spelling and precompute the CSS alias at installation.
+            let Some(key) = v8_string(scope, name) else {
+                return;
+            };
+            let Some(css) = v8_string(scope, css) else {
+                return;
+            };
+            let getter = property_accessor_template(
+                scope,
+                name,
+                css,
+                0,
+                match signature {
+                    Some(signature) => v8::FunctionTemplate::builder(property_getter::<O, true>)
+                        .signature(signature),
+                    None => v8::FunctionTemplate::builder(property_getter::<O, false>),
+                },
+            );
+            let setter = property_accessor_template(
+                scope,
+                name,
+                css,
+                1,
+                match signature {
+                    Some(signature) => v8::FunctionTemplate::builder(property_setter::<O, true>)
+                        .signature(signature),
+                    None => v8::FunctionTemplate::builder(property_setter::<O, false>),
+                },
+            );
+            prototype.set_accessor_property(
+                key.into(),
+                Some(getter),
+                Some(setter),
+                v8::PropertyAttribute::NONE,
+            );
         };
-        let Some(css) = v8_string(scope, css) else {
-            return;
-        };
-        let getter = property_accessor_template(
-            scope,
-            name,
-            css,
-            0,
-            v8::FunctionTemplate::builder(property_getter::<O>),
-        );
-        let setter = property_accessor_template(
-            scope,
-            name,
-            css,
-            1,
-            v8::FunctionTemplate::builder(property_setter::<O>),
-        );
-        prototype.set_accessor_property(
-            key.into(),
-            Some(getter),
-            Some(setter),
-            v8::PropertyAttribute::NONE,
-        );
-    };
     let interface = O::INTERFACE.name();
     if interface != web_api_interfaces::CSSPageDescriptors::NAME {
         for (name, css) in &*STYLE_ACCESSORS {
@@ -439,24 +453,36 @@ fn style_css_text_setter_callback<'s>(
     }
 }
 
-fn property_getter<'s, O: PropertyOwner>(
+#[inline]
+fn valid_property_receiver<'s, O: PropertyOwner, const SIGNED: bool>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+) -> bool {
+    if SIGNED {
+        signed_instance(scope, target, O::INTERFACE).is_some()
+    } else {
+        O::INTERFACE.is_instance(scope, target)
+    }
+}
+
+fn property_getter<'s, O: PropertyOwner, const SIGNED: bool>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !O::INTERFACE.is_instance(scope, args.this()) {
+    if !valid_property_receiver::<O, SIGNED>(scope, args.this()) {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
     style_named_property_getter_callback(scope, args, rv);
 }
 
-fn property_setter<'s, O: PropertyOwner>(
+fn property_setter<'s, O: PropertyOwner, const SIGNED: bool>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !O::INTERFACE.is_instance(scope, args.this()) {
+    if !valid_property_receiver::<O, SIGNED>(scope, args.this()) {
         throw_type_error(scope, "Illegal invocation");
         return;
     }

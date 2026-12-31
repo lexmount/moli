@@ -180,6 +180,18 @@
         return hits;
       }, 'calls'),
   };
+  function inlineStyle() {
+    const style = document.createElement('div').style;
+    style.cssText = 'color: red; float: left';
+    return style;
+  }
+
+  function ruleStyle() {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('div { color: red; float: left }');
+    return sheet.cssRules[0].style;
+  }
+
   // Window bindings can return different values across engines. Snapshot
   // each receiver outside the timing loop and verify repeat reads.
   function stable(make, read, unit = 'reads') {
@@ -235,6 +247,14 @@
     svgNumberValue: stable(
       () => document.createElementNS('http://www.w3.org/2000/svg', 'svg').createSVGNumber(),
       v => v.value),
+    inlineStyleLength: stable(inlineStyle, v => v.length),
+    inlineStyleParent: stable(inlineStyle, v => v.parentRule),
+    inlineStyleColor: stable(inlineStyle, v => v.color),
+    inlineStyleValue: stable(inlineStyle, v => v.getPropertyValue('color'), 'calls'),
+    ruleStyleLength: stable(ruleStyle, v => v.length),
+    ruleStyleParent: stable(ruleStyle, v => v.parentRule),
+    ruleStyleColor: stable(ruleStyle, v => v.color),
+    ruleStyleIndex: stable(ruleStyle, v => v[0]),
     mediaMetadataTitle: stable(() => new MediaMetadata({title: 'example'}), v => v.title),
     internalsRoot: stable(() => {
       customElements.define('x-internals', class extends HTMLElement {
