@@ -215,6 +215,7 @@ pub(super) fn spawn_network_fetch(
     };
     let cancel_handle = FetchCancelHandle::new();
     let requires_preflight = prepared.requires_initial_preflight();
+    let request_body = request_body_text(&prepared.body);
     let internal_id = host.record_async_subresource_fetch(
         prepared.fetch_context,
         v8::Global::new(scope, resolver),
@@ -239,7 +240,7 @@ pub(super) fn spawn_network_fetch(
             websocket_socket_id: None,
             method: prepared.method.clone(),
             request_headers: prepared.request_headers.clone(),
-            request_body: request_body_text(&prepared.body),
+            request_body: request_body.clone(),
             request_body_bytes: prepared.body.clone(),
             resource_type: SubresourceResourceType::Fetch,
             request_cookie_report,
@@ -258,7 +259,7 @@ pub(super) fn spawn_network_fetch(
         prepared.resolved_url,
         prepared.method,
         prepared.request_headers,
-        request_body_text(&prepared.body),
+        request_body,
     );
     Ok(internal_id)
 }
