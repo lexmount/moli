@@ -272,6 +272,8 @@
     inlineStyleParent: stable(inlineStyle, v => v.parentRule),
     inlineStyleColor: stable(inlineStyle, v => v.color),
     inlineStyleValue: stable(inlineStyle, v => v.getPropertyValue('color'), 'calls'),
+    sheetDisabled: stable(() => new CSSStyleSheet(), v => v.disabled),
+    mediaMatches: stable(() => matchMedia('all'), v => v.matches),
     ruleStyleLength: stable(ruleStyle, v => v.length),
     ruleStyleParent: stable(ruleStyle, v => v.parentRule),
     ruleStyleColor: stable(ruleStyle, v => v.color),

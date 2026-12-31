@@ -235,6 +235,16 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CSSOKLab::NAME
             | api::CSSFontFaceDescriptors::NAME
             | api::CSSPageDescriptors::NAME
+            | api::CSSFontFeatureValuesRule::NAME
+            | api::CSSKeyframeRule::NAME
+            | api::CSSMarginRule::NAME
+            | api::CSSNestedDeclarations::NAME
+            | api::CSSPropertyRule::NAME
+            | api::CSSStyleRule::NAME
+            | api::CSSStyleSheet::NAME
+            | api::MediaQueryList::NAME
+            | api::StyleSheet::NAME
+            | api::StyleSheetList::NAME
             | api::CSSStyleDeclaration::NAME
             | api::CSSStyleProperties::NAME
             | api::CSSPerspective::NAME

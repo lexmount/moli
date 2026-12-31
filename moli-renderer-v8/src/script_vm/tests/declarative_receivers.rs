@@ -19,6 +19,38 @@ fn finish_receiver_checks(vm: &mut crate::runtime::PageVmTaskExecutorTestHarness
 }
 
 #[test]
+fn window_style_sheets_and_media_queries_accept_borrowed_members() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const doc = other.document;
+        const style = doc.createElement('style');
+        style.textContent = 'div { color: red; }';
+        doc.head.append(style);
+        const sheet = style.sheet;
+        getters(realm, 'StyleSheetList', doc.styleSheets, ['length']);
+        getters(realm, 'StyleSheet', sheet, ['type', 'title']);
+        getters(realm, 'CSSStyleSheet', sheet, ['cssRules']);
+        getters(realm, 'CSSStyleRule', sheet.cssRules[0], ['selectorText']);
+        getters(realm, 'MediaQueryList', other.matchMedia('screen'), ['matches', 'media']);
+        const insert = realm.CSSStyleSheet.prototype.insertRule;
+        const rules = sheet.cssRules;
+        check(realm, sheet, insert);
+        Object.setPrototypeOf(sheet, null);
+        assert(insert.call(sheet, 'span {}', 1) === 1 && rules.length === 2, 'live sheet');
+        style.remove();
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn window_signatures_are_limited_to_native_template_hierarchies() {
     use crate::context_bootstrap::IntrinsicInterface;
     use crate::web_api_interfaces as api;
@@ -28,6 +60,16 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
         for (owner, signed) in [
             (api::CSSFontFaceDescriptors::DESCRIPTOR, true),
             (api::CSSPageDescriptors::DESCRIPTOR, true),
+            (api::CSSFontFeatureValuesRule::DESCRIPTOR, true),
+            (api::CSSKeyframeRule::DESCRIPTOR, true),
+            (api::CSSMarginRule::DESCRIPTOR, true),
+            (api::CSSNestedDeclarations::DESCRIPTOR, true),
+            (api::CSSPropertyRule::DESCRIPTOR, true),
+            (api::CSSStyleRule::DESCRIPTOR, true),
+            (api::CSSStyleSheet::DESCRIPTOR, true),
+            (api::MediaQueryList::DESCRIPTOR, true),
+            (api::StyleSheet::DESCRIPTOR, true),
+            (api::StyleSheetList::DESCRIPTOR, true),
             (api::CSSStyleDeclaration::DESCRIPTOR, true),
             (api::CSSStyleProperties::DESCRIPTOR, true),
             (api::DOMPointReadOnly::DESCRIPTOR, true),
