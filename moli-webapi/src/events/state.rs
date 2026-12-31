@@ -141,6 +141,10 @@ impl<'s> EventState<'s> {
         let _ = self.backing.set(scope, v8str(scope, key).into(), value);
     }
 
+    fn trusted(self, scope: &mut v8::PinScope<'s, '_>) -> bool {
+        Trusted::get(scope, self.backing).is_some_and(|value| value.boolean_value(scope))
+    }
+
     pub fn set_trusted(self, scope: &mut v8::PinScope<'s, '_>, trusted: bool) {
         Trusted::set(scope, self.backing, v8::Boolean::new(scope, trusted).into());
     }
@@ -415,11 +419,12 @@ fn event_is_trusted_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, args.this()).is_none() {
+    let state = EventState::new(scope, args.this());
+    if state.initialized(scope).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    let trusted = event_trusted(scope, args.this());
+    let trusted = state.trusted(scope);
     rv.set(v8::Boolean::new(scope, trusted).into());
 }
 
@@ -427,10 +432,7 @@ pub fn event_trusted<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
 ) -> bool {
-    let event = event_backing(scope, event);
-    Trusted::get(scope, event)
-        .map(|value| value.boolean_value(scope))
-        .unwrap_or(false)
+    EventState::new(scope, event).trusted(scope)
 }
 
 pub fn mark_event_trusted(scope: &mut v8::PinScope<'_, '_>, event: v8::Local<'_, v8::Object>) {
@@ -633,12 +635,12 @@ pub fn event_value_attribute_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, instance.target()).is_none() {
+    let state = EventState::new(scope, instance.target());
+    if state.initialized(scope).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    let state = event_backing(scope, instance.target());
-    if let Some(value) = state.get(scope, args.data()) {
+    if let Some(value) = state.backing().get(scope, args.data()) {
         rv.set(value);
     }
 }
