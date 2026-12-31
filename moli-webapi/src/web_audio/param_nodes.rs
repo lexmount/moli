@@ -6,14 +6,14 @@ use webidl::WebIdlDictionary;
 const PARAM: &str = "__moliAudioNodePrimaryParam";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DelayNode, enumerable)]
+#[webapi(interface = web_api_interfaces::DelayNode, enumerable, signature)]
 struct DelayPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = param_getter)]
     delay_time: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::StereoPannerNode, enumerable)]
+#[webapi(interface = web_api_interfaces::StereoPannerNode, enumerable, signature)]
 struct StereoPannerPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = param_getter)]
     pan: (),

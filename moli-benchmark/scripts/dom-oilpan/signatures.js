@@ -222,6 +222,12 @@
 
   const svgX = () => document.createElementNS('http://www.w3.org/2000/svg', 'rect').x;
   const cases = {
+    offlineSampleRate: stable(() => new OfflineAudioContext(1, 256, 48000), v => v.sampleRate),
+    gainValue: stable(() => new OfflineAudioContext(1, 256, 48000).createGain().gain, v => v.value),
+    captureTrackKind: stable(() => document.createElement('canvas').captureStream().getVideoTracks()[0], v => v.kind),
+    emptyStreamActive: stable(() => new MediaStream(), v => v.active),
+    cueTime: stable(() => new VTTCue(0, 1, 'cue'), v => v.startTime),
+    iceCandidateMid: stable(() => new RTCIceCandidate({candidate: '', sdpMid: '0'}), v => v.sdpMid),
     readableLocked: stable(() => new ReadableStream(), v => v.locked),
     writableLocked: stable(() => new WritableStream(), v => v.locked),
     transformReadable: stable(() => new TransformStream(), v => v.readable),

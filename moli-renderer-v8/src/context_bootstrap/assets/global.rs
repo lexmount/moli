@@ -211,6 +211,48 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
         owner.name(),
         api::AnimationTimeline::NAME
             | api::AudioData::NAME
+            | api::AnalyserNode::NAME
+            | api::AudioBuffer::NAME
+            | api::AudioBufferSourceNode::NAME
+            | api::AudioContext::NAME
+            | api::AudioDestinationNode::NAME
+            | api::AudioNode::NAME
+            | api::AudioParam::NAME
+            | api::BaseAudioContext::NAME
+            | api::BiquadFilterNode::NAME
+            | api::CanvasCaptureMediaStreamTrack::NAME
+            | api::ConstantSourceNode::NAME
+            | api::ConvolverNode::NAME
+            | api::DelayNode::NAME
+            | api::GainNode::NAME
+            | api::IIRFilterNode::NAME
+            | api::MediaDevices::NAME
+            | api::MediaElementAudioSourceNode::NAME
+            | api::MediaError::NAME
+            | api::MediaSession::NAME
+            | api::MediaStream::NAME
+            | api::MediaStreamTrack::NAME
+            | api::OfflineAudioContext::NAME
+            | api::OscillatorNode::NAME
+            | api::OverconstrainedError::NAME
+            | api::PannerNode::NAME
+            | api::PictureInPictureWindow::NAME
+            | api::RTCDataChannel::NAME
+            | api::RTCError::NAME
+            | api::RTCIceCandidate::NAME
+            | api::RTCPeerConnection::NAME
+            | api::RTCSessionDescription::NAME
+            | api::SpeechSynthesis::NAME
+            | api::SpeechSynthesisUtterance::NAME
+            | api::StereoPannerNode::NAME
+            | api::TextTrack::NAME
+            | api::TextTrackCue::NAME
+            | api::TextTrackCueList::NAME
+            | api::TextTrackList::NAME
+            | api::TimeRanges::NAME
+            | api::VTTCue::NAME
+            | api::VideoPlaybackQuality::NAME
+            | api::WaveShaperNode::NAME
             | api::AudioWorkletNode::NAME
             | api::Blob::NAME
             | api::ByteLengthQueuingStrategy::NAME

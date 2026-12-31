@@ -31,6 +31,48 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::CSSStyleDeclaration::DESCRIPTOR, true),
             (api::CSSStyleProperties::DESCRIPTOR, true),
             (api::DOMPointReadOnly::DESCRIPTOR, true),
+            (api::AnalyserNode::DESCRIPTOR, true),
+            (api::AudioBuffer::DESCRIPTOR, true),
+            (api::AudioBufferSourceNode::DESCRIPTOR, true),
+            (api::AudioContext::DESCRIPTOR, true),
+            (api::AudioDestinationNode::DESCRIPTOR, true),
+            (api::AudioNode::DESCRIPTOR, true),
+            (api::AudioParam::DESCRIPTOR, true),
+            (api::BaseAudioContext::DESCRIPTOR, true),
+            (api::BiquadFilterNode::DESCRIPTOR, true),
+            (api::CanvasCaptureMediaStreamTrack::DESCRIPTOR, true),
+            (api::ConstantSourceNode::DESCRIPTOR, true),
+            (api::ConvolverNode::DESCRIPTOR, true),
+            (api::DelayNode::DESCRIPTOR, true),
+            (api::GainNode::DESCRIPTOR, true),
+            (api::IIRFilterNode::DESCRIPTOR, true),
+            (api::MediaDevices::DESCRIPTOR, true),
+            (api::MediaElementAudioSourceNode::DESCRIPTOR, true),
+            (api::MediaError::DESCRIPTOR, true),
+            (api::MediaSession::DESCRIPTOR, true),
+            (api::MediaStream::DESCRIPTOR, true),
+            (api::MediaStreamTrack::DESCRIPTOR, true),
+            (api::OfflineAudioContext::DESCRIPTOR, true),
+            (api::OscillatorNode::DESCRIPTOR, true),
+            (api::OverconstrainedError::DESCRIPTOR, true),
+            (api::PannerNode::DESCRIPTOR, true),
+            (api::PictureInPictureWindow::DESCRIPTOR, true),
+            (api::RTCDataChannel::DESCRIPTOR, true),
+            (api::RTCError::DESCRIPTOR, true),
+            (api::RTCIceCandidate::DESCRIPTOR, true),
+            (api::RTCPeerConnection::DESCRIPTOR, true),
+            (api::RTCSessionDescription::DESCRIPTOR, true),
+            (api::SpeechSynthesis::DESCRIPTOR, true),
+            (api::SpeechSynthesisUtterance::DESCRIPTOR, true),
+            (api::StereoPannerNode::DESCRIPTOR, true),
+            (api::TextTrack::DESCRIPTOR, true),
+            (api::TextTrackCue::DESCRIPTOR, true),
+            (api::TextTrackCueList::DESCRIPTOR, true),
+            (api::TextTrackList::DESCRIPTOR, true),
+            (api::TimeRanges::DESCRIPTOR, true),
+            (api::VTTCue::DESCRIPTOR, true),
+            (api::VideoPlaybackQuality::DESCRIPTOR, true),
+            (api::WaveShaperNode::DESCRIPTOR, true),
             (api::MediaSource::DESCRIPTOR, true),
             (api::SourceBuffer::DESCRIPTOR, true),
             (api::SourceBufferList::DESCRIPTOR, true),
@@ -711,6 +753,140 @@ fn window_node_signatures_accept_detached_controls_and_check_before_conversion()
         )
         .unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn window_audio_graph_receivers_keep_their_context_and_parameter_identity() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const context = new other.OfflineAudioContext(1, 256, 48000);
+        const gain = context.createGain();
+        const oscillator = context.createOscillator();
+        const source = context.createBufferSource();
+        const buffer = context.createBuffer(1, 128, 48000);
+        getters(realm, 'BaseAudioContext', context, ['sampleRate', 'destination']);
+        getters(realm, 'OfflineAudioContext', context, ['length']);
+        getters(realm, 'AudioBuffer', buffer, ['sampleRate', 'length']);
+        getters(realm, 'GainNode', gain, ['gain']);
+        getters(realm, 'AudioParam', gain.gain, ['value']);
+        getters(realm, 'OscillatorNode', oscillator, ['type']);
+        getters(realm, 'AudioBufferSourceNode', source, ['loop']);
+        getters(realm, 'AudioDestinationNode', context.destination, ['maxChannelCount']);
+        const get = Object.getOwnPropertyDescriptor(realm.AudioNode.prototype, 'context').get;
+        for (const node of [gain, source, oscillator, context.destination]) {
+          check(realm, node, get);
+          check(realm, node, realm.AudioNode.prototype.connect);
+          Object.setPrototypeOf(node, null);
+          assert(get.call(node) === context, 'audio node context');
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_media_stream_members_validate_native_streams_and_canvas_tracks() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const stream = other.document.createElement('canvas').captureStream(0);
+        const [track] = stream.getVideoTracks();
+        const read = realm.MediaStream.prototype.getTracks;
+        const kind = Object.getOwnPropertyDescriptor(realm.MediaStreamTrack.prototype, 'kind').get;
+        const request = realm.CanvasCaptureMediaStreamTrack.prototype.requestFrame;
+        check(realm, stream, read);
+        check(realm, track, kind);
+        check(realm, track, request);
+        Object.setPrototypeOf(stream, null);
+        Object.setPrototypeOf(track, null);
+        const result = read.call(stream);
+        assert(result.length === 1 && result[0] === track && kind.call(track) === 'video', 'media stream');
+        assert(Object.getPrototypeOf(result) === other.Array.prototype, 'stream realm');
+        request.call(track);
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_text_track_and_cue_receivers_retain_identity_without_prototypes() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const video = other.document.createElement('video');
+        const track = video.addTextTrack('subtitles', 'captions', 'en');
+        track.mode = 'hidden';
+        const cue = new other.VTTCue(1, 2, 'text');
+        cue.id = 'test';
+        track.addCue(cue);
+        getters(realm, 'TextTrackList', video.textTracks, ['length']);
+        getters(realm, 'TextTrack', track, ['label', 'mode']);
+        getters(realm, 'TextTrackCue', cue, ['startTime', 'track']);
+        getters(realm, 'TextTrackCueList', track.cues, ['length']);
+        getters(realm, 'VTTCue', cue, ['text']);
+        getters(realm, 'TimeRanges', video.buffered, ['length']);
+        getters(realm, 'VideoPlaybackQuality', video.getVideoPlaybackQuality(), ['totalVideoFrames']);
+        const find = realm.TextTrackCueList.prototype.getCueById;
+        const cues = track.cues;
+        check(realm, cues, find);
+        Object.setPrototypeOf(cues, null);
+        assert(find.call(cues, 'test') === cue, 'native cue identity');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_rtc_and_speech_members_check_receivers_before_argument_conversion() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const candidate = new other.RTCIceCandidate({candidate: '', sdpMid: '0'});
+        const description = new other.RTCSessionDescription({type: 'offer', sdp: ''});
+        getters(realm, 'RTCIceCandidate', candidate, ['candidate', 'sdpMid']);
+        getters(realm, 'RTCSessionDescription', description, ['type', 'sdp']);
+        const peer = new other.RTCPeerConnection();
+        try {
+          const channel = peer.createDataChannel('messages');
+          getters(realm, 'RTCPeerConnection', peer, ['signalingState']);
+          getters(realm, 'RTCDataChannel', channel, ['label']);
+          check(realm, peer, realm.RTCPeerConnection.prototype.createOffer, true);
+          check(realm, channel, realm.RTCDataChannel.prototype.send);
+        } finally {
+          peer.close();
+        }
+        const speech = new other.SpeechSynthesisUtterance('speak');
+        const read = Object.getOwnPropertyDescriptor(realm.SpeechSynthesisUtterance.prototype, 'text').get;
+        check(realm, speech, read);
+        Object.setPrototypeOf(speech, null);
+        assert(read.call(speech) === 'speak', 'speech text');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
 }
 
 #[test]
