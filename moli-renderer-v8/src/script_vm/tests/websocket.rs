@@ -2344,6 +2344,48 @@ fn websocket_wpt_target_websocket_error_constructor_surface() {
 }
 
 #[test]
+fn websocket_stream_pre_aborted_signal_stops_after_webidl_conversion() {
+    let mut vm = new_storage_html_test_vm("https://websocket-pre-abort.test/");
+    let result = vm
+        .evaluate_expression_payload_with_await(
+            r#"
+            (async () => {
+                const controller = new AbortController();
+                controller.abort();
+                const signal = controller.signal;
+                for (const [url, protocols] of [
+                    ['wss://127.0.0.1:9/socket', []],
+                    ['file:///not-a-websocket', []],
+                    ['wss://127.0.0.1:9/socket', ['dup', 'dup']],
+                ]) {
+                    const stream = new WebSocketStream(url, {signal, protocols});
+                    if (stream.url !== '') throw Error('assigned a URL after abort');
+                    const results = await Promise.allSettled([stream.opened, stream.closed]);
+                    if (results.some(r => r.status !== 'rejected' || r.reason.name !== 'AbortError')) {
+                        throw Error('expected two aborted promises');
+                    }
+                }
+                const marker = {};
+                try {
+                    new WebSocketStream('file:///not-a-websocket', {
+                        get protocols() { throw marker; },
+                        signal,
+                    });
+                } catch (error) {
+                    if (error === marker) return 'ok';
+                    throw error;
+                }
+                throw Error('must convert options before handling abort');
+            })()
+            "#,
+            true,
+            false,
+        )
+        .unwrap();
+    assert_eq!(result["value"], "ok");
+}
+
+#[test]
 fn websocket_wpt_target_websocket_stream_options_validation_surface() {
     let mut vm = new_storage_test_vm("https://websocket-wpt-target.test/base/page.html");
 
