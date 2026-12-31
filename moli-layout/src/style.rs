@@ -460,6 +460,53 @@ impl ResolvedLayoutTransform {
 mod numeric;
 pub(crate) use numeric::{GridTrackList, GridTracks, LayoutStyleView, NumericStyle};
 
+pub(crate) struct ResolvedOutline {
+    width: f32,
+    outset: f32,
+    style: PaintBorderStyle,
+    color: PaintColor,
+}
+
+impl ResolvedOutline {
+    pub(crate) fn rect(&self, rect: LayoutRect) -> LayoutRect {
+        LayoutRect::new(
+            rect.x - self.outset,
+            rect.y - self.outset,
+            (rect.width + self.outset * 2.0).max(0.0),
+            (rect.height + self.outset * 2.0).max(0.0),
+        )
+    }
+
+    pub(crate) fn fragment(
+        &self,
+        rect: LayoutRect,
+        radii: PaintCornerRadii,
+        transform: LayoutTransform2D,
+    ) -> PaintFragment {
+        let outset_radius = |radius: PaintCornerRadius| {
+            PaintCornerRadius::new(
+                (radius.x + self.outset).max(0.0),
+                (radius.y + self.outset).max(0.0),
+            )
+        };
+        let radii = PaintCornerRadii {
+            top_left: outset_radius(radii.top_left),
+            top_right: outset_radius(radii.top_right),
+            bottom_right: outset_radius(radii.bottom_right),
+            bottom_left: outset_radius(radii.bottom_left),
+        };
+        PaintFragment::Border {
+            fallback_for: None,
+            rect: self.rect(rect),
+            widths: PaintEdgeSizes::new(self.width, self.width, self.width, self.width),
+            colors: PaintBorderColors::all(self.color),
+            styles: PaintBorderStyles::all(self.style),
+            radii,
+            transform,
+        }
+    }
+}
+
 /// Owned style input for one pass-local layout box.
 #[derive(Clone)]
 pub struct ResolvedLayoutStyle {
@@ -1150,40 +1197,45 @@ impl ResolvedLayoutStyle {
         }
     }
 
+    pub(crate) fn has_box_shadow(&self) -> bool {
+        self.stylo_computed_values()
+            .is_some_and(|computed| !computed.get_effects().box_shadow.0.is_empty())
+    }
+
     pub(crate) fn box_shadows(
         &self,
         rect: LayoutRect,
         radii: PaintCornerRadii,
         transform: LayoutTransform2D,
-    ) -> Vec<PaintBoxShadow> {
-        let Some(computed) = self.stylo_computed_values() else {
-            return Vec::new();
-        };
-        let current_color = computed.clone_color();
-        computed
-            .get_effects()
-            .box_shadow
-            .0
-            .iter()
-            .map(|shadow| PaintBoxShadow {
-                rect,
-                radii,
-                color: absolute_paint_color(shadow.base.color.resolve_to_absolute(&current_color)),
-                offset: LayoutPoint::new(shadow.base.horizontal.px(), shadow.base.vertical.px()),
-                blur_radius: shadow.base.blur.px().max(0.0),
-                spread_radius: shadow.spread.px(),
-                inset: shadow.inset,
-                transform,
+    ) -> impl DoubleEndedIterator<Item = PaintBoxShadow> + '_ {
+        self.stylo_computed_values()
+            .into_iter()
+            .flat_map(move |computed| {
+                let current_color = computed.clone_color();
+                computed
+                    .get_effects()
+                    .box_shadow
+                    .0
+                    .iter()
+                    .map(move |shadow| PaintBoxShadow {
+                        rect,
+                        radii,
+                        color: absolute_paint_color(
+                            shadow.base.color.resolve_to_absolute(&current_color),
+                        ),
+                        offset: LayoutPoint::new(
+                            shadow.base.horizontal.px(),
+                            shadow.base.vertical.px(),
+                        ),
+                        blur_radius: shadow.base.blur.px().max(0.0),
+                        spread_radius: shadow.spread.px(),
+                        inset: shadow.inset,
+                        transform,
+                    })
             })
-            .collect()
     }
 
-    pub(crate) fn outline_fragment(
-        &self,
-        rect: LayoutRect,
-        radii: PaintCornerRadii,
-        transform: LayoutTransform2D,
-    ) -> Option<PaintFragment> {
+    pub(crate) fn outline(&self) -> Option<ResolvedOutline> {
         let computed = self.stylo_computed_values()?;
         let outline = computed.get_outline();
         let style = match outline.outline_style {
@@ -1199,34 +1251,16 @@ impl ResolvedLayoutStyle {
         }
         let offset = outline.outline_offset.to_f32_px();
         let outset = offset + width;
-        let outline_rect = LayoutRect::new(
-            rect.x - outset,
-            rect.y - outset,
-            (rect.width + outset * 2.0).max(0.0),
-            (rect.height + outset * 2.0).max(0.0),
-        );
-        let outset_radius = |radius: PaintCornerRadius| {
-            PaintCornerRadius::new((radius.x + outset).max(0.0), (radius.y + outset).max(0.0))
-        };
-        let radii = PaintCornerRadii {
-            top_left: outset_radius(radii.top_left),
-            top_right: outset_radius(radii.top_right),
-            bottom_right: outset_radius(radii.bottom_right),
-            bottom_left: outset_radius(radii.bottom_left),
-        };
         let color = absolute_paint_color(
             outline
                 .outline_color
                 .resolve_to_absolute(&computed.clone_color()),
         );
-        Some(PaintFragment::Border {
-            fallback_for: None,
-            rect: outline_rect,
-            widths: PaintEdgeSizes::new(width, width, width, width),
-            colors: PaintBorderColors::all(color),
-            styles: PaintBorderStyles::all(style),
-            radii,
-            transform,
+        Some(ResolvedOutline {
+            width,
+            outset,
+            style,
+            color,
         })
     }
 
