@@ -51,10 +51,7 @@ pub const SVG_PRESERVE_ASPECT_RATIO_READ_ONLY_SLOT: &str = "__moliSvgPreserveAsp
 pub const SVG_STRING_LIST_ITEMS_SLOT: &str = "__moliSvgStringListItems";
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedString,
-    own_to_string_tag = "SVGAnimatedString"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedString)]
 pub struct SvgAnimatedStringObjectDeclaration {
     #[webapi(slot = SVG_ANIMATED_STRING_BASE_VAL_SLOT)]
     base_val: String,
@@ -63,10 +60,7 @@ pub struct SvgAnimatedStringObjectDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedBoolean,
-    own_to_string_tag = "SVGAnimatedBoolean"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedBoolean)]
 pub struct SvgAnimatedBooleanObjectDeclaration {
     #[webapi(slot = SVG_ANIMATED_BOOLEAN_BASE_VAL_SLOT)]
     base_val: bool,
@@ -75,20 +69,14 @@ pub struct SvgAnimatedBooleanObjectDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedNumber,
-    own_to_string_tag = "SVGAnimatedNumber"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedNumber)]
 pub struct SvgAnimatedNumberObjectDeclaration<'scope> {
     #[webapi(slot = SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT)]
     owner: v8::Local<'scope, v8::Object>,
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedInteger,
-    own_to_string_tag = "SVGAnimatedInteger"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedInteger)]
 struct SvgAnimatedIntegerObjectDeclaration {
     #[webapi(slot = SVG_ANIMATED_INTEGER_BASE_VAL_SLOT)]
     base_val: i32,
@@ -97,17 +85,14 @@ struct SvgAnimatedIntegerObjectDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::SVGNumber, own_to_string_tag = "SVGNumber")]
+#[webapi(interface = web_api_interfaces::SVGNumber)]
 struct SvgNumberObjectDeclaration {
     #[webapi(slot = SVG_NUMBER_VALUE_SLOT)]
     value: f64,
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedEnumeration,
-    own_to_string_tag = "SVGAnimatedEnumeration"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedEnumeration)]
 pub struct SvgAnimatedEnumerationObjectDeclaration<'scope> {
     #[webapi(slot = SVG_ANIMATED_ENUMERATION_OWNER_ELEMENT_SLOT)]
     owner: v8::Local<'scope, v8::Object>,
@@ -204,10 +189,7 @@ pub struct SvgAngleObjectDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedLengthList,
-    own_to_string_tag = "SVGAnimatedLengthList"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedLengthList)]
 pub struct SvgAnimatedLengthListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_ANIMATED_LENGTH_LIST_BASE_VAL_SLOT)]
     base_val: v8::Local<'scope, v8::Object>,
@@ -216,10 +198,7 @@ pub struct SvgAnimatedLengthListObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedNumberList,
-    own_to_string_tag = "SVGAnimatedNumberList"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedNumberList)]
 pub struct SvgAnimatedNumberListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_ANIMATED_NUMBER_LIST_BASE_VAL_SLOT)]
     base_val: v8::Local<'scope, v8::Object>,
@@ -228,10 +207,7 @@ pub struct SvgAnimatedNumberListObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedTransformList,
-    own_to_string_tag = "SVGAnimatedTransformList"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedTransformList)]
 pub struct SvgAnimatedTransformListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_ANIMATED_TRANSFORM_LIST_BASE_VAL_SLOT)]
     base_val: v8::Local<'scope, v8::Object>,
@@ -240,7 +216,7 @@ pub struct SvgAnimatedTransformListObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::SVGStringList, own_to_string_tag = "SVGStringList")]
+#[webapi(interface = web_api_interfaces::SVGStringList)]
 pub struct SvgStringListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_STRING_LIST_ITEMS_SLOT)]
     items: Vec<v8::Local<'scope, v8::Value>>,

@@ -23,7 +23,7 @@ pub(super) use moli_webapi::svg_values::{
 use moli_webapi_declare::WebApiObject;
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::SVGLengthList, own_to_string_tag = "SVGLengthList")]
+#[webapi(interface = web_api_interfaces::SVGLengthList)]
 struct SvgLengthListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_LENGTH_LIST_ITEMS_SLOT)]
     items: Vec<v8::Local<'scope, v8::Value>>,
@@ -32,7 +32,7 @@ struct SvgLengthListObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::SVGNumberList, own_to_string_tag = "SVGNumberList")]
+#[webapi(interface = web_api_interfaces::SVGNumberList)]
 struct SvgNumberListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_NUMBER_LIST_ITEMS_SLOT)]
     items: Vec<v8::Local<'scope, v8::Value>>,
@@ -41,7 +41,7 @@ struct SvgNumberListObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::SVGPointList, own_to_string_tag = "SVGPointList")]
+#[webapi(interface = web_api_interfaces::SVGPointList)]
 struct SvgPointListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_POINT_LIST_ITEMS_SLOT)]
     items: Vec<v8::Local<'scope, v8::Value>>,
@@ -50,14 +50,14 @@ struct SvgPointListObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::SVGTransformList, own_to_string_tag = "SVGTransformList")]
+#[webapi(interface = web_api_interfaces::SVGTransformList)]
 struct SvgTransformListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_TRANSFORM_LIST_ITEMS_SLOT)]
     items: Vec<v8::Local<'scope, v8::Value>>,
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::SVGTransform, own_to_string_tag = "SVGTransform")]
+#[webapi(interface = web_api_interfaces::SVGTransform)]
 struct SvgTransformObjectDeclaration<'scope> {
     #[webapi(slot = SVG_TRANSFORM_TYPE_SLOT)]
     transform_type: u32,
