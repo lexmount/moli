@@ -1608,6 +1608,7 @@ fn fetch_referrer_inheritance_copies_policy_without_integrity() -> anyhow::Resul
         let source = Request::new("GET", "https://target.test/echo", None, Vec::new())?
             .with_initiator_url(&initiator)
             .with_subresource_request_metadata(SubresourceRequestMetadata {
+                has_blob_upload: false,
                 referrer_policy: policy.map(str::to_owned),
                 document_referrer_policy: Some("unsafe-url".to_owned()),
                 integrity: Some("source-integrity".to_owned()),

@@ -1,5 +1,6 @@
 use super::simple_controls::output_default_value;
 use super::*;
+use crate::context_bootstrap::EncodedSubmissionBody;
 use crate::context_bootstrap::sandbox_blocks_ancestor_or_top_navigation_from_source;
 use crate::dom::native::{DocumentReadyState, DomStringValue};
 use crate::frame_owner_model::MainDocumentLoadCompletionState;
@@ -658,7 +659,14 @@ pub(in crate::native_bridge) fn submit_form_default_action(
             submitting_document,
         ),
         allows_local_files,
-    );
+    )
+    .with_blob_upload(matches!(
+        &request,
+        FormSubmissionMethod::Post {
+            has_blob_upload: true,
+            ..
+        }
+    ));
 
     let special_target = target_name
         .as_deref()
@@ -731,6 +739,7 @@ pub(in crate::native_bridge) fn submit_form_default_action(
                     body,
                     content_type,
                     form_data_entries,
+                    ..
                 } => {
                     if !dispatch_named_iframe_form_navigation_event(
                         scope,
@@ -786,6 +795,7 @@ pub(in crate::native_bridge) fn submit_form_default_action(
                 body,
                 content_type,
                 form_data_entries,
+                ..
             } => {
                 let target_document = source_document.and_then(|source| {
                     form_navigation_target_document(
@@ -935,6 +945,7 @@ enum FormSubmissionMethod {
         resolved_url: Url,
         body: bytes::Bytes,
         content_type: String,
+        has_blob_upload: bool,
         form_data_entries: Vec<(String, v8::Global<v8::Value>)>,
     },
 }
@@ -972,6 +983,7 @@ fn submit_form_to_popup_browsing_context(
             body,
             content_type,
             form_data_entries,
+            has_blob_upload,
         } => {
             let Some(form_data) =
                 form_data_object_from_entries_for_window(scope, window, &form_data_entries)
@@ -986,7 +998,7 @@ fn submit_form_to_popup_browsing_context(
             ) else {
                 return false;
             };
-            (request, Some(form_data))
+            (request.with_blob_upload(has_blob_upload), Some(form_data))
         }
     };
     let source_element = wrap_handle_object(scope, runtime_ptr, submitter.unwrap_or(form_handle));
@@ -1236,6 +1248,7 @@ fn build_form_submission_request(
             resolved_url,
             body: encoded.body.into(),
             content_type: encoded.content_type,
+            has_blob_upload: encoded.has_blob_upload,
             form_data_entries: entries,
         });
     }
@@ -1367,11 +1380,6 @@ fn resolve_form_submission_enctype(
         .unwrap_or("application/x-www-form-urlencoded")
 }
 
-struct EncodedSubmissionBody {
-    body: Vec<u8>,
-    content_type: String,
-}
-
 fn serialize_submission_body(
     scope: &mut v8::PinScope<'_, '_>,
     entries: &[(String, v8::Global<v8::Value>)],
@@ -1379,16 +1387,13 @@ fn serialize_submission_body(
     submission_encoding: &'static encoding_rs::Encoding,
 ) -> Option<EncodedSubmissionBody> {
     Some(match enctype {
-        "multipart/form-data" => {
-            let (body, content_type) = form_data_entries_multipart_body(
-                scope,
-                entries,
-                FORM_SUBMISSION_MULTIPART_BOUNDARY_PREFIX,
-                submission_encoding,
-            )
-            .ok()?;
-            EncodedSubmissionBody { body, content_type }
-        }
+        "multipart/form-data" => form_data_entries_multipart_body(
+            scope,
+            entries,
+            FORM_SUBMISSION_MULTIPART_BOUNDARY_PREFIX,
+            submission_encoding,
+        )
+        .ok()?,
         "text/plain" => {
             let body =
                 normalize_form_submission_pairs(form_data_entries_to_string_pairs(scope, entries))
@@ -1397,11 +1402,13 @@ fn serialize_submission_body(
                     .collect::<Vec<_>>()
                     .join("");
             EncodedSubmissionBody {
+                has_blob_upload: false,
                 body: encode_text_for_legacy_web(&body, submission_encoding).into_owned(),
                 content_type: "text/plain".to_owned(),
             }
         }
         _ => EncodedSubmissionBody {
+            has_blob_upload: false,
             body: form_urlencoded_serialize_pairs(
                 normalize_form_submission_pairs(form_data_entries_to_string_pairs(scope, entries))
                     .iter()

@@ -12,12 +12,12 @@ mod dialog_sessions;
 mod document_response_chain;
 mod fetch_pause_removal;
 mod inspector_json;
-mod large_upload_events;
 mod navigation_debugger;
 mod prepared_document_actions;
 mod shared_script_cancellation;
 mod subresource_response_chain;
 mod target_message;
+mod upload_events;
 
 fn assert_cdp_event_precedes_response(
     messages: &[serde_json::Value],

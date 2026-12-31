@@ -335,6 +335,7 @@ pub(crate) fn apply_stylesheet_request_parameters(
         .with_credentials_mode(credentials_mode)
         .with_browser_request_metadata(moli_fetch::BrowserRequestMetadata::Style)
         .with_subresource_request_metadata(moli_fetch::SubresourceRequestMetadata {
+            has_blob_upload: false,
             referrer_policy: options.referrer_policy().map(str::to_owned),
             document_referrer_policy: None,
             integrity: options.integrity().map(str::to_owned),

@@ -968,6 +968,7 @@ async fn service_worker_fetch_event_request_exposes_destination_metadata() {
         priority: None,
         is_reload: true,
         metadata: ServiceWorkerFetchRequestMetadata {
+            has_blob_upload: false,
             cache: "reload".to_owned(),
             referrer: "https://example.test/app/referrer.html".to_owned(),
             referrer_policy: "origin".to_owned(),

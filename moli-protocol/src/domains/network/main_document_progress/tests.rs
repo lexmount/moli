@@ -952,7 +952,7 @@ fn completed_body_http_service_worker_response_does_not_infer_extra_info_from_ur
 }
 
 #[test]
-fn completed_multipart_redirect_keeps_protocol_text_separate_from_upload_bytes() {
+fn multipart_redirect_hides_original_file_but_reports_replacement_bytes() {
     let text = "--boundary\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvalue\r\n--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n\r\n\r\n--boundary--\r\n";
     let mut upload = text.as_bytes().to_vec();
     let offset = upload.len() - b"\r\n--boundary--\r\n".len();
@@ -974,7 +974,9 @@ fn completed_multipart_redirect_keeps_protocol_text_separate_from_upload_bytes()
             )],
         )
         .unwrap()
-        .with_body_text(Some(std::sync::Arc::from(text)));
+        .with_body_text(Some(std::sync::Arc::from(text)))
+        .with_blob_upload(true);
+        let original_metadata = request.load_metadata();
         if let Some(replacement) = replacement {
             request.set_body(
                 Some(bytes::Bytes::from_static(replacement.as_bytes())),
@@ -1023,6 +1025,7 @@ fn completed_multipart_redirect_keeps_protocol_text_separate_from_upload_bytes()
         assert_eq!(request_body.bytes.as_ref(), Some(&expected_bytes));
         let mut context = completed_progress_context();
         context.request_method = "POST".to_owned();
+        context.load_metadata = Some(original_metadata);
         context.request_body =
             crate::automation::NetworkRequestBody::from_parts(Some(text), Some(&upload));
         let mut events = completed_events();
@@ -1038,22 +1041,22 @@ fn completed_multipart_redirect_keeps_protocol_text_separate_from_upload_bytes()
             .filter(|event| event["method"] == "Network.requestWillBeSent")
             .collect::<Vec<_>>();
         assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0]["params"]["request"]["postData"], json!(text));
-        assert_eq!(
-            requests[0]["params"]["request"]["postDataEntries"],
-            json!([{ "bytes": moli_base64::encode(&upload) }])
-        );
-        for event in &requests[1..] {
-            assert_eq!(
-                event["params"]["request"]["postDataEntries"],
-                json!([{ "bytes": moli_base64::encode(&expected_bytes) }]),
-                "{status}"
-            );
-            assert_eq!(
-                event["params"]["request"]["postData"],
-                json!(expected_text),
-                "{status}: {event}"
-            );
+        for (hop, event) in requests.iter().enumerate() {
+            let request = &event["params"]["request"];
+            assert_eq!(request["hasPostData"], true);
+            if hop == 1 && replacement.is_some() {
+                assert_eq!(
+                    request["postDataEntries"],
+                    json!([{ "bytes": moli_base64::encode(&expected_bytes) }])
+                );
+                assert_eq!(request["postData"], expected_text);
+            } else {
+                assert!(request.get("postData").is_none(), "{status}: {event}");
+                assert!(
+                    request.get("postDataEntries").is_none(),
+                    "{status}: {event}"
+                );
+            }
         }
     }
 }

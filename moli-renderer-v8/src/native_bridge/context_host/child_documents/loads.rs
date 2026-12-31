@@ -1117,15 +1117,9 @@ impl ChildDocumentFetch {
         snapshot: &PendingSubresourceFetchInfo,
     ) {
         if let Some(interception) = self.request.as_mut() {
-            let redirect_headers = request.redirect_headers().cloned();
-            interception.apply_request_override(
-                request.url,
-                request.method,
-                request.request_headers,
-                request.body,
-                snapshot.request_body.as_deref().map(std::sync::Arc::from),
-                redirect_headers,
-            );
+            // The continuation already applied overrides to a clone of this
+            // hop. Preserve its upload source when only headers or URL changed.
+            *interception.request_mut() = request;
             if let Some(info) = self.network_info.as_mut() {
                 info.clone_from(snapshot);
             }
@@ -1462,8 +1456,7 @@ impl ChildDocumentFetch {
             self.download_policy,
             self.response_body.take(),
             resource_timing_status,
-            initial_request.body_text().map(|body| body.into_owned()),
-            initial_request.body.clone(),
+            Some(initial_request),
             network_response_extra_info,
         )
         .map(Some)
@@ -1502,6 +1495,7 @@ impl ChildDocumentFetch {
             SubresourceResourceType::Document,
             error.to_owned(),
         )
+        .with_load_metadata(info.load_metadata)
         .with_request_body_bytes(info.request_body_bytes.clone());
         Some(match info.network_request_handle {
             Some(handle) => record.with_request_handle(handle),
@@ -1589,8 +1583,7 @@ fn child_document_load_outcome_from_response(
     download_policy: ChildNavigationDownloadPolicy,
     download_body: Option<crate::network::ResourceInterceptionBody>,
     resource_timing_status: Option<u16>,
-    request_body: Option<String>,
-    request_body_bytes: Option<bytes::Bytes>,
+    initial_request: Option<&moli_fetch::DispatchedRequest>,
     network_response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
 ) -> Result<ChildDocumentLoadOutcome, String> {
     let bytes = body
@@ -1607,8 +1600,10 @@ fn child_document_load_outcome_from_response(
         response_body: None,
         from_cache: head.from_cache,
         cache_state: head.cache_state,
-        request_body,
-        request_body_bytes,
+        request_body: initial_request
+            .and_then(|request| request.body_text().map(|text| text.into_owned())),
+        request_body_bytes: initial_request.and_then(|request| request.body.clone()),
+        request_load_metadata: initial_request.and_then(|request| request.load_metadata),
         redirect_chain: head.redirect_chain.clone(),
         network_response_extra_info: network_response_extra_info.map(Box::new),
         network_metadata: head.network_metadata.clone(),
@@ -1881,7 +1876,6 @@ mod tests {
             None,
             None,
             None,
-            None,
         )
         .expect("child document response should load");
         let ChildDocumentLoadOutcome::Loaded(document) = outcome else {
@@ -2003,7 +1997,6 @@ mod tests {
                 None,
                 None,
                 None,
-                None,
             )
             .unwrap();
             assert_eq!(
@@ -2048,7 +2041,6 @@ mod tests {
                     target_allows: true,
                     bypass_response_csp: false,
                 },
-                None,
                 None,
                 None,
                 None,

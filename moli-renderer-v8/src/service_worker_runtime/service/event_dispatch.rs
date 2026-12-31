@@ -266,6 +266,7 @@ impl ServiceWorkerRuntimeService {
             .with_redirect_mode(request.redirect_mode)
             .with_fetch_priority_hint(request.priority)
             .with_subresource_request_metadata(moli_fetch::SubresourceRequestMetadata {
+                has_blob_upload: request.metadata.has_blob_upload,
                 referrer_policy: (!request.metadata.referrer_policy.is_empty())
                     .then(|| request.metadata.referrer_policy.clone()),
                 ..Default::default()

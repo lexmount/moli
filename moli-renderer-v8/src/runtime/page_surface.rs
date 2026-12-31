@@ -869,6 +869,7 @@ pub struct RendererServiceWorkerExceptionMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RendererServiceWorkerFetchDiagnostic {
+    pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub internal_id: u64,
     pub document_url: String,
     pub request_url: String,

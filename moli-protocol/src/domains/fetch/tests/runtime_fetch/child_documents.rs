@@ -1001,7 +1001,7 @@ async fn removing_child_frame_after_continue_cancels_transport_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_frame_document_redirect_preserves_method_rules_and_hides_hop_override() {
-    for status in [302_u16, 307] {
+    for (status, with_file) in [(302_u16, false), (307, false), (307, true)] {
         let requests = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let initial_requests = requests.clone();
         let final_requests = requests.clone();
@@ -1031,13 +1031,27 @@ async fn child_frame_document_redirect_preserves_method_rules_and_hides_hop_over
         ctx.sent.clear();
         enable_fetch_patterns(&mut ctx, 37_900, json!([{"resourceType":"Document"}])).await;
         enable_runtime_async(&mut ctx, "SID-1", 37_901).await;
-        evaluate_script(&mut ctx, 37_902, "document.getElementById('f').submit()").await;
-        let (initial, network_id) = wait_for_child_document_pause(
-            &mut ctx,
-            &format!("http://{addr}/start"),
-            "redirecting form pause",
-        )
-        .await;
+        let submit = if with_file {
+            r#"(() => {
+                const form = document.getElementById('f');
+                form.enctype = 'multipart/form-data';
+                form.onformdata = e => e.formData.append('file', new File(['upload-data'], 'a.txt'));
+                form.submit();
+            })()"#
+        } else {
+            "document.getElementById('f').submit()"
+        };
+        evaluate_script(&mut ctx, 37_902, submit).await;
+        let start_url = format!("http://{addr}/start");
+        let (initial, network_id) = if with_file {
+            // The usual pause helper asserts the two bodies are identical.
+            // File uploads have separate Network and Fetch assertions below.
+            let paused = child_document_pause_in_session(&mut ctx, "SID-1", &start_url).await;
+            let id = paused["params"]["networkId"].as_str().unwrap().to_owned();
+            (paused, id)
+        } else {
+            wait_for_child_document_pause(&mut ctx, &start_url, "redirecting form pause").await
+        };
         ctx.process_async(json!({
             "id":37_903,"method":"Fetch.continueRequest","sessionId":"SID-1",
             "params":{"requestId":initial["params"]["requestId"],"headers":[{"name":"x-once","value":"present"}]}
@@ -1056,11 +1070,30 @@ async fn child_frame_document_redirect_preserves_method_rules_and_hides_hop_over
                 .keys()
                 .any(|name| name.eq_ignore_ascii_case("x-once"))
         );
-        if status == 307 {
-            assert_eq!(redirected["params"]["request"]["postData"], "a=1");
+        let upload = if with_file {
+            let entries = &initial["params"]["request"]["postDataEntries"];
+            assert_eq!(&redirected["params"]["request"]["postDataEntries"], entries);
+            let bytes = moli_base64::decode(entries[0]["bytes"].as_str().unwrap()).unwrap();
+            assert!(bytes.windows(11).any(|part| part == b"upload-data"));
+            assert_eq!(request_will_be_sent_count(&ctx, &network_id), 2);
+            for event in ctx.sent.iter().filter(|event| {
+                event["method"] == "Network.requestWillBeSent"
+                    && event["params"]["requestId"] == network_id
+            }) {
+                let request = &event["params"]["request"];
+                assert_eq!(request["hasPostData"], true);
+                assert!(request.get("postData").is_none(), "{event}");
+                assert!(request.get("postDataEntries").is_none(), "{event}");
+            }
+            bytes
         } else {
-            assert_eq!(redirected["params"]["request"]["hasPostData"], false);
-        }
+            if status == 307 {
+                assert_eq!(redirected["params"]["request"]["postData"], "a=1");
+            } else {
+                assert_eq!(redirected["params"]["request"]["hasPostData"], false);
+            }
+            b"a=1".to_vec()
+        };
         ctx.process_async(json!({
             "id":37_904,"method":"Fetch.continueRequest","sessionId":"SID-1",
             "params":{"requestId":redirected["params"]["requestId"],"url":format!("http://{addr}/replacement")}
@@ -1082,14 +1115,10 @@ async fn child_frame_document_redirect_preserves_method_rules_and_hides_hop_over
         assert_eq!(
             *requests.lock(),
             vec![
-                ("POST".to_owned(), b"a=1".to_vec(), true),
+                ("POST".to_owned(), upload.clone(), true),
                 (
                     method.to_owned(),
-                    if status == 302 {
-                        Vec::new()
-                    } else {
-                        b"a=1".to_vec()
-                    },
+                    if status == 302 { Vec::new() } else { upload },
                     false
                 ),
             ]

@@ -696,6 +696,7 @@ fn request_lowers_script_fetch_metadata_into_owned_request_fields() -> Result<()
     assert_eq!(
         request.subresource_request_metadata(),
         Some(&SubresourceRequestMetadata {
+            has_blob_upload: false,
             referrer_policy: Some("no-referrer".to_owned()),
             document_referrer_policy: Some("strict-origin".to_owned()),
             integrity: Some("sha256-test".to_owned()),

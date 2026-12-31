@@ -3617,6 +3617,8 @@ pub struct ChildFrameDocumentNetworkSnapshot {
     #[serde(skip)]
     pub request_body_bytes: Option<bytes::Bytes>,
     #[serde(skip)]
+    pub request_load_metadata: Option<moli_fetch::RequestLoadMetadata>,
+    #[serde(skip)]
     pub redirect_chain: Vec<NavigationRedirect>,
     #[serde(skip)]
     pub network_response_extra_info: Option<Box<NetworkResponseExtraInfo>>,
@@ -4375,6 +4377,7 @@ mod tests {
             cache_state: Default::default(),
             request_body: None,
             request_body_bytes: None,
+            request_load_metadata: None,
             redirect_chain: Vec::new(),
             network_response_extra_info: None,
             network_metadata: Default::default(),

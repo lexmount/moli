@@ -50,7 +50,8 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
             return;
         }
     };
-    let Some((body, body_content_type)) = navigator_beacon_body(scope, &args) else {
+    let Some((body, body_content_type, has_blob_upload)) = navigator_beacon_body(scope, &args)
+    else {
         return;
     };
 
@@ -111,7 +112,7 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
     );
 
     let info = PendingSubresourceFetchInfo {
-        load_metadata: None,
+        load_metadata: super::upload_metadata(has_blob_upload),
         internal_id: 0,
         network_request_handle: None,
         frame_id: frame_id.clone(),
@@ -162,6 +163,7 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
             Ok(request) => request
                 .with_initiator_url(&document_url)
                 .with_request_origin(request_origin.clone())
+                .with_blob_upload(has_blob_upload)
                 .with_resource_type(RequestResourceType::Beacon)
                 .with_browser_request_metadata(moli_fetch::BrowserRequestMetadata::Beacon)
                 .with_request_mode(RequestMode::NoCors)
@@ -392,9 +394,9 @@ fn window_ping_request_context_for_execution_context(
 fn navigator_beacon_body<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<(Option<bytes::Bytes>, Option<String>)> {
+) -> Option<(Option<bytes::Bytes>, Option<String>, bool)> {
     if args.length() < 2 || args.get(1).is_null_or_undefined() {
-        return Some((None, None));
+        return Some((None, None, false));
     }
     let data = args.get(1);
     if let Ok(object) = v8::Local::<v8::Object>::try_from(data)
@@ -409,6 +411,7 @@ fn navigator_beacon_body<'s>(
         webidl::Context::argument("Navigator.sendBeacon", 2),
     ) {
         Ok(Some(body)) => {
+            let has_blob_upload = body.source.has_blob_upload();
             let bytes = match body.source.into_buffered_bytes(scope) {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -416,9 +419,9 @@ fn navigator_beacon_body<'s>(
                     return None;
                 }
             };
-            Some((Some(bytes), body.content_type))
+            Some((Some(bytes), body.content_type, has_blob_upload))
         }
-        Ok(None) => Some((None, None)),
+        Ok(None) => Some((None, None, false)),
         Err(error) => {
             crate::util::throw_type_error(scope, &error.to_string());
             None
@@ -447,6 +450,7 @@ fn record_beacon_failure(
             info.resource_type,
             message,
         )
+        .with_load_metadata(info.load_metadata)
         .with_request_body_bytes(info.request_body_bytes),
     );
 }

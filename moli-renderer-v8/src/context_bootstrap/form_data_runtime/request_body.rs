@@ -6,10 +6,16 @@ use moli_multipart::{MultipartFormDataPart, MultipartFormDataPartValue};
 
 const FORM_DATA_MULTIPART_BOUNDARY_PREFIX: &str = "----MoliFormDataBoundary";
 
+pub(crate) struct EncodedSubmissionBody {
+    pub body: Vec<u8>,
+    pub content_type: String,
+    pub has_blob_upload: bool,
+}
+
 pub(crate) fn form_data_request_body<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
-) -> Result<Option<(Vec<u8>, String)>, WebIdlError> {
+) -> Result<Option<EncodedSubmissionBody>, WebIdlError> {
     if !instance.implements(scope, web_api_interfaces::FormData::DESCRIPTOR) {
         return Ok(None);
     }
@@ -27,7 +33,7 @@ pub(crate) fn form_data_entries_multipart_body<'s>(
     entries: &[(String, v8::Global<v8::Value>)],
     boundary_prefix: &str,
     encoding: &'static encoding_rs::Encoding,
-) -> Result<(Vec<u8>, String), WebIdlError> {
+) -> Result<EncodedSubmissionBody, WebIdlError> {
     let parts = entries
         .iter()
         .map(|(name, value)| {
@@ -38,11 +44,19 @@ pub(crate) fn form_data_entries_multipart_body<'s>(
             })
         })
         .collect::<Result<Vec<_>, WebIdlError>>()?;
-    Ok(moli_multipart::serialize_multipart_form_data_with_encoding(
+    let has_blob_upload = parts
+        .iter()
+        .any(|part| matches!(part.value, MultipartFormDataPartValue::Blob { .. }));
+    let (body, content_type) = moli_multipart::serialize_multipart_form_data_with_encoding(
         &parts,
         boundary_prefix,
         encoding,
-    ))
+    );
+    Ok(EncodedSubmissionBody {
+        body,
+        content_type,
+        has_blob_upload,
+    })
 }
 
 fn form_data_request_value<'s>(

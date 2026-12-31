@@ -907,7 +907,7 @@ pub(super) fn emit_service_worker_fetch_diagnostic_events(
             ),
             &diagnostic.request_headers,
             resource_type,
-            None,
+            diagnostic.load_metadata,
             SubresourceRequestInitiatorType::Other,
             None,
             false,

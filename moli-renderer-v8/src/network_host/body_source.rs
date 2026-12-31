@@ -34,6 +34,7 @@ use moli_webapi_declare::WebApiObject;
 use parking_lot::Mutex;
 
 const BODY_SOURCE_KIND_BYTES: &str = "bytes";
+const BODY_SOURCE_KIND_BYTES_WITH_BLOB: &str = "bytes-with-blob";
 const BODY_SOURCE_KIND_BLOB: &str = "blob";
 const BODY_SOURCE_BLOB_SLOT: &str = "__lmNetworkBodySourceBlob";
 const BODY_SOURCE_KIND_STREAM: &str = "stream";
@@ -538,13 +539,19 @@ pub(in crate::network_host) fn set_network_body_owned_bytes<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     bytes: impl Into<Vec<u8>>,
+    has_blob_upload: bool,
 ) -> Option<v8::Local<'s, v8::ArrayBuffer>> {
     // JS can mutate this backing store, so it must own its bytes exclusively.
     let buffer = blob::array_buffer_from_bytes(scope, bytes.into())?;
     // Keep body storage behind a dedicated source object. Today this source is
     // still ArrayBuffer-backed; stream/spool-backed variants should extend this
     // module instead of teaching Fetch/XHR call sites about more hidden slots.
-    let source = OwnedNetworkBodySourceDeclaration::new(BODY_SOURCE_KIND_BYTES, buffer)
+    let kind = if has_blob_upload {
+        BODY_SOURCE_KIND_BYTES_WITH_BLOB
+    } else {
+        BODY_SOURCE_KIND_BYTES
+    };
+    let source = OwnedNetworkBodySourceDeclaration::new(kind, buffer)
         .bind(scope)
         .expect("owned network body source declaration should bind");
     set_network_body_source_object(scope, object, source);
@@ -591,6 +598,21 @@ fn stream_body_original_source<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     network_body_source_slot_value(scope, source, BODY_SOURCE_ORIGINAL_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+}
+
+pub(in crate::network_host) fn network_body_has_blob_upload<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+) -> bool {
+    let Some(source) = network_body_source_from_object(scope, owner) else {
+        return false;
+    };
+    // A transferred or cloned Request can wrap the original replay source.
+    let source = stream_body_original_source(scope, source).unwrap_or(source);
+    matches!(
+        network_body_source_kind(scope, source).as_deref(),
+        Some(BODY_SOURCE_KIND_BLOB | BODY_SOURCE_KIND_BYTES_WITH_BLOB)
+    )
 }
 
 fn network_body_source_uses_stream<'s>(
@@ -1173,8 +1195,8 @@ fn try_network_body_bytes_from_storage<'s>(
             };
         }
 
-        Some(kind) if kind != BODY_SOURCE_KIND_BYTES => return Ok(None),
-        _ => {}
+        Some(BODY_SOURCE_KIND_BYTES | BODY_SOURCE_KIND_BYTES_WITH_BLOB) | None => {}
+        Some(_) => return Ok(None),
     }
     if let Some(bytes) = network_body_source_bytes(scope, object) {
         return Ok(Some(bytes));

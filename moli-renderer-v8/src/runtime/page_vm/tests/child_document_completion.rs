@@ -939,6 +939,7 @@ pub(super) fn stale_loaded_completion(
                     cache_state: Default::default(),
                     request_body: None,
                     request_body_bytes: None,
+                    request_load_metadata: None,
                     redirect_chain: Vec::new(),
                     network_response_extra_info: None,
                     network_metadata: Default::default(),

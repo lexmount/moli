@@ -223,7 +223,8 @@ pub(crate) fn build_service_worker_request_object<'s>(
         source.is_reload,
     );
     if let Some(bytes) = &source.body {
-        let body = PreparedBodySource::Bytes(bytes.clone()).into_body_stream(scope, request)?;
+        let body = PreparedBodySource::buffered(bytes.clone(), source.metadata.has_blob_upload)
+            .into_body_stream(scope, request)?;
         set_request_slot_value(scope, request, REQUEST_BODY_SLOT, body.into());
     }
     Some((request, signal_object))
