@@ -10,6 +10,7 @@ use xmlparser::{
 };
 
 mod prolog;
+mod stream;
 pub(super) use prolog::XmlProlog;
 
 const MAX_ENTITY_NESTING_DEPTH: usize = 32;
@@ -45,7 +46,7 @@ fn try_prepare_xml_for_xml5ever(source: &str) -> Option<String> {
         }
     };
     let mut declarations = HashMap::new();
-    let subset = read_subset(source, start, &mut tokens, Some(&mut declarations))?;
+    let subset = read_subset(source, start, &mut tokens, &mut declarations)?;
     if declarations.is_empty() {
         let mut prepared = source.to_owned();
         prepared.replace_range(subset, "");
@@ -86,7 +87,6 @@ fn try_prepare_xml_for_xml5ever(source: &str) -> Option<String> {
     }
 
     let mut resolver = EntityResolver::new(declarations);
-    let mut inserted_expansion_bytes = 0usize;
     let mut edits = vec![Edit {
         range: subset,
         replacement: String::new(),
@@ -94,11 +94,8 @@ fn try_prepare_xml_for_xml5ever(source: &str) -> Option<String> {
 
     for candidate in candidates {
         let fragment = &source[candidate.range.clone()];
-        let Some(expanded) = resolver.expand_document_fragment(
-            fragment,
-            candidate.attribute_quote,
-            &mut inserted_expansion_bytes,
-        )?
+        let Some(expanded) =
+            resolver.expand_document_fragment(fragment, candidate.attribute_quote)?
         else {
             continue;
         };
@@ -121,13 +118,13 @@ fn try_prepare_xml_for_xml5ever(source: &str) -> Option<String> {
     Some(prepared)
 }
 
-// The subset has no DOM representation. Only the complete-document path can
-// resolve entities in subsequent text and attributes.
+// The subset has no DOM representation. Keep its general entities for the
+// remainder of the document, including subsequent parser feeds.
 fn read_subset(
     source: &str,
     start: usize,
     tokens: &mut XmlTokenizer<'_>,
-    mut declarations: Option<&mut HashMap<String, String>>,
+    declarations: &mut HashMap<String, String>,
 ) -> Option<Range<usize>> {
     let mut cursor = start;
     for token in tokens {
@@ -157,7 +154,6 @@ fn read_subset(
                     return None;
                 }
                 declarations
-                    .as_deref_mut()?
                     .entry(name.as_str().to_owned())
                     .or_insert_with(|| value.as_str().to_owned());
             }
@@ -255,6 +251,7 @@ struct EntityResolver {
     cache: HashMap<String, Rc<str>>,
     failed: HashSet<String>,
     cached_expansion_bytes: usize,
+    inserted_expansion_bytes: usize,
 }
 
 impl EntityResolver {
@@ -264,14 +261,32 @@ impl EntityResolver {
             cache: HashMap::new(),
             failed: HashSet::new(),
             cached_expansion_bytes: 0,
+            inserted_expansion_bytes: 0,
         }
+    }
+
+    fn append_replacement(
+        &mut self,
+        name: &str,
+        attribute_quote: Option<u8>,
+        output: &mut String,
+    ) -> Option<()> {
+        let replacement = self.resolve(name, &mut Vec::new())?;
+        let replacement = escape_attribute_quote(&replacement, attribute_quote);
+        self.inserted_expansion_bytes = self
+            .inserted_expansion_bytes
+            .checked_add(replacement.len())?;
+        if self.inserted_expansion_bytes > MAX_ENTITY_EXPANSION_BYTES {
+            return None;
+        }
+        output.push_str(&replacement);
+        Some(())
     }
 
     fn expand_document_fragment(
         &mut self,
         fragment: &str,
         attribute_quote: Option<u8>,
-        inserted_expansion_bytes: &mut usize,
     ) -> Option<Option<String>> {
         let mut output = String::with_capacity(fragment.len());
         let mut cursor = 0;
@@ -288,14 +303,7 @@ impl EntityResolver {
             let semicolon = ampersand + 1 + relative_semicolon;
             let name = &fragment[ampersand + 1..semicolon];
             if self.declarations.contains_key(name) {
-                let replacement = self.resolve(name, &mut Vec::new())?;
-                let replacement = escape_attribute_quote(&replacement, attribute_quote);
-                *inserted_expansion_bytes =
-                    inserted_expansion_bytes.checked_add(replacement.len())?;
-                if *inserted_expansion_bytes > MAX_ENTITY_EXPANSION_BYTES {
-                    return None;
-                }
-                output.push_str(&replacement);
+                self.append_replacement(name, attribute_quote, &mut output)?;
                 changed = true;
             } else {
                 output.push_str(&fragment[ampersand..=semicolon]);

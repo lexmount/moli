@@ -501,26 +501,27 @@ impl XmlParserSession {
         }
     }
 
+    fn finish_tokenizer(self) -> XmlStreamDocumentSink {
+        debug_assert!(self.input_buffer.is_empty());
+        // A failure may follow a script in the same feed. Let the tokenizer
+        // drain the valid prefix, including any script pauses, before reporting it.
+        if let Some(error) = self.prolog.entity_error() {
+            self.tokenizer
+                .sink
+                .inner
+                .sink
+                .parse_error(Cow::Borrowed(error));
+        }
+        self.tokenizer.end();
+        self.tokenizer.sink.inner.sink
+    }
+
     fn finish_owned(self) -> ParserStreamHtmlTreeSinkTarget<'static> {
-        let Self {
-            tokenizer,
-            input_buffer,
-            ..
-        } = self;
-        debug_assert!(input_buffer.is_empty());
-        tokenizer.end();
-        tokenizer.sink.inner.sink.finish().common
+        self.finish_tokenizer().finish().common
     }
 
     fn finish_live_runtime_dom_sink_parser(self) -> ParserFinishDiscoverySignals {
-        let Self {
-            tokenizer,
-            input_buffer,
-            ..
-        } = self;
-        debug_assert!(input_buffer.is_empty());
-        tokenizer.end();
-        let sink = &tokenizer.sink.inner.sink;
+        let sink = self.finish_tokenizer();
         sink.finish_construction();
         let mut target = sink.target.borrow_mut();
         ParserFinishDiscoverySignals {
@@ -1008,6 +1009,107 @@ mod tests {
     }
 
     #[test]
+    fn xml_entity_references_survive_every_input_split() {
+        let xml = concat!(
+            "<?xml version='1.0'?>",
+            "<!DOCTYPE html PUBLIC 'pub' 'sys' [",
+            "<!ENTITY text 'A&amp;B'><!ENTITY text 'ignored'>",
+            "<!ENTITY tree \"<span id='child'>&text;</span>\">",
+            "<!ENTITY café \"it's\">",
+            "]><html xmlns='http://www.w3.org/1999/xhtml' title='&café;'>",
+            "before &tree; after &#33;<!-- &text; --><?note &text;?><![CDATA[&text;]]></html>",
+        );
+        for (split, _) in xml.char_indices() {
+            let mut stream = XmlDocumentStream::new(test_url());
+            stream.append_to_end(xml[..split].to_owned());
+            stream.append_to_end(xml[split..].to_owned());
+            let doc = stream.finish();
+            assert!(
+                doc.parse_errors().is_empty(),
+                "split {split}: {:?}",
+                doc.parse_errors()
+            );
+            let root = doc.document_element_node_id().unwrap();
+            let child = element_by_id(&doc, "child").unwrap();
+            assert_eq!(doc.node(child).unwrap().parent_node(), Some(root));
+            assert_eq!(
+                doc.node(root)
+                    .unwrap()
+                    .as_element()
+                    .unwrap()
+                    .attribute("title"),
+                Some("it's")
+            );
+            assert_eq!(
+                doc.text_content(root).as_deref(),
+                Some("before A&B after !&text;")
+            );
+            assert_eq!(
+                doc.nodes().find_map(Node::as_comment).unwrap().data(),
+                " &text; "
+            );
+            let note = doc
+                .child_ids(root)
+                .find_map(|child| doc.node(child)?.as_processing_instruction())
+                .unwrap();
+            assert_eq!((note.target(), note.data()), ("note", "&text;"));
+            let doctype = doc.nodes().find_map(Node::as_document_type).unwrap();
+            assert_eq!((doctype.public_id(), doctype.system_id()), ("pub", "sys"));
+        }
+    }
+
+    #[test]
+    fn xhtml_entity_markup_observes_parser_script_boundaries() {
+        for max_bytes in [0, 1, 7] {
+            let mut stream = XmlDocumentStream::new_top_level_document(test_url());
+            stream.append_to_end(
+                concat!(
+                    "<!DOCTYPE html [<!ENTITY code \"<script>first()</script><b id='later'/>\">",
+                    "<!ENTITY tail 'done'>]><html xmlns='http://www.w3.org/1999/xhtml'>",
+                    "&code;<p id='end'>&tail;</p></html>",
+                )
+                .into(),
+            );
+            let mut scripts = 0;
+            while stream.has_pending_input() {
+                if let ParserPumpStep::Yield(ParserYield::Script(_)) =
+                    stream.pump_next_parser_step(max_bytes).result
+                {
+                    scripts += 1;
+                    let paused = stream.snapshot_parser_stream_document();
+                    assert!(element_by_id(&paused, "later").is_none());
+                    assert!(element_by_id(&paused, "end").is_none());
+                }
+            }
+            let doc = stream.finish();
+            assert!(doc.parse_errors().is_empty(), "{:?}", doc.parse_errors());
+            assert_eq!(scripts, 1);
+            assert!(element_by_id(&doc, "later").is_some());
+            assert_eq!(
+                doc.text_content(element_by_id(&doc, "end").unwrap())
+                    .as_deref(),
+                Some("done")
+            );
+        }
+    }
+
+    #[test]
+    fn recursive_xml_entity_stops_the_stream_after_the_valid_prefix() {
+        let mut stream = XmlDocumentStream::new(test_url());
+        stream.append_to_end(
+            concat!(
+                "<!DOCTYPE root [<!ENTITY a '&b;'><!ENTITY b '&a;'>]><root>",
+                "<p id='before'/>&a;<p id='after'/></root>",
+            )
+            .into(),
+        );
+        let doc = stream.finish();
+        assert!(!doc.parse_errors().is_empty());
+        assert!(element_by_id(&doc, "before").is_some());
+        assert!(element_by_id(&doc, "after").is_none());
+    }
+
+    #[test]
     fn xml_stream_rejects_truncated_or_unsupported_subsets() {
         for source in [
             "<!DOCTYPE root [",
@@ -1016,7 +1118,9 @@ mod tests {
             "<!DOCTYPE root [<!ELEMENT root EMPTY>]",
             "<!DOCTYPE root [<!ELEMENT root BAD>]><root/>",
             "<!DOCTYPE root [<!ATTLIST root id ID #IMPLIED>]><root/>",
-            "<!DOCTYPE root [<!ENTITY name 'text'>]><root>&name;</root>",
+            "<!DOCTYPE root [<!ENTITY name SYSTEM 'example.xml'>]><root>&name;</root>",
+            "<!DOCTYPE root [<!ENTITY % name 'text'>]><root/>",
+            "<!DOCTYPE root [<!ENTITY name 'text'>]><root>&name",
         ] {
             let mut stream = XmlDocumentStream::new(test_url());
             stream.append_to_end(source.to_owned());
