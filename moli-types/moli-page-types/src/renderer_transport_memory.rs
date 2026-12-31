@@ -311,7 +311,9 @@ fn request_snapshot_charge(request: &SubresourceRequestSnapshot) -> usize {
         .map(string_charge)
         .unwrap_or(0)
         .saturating_add(url_charge(&request.document_url))
-        .saturating_add(request_data_charge(&request.request))
+        // Charge each retained snapshot even if its data is shared with Page history.
+        .saturating_add(std::mem::size_of::<SubresourceRequestData>())
+        .saturating_add(request_data_charge(request.request()))
 }
 
 fn request_data_charge(request: &SubresourceRequestData) -> usize {
@@ -345,7 +347,7 @@ fn response_started_charge(response: &SubresourceResponseStarted) -> usize {
                 .map(string_charge)
                 .unwrap_or(0),
         )
-        .saturating_add(headers_charge(&response.response_headers))
+        .saturating_add(headers_charge(response.response_headers()))
         .saturating_add(
             // Charge every item for its retained observation, including
             // the out-of-line request metadata even when the Page shares it.

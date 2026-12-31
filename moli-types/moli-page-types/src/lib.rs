@@ -1161,7 +1161,9 @@ pub struct SubresourceRequestSnapshot {
     handle: SubresourceNetworkRequestHandle,
     frame_id: Option<String>,
     document_url: Url,
-    request: SubresourceRequestData,
+    // Page history and renderer transport both retain this observation.
+    // Builders detach only if another reader has already taken a snapshot.
+    request: Arc<SubresourceRequestData>,
     keepalive: bool,
     resource_type: SubresourceResourceType,
     request_initiator_type: SubresourceRequestInitiatorType,
@@ -1175,7 +1177,8 @@ pub struct SubresourceResponseStarted {
     final_url: Url,
     status: u16,
     status_text: Option<String>,
-    response_headers: Vec<(String, Vec<u8>)>,
+    // The header block is immutable after receipt, like request ExtraInfo.
+    response_headers: Arc<[(String, Vec<u8>)]>,
     cookie_set_reports: Vec<StoredCookieSetReport>,
     from_cache: bool,
     // The Page log and the protocol stream retain the same transport
@@ -1259,13 +1262,13 @@ impl SubresourceRequestSnapshot {
             handle,
             frame_id,
             document_url,
-            request: SubresourceRequestData::new(
+            request: Arc::new(SubresourceRequestData::new(
                 url,
                 method,
                 request_headers,
                 request_body,
                 request_cookie_report,
-            ),
+            )),
             keepalive: false,
             resource_type,
             request_initiator_type,
@@ -1285,7 +1288,7 @@ impl SubresourceRequestSnapshot {
     }
 
     pub fn with_request_body_bytes(mut self, request_body_bytes: Option<bytes::Bytes>) -> Self {
-        self.request.set_body_bytes(request_body_bytes);
+        Arc::make_mut(&mut self.request).set_body_bytes(request_body_bytes);
         self
     }
 
@@ -1295,7 +1298,7 @@ impl SubresourceRequestSnapshot {
     }
 
     pub fn with_load_metadata(mut self, metadata: Option<moli_fetch::RequestLoadMetadata>) -> Self {
-        self.request.load_metadata = metadata;
+        Arc::make_mut(&mut self.request).load_metadata = metadata;
         self
     }
 
@@ -1371,7 +1374,7 @@ impl SubresourceResponseStarted {
             final_url,
             status,
             status_text: None,
-            response_headers,
+            response_headers: response_headers.into(),
             cookie_set_reports,
             from_cache: false,
             network_request_extra_info: None,
@@ -2169,7 +2172,7 @@ impl SubresourceNetworkRecord {
                     final_url: response.final_url.clone(),
                     status: response.status,
                     status_text: response.status_text.clone(),
-                    response_headers: response.response_headers.clone(),
+                    response_headers: response.response_headers().to_vec(),
                     response_body: response_body.clone(),
                 }
             }
@@ -2180,7 +2183,7 @@ impl SubresourceNetworkRecord {
                 }
             }
         };
-        let mut request_data = request.request.clone();
+        let mut request_data = request.request().clone();
         if let Some(info) =
             response.and_then(SubresourceResponseStarted::network_request_extra_info)
         {
@@ -2572,7 +2575,7 @@ impl PendingSubresourceFetchInfo {
             handle,
             frame_id: self.frame_id.clone(),
             document_url: self.document_url.clone(),
-            request,
+            request: Arc::new(request),
             keepalive,
             resource_type: self.resource_type,
             request_initiator_type: initiator_type,
@@ -4443,6 +4446,45 @@ mod tests {
         assert_eq!(response.network_request_extra_info(), Some(&extra));
         let restored: NavigationResponse = response.into();
         assert_eq!(restored.network_request_extra_info(), Some(&extra));
+    }
+
+    #[test]
+    fn cloned_observations_share_storage_but_isolate_later_request_changes() {
+        let handle = SubresourceNetworkRequestHandle::new(42);
+        let request = SubresourceRequestSnapshot::new(
+            handle,
+            None,
+            test_url("/"),
+            test_url("/submit"),
+            "POST".into(),
+            Default::default(),
+            Some("initial".into()),
+            SubresourceResourceType::Fetch,
+            SubresourceRequestInitiatorType::Script,
+            None,
+        );
+        let published = request.clone();
+        assert!(std::ptr::eq(request.request(), published.request()));
+        let changed = request.with_request_body_bytes(Some(bytes::Bytes::from_static(b"next")));
+        assert_eq!(published.request_body_bytes().unwrap().as_ref(), b"initial");
+        assert_eq!(changed.request_body_bytes().unwrap().as_ref(), b"next");
+
+        let response = SubresourceResponseStarted::new(
+            handle,
+            vec![],
+            test_url("/submit"),
+            200,
+            vec![("x-reply".into(), vec![0, 255])],
+            vec![],
+        );
+        let other = response.clone().with_from_cache(true);
+        assert!(std::ptr::eq(
+            response.response_headers(),
+            other.response_headers()
+        ));
+        assert!(!response.from_cache());
+        drop(response);
+        assert_eq!(other.response_headers()[0].1, [0, 255]);
     }
 
     #[test]

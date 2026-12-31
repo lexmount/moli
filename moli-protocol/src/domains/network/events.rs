@@ -1333,7 +1333,12 @@ pub(crate) fn headers_as_json_object(
 ) -> serde_json::Map<String, Value> {
     headers
         .iter()
-        .map(|(name, value)| (name.clone(), json!(moli_fetch::decode_header_value(value))))
+        .map(|(name, value)| {
+            (
+                name.clone(),
+                Value::String(moli_fetch::decode_header_value(value).into_owned()),
+            )
+        })
         .collect()
 }
 
@@ -1359,15 +1364,17 @@ pub(crate) fn request_headers_as_json_object(
     cookie_access_report: Option<&moli_cookie_jar::StoredCookieQueryReport>,
 ) -> serde_json::Map<String, Value> {
     let synthesized_cookie_header = request_cookie_header_value(cookie_access_report);
-    let mut json_headers = serde_json::Map::new();
+    let mut json_headers = serde_json::Map::with_capacity(
+        headers.len() + usize::from(synthesized_cookie_header.is_some()),
+    );
     for (name, value) in headers {
         if synthesized_cookie_header.is_some() && name.eq_ignore_ascii_case("cookie") {
             continue;
         }
-        json_headers.insert(name.clone(), json!(value));
+        json_headers.insert(name.clone(), Value::String(value.clone()));
     }
     if let Some(cookie_header) = synthesized_cookie_header {
-        json_headers.insert("Cookie".to_owned(), json!(cookie_header));
+        json_headers.insert("Cookie".to_owned(), Value::String(cookie_header));
     }
     json_headers
 }

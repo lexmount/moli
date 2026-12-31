@@ -3294,15 +3294,23 @@ impl BackgroundCommandResponse {
 
 impl BackgroundNetworkRequestWillBeSentExtraInfoEvent {
     fn into_protocol_message(self) -> Value {
+        // The headers and cookie report have already been projected into
+        // protocol values. Move them into the message in wire order.
+        let mut params = serde_json::Map::with_capacity(5);
+        params.insert("requestId".into(), Value::String(self.request_id));
+        params.insert(
+            "associatedCookies".into(),
+            Value::Array(self.associated_cookies),
+        );
+        params.insert("headers".into(), Value::Object(self.headers));
+        params.insert(
+            "connectTiming".into(),
+            json!({ "requestTime": self.request_time }),
+        );
+        params.insert("cookieAccessReport".into(), self.cookie_access_report);
         build_event(
             LocalCdpEvent::NetworkRequestWillBeSentExtraInfo,
-            json!({
-                "requestId": self.request_id,
-                "associatedCookies": self.associated_cookies,
-                "headers": self.headers,
-                "connectTiming": { "requestTime": self.request_time },
-                "cookieAccessReport": self.cookie_access_report,
-            }),
+            Value::Object(params),
             self.session_id.as_deref(),
         )
     }
@@ -3314,16 +3322,16 @@ impl BackgroundNetworkRequestWillBeSentExtraInfoEvent {
 
 impl BackgroundNetworkResponseReceivedExtraInfoEvent {
     fn into_protocol_message(self) -> Value {
+        let mut params = serde_json::Map::with_capacity(6);
+        params.insert("requestId".into(), Value::String(self.request_id));
+        params.insert("blockedCookies".into(), Value::Array(self.blocked_cookies));
+        params.insert("headers".into(), Value::Object(self.headers));
+        params.insert("resourceIPAddressSpace".into(), Value::from("Unknown"));
+        params.insert("statusCode".into(), Value::from(self.status_code));
+        params.insert("cookieReports".into(), Value::Array(self.cookie_reports));
         build_event(
             LocalCdpEvent::NetworkResponseReceivedExtraInfo,
-            json!({
-                "requestId": self.request_id,
-                "blockedCookies": self.blocked_cookies,
-                "headers": self.headers,
-                "resourceIPAddressSpace": "Unknown",
-                "statusCode": self.status_code,
-                "cookieReports": self.cookie_reports,
-            }),
+            Value::Object(params),
             self.session_id.as_deref(),
         )
     }
