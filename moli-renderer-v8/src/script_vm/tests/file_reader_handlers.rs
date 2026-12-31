@@ -162,3 +162,32 @@ fn file_reader_native_proxy_inherited_event_target_methods_share_listener_regist
       return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn file_reader_abort_observes_listener_changes_before_loadend() {
+    let mut vm = new_native_proxy_file_reader_test_vm("https://file-reader-next-listener.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const calls = [];
+        const readAndCancel = () => {
+            reader.readAsText(new Blob(['a']));
+            nativeReaderProxy.abort();
+        };
+        readAndCancel();
+        nativeReaderProxy.onabort = () => {
+            calls.push('abort');
+            reader.addEventListener('loadend', event => {
+                calls.push(event instanceof foreign.ProgressEvent && event.target === reader
+                    ? event.type : 'wrong event');
+            }, {once: true, capture: true});
+        };
+        readAndCancel();
+        reader.onabort = null;
+        readAndCancel();
+        return calls.join();
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "abort,loadend");
+}

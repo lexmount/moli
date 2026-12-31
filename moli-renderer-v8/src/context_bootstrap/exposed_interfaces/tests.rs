@@ -821,9 +821,10 @@ fn worker_factories_preserve_indexed_lists_and_plain_file_reader_events() {
                 .strict_equals(value.into())
         );
         let reader = v8::Object::new(scope);
-        let event = moli_webapi::events::progress::new_file_reader_progress_event(
+        let event = moli_webapi::events::progress::file_reader_event_fallback(
             scope, reader, "progress", 2.0, 3.0,
-        );
+        )
+        .unwrap();
         let registry =
             super::template_registry::ExposedInterfaceTemplateRegistry::current(scope).unwrap();
         let id = registry.id_by_name("DOMStringList").unwrap();

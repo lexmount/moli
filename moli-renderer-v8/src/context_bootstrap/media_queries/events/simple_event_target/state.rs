@@ -27,6 +27,18 @@ impl<'s> SimpleEventListenerRegistry<'s> {
         Listeners::get_object(scope, owner).map(|registry| Self(registry, owner))
     }
 
+    pub(crate) fn has_listeners_for(
+        scope: &mut v8::PinScope<'s, '_>,
+        target: v8::Local<'s, v8::Object>,
+        event_type: &str,
+    ) -> bool {
+        let Some(registry) = simple_object_event_listener_registry(scope, target) else {
+            return false;
+        };
+        super::listeners::simple_object_event_listener_array(scope, registry, event_type, false)
+            .is_some_and(|listeners| listeners.length() != 0)
+    }
+
     pub(crate) fn add_event_listener(
         self,
         scope: &mut v8::PinScope<'s, '_>,
