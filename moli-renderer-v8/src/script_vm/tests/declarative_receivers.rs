@@ -29,6 +29,7 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::DOMPointReadOnly::DESCRIPTOR, true),
             (api::DOMPoint::DESCRIPTOR, true),
             (api::CSSRGB::DESCRIPTOR, true),
+            (api::EventCounts::DESCRIPTOR, true),
             (api::WebGLRenderingContext::DESCRIPTOR, true),
             (api::WebGL2RenderingContext::DESCRIPTOR, true),
             (api::GPUDevice::DESCRIPTOR, true),
