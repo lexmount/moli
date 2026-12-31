@@ -2392,6 +2392,99 @@ fn collects_action_element_origins_for_pointer_and_wheel_sources() {
 }
 
 #[test]
+fn timed_pointer_move_samples_elapsed_time_and_preserves_pen_properties() {
+    use std::time::Duration;
+    let context = ClassicDevToolsCommandContext::with_target_id("session", "page");
+    let origins = ClassicElementOriginViewportPoints::new();
+    let viewport = ClassicViewportBounds::new(400, 400);
+    let mut state = ClassicActionState::default();
+    let params = json!({"actions":[
+        {"type":"pointer","id":"pen","parameters":{"pointerType":"pen"},"actions":[
+            {"type":"pointerMove","x":120,"y":80,"duration":0},
+            {"type":"pointerDown","button":0},
+            {"type":"pointerMove","origin":"pointer","x":-100,"y":40,"pressure":0.75,"tiltX":15}
+        ]},
+        {"type":"none","id":"timer","actions":[
+            {"type":"pause","duration":80},{"type":"pause"},{"type":"pause","duration":200}
+        ]}
+    ]});
+    let mut sequence = ClassicActionSequence::prepare(&context, &params, &state).unwrap();
+    let mut next = || {
+        sequence
+            .next_frames(&context, &origins, viewport, &mut state)
+            .unwrap()
+    };
+    let mut first = next();
+    assert_eq!(first.advance(Duration::ZERO).len(), 1);
+    assert_eq!(first.next_offset(), Some(Duration::from_millis(80)));
+    assert!(first.advance(Duration::from_millis(80)).is_empty());
+    assert_eq!(first.next_offset(), None);
+    assert_eq!(next().advance(Duration::ZERO).len(), 1);
+    let mut movement = next();
+    assert!(movement.advance(Duration::ZERO).is_empty());
+    for (ms, x, y) in [(50, 95.0, 90.0), (150, 45.0, 110.0), (230, 20.0, 120.0)] {
+        let commands = movement.advance(Duration::from_millis(ms));
+        let [AutomationCommand::DispatchMouseEvent(event)] = &commands[..] else {
+            panic!("expected a single pen move")
+        };
+        assert_eq!((event.x, event.y), (x, y));
+        assert_eq!(event.pointer_type, DevToolsPointerType::Pen);
+        assert_eq!(
+            (event.buttons, event.force, event.tilt_x),
+            (Some(1), 0.75, 15.0)
+        );
+    }
+    assert_eq!(movement.next_offset(), None);
+}
+
+#[test]
+fn timed_touch_moves_group_contacts_until_their_individual_endpoints() {
+    use std::time::Duration;
+    let context = ClassicDevToolsCommandContext::with_target_id("session", "page");
+    let origins = ClassicElementOriginViewportPoints::new();
+    let viewport = ClassicViewportBounds::new(400, 400);
+    let mut state = ClassicActionState::default();
+    let finger = |id: &str, x: i32, duration: u64| {
+        json!({
+            "type":"pointer","id":id,"parameters":{"pointerType":"touch"},
+            "actions":[{"type":"pointerMove","x":x,"y":20},{"type":"pointerDown","button":0},
+                       {"type":"pointerMove","x":x,"y":100,"duration":duration}]
+        })
+    };
+    let params = json!({"actions":[finger("a",10,80),finger("b",30,160)]});
+    let mut sequence = ClassicActionSequence::prepare(&context, &params, &state).unwrap();
+    let mut next = || {
+        sequence
+            .next_frames(&context, &origins, viewport, &mut state)
+            .unwrap()
+    };
+    assert!(next().advance(Duration::ZERO).is_empty());
+    assert_eq!(next().advance(Duration::ZERO).len(), 1);
+    let mut movement = next();
+    assert!(movement.advance(Duration::ZERO).is_empty());
+    for (ms, expected) in [
+        (40, vec![(10., 60.), (30., 40.)]),
+        (80, vec![(10., 100.), (30., 60.)]),
+        (160, vec![(30., 100.)]),
+    ] {
+        let commands = movement.advance(Duration::from_millis(ms));
+        let [AutomationCommand::DispatchTouchEvent(event)] = &commands[..] else {
+            panic!("expected one grouped touch move")
+        };
+        assert_eq!(event.event_type, DevToolsTouchEventType::Move);
+        assert_eq!(
+            event
+                .touch_points
+                .iter()
+                .map(|p| (p.x, p.y))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    assert_eq!(movement.next_offset(), None);
+}
+
+#[test]
 fn action_sequence_looks_up_only_current_origins_and_keeps_completed_input() {
     let context = ClassicDevToolsCommandContext::with_target_id("classic-session-1", "TID-1");
     let mut state = ClassicActionState::default();

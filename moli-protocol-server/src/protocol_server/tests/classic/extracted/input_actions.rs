@@ -2645,14 +2645,18 @@ async fn webdriver_classic_recomputes_element_origins_after_previous_ticks() {
     let _ = classic_request_json(app, Method::DELETE, &format!("/session/{session_id}")).await;
 }
 #[tokio::test]
-async fn webdriver_classic_coordinate_actions_dispatch_after_tick_delay() {
+async fn webdriver_classic_interpolates_moves_before_the_next_tick() {
     let app = build_router(test_state());
 
     let session = classic_request_json(app.clone(), Method::POST, "/session").await;
     let session_id = session["value"]["sessionId"]
         .as_str()
         .expect("classic session id");
-    let url = "data:text/html,<script>window.__classicEvents=[];document.addEventListener('mousemove',function(){window.__classicEvents.push({type:'move',t:performance.now()});});document.addEventListener('mousedown',function(){window.__classicEvents.push({type:'down',t:performance.now()});});</script><main style='width:200px;height:200px'>actions</main>";
+    let url = r#"data:text/html,<script>
+        window.moves = [];
+        document.addEventListener('mousemove', e => moves.push([e.clientX,e.clientY]));
+        document.addEventListener('mousedown', e => moves.push(['down',e.clientX,e.clientY]));
+    </script><main style="width:200px;height:200px">actions</main>"#;
 
     let navigated = classic_request_json_with_body(
         app.clone(),
@@ -2674,7 +2678,7 @@ async fn webdriver_classic_coordinate_actions_dispatch_after_tick_delay() {
                 "id": "mouse",
                 "parameters": { "pointerType": "mouse" },
                 "actions": [
-                    { "type": "pointerMove", "origin": "viewport", "x": 10, "y": 11, "duration": 100 },
+                    { "type": "pointerMove", "origin": "viewport", "x": 160, "y": 120, "duration": 250 },
                     { "type": "pointerDown", "button": 0 },
                     { "type": "pointerUp", "button": 0 }
                 ]
@@ -2690,12 +2694,24 @@ async fn webdriver_classic_coordinate_actions_dispatch_after_tick_delay() {
         Method::POST,
         &format!("/session/{session_id}/execute/sync"),
         json!({
-            "script": "return window.__classicEvents.map(event => event.type).join('|');",
+            "script": "return window.moves;",
             "args": []
         }),
     )
     .await;
-    assert_eq!(events, json!({ "value": "move|down" }));
+    let moves = events["value"].as_array().unwrap();
+    assert!(moves.len() > 2, "{moves:?}");
+    assert_eq!(moves[moves.len() - 2], json!([160, 120]));
+    assert_eq!(moves.last(), Some(&json!(["down", 160, 120])));
+    assert!(
+        moves[..moves.len() - 1]
+            .windows(2)
+            .all(
+                |pair| pair[0][0].as_f64().unwrap() < pair[1][0].as_f64().unwrap()
+                    && pair[0][1].as_f64().unwrap() < pair[1][1].as_f64().unwrap()
+            ),
+        "{moves:?}"
+    );
 
     let _ = classic_request_json(
         app.clone(),

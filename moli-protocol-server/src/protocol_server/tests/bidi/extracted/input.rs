@@ -577,6 +577,45 @@ async fn websocket_bidi_input_file_dialog_opened_event_matches_wpt_shape() {
     protocol_server.abort();
 }
 #[tokio::test]
+async fn websocket_bidi_timed_move_reaches_target_before_relative_move() {
+    let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
+    let (mut socket, context_id) = bidi_session_with_context(cdp_addr).await;
+    let navigate = send_bidi_command(
+        &mut socket,
+        3,
+        "browsingContext.navigate",
+        json!({
+            "context": context_id,
+            "url": "data:text/html,<script>window.moves=[];document.addEventListener('mousemove',e=>moves.push(e.clientX));</script>",
+            "wait": "complete"
+        }),
+    ).await;
+    assert_eq!(navigate["type"], "success");
+    let result = send_bidi_command_response(
+        &mut socket,
+        4,
+        "input.performActions",
+        json!({"context":context_id,"actions":[{
+            "type":"pointer", "id":"mouse", "parameters":{"pointerType":"mouse"},
+            "actions":[
+                {"type":"pointerMove","x":150,"y":40,"duration":250},
+                {"type":"pointerMove","origin":"pointer","x":10,"y":0,"duration":0}
+            ]
+        }]}),
+    )
+    .await;
+    assert_eq!(result["type"], "success", "{result:?}");
+    let coords = send_bidi_command_response(
+        &mut socket, 5, "script.evaluate",
+        json!({"target":{"context":context_id}, "awaitPromise":false,
+           "expression":"moves.length > 2 && moves[0] > 0 && moves[0] < 150 && moves.at(-2) === 150 && moves.at(-1) === 160"}),
+    ).await;
+    assert_eq!(coords["result"]["result"]["value"], true, "{coords:?}");
+    let _ = socket.close(None).await;
+    protocol_server.abort();
+}
+
+#[tokio::test]
 async fn websocket_bidi_input_element_origin_uses_real_geometry() {
     let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
     let (mut socket, context_id) = bidi_session_with_context(cdp_addr).await;

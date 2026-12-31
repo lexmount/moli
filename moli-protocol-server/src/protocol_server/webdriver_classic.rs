@@ -4864,7 +4864,7 @@ pub(super) async fn webdriver_classic_perform_actions(
                 Ok(element_origins) => element_origins,
                 Err(error) => return classic_error_into_response(error),
             };
-        let tick = match state.classic_session_registry.lock().next_action_tick(
+        let mut tick = match state.classic_session_registry.lock().next_action_tick(
             &session_id,
             &input_context,
             &mut sequence,
@@ -4874,17 +4874,20 @@ pub(super) async fn webdriver_classic_perform_actions(
             Ok(tick) => tick,
             Err(error) => return classic_error_into_response(error),
         };
-        if let Err(error) = webdriver_classic_execute_empty_commands(
-            &binding,
-            tick.commands,
-            "perform actions returned an unexpected result",
-        )
-        .await
-        {
-            return classic_error_into_response(error);
-        }
-        if tick.duration_ms > 0 {
-            sleep(Duration::from_millis(tick.duration_ms)).await;
+        let started = tokio::time::Instant::now();
+        while let Some(offset) = tick.next_offset() {
+            if !offset.is_zero() {
+                tokio::time::sleep_until(started + offset).await;
+            }
+            if let Err(error) = webdriver_classic_execute_empty_commands(
+                &binding,
+                tick.advance(started.elapsed()),
+                "perform actions returned an unexpected result",
+            )
+            .await
+            {
+                return classic_error_into_response(error);
+            }
         }
     }
     classic_success_into_response(Value::Null)

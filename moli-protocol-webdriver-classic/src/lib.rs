@@ -23,7 +23,7 @@ fn geometry_border_quad(
 pub(crate) use commands::required_object_string;
 
 pub use actions::{
-    ClassicActionSequence, ClassicActionState, ClassicActionTick,
+    ClassicActionFrames, ClassicActionSequence, ClassicActionState, ClassicActionTick,
     ClassicElementOriginViewportPoints, ClassicViewportBounds, ClassicViewportPoint,
     action_element_origin_ids, element_center_from_geometry, element_click_input_commands,
     element_send_keys_focus_viewport_command, element_send_keys_input_commands,

@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    time::Duration,
 };
 
 use moli_protocol::automation::{
@@ -46,6 +47,81 @@ pub type ClassicElementOriginViewportPoints = BTreeMap<String, ClassicViewportPo
 pub struct ClassicActionTick {
     pub commands: Vec<AutomationCommand>,
     pub duration_ms: u64,
+}
+
+/// A live tick advances on the dispatcher's monotonic clock. Keep the
+/// instantaneous actions separate so they are never repeated on later frames.
+#[derive(Debug)]
+pub struct ClassicActionFrames {
+    tick: ClassicActionTick,
+    moves: Vec<TimedPointerMove>,
+    next: Option<Duration>,
+}
+
+const POINTER_INTERVAL: Duration = Duration::from_millis(16);
+
+#[derive(Debug)]
+struct TimedPointerMove {
+    from: ClassicViewportPoint,
+    duration: Duration,
+    target: AutomationCommand,
+}
+
+impl TimedPointerMove {
+    fn sample(&self, elapsed: Duration) -> AutomationCommand {
+        let mut command = self.target.clone();
+        if elapsed < self.duration {
+            let ratio = elapsed.as_nanos() as f64 / self.duration.as_nanos() as f64;
+            let (x, y) = match &mut command {
+                AutomationCommand::DispatchMouseEvent(event) => (&mut event.x, &mut event.y),
+                // Sample each contact before grouping simultaneous touch moves.
+                AutomationCommand::DispatchTouchEvent(event) => {
+                    let point = &mut event.touch_points[0];
+                    (&mut point.x, &mut point.y)
+                }
+                _ => unreachable!("only pointerMove produces timed pointer commands"),
+            };
+            *x = self.from.x + (*x - self.from.x) * ratio;
+            *y = self.from.y + (*y - self.from.y) * ratio;
+        }
+        command
+    }
+}
+
+impl ClassicActionFrames {
+    /// Offset from the start of the tick, including its final pause if any.
+    pub fn next_offset(&self) -> Option<Duration> {
+        self.next
+    }
+
+    pub fn advance(&mut self, elapsed: Duration) -> Vec<AutomationCommand> {
+        let end = Duration::from_millis(self.tick.duration_ms);
+        let mut commands = std::mem::take(&mut self.tick.commands);
+        if self.next != Some(Duration::ZERO) || elapsed >= end {
+            self.moves.retain(|movement| {
+                commands.push(movement.sample(elapsed));
+                elapsed < movement.duration
+            });
+            commands = coalesce_tick_touch_dispatch_commands(commands);
+        }
+        // If a dispatch ran late, sample the current position rather than
+        // replaying missed frames. Each input source has its own deadline.
+        self.next = (elapsed < end).then(|| {
+            self.moves
+                .iter()
+                .map(|movement| movement.duration)
+                .min()
+                .map_or(end, |deadline| {
+                    let next = elapsed + POINTER_INTERVAL;
+                    if deadline <= next + POINTER_INTERVAL / 2 {
+                        deadline
+                    } else {
+                        next
+                    }
+                })
+        });
+        commands
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -497,7 +573,7 @@ pub fn perform_actions_ticks_with_state_and_viewport(
     let mut sequence = ClassicActionSequence::new(params, action_state)?;
     let mut ticks = Vec::new();
     while !sequence.finished() {
-        ticks.push(sequence.build_tick(context, element_origins, viewport_bounds)?);
+        ticks.push(sequence.build_tick(context, element_origins, viewport_bounds, None)?);
     }
     sequence.commit(action_state);
     Ok(ticks)
@@ -531,7 +607,7 @@ impl ClassicActionSequence {
             .map(|id| (id, ClassicViewportPoint { x: 0.0, y: 0.0 }))
             .collect();
         while !validation.finished() {
-            validation.build_tick(context, &origins, None)?;
+            validation.build_tick(context, &origins, None, None)?;
         }
         Self::new(params, state)
     }
@@ -610,11 +686,33 @@ impl ClassicActionSequence {
         viewport_bounds: ClassicViewportBounds,
         state: &mut ClassicActionState,
     ) -> Result<ClassicActionTick, ClassicError> {
-        let tick = self.build_tick(context, element_origins, Some(viewport_bounds))?;
+        let tick = self.build_tick(context, element_origins, Some(viewport_bounds), None)?;
         // Later references may have gone stale. releaseActions must still
         // be able to release any keys and buttons held by earlier ticks.
         self.commit(state);
         Ok(tick)
+    }
+
+    pub fn next_frames(
+        &mut self,
+        context: &ClassicDevToolsCommandContext,
+        element_origins: &ClassicElementOriginViewportPoints,
+        viewport_bounds: ClassicViewportBounds,
+        state: &mut ClassicActionState,
+    ) -> Result<ClassicActionFrames, ClassicError> {
+        let mut moves = Vec::new();
+        let tick = self.build_tick(
+            context,
+            element_origins,
+            Some(viewport_bounds),
+            Some(&mut moves),
+        )?;
+        self.commit(state);
+        Ok(ClassicActionFrames {
+            tick,
+            moves,
+            next: Some(Duration::ZERO),
+        })
     }
 
     fn commit(&mut self, state: &mut ClassicActionState) {
@@ -629,17 +727,40 @@ impl ClassicActionSequence {
         context: &ClassicDevToolsCommandContext,
         element_origins: &ClassicElementOriginViewportPoints,
         viewport_bounds: Option<ClassicViewportBounds>,
+        mut moves: Option<&mut Vec<TimedPointerMove>>,
     ) -> Result<ClassicActionTick, ClassicError> {
         let sources = &mut self.sources;
         let mut cancel_list = Vec::new();
         let mut commands = Vec::new();
+        // An omitted pointerMove duration inherits the longest action in this
+        // tick. An explicit zero must still dispatch immediately.
         let mut duration_ms = 0;
+        for source in sources.iter() {
+            if let Some(action) = source.action_at(self.tick) {
+                duration_ms = duration_ms.max(source.action_duration_ms(action)?);
+            }
+        }
         for index in 0..sources.len() {
             let source = &mut sources[index];
-            let Some(action) = source.action_at(self.tick) else {
+            let Some(action) = source.action_at(self.tick).cloned() else {
                 continue;
             };
-            duration_ms = duration_ms.max(source.action_duration_ms(&action)?);
+            let motion = match &*source {
+                ClassicActionSource::Pointer(pointer)
+                    if moves.is_some() && action["type"] == "pointerMove" =>
+                {
+                    let duration =
+                        Duration::from_millis(action["duration"].as_u64().unwrap_or(duration_ms));
+                    (duration > POINTER_INTERVAL).then_some((
+                        ClassicViewportPoint {
+                            x: pointer.x,
+                            y: pointer.y,
+                        },
+                        duration,
+                    ))
+                }
+                _ => None,
+            };
             let first = commands.len();
             source.append_action_command(
                 context,
@@ -656,6 +777,18 @@ impl ClassicActionSequence {
                         _ => mask,
                     });
                 }
+            }
+            if let Some((from, duration)) = motion
+                && commands.len() > first
+                && let ClassicActionSource::Pointer(pointer) = &sources[index]
+                && (from.x, from.y) != (pointer.x, pointer.y)
+                && let Some(moves) = moves.as_deref_mut()
+            {
+                moves.push(TimedPointerMove {
+                    from,
+                    duration,
+                    target: commands.pop().unwrap(),
+                });
             }
         }
 
@@ -912,12 +1045,12 @@ impl ClassicActionSource {
         }
     }
 
-    fn action_at(&self, tick: usize) -> Option<Value> {
+    fn action_at(&self, tick: usize) -> Option<&Value> {
         match self {
-            Self::Pointer(source) => source.actions.get(tick).cloned(),
-            Self::Key(source) => source.actions.get(tick).cloned(),
-            Self::Wheel(source) => source.actions.get(tick).cloned(),
-            Self::None(source) => source.actions.get(tick).cloned(),
+            Self::Pointer(source) => source.actions.get(tick),
+            Self::Key(source) => source.actions.get(tick),
+            Self::Wheel(source) => source.actions.get(tick),
+            Self::None(source) => source.actions.get(tick),
         }
     }
 

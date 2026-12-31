@@ -4,7 +4,9 @@ use moli_protocol::automation::{
     DevToolsFrameId, DevToolsGetFrameOwnerCommand,
 };
 use moli_protocol::conn::ProtocolPageHostScope;
-use moli_protocol_webdriver_classic::ClassicViewportPoint;
+use moli_protocol_webdriver_classic::{
+    ClassicActionFrames, ClassicActionSequence, ClassicViewportPoint,
+};
 use std::{cell::RefCell, rc::Rc};
 
 /// Device state and the actions queue belong to the top-level traversable,
@@ -38,7 +40,7 @@ enum InputPhase {
     Actions {
         sequence: Option<InputSequence>,
         commands: VecDeque<AutomationCommand>,
-        duration_ms: u64,
+        tick: Option<(Instant, ClassicActionFrames)>,
     },
 }
 
@@ -392,7 +394,7 @@ impl BidiSocketActor {
                         input.phase = InputPhase::Actions {
                             sequence: None,
                             commands: commands.into(),
-                            duration_ms: 0,
+                            tick: None,
                         };
                         self.continue_input_actions(scheduler, receivers, command)
                             .await
@@ -632,7 +634,7 @@ impl BidiSocketActor {
                 points: setup.points,
             }),
             commands: VecDeque::new(),
-            duration_ms: 0,
+            tick: None,
         };
         self.continue_input_actions(scheduler, receivers, command)
             .await
@@ -658,7 +660,7 @@ impl BidiSocketActor {
         let InputPhase::Actions {
             sequence,
             commands,
-            duration_ms,
+            tick,
         } = &mut input.phase
         else {
             unreachable!("only actions have ticks");
@@ -669,13 +671,17 @@ impl BidiSocketActor {
                     .start_input_native(scheduler, receivers, command, native)
                     .await;
             }
-            let duration = std::mem::take(duration_ms);
-            if duration > 0 {
-                command.stage = Some(BidiPendingCommandStage::InputPause(
-                    Instant::now() + Duration::from_millis(duration),
-                ));
-                self.pending_commands.push_back(command);
-                return true;
+            if let Some((started, frames)) = tick
+                && let Some(offset) = frames.next_offset()
+            {
+                let deadline = *started + offset;
+                if deadline > Instant::now() {
+                    command.stage = Some(BidiPendingCommandStage::InputPause(deadline));
+                    self.pending_commands.push_back(command);
+                    return true;
+                }
+                *commands = frames.advance(started.elapsed()).into();
+                continue;
             }
             let Some(params) = sequence
                 .as_mut()
@@ -707,15 +713,14 @@ impl BidiSocketActor {
                     .as_str(),
                 &input.top_level,
             );
-            let planned = perform_actions_ticks_with_state_and_viewport(
-                &context,
-                &params,
-                &sequence.points,
-                Some(sequence.viewport),
-                &mut input.device.borrow_mut().actions,
-            );
-            let tick = match planned {
-                Ok(mut ticks) => ticks.pop().expect("one input tick"),
+            let planned = {
+                let state = &mut input.device.borrow_mut().actions;
+                ClassicActionSequence::prepare(&context, &params, state).and_then(|mut actions| {
+                    actions.next_frames(&context, &sequence.points, sequence.viewport, state)
+                })
+            };
+            let frames = match planned {
+                Ok(frames) => frames,
                 Err(error) => {
                     return self
                         .fail_input_command(
@@ -727,8 +732,7 @@ impl BidiSocketActor {
                         .await;
                 }
             };
-            *commands = tick.commands.into();
-            *duration_ms = tick.duration_ms;
+            *tick = Some((Instant::now(), frames));
         }
     }
 

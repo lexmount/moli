@@ -18,7 +18,7 @@ use moli_protocol::{
     },
 };
 use moli_protocol_webdriver_classic::{
-    ClassicActionSequence, ClassicActionTick, ClassicDevToolsCommandContext,
+    ClassicActionFrames, ClassicActionSequence, ClassicDevToolsCommandContext,
     ClassicElementOriginViewportPoints, ClassicError, ClassicErrorCode, ClassicPageLoadStrategy,
     ClassicSessionRegistry, ClassicTimeouts, ClassicUnhandledPromptBehavior, ClassicViewportBounds,
     ClassicWindowPosition, release_actions_commands as build_release_actions_commands,
@@ -257,8 +257,8 @@ impl ClassicSessionManager {
         sequence: &mut ClassicActionSequence,
         element_origins: &ClassicElementOriginViewportPoints,
         viewport_bounds: ClassicViewportBounds,
-    ) -> Result<ClassicActionTick, ClassicError> {
-        sequence.next_tick(
+    ) -> Result<ClassicActionFrames, ClassicError> {
+        sequence.next_frames(
             context,
             element_origins,
             viewport_bounds,
