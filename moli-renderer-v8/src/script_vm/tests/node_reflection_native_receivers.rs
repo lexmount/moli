@@ -155,3 +155,47 @@ fn borrowed_node_and_svg_members_validate_before_conversion() {
         "true"
     );
 }
+
+#[test]
+fn parent_node_mixin_members_require_the_interface_of_their_prototype() {
+    let mut vm = new_storage_html_test_vm("https://parent-node-receivers.test/");
+    let result = vm.eval(r#"(() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        for (const realm of [window, child]) {
+            const other = realm === window ? child : window;
+            const doc = other.document.implementation.createHTMLDocument('');
+            const receivers = [
+                [realm.Document, doc],
+                [realm.Element, doc.createElement('div')],
+                [realm.DocumentFragment, doc.createDocumentFragment()],
+            ];
+            let conversions = 0;
+            const poison = {toString() { ++conversions; return 'div'; }};
+            for (const [owner, target] of receivers) {
+                const proto = owner.prototype;
+                const children = Object.getOwnPropertyDescriptor(proto, 'children').get;
+                if (children.call(target) !== target.children || proto.querySelector.call(target, 'div') !== null)
+                    return owner.name + ' valid receiver';
+                for (const [otherOwner, wrong] of receivers) {
+                    if (otherOwner === owner) continue;
+                    for (const name of ['children', 'firstElementChild', 'lastElementChild', 'childElementCount',
+                                        'prepend', 'append', 'replaceChildren', 'moveBefore', 'querySelector', 'querySelectorAll']) {
+                        const desc = Object.getOwnPropertyDescriptor(proto, name);
+                        let error;
+                        try { Reflect.apply(desc.get || desc.value, wrong, [poison, poison]); }
+                        catch (caught) { error = caught; }
+                        if (!error || Object.getPrototypeOf(error) !== realm.TypeError.prototype || conversions)
+                            return owner.name + '.' + name + ' on ' + otherOwner.name;
+                    }
+                }
+            }
+            const shadow = other.document.createElement('div').attachShadow({mode: 'open'});
+            const item = other.document.createElement('span');
+            const fragment = realm.DocumentFragment.prototype;
+            fragment.append.call(shadow, item);
+            if (fragment.querySelector.call(shadow, 'span') !== item) return 'shadow root';
+        }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
