@@ -89,6 +89,18 @@ pub(super) fn get_in_context<'s>(
         })
 }
 
+/// Register the original view when a single-world object first crosses
+/// worlds. Further views are added by the caller after a cache miss.
+pub(super) fn cache_initial_view<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    wrapper: v8::Local<'s, v8::Object>,
+) {
+    if identity(scope, object).is_none() {
+        insert(scope, object, wrapper);
+    }
+}
+
 pub(super) fn insert<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
