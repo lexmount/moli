@@ -579,6 +579,25 @@ pub(super) fn new_wrapped_event_state<'s>(
     Some(state)
 }
 
+/// Install the unforgeable attribute on each concrete event template.
+/// V8 materializes one getter per interface and realm and reuses it for all
+/// the instances, including JavaScript subclasses.
+pub fn install_is_trusted_accessor<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+) {
+    let getter = v8::FunctionTemplate::builder(event_is_trusted_getter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope);
+    getter.set_class_name(v8str(scope, "get isTrusted"));
+    template.instance_template(scope).set_accessor_property(
+        v8str(scope, "isTrusted").into(),
+        Some(getter),
+        None,
+        v8::PropertyAttribute::DONT_DELETE,
+    );
+}
+
 pub fn define_event_is_trusted_accessor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
@@ -599,6 +618,7 @@ fn shared_event_is_trusted_getter_function<'s>(
     }
 
     let getter = v8::Function::builder(event_is_trusted_getter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .length(0)
         .build(scope)
         .ok_or_else(|| {

@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn event_trust_getters_belong_to_the_concrete_interface_and_realm() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://event-trust.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+              const other = document.body.appendChild(document.createElement('iframe')).contentWindow;
+              class Derived extends ProgressEvent {}
+              const getters = [];
+              for (const item of [
+                new Event('a'), document.createEvent('Event'), new ProgressEvent('b'),
+                new Derived('c'), new other.Event('d'), new MouseEvent('e')
+              ]) {
+                const d = Object.getOwnPropertyDescriptor(item, 'isTrusted');
+                if (!d || d.configurable || !d.enumerable || d.set) return 'descriptor';
+                if (d.get.name !== 'get isTrusted' || d.get.length !== 0) return 'name or length';
+                try { Reflect.construct(Object, [], d.get); return 'constructor'; }
+                catch (e) { if (!(e instanceof TypeError)) return 'wrong error'; }
+                if (Reflect.set(item, 'isTrusted', true) || Reflect.deleteProperty(item, 'isTrusted'))
+                  return 'mutable';
+                getters.push(d.get);
+                if (getters[0].call(item) !== false) return 'borrowed getter';
+              }
+              return getters.map(get => getters.indexOf(get)).join(',');
+            })()"#,
+        ).unwrap(),
+        "0,0,2,2,4,5"
+    );
+}
+
+#[test]
 fn derived_event_dictionaries_convert_ancestors_before_own_members() {
     let mut vm = new_storage_page_task_executor_test_vm("https://event-dictionary-order.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")

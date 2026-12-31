@@ -34,6 +34,7 @@ pub(super) fn install_service_worker_fetch_event_constructor<'s>(
 ) -> Result<()> {
     let template = FetchEventTemplateDeclaration::build(scope);
     template.inherit(parent);
+    moli_webapi::events::state::install_is_trusted_accessor(scope, template);
     moli_webapi::events::fetch::install_value_template_bindings(scope, template);
     let constructor = template
         .get_function(scope)

@@ -87,11 +87,9 @@ pub(crate) fn initialize_event_wrapper<'s>(
     interface: &'static str,
 ) -> Option<()> {
     moli_webapi::events::state::attach_event_backing(scope, wrapper, state)?;
-    // Both ProgressEvent factories store the payload in private slots. All
-    // public fields except isTrusted are already on the intrinsic prototypes.
-    if interface == crate::web_api_interfaces::ProgressEvent::NAME {
-        super::base::define_event_is_trusted_accessor(scope, wrapper);
-    } else {
+    // ProgressEvent stores its entire payload in private slots. Its
+    // public properties already come from the template and prototype.
+    if interface != crate::web_api_interfaces::ProgressEvent::NAME {
         bind_event_attributes(scope, wrapper, state, interface)?;
     }
     if interface == "NavigateEvent" {
@@ -120,8 +118,9 @@ fn bind_event_attributes<'s>(
     for index in 0..names.length() {
         let property = names.get_index(scope, index)?;
         if property.strict_equals(trusted_key.into()) {
-            super::base::define_event_is_trusted_accessor(scope, wrapper);
-        } else if !crate::context_bootstrap::event_template::event_has_prototype_attribute(
+            continue;
+        }
+        if !crate::context_bootstrap::event_template::event_has_prototype_attribute(
             interface,
             &property.to_rust_string_lossy(scope),
         ) {

@@ -13,7 +13,17 @@ async function runFetchEventConstructorChecks() {
   assert(event instanceof C && event instanceof ExtendableEvent && event instanceof Event, 'inheritance');
   assert(Object.prototype.toString.call(event) === '[object FetchEvent]', 'toStringTag');
   assert(event.type === '\ud800\0\udfff' && !event.bubbles && !event.cancelable && !event.composed, 'default Event state');
-  assert(event.isTrusted === false && event.request === request && !request.bodyUsed, 'request identity without consumption');
+  assert(event.request === request && !request.bodyUsed, 'request identity without consumption');
+  const trustGetter = value => {
+    const d = Object.getOwnPropertyDescriptor(value, 'isTrusted');
+    assert(d && !d.configurable && d.enumerable && !d.set && d.get.call(value) === false, 'unforgeable isTrusted');
+    return d.get;
+  };
+  const trust = trustGetter(event);
+  const base = trustGetter(new ExtendableEvent('base'));
+  const message = trustGetter(new ExtendableMessageEvent('message'));
+  assert(trust === trustGetter(new C('again', {request})), 'same interface trust getter');
+  assert(new Set([trust, base, message, trustGetter(new Event('event'))]).size === 4, 'different trust getters');
   assert(event.clientId === '' && event.resultingClientId === '' && event.replacesClientId === '', 'default IDs');
   assert(event.preloadResponse === event.preloadResponse && await event.preloadResponse === undefined, 'default preload');
   assert(event.handled === event.handled && event.handled instanceof P, 'handled identity');
