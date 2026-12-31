@@ -154,6 +154,8 @@ struct TransformStreamObjectDeclaration<'scope> {
     writable: v8::Local<'scope, v8::Object>,
 }
 
+// Built-in transforms share the endpoint slots. Their individual factories
+// assign the interface, which also determines whether the object can transfer.
 pub(in crate::streams) fn initialize_transform_stream_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
@@ -210,17 +212,7 @@ pub(in crate::streams) fn initialize_transform_stream_object<'s>(
         None
     };
     set_transform_stream_start_result(scope, writable, readable, start_result);
-    TransformStreamObjectDeclaration::new(readable, writable)
-        .initialize(scope, stream)
-        .expect("TransformStream declaration should initialize object");
-    // Encoding wrappers share endpoint storage, but are separate interfaces.
-    let interface = match mode {
-        Some("text-encoder") => "TextEncoderStream",
-        Some("text-decoder") => "TextDecoderStream",
-        _ => "TransformStream",
-    };
-    web_api_interfaces::initialize(scope, stream, interface)
-        .expect("stream identity should initialize");
+    initialize_transform_stream_endpoints(scope, stream, readable, writable);
 }
 
 pub(in crate::streams) fn initialize_webidl_transform_stream_object<'s>(
@@ -318,9 +310,7 @@ pub(in crate::streams) fn initialize_webidl_transform_stream_object<'s>(
         _ => None,
     };
     set_transform_stream_start_result(scope, writable, readable, start_result);
-    TransformStreamObjectDeclaration::new(readable, writable)
-        .initialize(scope, stream)
-        .expect("TransformStream declaration should initialize object");
+    initialize_transform_stream_endpoints(scope, stream, readable, writable);
     web_api_interfaces::TransformStream::DESCRIPTOR
         .initialize(scope, stream)
         .expect("TransformStream identity should initialize");

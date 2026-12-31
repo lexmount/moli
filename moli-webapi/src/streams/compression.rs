@@ -10,8 +10,6 @@ use moli_v8_util::set_static_property;
 mod codec;
 mod state;
 
-const TRANSFORM_SLOT: &str = "__moliCompressionTransform";
-
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CompressionStream")]
 struct ConstructorArgs {
@@ -41,11 +39,9 @@ pub(in crate::streams) fn compression_stream_constructor_callback<'s, const DECO
         return;
     }
     state::initialize(scope, transformer, codec::Codec::new(format, DECOMPRESS));
-    // The public wrapper is not itself a transferable TransformStream.
-    let transform_stream = moli_webapi_declare::web_api_object(scope);
     initialize_transform_stream_object(
         scope,
-        transform_stream,
+        args.this(),
         Some(transformer),
         None,
         1.0,
@@ -53,7 +49,6 @@ pub(in crate::streams) fn compression_stream_constructor_callback<'s, const DECO
         0.0,
         None,
     );
-    set_private_value(scope, args.this(), TRANSFORM_SLOT, transform_stream.into());
     let interface = if DECOMPRESS {
         "DecompressionStream"
     } else {
@@ -185,59 +180,5 @@ fn process<'s>(
     }
     if let Err(error) = result {
         throw_type_error(scope, error);
-    }
-}
-
-fn endpoint_getter<'s, const READABLE: bool>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let slot = if READABLE {
-        TRANSFORM_STREAM_READABLE_SLOT
-    } else {
-        TRANSFORM_STREAM_WRITABLE_SLOT
-    };
-    let transform = stream_slot_object(scope, instance.target(), TRANSFORM_SLOT)
-        .expect("compression wrapper must own a transform");
-    rv.set(
-        stream_slot_object(scope, transform, slot)
-            .expect("compression stream must own its endpoints")
-            .into(),
-    );
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CompressionStream, enumerable, signature)]
-struct CompressionPrototype {
-    #[webapi(accessor_property, resolved_getter = endpoint_getter::<true>)]
-    readable: (),
-    #[webapi(accessor_property, resolved_getter = endpoint_getter::<false>)]
-    writable: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DecompressionStream, enumerable, signature)]
-struct DecompressionPrototype {
-    #[webapi(accessor_property, resolved_getter = endpoint_getter::<true>)]
-    readable: (),
-    #[webapi(accessor_property, resolved_getter = endpoint_getter::<false>)]
-    writable: (),
-}
-
-pub(super) fn install_template_bindings<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    interface_name: &str,
-) {
-    match interface_name {
-        "CompressionStream" => {
-            CompressionPrototype::initialize_prototype_template(scope, prototype)
-        }
-        "DecompressionStream" => {
-            DecompressionPrototype::initialize_prototype_template(scope, prototype)
-        }
-        _ => unreachable!("only compression interfaces use the compression installer"),
     }
 }
