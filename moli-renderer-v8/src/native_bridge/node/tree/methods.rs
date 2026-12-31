@@ -14,7 +14,7 @@ pub(in crate::native_bridge) fn node_contains_callback<'s>(
     };
     let other = parsed
         .node
-        .and_then(|other| NativeNodeReference::from_object(scope, other));
+        .and_then(|other| NativeNodeReference::from_instance(scope, other.0));
     rv.set_bool(other.is_some_and(|other| node.contains(&other)));
 }
 
@@ -51,7 +51,7 @@ pub(in crate::native_bridge) fn node_is_same_node_callback<'s>(
     };
     let other = parsed
         .node
-        .and_then(|other| NativeNodeReference::from_object(scope, other));
+        .and_then(|other| NativeNodeReference::from_instance(scope, other.0));
     rv.set_bool(other.is_some_and(|other| node.is_same(&other)));
 }
 
@@ -69,7 +69,7 @@ pub(in crate::native_bridge) fn node_is_equal_node_callback<'s>(
     };
     let other = parsed
         .node
-        .and_then(|other| NativeNodeReference::from_object(scope, other));
+        .and_then(|other| NativeNodeReference::from_instance(scope, other.0));
     rv.set_bool(other.is_some_and(|other| node.is_equal(scope, &other)));
 }
 
@@ -79,7 +79,7 @@ pub(in crate::native_bridge) fn node_compare_document_position_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(parsed) = webidl::parse_args::<RequiredNodeArgs>(scope, &args) else {
+    let Some(parsed) = webidl::parse_args::<ComparePositionArgs>(scope, &args) else {
         return;
     };
     let Some(node) =
@@ -87,7 +87,7 @@ pub(in crate::native_bridge) fn node_compare_document_position_callback<'s>(
     else {
         return;
     };
-    let Some(other) = NativeNodeReference::from_object(scope, parsed.node) else {
+    let Some(other) = NativeNodeReference::from_instance(scope, parsed.node.0) else {
         throw_type_error(scope, "Node data is unavailable");
         return;
     };

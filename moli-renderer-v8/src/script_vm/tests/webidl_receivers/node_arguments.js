@@ -56,6 +56,15 @@
       record(context+'/attr/isSameNode/'+surface+'/missing', 'TypeError', () => Reflect.apply(fn, attr, []), ErrorClass);
     }
   }
+  for (const node of [other.document.createAttribute('a'), other.document.createTextNode('a')]) {
+    const kind = node.nodeType;
+    Object.setPrototypeOf(node, null);
+    for (const method of ['contains', 'isSameNode', 'isEqualNode', 'compareDocumentPosition']) {
+      const fn = Node.prototype[method];
+      record('prototype-free/'+kind+'/'+method, method === 'compareDocumentPosition' ? 0 : true,
+        () => Reflect.apply(fn, node, [node]));
+    }
+  }
   globalThis.__nodeArgumentResults = {total: rows.length, passed: rows.filter(r => r.pass).length, failures: rows.filter(r => !r.pass), rows};
   return rows.every(r => r.pass);
 })()
