@@ -36,11 +36,13 @@ pub(super) fn build_media_list_object<'s>(
         .get_creation_context(scope)
         .expect("MediaList owner has a creation context");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let list = indexed::new_object::<MediaItems>(scope);
-    MediaListDeclaration { owner }
-        .bind_into(scope, list)
-        .expect("MediaList declaration should bind");
-    list
+    crate::web_api_interfaces::MediaList::DESCRIPTOR
+        .bind_indexed(
+            scope,
+            MediaListDeclaration { owner },
+            indexed::configure::<MediaItems>,
+        )
+        .expect("MediaList declaration should bind")
 }
 
 /// Follow the current lease even after rule replacement or detachment.

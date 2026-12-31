@@ -79,10 +79,13 @@ pub(crate) fn new_css_keyframes_rule_object<'s>(
 pub(crate) fn new_css_rule_list_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-    let list = indexed::new_object::<RuleList>(scope);
-    CssRuleListDeclaration {}
-        .bind_into(scope, list)
-        .expect("CSSRuleList declaration should bind into list");
+    let list = crate::web_api_interfaces::CSSRuleList::DESCRIPTOR
+        .bind_indexed(
+            scope,
+            CssRuleListDeclaration {},
+            indexed::configure::<RuleList>,
+        )
+        .expect("CSSRuleList declaration should bind");
     reset_css_rule_list_materialized_items(scope, list);
     list
 }

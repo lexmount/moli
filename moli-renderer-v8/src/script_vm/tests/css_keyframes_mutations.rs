@@ -80,3 +80,29 @@ fn css_keyframes_mutations_invalid_input_preserves_native_cascade_and_rule_ident
     assert_eq!(metrics.native_top_level_mutations, 0);
     assert_eq!(metrics.native_nested_mutations, 0);
 }
+
+#[test]
+fn window_css_rule_and_media_lists_keep_live_indices_for_borrowed_members() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const sheet = new other.CSSStyleSheet();
+        sheet.replaceSync('@media print { b { color: red } }');
+        const rule = sheet.cssRules[0];
+        for (const [name, list] of [['CSSRuleList', sheet.cssRules], ['CSSRuleList', rule.cssRules],
+                                     ['MediaList', sheet.media], ['MediaList', rule.media]]) {
+          const proto = realm[name].prototype;
+          const length = Object.getOwnPropertyDescriptor(proto, 'length').get;
+          check(realm, list, length);
+          check(realm, list, proto.item);
+          const n = list.length;
+          Object.setPrototypeOf(list, null);
+          assert(length.call(list) === n && proto.item.call(list, n) === null, name + ': length and bounds');
+          if (n) assert(Object.hasOwn(list, '0') && proto.item.call(list, 0) === list[0], 'index');
+        }
+        const append = realm.MediaList.prototype.appendMedium;
+        check(realm, rule.media, append);
+        append.call(rule.media, 'screen');
+        assert(rule.media[1] === 'screen', 'live media');
+        "#,
+    );
+}
