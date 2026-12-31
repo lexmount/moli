@@ -1420,7 +1420,68 @@ struct HoveringPointerInput<'a> {
     modifiers: u8,
 }
 
+struct PointerMoveRetarget {
+    capture_events: Vec<PointerCaptureDispatchEvent>,
+    retired_frame: bool,
+}
+
 impl HoveringPointerInput<'_> {
+    /// A raw update precedes the regular move. Its listeners can redirect that
+    /// move by changing capture or by detaching the current target or frame.
+    fn dispatch_raw_update<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        target: DomHandle,
+        coordinates: InputEventCoordinates,
+        samples: impl Iterator<Item = (InputEventCoordinates, std::time::Instant)>,
+        trigger: &mut Option<v8::Local<'s, v8::Object>>,
+    ) -> Option<PointerMoveRetarget> {
+        let runtime = unsafe { &*runtime_ptr };
+        if !runtime.dom_host().is_connected(target)
+            || !runtime.has_listener_on_event_path(runtime_ptr, target, "pointerrawupdate", true)
+        {
+            return None;
+        }
+        let document = InputDocument::for_target(runtime, target)?;
+        let pointer_id = self.pointer.pointer_id;
+        // Removal during the initial boundary events belongs to the next sample.
+        let origin = runtime.pointer_origin(pointer_id);
+        let event = construct_sampled_pointer_event_for_target(
+            scope,
+            runtime_ptr,
+            target,
+            "pointerrawupdate",
+            coordinates,
+            self.button,
+            self.buttons,
+            self.pointer,
+            None,
+            self.modifiers,
+            samples,
+        )?;
+        inherit_pointer_input_timestamp(scope, event, trigger);
+        let _ = dispatch_native_pointer_event(
+            scope,
+            runtime_ptr,
+            target,
+            "pointerrawupdate",
+            event,
+            self.pointer,
+        );
+        let runtime = unsafe { &mut *runtime_ptr };
+        let capture_events = runtime.process_pending_pointer_capture(pointer_id);
+        let retired_frame = document.owner.dispatch_scope().child_window().is_some()
+            && !document.is_current(runtime);
+        (retired_frame
+            || !capture_events.is_empty()
+            || runtime.pointer_origin(pointer_id) != origin)
+            .then_some(PointerMoveRetarget {
+                capture_events,
+                retired_frame,
+            })
+    }
+
     /// Enter the capturing element before `gotpointercapture`; deliver
     /// `lostpointercapture` before returning to hit testing on release.
     fn dispatch_capture_events<'s>(
@@ -2631,81 +2692,44 @@ impl ScriptVm {
             // Chorded button changes also produce pointermove. Only a delivered
             // raw update can process pending capture again before that move.
             if pointer_event_name == Some("pointermove")
-                && unsafe { &*runtime_ptr }.dom_host().is_connected(handle)
-                && unsafe { &*runtime_ptr }.has_listener_on_event_path(
-                    runtime_ptr,
-                    pointer_dispatch_target.handle,
-                    "pointerrawupdate",
-                    true,
-                )
-                && let Some(event) = construct_sampled_pointer_event_for_target(
+                && let Some(change) = hover_input.dispatch_raw_update(
                     scope,
                     runtime_ptr,
                     pointer_dispatch_target.handle,
-                    "pointerrawupdate",
                     raw_coordinates,
-                    button,
-                    buttons,
-                    pointer,
-                    None,
-                    modifiers,
                     input.move_samples(
                         event_name,
                         pointer_dispatch_target.root_to_frame,
                         move_time.map(|time| (raw_coordinates, time)),
                     ),
+                    &mut pointer_trigger,
                 )
             {
-                let before_raw = unsafe { &*runtime_ptr }.pointer_origin(pointer_id);
-                let raw_document = InputDocument::for_target(unsafe { &*runtime_ptr }, handle);
-                inherit_pointer_input_timestamp(scope, event, &mut pointer_trigger);
-                let _ = dispatch_native_pointer_event(
+                // A detached frame cannot receive the remaining move. Resolve
+                // the target and its local coordinates without replaying raw input.
+                let move_hit = if change.retired_frame {
+                    let runtime = unsafe { &*runtime_ptr };
+                    input_surface_hit_test(
+                        runtime,
+                        runtime.document_handle(),
+                        root_point,
+                        InputHitTestPolicy::INTERACTIVE,
+                        InputHitTestMode::Mouse,
+                    )?
+                } else {
+                    surface_hit
+                };
+                hover_input.dispatch_capture_events(
                     scope,
                     runtime_ptr,
-                    pointer_dispatch_target.handle,
-                    "pointerrawupdate",
-                    event,
-                    pointer,
+                    &change.capture_events,
+                    Some(move_hit),
+                    &mut pointer_trigger,
                 );
-                let events =
-                    unsafe { &mut *runtime_ptr }.process_pending_pointer_capture(pointer_id);
-                // Only raw updates and capture changes can redirect this move.
-                // Removal in the first over/enter belongs to the next sample.
-                let retired_frame = raw_document.is_some_and(|document| {
-                    document.owner.dispatch_scope().child_window().is_some()
-                        && !document.is_current(unsafe { &*runtime_ptr })
-                });
-                if retired_frame
-                    || !events.is_empty()
-                    || unsafe { &*runtime_ptr }.pointer_origin(pointer_id) != before_raw
-                {
-                    // A detached frame cannot receive the remaining move. Resolve
-                    // the target and its local coordinates without replaying raw input.
-                    let move_hit = if retired_frame {
-                        let runtime = unsafe { &*runtime_ptr };
-                        input_surface_hit_test(
-                            runtime,
-                            runtime.document_handle(),
-                            root_point,
-                            InputHitTestPolicy::INTERACTIVE,
-                            InputHitTestMode::Mouse,
-                        )?
-                    } else {
-                        surface_hit
-                    };
-                    hover_input.dispatch_capture_events(
-                        scope,
-                        runtime_ptr,
-                        &events,
-                        Some(move_hit),
-                        &mut pointer_trigger,
-                    );
-                    let Some(target) = unsafe { &*runtime_ptr }.pointer_origin(pointer_id).hit()
-                    else {
-                        return Ok(input_dispatch_outcome(false));
-                    };
-                    pointer_dispatch_target = target;
-                }
+                let Some(target) = unsafe { &*runtime_ptr }.pointer_origin(pointer_id).hit() else {
+                    return Ok(input_dispatch_outcome(false));
+                };
+                pointer_dispatch_target = target;
             }
             let pointer_dispatch_handle = pointer_dispatch_target.handle;
             let client_point = pointer_dispatch_target.root_to_frame.map_point(root_point);
@@ -3856,7 +3880,7 @@ impl ScriptVm {
                 let move_time = (event_name == "touchmove").then(std::time::Instant::now);
                 let mut pointer_trigger = None;
                 let mut movement = (0., 0.);
-                let pending_capture_events = {
+                let mut pending_capture_events = {
                     let runtime = unsafe { &mut *runtime_ptr };
                     let screen_delta =
                         runtime.update_pointer_input(pointer_id, buttons, (point.x, point.y));
@@ -3872,46 +3896,65 @@ impl ScriptVm {
                     pointer: &pointer,
                     modifiers: 0,
                 };
-                touch.dispatch_capture_events(
-                    scope,
-                    runtime_ptr,
-                    &pending_capture_events,
-                    None,
-                    &mut pointer_trigger,
-                );
-                // Capture callbacks can disconnect the target or release capture.
-                // Resolve the pointer destination afterwards; Touch.target stays fixed.
-                let runtime = unsafe { &*runtime_ptr };
-                let capture = runtime.active_pointer_capture_target(pointer_id);
-                let pointer_handle = if let Some(captured) = capture {
-                    captured
-                } else if event_name == "touchstart" {
-                    target
-                } else {
-                    observable_input_hit_test(
-                        runtime,
-                        document,
-                        moli_layout::LayoutPoint::new(point.x as f32, point.y as f32),
-                    )?
-                    .map_or(target, |hit| hit.handle)
+                let mut raw_time = move_time;
+                let (pointer_handle, capture, coordinates) = loop {
+                    touch.dispatch_capture_events(
+                        scope,
+                        runtime_ptr,
+                        &pending_capture_events,
+                        None,
+                        &mut pointer_trigger,
+                    );
+                    // Capture callbacks can disconnect the target or release capture.
+                    // Resolve the pointer destination afterwards; Touch.target stays fixed.
+                    let runtime = unsafe { &*runtime_ptr };
+                    let capture = runtime.active_pointer_capture_target(pointer_id);
+                    let pointer_handle = if let Some(captured) = capture {
+                        captured
+                    } else if event_name == "touchstart" {
+                        target
+                    } else {
+                        observable_input_hit_test(
+                            runtime,
+                            document,
+                            moli_layout::LayoutPoint::new(point.x as f32, point.y as f32),
+                        )?
+                        .map_or(target, |hit| hit.handle)
+                    };
+                    let root_to_frame = runtime
+                        .dom_host()
+                        .owner_document_handle(pointer_handle)
+                        .and_then(|doc| runtime.input_frame_transform(doc, sampled.as_deref()))
+                        .unwrap_or(LayoutTransform2D::IDENTITY);
+                    touch.update_boundary(
+                        scope,
+                        runtime_ptr,
+                        Some(InputHit {
+                            handle: pointer_handle,
+                            root_to_frame,
+                        }),
+                    );
+                    let coordinates = touch
+                        .position
+                        .for_target(unsafe { &*runtime_ptr }, pointer_handle, sampled.as_deref())
+                        .with_movement(movement);
+                    // Resolve the move again only if the raw update redirected it.
+                    // Consume the raw sample once, keeping its time for pointermove.
+                    if let Some(time) = raw_time.take()
+                        && let Some(change) = touch.dispatch_raw_update(
+                            scope,
+                            runtime_ptr,
+                            pointer_handle,
+                            coordinates,
+                            std::iter::once((coordinates, time)),
+                            &mut pointer_trigger,
+                        )
+                    {
+                        pending_capture_events = change.capture_events;
+                        continue;
+                    }
+                    break (pointer_handle, capture, coordinates);
                 };
-                let root_to_frame = runtime
-                    .dom_host()
-                    .owner_document_handle(pointer_handle)
-                    .and_then(|doc| runtime.input_frame_transform(doc, sampled.as_deref()))
-                    .unwrap_or(LayoutTransform2D::IDENTITY);
-                touch.update_boundary(
-                    scope,
-                    runtime_ptr,
-                    Some(InputHit {
-                        handle: pointer_handle,
-                        root_to_frame,
-                    }),
-                );
-                let coordinates = touch
-                    .position
-                    .for_target(unsafe { &*runtime_ptr }, pointer_handle, sampled.as_deref())
-                    .with_movement(movement);
                 if let Some(pointer_event_name) = pointer_event_name
                     && let Some(event) = construct_sampled_pointer_event_for_target(
                         scope,

@@ -384,7 +384,7 @@ async fn direct_pointer_moves_expose_one_sample_in_the_captured_frame() {
                     s.isTrusted && !s.bubbles && !s.cancelable && s.timeStamp <= event.timeStamp &&
                     !s.getCoalescedEvents().length && keys.every(k => s[k] === event[k]));
                 samples.push(type + ':' + (valid ? list.length : 'invalid'));
-            }, {once: type === 'pointerrawupdate'});
+            });
         }
         'installed'
     "#,
@@ -407,7 +407,7 @@ async fn direct_pointer_moves_expose_one_sample_in_the_captured_frame() {
     }
     assert_eq!(
         vm.eval("samples.join(' ')").unwrap(),
-        "pointerdown:0 pointermove:1 pointerup:0"
+        "pointerdown:0 pointerrawupdate:1 pointermove:1 pointerup:0"
     );
 }
 
