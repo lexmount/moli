@@ -27,6 +27,9 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
     vm.with_default_context_scope(|scope, _| {
         for (owner, signed) in [
             (api::DOMPointReadOnly::DESCRIPTOR, true),
+            (api::MediaSource::DESCRIPTOR, true),
+            (api::SourceBuffer::DESCRIPTOR, true),
+            (api::SourceBufferList::DESCRIPTOR, true),
             (api::DOMPoint::DESCRIPTOR, true),
             (api::DOMTokenList::DESCRIPTOR, true),
             (api::CSSRGB::DESCRIPTOR, true),
