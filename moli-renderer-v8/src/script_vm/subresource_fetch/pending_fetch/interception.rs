@@ -650,7 +650,12 @@ impl ScriptVm {
             redirect_chain,
             from_cache: false,
             cache_state: Default::default(),
-            network_metadata: Default::default(),
+            network_metadata: moli_fetch::NetworkResponseMetadata {
+                original_document_content_type: response_body
+                    .original_document_content_type
+                    .clone(),
+                ..Default::default()
+            },
         };
         if let PendingSubresourceContinuation::ChildDocument(fetch) = pending.continuation {
             self._context_host

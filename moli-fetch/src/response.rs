@@ -65,12 +65,14 @@ impl NetworkResponseMetadata {
     /// Header edits change the exposed response, but the loader has already
     /// selected the document MIME. A fulfilled response starts a new record.
     pub fn preserve_document_mime(&mut self, original: &[(String, Vec<u8>)]) {
-        self.original_document_content_type = Some(
-            moli_web_mime::extract_response_mime_type(original)
-                .map(|mime| mime.to_string())
-                .unwrap_or_default()
-                .into(),
-        );
+        self.original_document_content_type = Some(Self::document_mime_record(original));
+    }
+
+    pub fn document_mime_record(headers: &[(String, Vec<u8>)]) -> Arc<str> {
+        moli_web_mime::extract_response_mime_type(headers)
+            .map(|mime| mime.to_string())
+            .unwrap_or_default()
+            .into()
     }
 
     pub fn document_mime(&self, headers: &[(String, Vec<u8>)]) -> Option<String> {

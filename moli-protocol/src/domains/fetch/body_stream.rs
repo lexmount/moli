@@ -71,8 +71,8 @@ impl FetchResponseBodySource {
 fn response_body_source(
     pending: &crate::conn::PendingSubresourceFetchResponseRequest,
 ) -> crate::conn::ProtocolResponseBody {
-    if let Some(replacement) = &pending.response_chain.replacement {
-        return replacement.clone().into();
+    if pending.response_chain.body_replaced {
+        return pending.response_body.clone().into();
     }
     match pending.residence.native_response_body() {
         Some(body) => crate::conn::ProtocolResponseBody::Network(body.clone()),

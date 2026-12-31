@@ -831,14 +831,20 @@ pub(super) fn settle_subresource_response(
     let internal_id = pending.internal_id;
     let response_code = response_code.or(pending.response_chain.status);
     let response_headers = response_headers.or_else(|| pending.response_chain.headers.clone());
-    if let Some(replacement) = &pending.response_chain.replacement {
+    if pending.response_chain.body_replaced {
         let response_code = response_code.unwrap_or(pending.response_status);
-        let response_headers = response_headers.unwrap_or_else(|| pending.response_headers.clone());
-        let response_body = RendererSyntheticResponseBody::from_bytes(
-            replacement
+        let mut response_body = RendererSyntheticResponseBody::from_bytes(
+            pending
+                .response_body
                 .memory_bytes()
                 .expect("synthetic response bytes are materialized"),
         );
+        if response_headers.is_some()
+            && pending.resource_type == moli_core::page::SubresourceResourceType::Document
+        {
+            response_body.preserve_document_mime(&pending.response_headers);
+        }
+        let response_headers = response_headers.unwrap_or_else(|| pending.response_headers.clone());
         return match &pending.fulfilled_request {
             Some(request) => RendererDevToolsPageCommand::FulfillPendingSubresourceFetch {
                 internal_id,

@@ -138,11 +138,11 @@ fn pause_with_response_handlers(
     pending: PendingFetchNavigation,
     handlers: VecDeque<FetchResponseHandler>,
     body: DocumentBodySource,
-    replacement: Option<CapturedBody>,
+    body_replaced: bool,
     response_source: Option<RedirectSource>,
 ) {
     let mut transfer = PausedDocumentTransfer::pending(pending, body, response_source)
-        .with_response_handlers(handlers, replacement);
+        .with_response_handlers(handlers, body_replaced);
     let Some(handler) = next_navigation_response_handler(conn, &mut transfer) else {
         return;
     };
@@ -197,7 +197,7 @@ pub(super) fn pause_streaming_response_stage_navigation_into_buffer(
         pending,
         handlers,
         body,
-        None,
+        false,
         Some(redirect_source),
     );
 }
@@ -289,7 +289,6 @@ pub(super) fn pause_captured_navigation_response_into_buffer(
         &head,
         &network_observation_journal,
     );
-    let replacement = fulfilled.then(|| body.clone());
     let body = DocumentBodySource::CapturedRaw {
         requested_url: pending.navigation.requested_url.clone(),
         request_method: pending.navigation.request_method.clone(),
@@ -305,7 +304,7 @@ pub(super) fn pause_captured_navigation_response_into_buffer(
         pending,
         handlers,
         body,
-        replacement,
+        fulfilled,
         response_source,
     );
 }

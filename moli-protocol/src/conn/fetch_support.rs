@@ -264,7 +264,9 @@ pub(crate) struct FetchResponseChain {
     pub(crate) headers: Option<Vec<(String, Vec<u8>)>>,
     // Reading the stream to EOF does not restore permission to continue the original body.
     pub(crate) body_taken_as_stream: bool,
-    pub(crate) replacement: Option<CapturedBody>,
+    // The current body source owns the status and headers selected with its bytes.
+    // Later handlers can edit the exposed head without changing the loader MIME.
+    pub(crate) body_replaced: bool,
 }
 
 impl FetchResponseChain {
@@ -295,17 +297,11 @@ impl FetchResponseChain {
         }
     }
 
-    fn fulfill(
-        &mut self,
-        status: u16,
-        headers: Vec<(String, Vec<u8>)>,
-        body: Option<CapturedBody>,
-    ) {
-        if let Some(body) = body {
-            self.body_taken_as_stream = false;
-            self.replacement = Some(body);
-        }
-        self.override_head(Some(status), Some(headers));
+    fn replace_body(&mut self) {
+        self.body_taken_as_stream = false;
+        self.body_replaced = true;
+        self.status = None;
+        self.headers = None;
     }
 }
 
@@ -917,10 +913,10 @@ impl PausedDocumentTransfer {
     pub(crate) fn with_response_handlers(
         mut self,
         remaining: VecDeque<FetchResponseHandler>,
-        replacement: Option<CapturedBody>,
+        body_replaced: bool,
     ) -> Self {
         self.response_chain.remaining = remaining;
-        self.response_chain.replacement = replacement;
+        self.response_chain.body_replaced = body_replaced;
         self
     }
 
@@ -1048,8 +1044,11 @@ impl PausedDocumentTransfer {
             .headers
             .as_ref()
             .map(|headers| std::mem::replace(&mut head.headers, headers.clone()));
-        let replacement = self.response_chain.replacement.is_some();
+        let replacement = self.response_chain.body_replaced;
         let interception = if replacement {
+            if let Some(original) = &previous_headers {
+                head.network_metadata.preserve_document_mime(original);
+            }
             Some(InterceptedResponseKind::Fulfill)
         } else {
             previous_headers
@@ -1149,7 +1148,7 @@ impl PausedDocumentTransfer {
     ) -> Result<()> {
         let Some(synthetic_body) = synthetic_body else {
             self.response_chain
-                .fulfill(response_code, response_headers, None);
+                .override_head(Some(response_code), Some(response_headers));
             return Ok(());
         };
         let synthetic_body = CapturedBody::from_bytes(synthetic_body);
@@ -1171,6 +1170,9 @@ impl PausedDocumentTransfer {
                 anyhow::bail!("ResponseBodyReadInProgress");
             }
         };
+        head.status = response_code;
+        head.status_text = None;
+        head.headers = response_headers;
         head.cookie_set_reports.clear();
         head.from_cache = false;
         head.cache_state = Default::default();
@@ -1180,14 +1182,13 @@ impl PausedDocumentTransfer {
             request_method: self.pending.navigation.request_method.clone(),
             request_headers: self.pending.navigation.request_headers.clone(),
             head,
-            body: synthetic_body.clone(),
+            body: synthetic_body,
             network_observation_journal: journal,
             body_progress_source,
         };
         self.state =
             PausedDocumentTransferState::Available(PausedDocumentBody::Pending(Box::new(body)));
-        self.response_chain
-            .fulfill(response_code, response_headers, Some(synthetic_body));
+        self.response_chain.replace_body();
         Ok(())
     }
 
@@ -2066,11 +2067,15 @@ impl PendingSubresourceFetchResponseRequest {
         headers: Vec<(String, Vec<u8>)>,
         body: Option<bytes::Bytes>,
     ) {
-        let body = body.map(|body| {
+        if let Some(body) = body {
+            self.response_status = status;
+            self.response_headers = headers;
             self.response_body = CapturedBody::from_bytes(body);
-            self.response_body.clone()
-        });
-        self.response_chain.fulfill(status, headers, body);
+            self.response_chain.replace_body();
+        } else {
+            self.response_chain
+                .override_head(Some(status), Some(headers));
+        }
     }
 }
 

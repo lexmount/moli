@@ -1122,10 +1122,7 @@ fn network_request_event_from_cdp_params(params: &Value, request_id: &str) -> Ne
                 .collect::<Vec<_>>(),
         )
         .expect("response event headers contain ByteStrings"),
-        response_mime_type: params
-            .pointer("/response/mimeType")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        response_mime_type: params.get("response").and_then(cdp_response_mime_type),
         response_connection: None,
         response_protocol: params
             .pointer("/response/protocol")
@@ -1162,6 +1159,21 @@ fn network_request_event_from_cdp_params(params: &Value, request_id: &str) -> Ne
     }
 }
 
+fn cdp_response_mime_type(response: &Value) -> Option<String> {
+    let mime = response.get("mimeType")?.as_str()?;
+    let charset = response
+        .get("charset")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !charset.is_empty()
+        && let Some(mut record) = moli_web_mime::parse_mime_type(mime)
+    {
+        record.set_parameter("charset", charset);
+        return Some(record.to_string());
+    }
+    Some(mime.to_owned())
+}
+
 fn redirect_response_event_from_cdp_params(params: &Value) -> Option<NetworkRedirectResponseEvent> {
     let response = params.get("redirectResponse")?;
     Some(NetworkRedirectResponseEvent {
@@ -1179,6 +1191,7 @@ fn redirect_response_event_from_cdp_params(params: &Value) -> Option<NetworkRedi
             response.get("headers"),
         ))
         .expect("response event headers contain ByteStrings"),
+        response_mime_type: cdp_response_mime_type(response).map(Into::into),
         encoded_data_length: response
             .get("encodedDataLength")
             .and_then(Value::as_u64)

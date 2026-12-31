@@ -100,18 +100,23 @@ impl RendererDownloadBody {
 #[derive(Debug)]
 pub struct RendererSyntheticResponseBody {
     bytes: bytes::Bytes,
+    pub(crate) original_document_content_type: Option<std::sync::Arc<str>>,
     lossy_text: std::sync::OnceLock<String>,
 }
 
 impl Clone for RendererSyntheticResponseBody {
     fn clone(&self) -> Self {
-        Self::from_bytes(self.bytes.clone())
+        Self {
+            original_document_content_type: self.original_document_content_type.clone(),
+            ..Self::from_bytes(self.bytes.clone())
+        }
     }
 }
 
 impl PartialEq for RendererSyntheticResponseBody {
     fn eq(&self, other: &Self) -> bool {
         self.bytes == other.bytes
+            && self.original_document_content_type == other.original_document_content_type
     }
 }
 
@@ -125,8 +130,15 @@ impl RendererSyntheticResponseBody {
     pub fn from_bytes(bytes: impl Into<bytes::Bytes>) -> Self {
         Self {
             bytes: bytes.into(),
+            original_document_content_type: None,
             lossy_text: Default::default(),
         }
+    }
+
+    pub fn preserve_document_mime(&mut self, headers: &[(String, Vec<u8>)]) {
+        self.original_document_content_type = Some(
+            moli_fetch::NetworkResponseMetadata::document_mime_record(headers),
+        );
     }
 
     pub fn text(&self) -> &str {
@@ -167,8 +179,10 @@ impl RendererSyntheticResponseBody {
     /// still need complete text and bytes before the next renderer step.
     pub fn into_navigation_response(
         self,
-        head: moli_fetch::ResponseHead,
+        mut head: moli_fetch::ResponseHead,
     ) -> crate::protocol_types::NavigationResponse {
+        head.network_metadata.original_document_content_type =
+            self.original_document_content_type.clone();
         crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
             head,
             self.into_response_body(),

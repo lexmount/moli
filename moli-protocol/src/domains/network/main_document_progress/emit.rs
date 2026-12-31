@@ -198,6 +198,7 @@ pub(super) fn emit_main_document_request_will_be_sent(
                     status: redirect_status,
                     status_text: redirect_status_text.map(str::to_owned),
                     response_headers: redirect_headers.to_vec(),
+                    response_mime_type: network_metadata.original_document_content_type.clone(),
                     encoded_data_length: 0,
                     from_cache: redirect_from_cache,
                     response_connection: network_metadata.connection.clone(),

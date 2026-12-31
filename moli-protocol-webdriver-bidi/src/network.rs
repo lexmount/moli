@@ -452,11 +452,7 @@ fn network_request_event_cdp_params(event: &NetworkRequestEvent, method: &str) -
             params
         }
         "Network.responseReceived" => {
-            let response_mime_type = event
-                .response_mime_type
-                .clone()
-                .or_else(|| response_header_value(&event.response_headers, "content-type"))
-                .unwrap_or_default();
+            let (response_mime_type, _) = event.response_mime_and_charset();
             let response_protocol = event
                 .response_protocol
                 .clone()
@@ -519,13 +515,6 @@ fn json_object_from_header_pairs(headers: &[(String, Vec<u8>)]) -> serde_json::M
         .collect()
 }
 
-fn response_header_value(headers: &[(String, Vec<u8>)], name: &str) -> Option<String> {
-    headers
-        .iter()
-        .find(|(header_name, _)| header_name.eq_ignore_ascii_case(name))
-        .map(|(_, value)| moli_header_field::decode_header_value(value).into_owned())
-}
-
 fn response_protocol_for_url(url: &str) -> String {
     Url::parse(url)
         .ok()
@@ -545,8 +534,7 @@ fn network_redirect_response_cdp_value(response: &NetworkRedirectResponseEvent) 
             .as_deref()
             .unwrap_or_else(|| http_status_text(response.status)),
         "headers": json_object_from_header_pairs(&response.response_headers),
-        "mimeType": response_header_value(&response.response_headers, "content-type")
-            .unwrap_or_default(),
+        "mimeType": response.response_mime_and_charset().0,
         "connectionReused": false,
         "connectionId": 0,
         "encodedDataLength": response.encoded_data_length,
