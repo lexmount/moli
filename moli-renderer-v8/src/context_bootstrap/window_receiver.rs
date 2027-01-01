@@ -43,34 +43,72 @@ fn is_current_window_receiver<'s>(
             .is_none_or(|context| context == current_context)
 }
 
+/// These Window members need both a brand check and an origin check.
+/// The current global, including a retained detached global, satisfies
+/// both. Keep brand errors ahead of access errors for borrowed calls.
+pub(super) fn require_window_member_access<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> bool {
+    if let Some(allowed) = native_window_access(scope, receiver) {
+        return allowed;
+    }
+    if !crate::web_api_interfaces::Window::is_instance(scope, receiver) {
+        throw_type_error(scope, "Illegal invocation");
+        return false;
+    }
+    !crate::native_bridge::is_cross_origin_top_window_proxy(scope, receiver)
+        || deny_window_access(scope)
+}
+
 pub(crate) fn require_same_origin_window_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> bool {
-    // A retained function still identifies its own native global after V8 has
-    // detached that global proxy. Reading its private slots would throw before
-    // the operation can observe that its captured Window has retired.
-    if is_current_window_receiver(scope, receiver) {
+    if let Some(allowed) = native_window_access(scope, receiver) {
+        return allowed;
+    }
+    // Access-only policies on fetch and popup wrappers check the proxy first.
+    if crate::native_bridge::is_cross_origin_top_window_proxy(scope, receiver) {
+        return deny_window_access(scope);
+    }
+    if crate::web_api_interfaces::Window::is_instance(scope, receiver) {
         return true;
     }
-    // An extracted method or accessor bypasses WindowProxy's property access check.
-    // Authorize native globals before reading slots, which can themselves
-    // trigger V8's cross-origin fallback.
-    if let Some(context) = receiver.get_creation_context(scope)
-        && receiver.strict_equals(context.global(scope).into())
-        && context_host_ptr_from_context_slot(context).is_some()
-    {
-        let accessing_context = scope.get_current_context();
-        if crate::native_bridge::window_contexts_allow_access(scope, accessing_context, context) {
-            return true;
-        }
-    } else if !crate::native_bridge::is_cross_origin_top_window_proxy(scope, receiver) {
-        if is_window_receiver(scope, receiver) {
-            return true;
-        }
-        throw_type_error(scope, "Window member called on incompatible receiver.");
-        return false;
+    throw_type_error(scope, "Window member called on incompatible receiver.");
+    false
+}
+
+// A native global proves the Window brand. An extracted member still has
+// to authorize access to its creation context before reading private slots.
+// Only other wrappers need the separate Web IDL check.
+fn native_window_access<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<bool> {
+    // A retained function still identifies its own detached global proxy.
+    if is_current_window_receiver(scope, receiver) {
+        return Some(true);
     }
+    let context = live_window_context(scope, receiver)?;
+    let accessing_context = scope.get_current_context();
+    Some(
+        crate::native_bridge::window_contexts_allow_access(scope, accessing_context, context)
+            || deny_window_access(scope),
+    )
+}
+
+fn live_window_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Context>> {
+    let context = receiver.get_creation_context(scope)?;
+    (receiver.strict_equals(context.global(scope).into())
+        && context_host_ptr_from_context_slot(context).is_some())
+    .then_some(context)
+}
+
+fn deny_window_access(scope: &mut v8::PinScope<'_, '_>) -> bool {
     crate::native_bridge::throw_dom_exception(
         scope,
         "SecurityError",
@@ -91,10 +129,7 @@ fn is_live_window_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> bool {
-    if let Some(context) = receiver.get_creation_context(scope)
-        && receiver.strict_equals(context.global(scope).into())
-        && context_host_ptr_from_context_slot(context).is_some()
-    {
+    if live_window_context(scope, receiver).is_some() {
         return true;
     }
     // Native Window wrappers carry the shared WebIDL brand. Workers also use

@@ -102,6 +102,39 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
 }
 
 #[test]
+fn retired_window_host_slot_blocks_the_common_runtime_fallback() {
+    let mut vm = new_storage_test_vm("https://window-host-slot.test/");
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, host_ptr| {
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        assert!(crate::util::context_host_ptr_from_global_bridge(scope).is_none());
+        assert!(!crate::util::page_context_is_disconnected(context));
+
+        let lifecycle = std::rc::Rc::new(std::cell::Cell::new(ContextHostLifecycle::Active));
+        install_context_host_pointer_slot(context, host_ptr, lifecycle.clone());
+        assert_eq!(
+            crate::util::context_host_ptr_from_context_slot(context),
+            Some(host_ptr)
+        );
+        assert_eq!(
+            crate::util::context_host_ptr_from_global_bridge(scope),
+            Some(host_ptr)
+        );
+        for state in [
+            ContextHostLifecycle::Detached,
+            ContextHostLifecycle::Destroyed,
+        ] {
+            lifecycle.set(state);
+            assert!(crate::util::page_context_is_disconnected(context));
+            assert!(crate::util::context_host_ptr_from_context_slot(context).is_none());
+            assert!(crate::util::context_host_ptr_from_global_bridge(scope).is_none());
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn native_node_wrapper_materialization_requires_a_host_for_the_current_context() {
     let mut vm = new_storage_test_vm("https://native-bridge-context.test/");
     vm.eval("globalThis.nativeNode = document.createElement('div')")

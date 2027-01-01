@@ -39,6 +39,17 @@ struct ContextHostPointerSlot {
     retained_realm_owner: RefCell<Option<RetainedDocumentRealmHostOwner>>,
 }
 
+impl ContextHostPointerSlot {
+    fn connected_host(&self) -> Option<*mut PageScriptHost> {
+        let connected = match self.host_lifecycle.get() {
+            ContextHostLifecycle::Active => true,
+            ContextHostLifecycle::Detached => self.retained_realm_owner.borrow().is_some(),
+            ContextHostLifecycle::Destroyed => false,
+        };
+        connected.then_some(self.host_ptr.as_ptr())
+    }
+}
+
 struct RetainedDocumentRealmHostOwner {
     host: Option<Rc<RefCell<PageScriptHost>>>,
     deferred_release_queue: crate::script_vm::RendererDeferredContextHostReleaseQueue,
@@ -534,11 +545,10 @@ pub(super) fn context_host_ptr_from_global_bridge(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<*mut PageScriptHost> {
     let context = scope.get_current_context();
-    if page_context_is_disconnected(context) {
-        return None;
-    }
-    if let Some(host_ptr) = context_host_ptr_from_context_slot(context) {
-        return Some(host_ptr);
+    if let Some(slot) = context.get_slot::<ContextHostPointerSlot>() {
+        // A retired slot is authoritative. Only a context without this slot
+        // can obtain its host from the common runtime binding.
+        return slot.connected_host();
     }
     // A Worker or an unbound Context has no Window host. Do not probe its
     // global, including when cleanup has an exception pending.
@@ -581,12 +591,9 @@ pub(super) fn install_context_host_pointer_slot(
 pub(super) fn context_host_ptr_from_context_slot(
     context: v8::Local<'_, v8::Context>,
 ) -> Option<*mut PageScriptHost> {
-    if page_context_is_disconnected(context) {
-        return None;
-    }
     context
-        .get_slot::<ContextHostPointerSlot>()
-        .map(|slot| slot.host_ptr.as_ptr())
+        .get_slot::<ContextHostPointerSlot>()?
+        .connected_host()
 }
 
 pub(crate) fn retain_context_host_for_document_realm(
@@ -644,11 +651,7 @@ pub(crate) fn retain_context_v8_handle_state_for_safe_release<T: 'static>(
 pub(crate) fn page_context_is_disconnected(context: v8::Local<'_, v8::Context>) -> bool {
     context
         .get_slot::<ContextHostPointerSlot>()
-        .is_some_and(|slot| match slot.host_lifecycle.get() {
-            ContextHostLifecycle::Active => false,
-            ContextHostLifecycle::Detached => slot.retained_realm_owner.borrow().is_none(),
-            ContextHostLifecycle::Destroyed => true,
-        })
+        .is_some_and(|slot| slot.connected_host().is_none())
 }
 
 pub(crate) fn page_context_is_detached_document(context: v8::Local<'_, v8::Context>) -> bool {

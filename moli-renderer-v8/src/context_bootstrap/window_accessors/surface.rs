@@ -1,6 +1,4 @@
-use super::helpers::{
-    window_child_context_handle, window_hidden_value, window_host_ptr, window_receiver,
-};
+use super::helpers::{window_child_context_handle, window_hidden_value, window_host_ptr};
 use super::*;
 
 fn window_inner_surface_dimension<'s>(
@@ -77,15 +75,15 @@ pub(in crate::context_bootstrap) fn window_inner_surface_height<'s>(
     window_inner_surface_dimension(scope, receiver, false)
 }
 
+// These callbacks are installed by the Window declarations, which validate
+// the receiver before entering the handler. Resolve state on that receiver
+// even when the getter was borrowed from another global.
 fn set_receiver_slot_or_undefined<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
+    receiver: v8::Local<'s, v8::Object>,
     slot: &'static str,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, args) else {
-        return;
-    };
     let value = if let Some(value) = window_hidden_value(scope, receiver, slot) {
         Some(value)
     } else {
@@ -110,13 +108,10 @@ fn set_receiver_slot_or_undefined<'s>(
 
 fn set_receiver_window_alias<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
+    receiver: v8::Local<'s, v8::Object>,
     slot: &'static str,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, args) else {
-        return;
-    };
     if let Some(value) = super::values::window_alias_value(scope, receiver, slot) {
         rv.set(value);
     }
@@ -127,9 +122,7 @@ pub(crate) fn window_opener_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     if let Some(value) = super::values::window_opener_value(scope, receiver) {
         rv.set(value);
     }
@@ -140,9 +133,7 @@ pub(in crate::context_bootstrap) fn window_opener_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     let value = args.get(0);
     if value.is_null()
         && window_child_context_handle(scope, receiver).is_none()
@@ -162,9 +153,7 @@ pub(in crate::context_bootstrap) fn window_inner_width_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     if !prepare_window_viewport_read(scope, receiver) {
         return;
     }
@@ -177,9 +166,7 @@ pub(in crate::context_bootstrap) fn window_inner_height_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     if !prepare_window_viewport_read(scope, receiver) {
         return;
     }
@@ -192,9 +179,7 @@ pub(in crate::context_bootstrap) fn window_outer_width_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     let value = window_host_ptr(scope, receiver)
         .and_then(|host_ptr| unsafe { &*host_ptr }.viewport_surface())
         .map_or(DEFAULT_WINDOW_SURFACE_PROFILE.inner_width, |v| {
@@ -208,9 +193,7 @@ pub(in crate::context_bootstrap) fn window_outer_height_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     let value = window_host_ptr(scope, receiver)
         .and_then(|host_ptr| unsafe { &*host_ptr }.viewport_surface())
         .map_or(DEFAULT_WINDOW_SURFACE_PROFILE.inner_height, |v| {
@@ -224,9 +207,7 @@ pub(in crate::context_bootstrap) fn window_device_pixel_ratio_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     let value = window_host_ptr(scope, receiver)
         .and_then(|host_ptr| unsafe { &*host_ptr }.viewport_surface())
         .map_or(DEFAULT_WINDOW_SURFACE_PROFILE.device_pixel_ratio, |v| {
@@ -240,9 +221,7 @@ pub(in crate::context_bootstrap) fn window_scroll_x_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     rv.set_double(observable_window_scroll_axis(
         scope,
         receiver,
@@ -255,9 +234,7 @@ pub(in crate::context_bootstrap) fn window_scroll_y_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     rv.set_double(observable_window_scroll_axis(
         scope,
         receiver,
@@ -270,7 +247,7 @@ pub(in crate::context_bootstrap) fn window_navigator_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_receiver_slot_or_undefined(scope, &args, WINDOW_NAVIGATOR_SLOT, rv);
+    set_receiver_slot_or_undefined(scope, args.this(), WINDOW_NAVIGATOR_SLOT, rv);
 }
 
 pub(in crate::context_bootstrap) fn window_screen_getter<'s>(
@@ -278,7 +255,7 @@ pub(in crate::context_bootstrap) fn window_screen_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_receiver_slot_or_undefined(scope, &args, WINDOW_SCREEN_SLOT, rv);
+    set_receiver_slot_or_undefined(scope, args.this(), WINDOW_SCREEN_SLOT, rv);
 }
 
 pub(in crate::context_bootstrap) fn window_speech_synthesis_getter<'s>(
@@ -286,7 +263,7 @@ pub(in crate::context_bootstrap) fn window_speech_synthesis_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_receiver_slot_or_undefined(scope, &args, WINDOW_SPEECH_SYNTHESIS_SLOT, rv);
+    set_receiver_slot_or_undefined(scope, args.this(), WINDOW_SPEECH_SYNTHESIS_SLOT, rv);
 }
 
 pub(in crate::context_bootstrap) fn window_custom_elements_getter<'s>(
@@ -294,7 +271,7 @@ pub(in crate::context_bootstrap) fn window_custom_elements_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_receiver_slot_or_undefined(scope, &args, WINDOW_CUSTOM_ELEMENTS_SLOT, rv);
+    set_receiver_slot_or_undefined(scope, args.this(), WINDOW_CUSTOM_ELEMENTS_SLOT, rv);
 }
 
 pub(in crate::context_bootstrap) fn window_performance_getter<'s>(
@@ -302,7 +279,7 @@ pub(in crate::context_bootstrap) fn window_performance_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_receiver_slot_or_undefined(scope, &args, WINDOW_PERFORMANCE_SLOT, rv);
+    set_receiver_slot_or_undefined(scope, args.this(), WINDOW_PERFORMANCE_SLOT, rv);
 }
 
 pub(in crate::context_bootstrap) fn window_viewport_getter<'s>(
@@ -310,7 +287,7 @@ pub(in crate::context_bootstrap) fn window_viewport_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_receiver_slot_or_undefined(scope, &args, WINDOW_VIEWPORT_SLOT, rv);
+    set_receiver_slot_or_undefined(scope, args.this(), WINDOW_VIEWPORT_SLOT, rv);
 }
 
 pub(in crate::context_bootstrap) fn window_visual_viewport_getter<'s>(
@@ -318,7 +295,7 @@ pub(in crate::context_bootstrap) fn window_visual_viewport_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_receiver_slot_or_undefined(scope, &args, WINDOW_VISUAL_VIEWPORT_SLOT, rv);
+    set_receiver_slot_or_undefined(scope, args.this(), WINDOW_VISUAL_VIEWPORT_SLOT, rv);
 }
 
 pub(in crate::context_bootstrap) fn window_window_getter<'s>(
@@ -326,7 +303,7 @@ pub(in crate::context_bootstrap) fn window_window_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_receiver_window_alias(scope, &args, WINDOW_SELF_SLOT, rv);
+    set_receiver_window_alias(scope, args.this(), WINDOW_SELF_SLOT, rv);
 }
 
 pub(crate) fn window_top_getter<'s>(
@@ -334,7 +311,7 @@ pub(crate) fn window_top_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_receiver_window_alias(scope, &args, WINDOW_TOP_SLOT, rv);
+    set_receiver_window_alias(scope, args.this(), WINDOW_TOP_SLOT, rv);
 }
 
 pub(crate) fn window_parent_getter<'s>(
@@ -342,7 +319,7 @@ pub(crate) fn window_parent_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_receiver_window_alias(scope, &args, WINDOW_PARENT_SLOT, rv);
+    set_receiver_window_alias(scope, args.this(), WINDOW_PARENT_SLOT, rv);
 }
 
 pub(in crate::context_bootstrap) fn window_frames_getter<'s>(
@@ -350,7 +327,7 @@ pub(in crate::context_bootstrap) fn window_frames_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_receiver_window_alias(scope, &args, WINDOW_FRAMES_SLOT, rv);
+    set_receiver_window_alias(scope, args.this(), WINDOW_FRAMES_SLOT, rv);
 }
 
 pub(in crate::context_bootstrap) fn window_self_getter<'s>(
@@ -358,7 +335,7 @@ pub(in crate::context_bootstrap) fn window_self_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_receiver_window_alias(scope, &args, WINDOW_SELF_SLOT, rv);
+    set_receiver_window_alias(scope, args.this(), WINDOW_SELF_SLOT, rv);
 }
 
 pub(crate) fn window_closed_getter<'s>(
@@ -366,9 +343,7 @@ pub(crate) fn window_closed_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     if let Some(value) = super::values::window_closed_value(scope, receiver) {
         rv.set(value);
     }

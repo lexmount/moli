@@ -744,6 +744,11 @@ pub(crate) fn window_in_wrapper_world<'s>(
     if !target.strict_equals(context.global(scope).into()) {
         return Ok(None);
     }
+    // A global already in the accessing context needs no wrapper-world
+    // projection. A foreign global still belongs to its own Window.
+    if context == accessing {
+        return Ok(Some(target));
+    }
     Ok(window_context_in_wrapper_world(scope, context, accessing)?
         .map(|context| context.global(scope)))
 }

@@ -136,7 +136,8 @@ struct WindowComputedStyleMethodDeclaration {
         enumerable,
         length = 1,
         callback = window_host::window_get_computed_style_callback,
-        access_policy = crate::context_bootstrap::require_same_origin_window_receiver
+        receiver = false,
+        access_policy = super::window_receiver::require_window_member_access
     )]
     get_computed_style: (),
 }
@@ -278,7 +279,8 @@ struct WindowPublicSurfaceAccessorsDeclaration<'scope> {
         setter = window_surface_replaceable_setter,
         data = self.viewport_slot,
         setter_data = self.viewport_name,
-        access_policy = crate::context_bootstrap::require_same_origin_window_receiver
+        receiver = false,
+        access_policy = super::window_receiver::require_window_member_access
     )]
     viewport: (),
     #[webapi(
@@ -490,8 +492,14 @@ fn legacy_unforgeable_window_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(value) = legacy_unforgeable_window_slot_value(scope, args.this(), WINDOW_SELF_SLOT)
-    {
+    // This getter is installed directly. The other aliases use a declaration
+    // that already validated the receiver.
+    let receiver = args.this();
+    if !super::is_window_receiver(scope, receiver) {
+        throw_type_error(scope, "Window getter called on incompatible receiver.");
+        return;
+    }
+    if let Some(value) = legacy_unforgeable_window_slot_value(scope, receiver, WINDOW_SELF_SLOT) {
         rv.set(value);
     }
 }
@@ -501,10 +509,6 @@ fn legacy_unforgeable_window_slot_value<'s>(
     receiver: v8::Local<'s, v8::Object>,
     slot: &'static str,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    if !super::is_window_receiver(scope, receiver) {
-        throw_type_error(scope, "Window getter called on incompatible receiver.");
-        return None;
-    }
     let context = scope.get_current_context();
     let value =
         get_private_value(scope, receiver, slot).unwrap_or_else(|| context.global(scope).into());
@@ -598,7 +602,7 @@ fn window_screen_position_getter<'s>(
     ) else {
         return;
     };
-    let receiver = callback_this_object(scope, &args);
+    let receiver = args.this();
     let position = super::window_accessors::window_host_ptr(scope, receiver)
         .and_then(|host| unsafe { &*host }.viewport_surface())
         .map(|surface| {
@@ -647,10 +651,6 @@ fn replaceable_window_alias_set<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     name: &'static str,
 ) {
-    if !super::is_window_receiver(scope, args.this()) {
-        throw_type_error(scope, "Window setter called on incompatible receiver.");
-        return;
-    }
     define_replaceable_window_property(scope, args.this(), name, args.get(0));
 }
 
@@ -720,13 +720,6 @@ fn replaceable_frames_setter<'s>(
     replaceable_window_alias_set(scope, args, "frames");
 }
 
-fn callback_this_object<'s>(
-    _scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> v8::Local<'s, v8::Object> {
-    args.this()
-}
-
 fn hidden_slot_value_for_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
@@ -773,7 +766,7 @@ fn window_surface_slot_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = callback_this_object(scope, &args);
+    let receiver = args.this();
     if let Some(mut value) = detached_fallback {
         if value.is_undefined() {
             let surface = match slot {
@@ -845,10 +838,6 @@ pub(super) fn window_surface_replaceable_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !super::is_window_receiver(scope, args.this()) {
-        throw_type_error(scope, "Window setter called on incompatible receiver.");
-        return;
-    }
     let Some(name) = callback_data_item(
         scope,
         &args,
@@ -857,7 +846,7 @@ pub(super) fn window_surface_replaceable_setter<'s>(
     ) else {
         return;
     };
-    let receiver = callback_this_object(scope, &args);
+    let receiver = args.this();
     define_replaceable_window_property(scope, receiver, name, args.get(0));
 }
 
@@ -866,11 +855,7 @@ fn window_name_runtime_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = callback_this_object(scope, &args);
-    if !super::is_window_receiver(scope, receiver) {
-        throw_type_error(scope, "Window.name getter called on incompatible receiver.");
-        return;
-    }
+    let receiver = args.this();
     if child_context_handle_from_owner(scope, receiver).is_none()
         && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
     {
@@ -889,11 +874,7 @@ fn window_name_runtime_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = callback_this_object(scope, &args);
-    if !super::is_window_receiver(scope, receiver) {
-        throw_type_error(scope, "Window.name setter called on incompatible receiver.");
-        return;
-    }
+    let receiver = args.this();
     let next = args
         .get(0)
         .to_string(scope)
@@ -920,14 +901,7 @@ fn window_status_runtime_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = callback_this_object(scope, &args);
-    if !super::is_window_receiver(scope, receiver) {
-        throw_type_error(
-            scope,
-            "Window.status getter called on incompatible receiver.",
-        );
-        return;
-    }
+    let receiver = args.this();
     rv.set(
         get_private_value(scope, receiver, WINDOW_STATUS_RUNTIME_SLOT)
             .unwrap_or_else(|| v8::String::empty(scope).into()),
@@ -939,14 +913,7 @@ fn window_status_runtime_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = callback_this_object(scope, &args);
-    if !super::is_window_receiver(scope, receiver) {
-        throw_type_error(
-            scope,
-            "Window.status setter called on incompatible receiver.",
-        );
-        return;
-    }
+    let receiver = args.this();
     let Some(next) = args.get(0).to_string(scope) else {
         return;
     };
