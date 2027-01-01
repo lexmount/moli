@@ -9355,6 +9355,51 @@ fn exec_command_mixed_font_runs_distinguish_active_and_requested_values() {
 }
 
 #[test]
+fn inline_font_toggles_leave_hidden_text_intact_and_stop_at_the_last_visible_leaf() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing-hidden-text.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector('div');
+  const s = getSelection();
+  const bold = () => document.execCommand('bold');
+  for (const offset of [1, 3]) {
+    box.innerHTML = '<meta style="font-weight:bold">bar';
+    const meta = box.firstChild;
+    const text = meta.appendChild(document.createTextNode('foo'));
+    box.focus();
+    s.setBaseAndExtent(text, offset, box.lastChild, 1);
+    if (!bold() || box.innerHTML !== '<meta><b>b</b>ar' ||
+        meta.firstChild !== text || text.data !== 'foo' || meta.childNodes.length !== 1)
+      return [offset, box.innerHTML, text.data].join('/');
+    if (!document.execCommand('undo') || meta.style.fontWeight !== 'bold' ||
+        !document.execCommand('redo') || box.innerHTML !== '<meta><b>b</b>ar')
+      return 'history ' + box.innerHTML;
+  }
+
+  box.innerHTML = 'ab<span style="display:none;font-weight:bold;color:red">cd</span>ef';
+  const hidden = box.querySelector('span');
+  const text = hidden.firstChild;
+  s.setBaseAndExtent(box.firstChild, 1, text, 1);
+  if (!bold() || hidden.style.fontWeight !== 'bold' || text.data !== 'cd')
+    return 'trailing ' + box.innerHTML;
+  s.setBaseAndExtent(box.lastChild, 1, box.firstChild, 0);
+  if (!bold() || hidden.style.fontWeight || hidden.style.color !== 'red' ||
+      hidden.style.display !== 'none' || hidden.firstChild !== text)
+    return 'interior ' + box.innerHTML;
+  return 'ok';
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn inline_command_queries_read_formattable_text_without_a_shared_editing_host() {
     let mut vm = new_parsed_test_vm(
         "https://editing-query.test/",

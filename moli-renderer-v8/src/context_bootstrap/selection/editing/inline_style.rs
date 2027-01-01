@@ -1448,6 +1448,9 @@ pub(crate) fn editable_selection_inline_value_state(
 struct InlineStyleSelection {
     leaves: Vec<DomHandle>,
     elements: Vec<DomHandle>,
+    // Each hidden subtree and the number of formattable leaves preceding it.
+    // Trailing hidden content lies beyond the last visible edit position.
+    hidden: Vec<(DomHandle, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1557,6 +1560,11 @@ impl InlineStyleSelection {
         }
 
         let dom = runtime.dom_host();
+        let hidden_endpoints = bounds.map(|point| {
+            self.hidden
+                .iter()
+                .any(|&(node, _)| dom.dom().contains(node, point.container))
+        });
         let mut bookmarks = [
             SelectionBookmark::new(dom, bounds[0], false),
             SelectionBookmark::new(dom, bounds[1], true),
@@ -1574,9 +1582,26 @@ impl InlineStyleSelection {
                 host,
                 change,
                 css,
+                hidden_endpoints,
                 bookmarks: &mut bookmarks,
             };
-            let changed = edit.apply()?;
+            let mut changed = false;
+            if change.font_toggle().is_some() {
+                // Font toggles clear the old declaration up to the last visible
+                // leaf, without wrapping or splitting text in hidden subtrees.
+                for (node, preceding) in self.hidden {
+                    if preceding == self.leaves.len() {
+                        break;
+                    }
+                    if change.has_inline_declaration(edit.runtime(), node)
+                        && edit.subtree_is_editable(node)
+                    {
+                        edit.write_property(node, "")?;
+                        changed = true;
+                    }
+                }
+            }
+            changed |= edit.apply()?;
             if changed {
                 restore_editing_selection(
                     scope,
@@ -1698,11 +1723,17 @@ impl InlineStyleSelection {
             };
             if element.namespace() != XHTML_NS
                 || matches!(element.local_name(), "script" | "style" | "template")
-                || observation
-                    .read(handle)
-                    .rendered_style_facts()
-                    .is_some_and(|style| style.display == ComputedDisplayKind::None)
             {
+                continue;
+            }
+            if observation
+                .read(handle)
+                .rendered_style_facts()
+                .is_some_and(|style| style.display == ComputedDisplayKind::None)
+            {
+                if editable && mode == InlineSelectionMode::EditingHost {
+                    selected.hidden.push((handle, selected.leaves.len()));
+                }
                 continue;
             }
             if editable && fully_selected {
@@ -1768,6 +1799,7 @@ struct InlineStyleEdit<'a, 's, 'p> {
     host: DomHandle,
     change: InlineStyleChange<'a>,
     css: bool,
+    hidden_endpoints: [bool; 2],
     bookmarks: &'a mut [SelectionBookmark; 2],
 }
 
@@ -1935,6 +1967,9 @@ impl InlineStyleEdit<'_, '_, '_> {
     }
 
     fn split_endpoint(&mut self, end: bool, split_sizes: &mut Vec<DomHandle>) -> Option<bool> {
+        if self.hidden_endpoints[usize::from(end)] {
+            return Some(false);
+        }
         let mut point = self.bookmarks[usize::from(end)].resolve(self.dom())?;
         let node = self.dom().node(point.container)?;
         let split_text = is_text(self.runtime(), point.container)
@@ -3755,6 +3790,7 @@ fn apply_typing_source_edits(
                 host: styles.host,
                 change,
                 css,
+                hidden_endpoints: [false; 2],
                 bookmarks: &mut bookmarks,
             }
             .apply()
