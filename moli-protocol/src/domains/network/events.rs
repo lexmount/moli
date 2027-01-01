@@ -1189,10 +1189,6 @@ fn fetch_request_payload(network_event: &NetworkRequestEvent) -> Value {
 }
 
 fn insert_post_data_entries(request: &mut Value, body: &NetworkRequestBody) {
-    if body.len() > crate::automation::MAX_POST_DATA_ENTRY_BYTES {
-        return;
-    }
-
     let entry = [(
         "bytes".to_owned(),
         Value::String(moli_base64::encode(body.bytes())),
@@ -1587,8 +1583,8 @@ mod tests {
 
     use crate::automation::{
         AutomationEvent, DevToolsFrameId, DevToolsLoaderId, DevToolsNetworkInterceptId,
-        DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId,
-        MAX_POST_DATA_ENTRY_BYTES, NetworkRequestBody, NetworkRequestEvent,
+        DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId, NetworkRequestBody,
+        NetworkRequestEvent,
     };
     use crate::domains::network::TargetSubresourceFetchPauseNetworkOutput;
 
@@ -1624,21 +1620,14 @@ mod tests {
     }
 
     #[test]
-    fn large_uploads_are_sent_without_post_data_entries() {
-        for (length, has_entries) in [
-            (MAX_POST_DATA_ENTRY_BYTES, true),
-            (MAX_POST_DATA_ENTRY_BYTES + 1, false),
-        ] {
-            let bytes = bytes::Bytes::from(vec![b'0'; length]);
-            let text = std::str::from_utf8(&bytes).unwrap();
-            let body = NetworkRequestBody::from(bytes.clone());
-            let mut request = json!({ "postData": text });
-
-            super::insert_post_data_entries(&mut request, &body);
-
-            assert_eq!(request.get("postDataEntries").is_some(), has_entries);
-            assert_eq!(request["postData"].as_str().map(str::len), Some(length));
-        }
+    fn post_data_entries_preserve_binary_uploads_above_four_mib() {
+        let mut bytes = vec![0xff; 4 * 1024 * 1024 + 1];
+        bytes[0] = 0;
+        let body = NetworkRequestBody::from(bytes::Bytes::from(bytes));
+        let mut request = json!({});
+        super::insert_post_data_entries(&mut request, &body);
+        let entry = request["postDataEntries"][0]["bytes"].as_str().unwrap();
+        assert!(moli_base64::decode(entry).unwrap() == body.as_ref());
     }
 
     #[test]

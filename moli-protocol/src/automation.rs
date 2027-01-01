@@ -2656,10 +2656,6 @@ mod network_resource_type_tests {
     }
 }
 
-/// Bound the extra base64 allocation per event. The socket writer separately
-/// admits optional upload fields against the connection's current byte budget.
-pub(crate) const MAX_POST_DATA_ENTRY_BYTES: usize = 4 * 1024 * 1024;
-
 pub use moli_fetch::RequestBody as NetworkRequestBody;
 
 #[derive(Debug, Clone, PartialEq)]
