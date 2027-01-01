@@ -2954,3 +2954,25 @@ fn input_value_setter_reflects_both_default_modes_without_dirtying_the_control()
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn select_and_set_selection_range_keep_utf16_indices() {
+    let mut vm = new_parsed_test_vm("https://forms.test/", "<!doctype html><body><input>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.querySelector('input');
+  input.value = 'a🍐b';
+  input.select();
+  const all = [input.selectionStart, input.selectionEnd];
+  input.setSelectionRange(1, 3, 'backward');
+  const part = [input.selectionStart, input.selectionEnd, input.selectionDirection];
+  input.setSelectionRange(20, 50);
+  return [all, part, [input.selectionStart, input.selectionEnd]].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "0,4|1,3,backward|4,4");
+}
