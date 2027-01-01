@@ -86,6 +86,78 @@ fn native_menu_keys_skip_disabled_items_and_follow_live_fieldsets() {
 }
 
 #[test]
+fn menu_type_ahead_cycles_and_extends_within_the_current_menu() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://menu-type-ahead.test/",
+        r#"<!doctype html><menubar id="bar">
+          <menuitem id="one">One</menuitem>
+          <menuitem disabled>Ten</menuitem>
+          <menuitem inert>Twenty</menuitem>
+          <menuitem tabindex="-1">Thirty</menuitem>
+          <submenu><menuitem>More</menuitem>
+            <menulist id="list">
+              <menuitem id="nested">Twelve</menuitem>
+              <menuitem id="thirteen">Thirteen</menuitem>
+            </menulist>
+          </submenu>
+          <menuitemcheckbox id="two"> <span>Two</span></menuitemcheckbox>
+          <div><menuitem id="three">Three</menuitem></div>
+          <menuitem id="accent">Éclair</menuitem>
+        </menubar>"#,
+    );
+    vm.eval("list.showPopover(); one.focus(); bar.addEventListener('keypress', e => e.preventDefault(), {once:true})").unwrap();
+    for (key, expected) in [
+        ("t", "one"),
+        ("T", "two"),
+        ("t", "three"),
+        ("t", "two"),
+        ("h", "three"),
+    ] {
+        vm.dispatch_key_event("keydown", key, "", key, 0, false, true)
+            .unwrap();
+        assert_eq!(
+            vm.eval("document.activeElement.id").unwrap(),
+            expected,
+            "after {key}"
+        );
+    }
+    assert_eq!(vm.eval("two.checked").unwrap(), "false");
+    vm.eval("nested.focus()").unwrap();
+    vm.dispatch_key_event("keydown", "t", "", "t", 0, false, true)
+        .unwrap();
+    assert_eq!(vm.eval("document.activeElement.id").unwrap(), "thirteen");
+    vm.eval("one.focus()").unwrap();
+    vm.dispatch_key_event("keydown", "e", "", "e", 0, false, true)
+        .unwrap();
+    assert_eq!(vm.eval("document.activeElement.id").unwrap(), "accent");
+}
+
+#[test]
+fn menu_type_ahead_respects_redirected_focus_and_live_labels() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://menu-search-focus.test/",
+        r#"<!doctype html><menulist id="list">
+            <menuitem id="start">Start</menuitem>
+            <menuitem id="two">Two</menuitem>
+            <menuitem id="three">Three</menuitem>
+            <menuitem id="hat">Hat</menuitem>
+        </menulist>"#,
+    );
+    vm.eval("list.showPopover(); start.focus(); two.onfocus = () => start.focus()")
+        .unwrap();
+    for (key, expected) in [("t", "start"), ("h", "hat")] {
+        vm.dispatch_key_event("keydown", key, "", key, 0, false, true)
+            .unwrap();
+        assert_eq!(vm.eval("document.activeElement.id").unwrap(), expected);
+    }
+    vm.eval("start.focus(); two.onfocus = null; two.textContent = 'Changed'")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "t", "", "t", 0, false, true)
+        .unwrap();
+    assert_eq!(vm.eval("document.activeElement.id").unwrap(), "three");
+}
+
+#[test]
 fn keyboard_menu_entry_uses_the_live_first_or_last_available_item() {
     let mut vm = new_streamed_parser_test_vm(
         "https://menu-entry.test/",

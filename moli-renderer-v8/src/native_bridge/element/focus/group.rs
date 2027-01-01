@@ -12,6 +12,40 @@ use crate::dom::native::{DomHost, FocusGroup};
 use crate::dom_presentation::flat_children;
 
 impl PageScriptHost {
+    #[cfg(feature = "devtools")]
+    pub(crate) fn menu_type_ahead_target(
+        &mut self,
+        dispatched: DomHandle,
+        text: &str,
+    ) -> Option<DomHandle> {
+        let dom = self.dom_host();
+        let owner = dom.dom().menu_item_owner(dispatched)?;
+        let current = FocusTarget::Element(dispatched);
+        if dom.active_focus_target() != Some(current)
+            || dom.directional_focusgroup_owner(current) != Some((owner, FocusGroup::NativeMenu))
+            || contenteditable_editing_host(self, dispatched).is_some()
+            || !can_focus_target(self, current)
+        {
+            return None;
+        }
+        let document = dom.owner_document_handle(dispatched)?;
+        let search = self.type_ahead_search(document, owner, text)?;
+        let dom = self.dom_host();
+        let mut items = Vec::new();
+        visit_items(self, owner, |entry| {
+            if let Visit::Item(FocusTarget::Element(item)) = entry
+                && dom.dom().menu_item_owner(item) == Some(owner)
+            {
+                items.push(item);
+            }
+        });
+        search.find(&items, Some(dispatched), |item| {
+            dom.text_content(item)
+                .is_some_and(|label| search.matches(&label))
+                && sequential_tab_index(self, item, Some(dispatched)).is_some()
+        })
+    }
+
     pub(in crate::native_bridge) fn focusgroup_memory_owner(
         dom: &DomHost,
         target: FocusTarget,

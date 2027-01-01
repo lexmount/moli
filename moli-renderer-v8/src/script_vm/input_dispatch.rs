@@ -4639,11 +4639,7 @@ impl ScriptVm {
                         if runtime.dom_host().open_select_picker() == Some(handle)
                             && runtime.uses_base_select_picker(handle)
                         {
-                            PageScriptHost::focus_select_type_ahead_match(
-                                scope,
-                                runtime_ptr,
-                                option,
-                            );
+                            PageScriptHost::focus_type_ahead_match(scope, runtime_ptr, option);
                         } else {
                             pick_select_option_from_keyboard(scope, runtime_ptr, handle, option);
                         }
@@ -4653,7 +4649,11 @@ impl ScriptVm {
                         && is_focusable(runtime, handle)
                         && let Some(option) = runtime.select_type_ahead_target(select, text)
                     {
-                        PageScriptHost::focus_select_type_ahead_match(scope, runtime_ptr, option);
+                        PageScriptHost::focus_type_ahead_match(scope, runtime_ptr, option);
+                        return Ok(input_dispatch_outcome(true));
+                    }
+                    if let Some(item) = runtime.menu_type_ahead_target(handle, text) {
+                        PageScriptHost::focus_type_ahead_match(scope, runtime_ptr, item);
                         return Ok(input_dispatch_outcome(true));
                     }
                 }
