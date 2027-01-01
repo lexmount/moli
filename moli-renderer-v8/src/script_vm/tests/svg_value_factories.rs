@@ -45,3 +45,28 @@ fn svg_root_value_factories_create_fresh_native_values_in_the_callee_realm() {
       return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn svg_length_list_items_remain_live_until_removed() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg.test/",
+        r#"<!doctype html><body><svg><text x="4 7">ab</text></svg>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const text = document.querySelector('text');
+  const list = text.x.baseVal;
+  const item = list.getItem(0);
+  item.value = 9;
+  const log = [item === list.getItem(0), list.getItem(0).value];
+  const removed = list.removeItem(0);
+  item.value = 12;
+  return [...log, removed === item, list.numberOfItems, list.getItem(0).value].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|9|true|1|7");
+}
