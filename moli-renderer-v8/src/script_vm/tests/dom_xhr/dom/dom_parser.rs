@@ -614,3 +614,22 @@ JSON.stringify([
 
     assert_eq!(result, r#"["host",["modal","html"]]"#);
 }
+
+#[test]
+fn xml_parsing_separates_document_and_element_namespaces() {
+    let mut vm = new_parsed_test_vm("https://dom.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const xml = new DOMParser().parseFromString(
+    '<root xmlns="u"><child xmlns="v"/><child/></root>', 'application/xml');
+  const root = xml.documentElement;
+  return [xml.contentType, root.namespaceURI, root.firstChild.namespaceURI,
+          root.lastChild.namespaceURI, xml.getElementsByTagNameNS(null, 'child').length].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "application/xml|u|v|u|0");
+}
