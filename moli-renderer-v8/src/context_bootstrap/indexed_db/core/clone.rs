@@ -18,9 +18,10 @@ use crate::{
     },
     structured_clone::{
         BlobClonePayload, HOST_OBJECT_TAG_BLOB, HOST_OBJECT_TAG_CRYPTO_KEY,
-        HOST_OBJECT_TAG_FILE_SYSTEM_HANDLE, HOST_OBJECT_TAG_IMAGE_DATA,
-        blob_clone_payload_from_object, read_crypto_key_payload, read_image_data_payload,
-        write_crypto_key_payload, write_image_data_payload,
+        HOST_OBJECT_TAG_FILE_SYSTEM_HANDLE, HOST_OBJECT_TAG_IMAGE_BITMAP,
+        HOST_OBJECT_TAG_IMAGE_DATA, blob_clone_payload_from_object, read_crypto_key_payload,
+        read_image_bitmap_payload, read_image_data_payload, write_crypto_key_payload,
+        write_image_bitmap_payload, write_image_data_payload,
     },
 };
 use crate::{
@@ -131,6 +132,9 @@ impl v8::ValueSerializerImpl for IndexedDbStructuredCloneSerializer {
                     write_image_data_payload(serializer, payload);
                     return Some(true);
                 }
+            }
+            Some("ImageBitmap") => {
+                return write_image_bitmap_payload(scope, object, serializer);
             }
             Some("FileSystemFileHandle" | "FileSystemDirectoryHandle")
                 if file_system_handle_clone_payload_from_object(scope, object).is_some() =>
@@ -338,6 +342,7 @@ impl v8::ValueDeserializerImpl for IndexedDbStructuredCloneDeserializer<'_> {
                 build_web_transport_error_from_clone_payload(scope, &payload)
             }
             HOST_OBJECT_TAG_IMAGE_DATA => read_image_data_payload(scope, deserializer),
+            HOST_OBJECT_TAG_IMAGE_BITMAP => read_image_bitmap_payload(scope, deserializer),
             HOST_OBJECT_TAG_CRYPTO_KEY => {
                 read_crypto_key_payload(scope, deserializer).or_else(|| {
                     let exception = dom_exception_value(

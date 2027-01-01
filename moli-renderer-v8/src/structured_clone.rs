@@ -47,7 +47,7 @@ use v8::{ValueDeserializerHelper, ValueSerializerHelper};
 
 const HOST_OBJECT_TAG_MESSAGE_PORT: u32 = 1;
 pub(crate) const HOST_OBJECT_TAG_IMAGE_DATA: u32 = 2;
-const HOST_OBJECT_TAG_IMAGE_BITMAP: u32 = 27;
+pub(crate) const HOST_OBJECT_TAG_IMAGE_BITMAP: u32 = 27;
 pub(crate) const HOST_OBJECT_TAG_CRYPTO_KEY: u32 = 3;
 const HOST_OBJECT_TAG_READABLE_STREAM: u32 = 4;
 pub(crate) const HOST_OBJECT_TAG_BLOB: u32 = 5;
@@ -585,11 +585,7 @@ impl v8::ValueSerializerImpl for WireSerializer {
                 }
             }
             Some("ImageBitmap") => {
-                let (width, height, rgba) = image_bitmap_payload(scope, object)?;
-                serializer.write_uint32(HOST_OBJECT_TAG_IMAGE_BITMAP);
-                serializer.write_uint32(width);
-                serializer.write_uint32(height);
-                return serializer.write_value(scope.get_current_context(), rgba.into());
+                return write_image_bitmap_payload(scope, object, serializer);
             }
             Some("VideoFrame") => {
                 if self.policy == StructuredClonePolicy::Storage {
@@ -936,10 +932,7 @@ impl v8::ValueDeserializerImpl for WireDeserializer {
                 ensure_message_port_wrapper_for_id(scope, port_id)
             }
             HOST_OBJECT_TAG_IMAGE_DATA => read_image_data_payload(scope, deserializer),
-            HOST_OBJECT_TAG_IMAGE_BITMAP => read_image_bitmap(scope, deserializer).or_else(|| {
-                throw_data_clone_exception(scope, "Failed to deserialize ImageBitmap.");
-                None
-            }),
+            HOST_OBJECT_TAG_IMAGE_BITMAP => read_image_bitmap_payload(scope, deserializer),
             HOST_OBJECT_TAG_VIDEO_FRAME => {
                 let object =
                     if crate::context_bootstrap::exposed_interfaces::is_realm_interface_exposed(
@@ -1249,6 +1242,28 @@ fn image_bitmap_payload<'s>(
 ) -> Option<(u32, u32, v8::Local<'s, v8::ArrayBuffer>)> {
     image_bitmap::clone_payload_from_object(scope, bitmap).or_else(|| {
         throw_data_clone_exception(scope, "A closed or tainted ImageBitmap cannot be cloned.");
+        None
+    })
+}
+
+pub(crate) fn write_image_bitmap_payload<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bitmap: v8::Local<'s, v8::Object>,
+    serializer: &dyn v8::ValueSerializerHelper,
+) -> Option<bool> {
+    let (width, height, rgba) = image_bitmap_payload(scope, bitmap)?;
+    serializer.write_uint32(HOST_OBJECT_TAG_IMAGE_BITMAP);
+    serializer.write_uint32(width);
+    serializer.write_uint32(height);
+    serializer.write_value(scope.get_current_context(), rgba.into())
+}
+
+pub(crate) fn read_image_bitmap_payload<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    deserializer: &dyn v8::ValueDeserializerHelper,
+) -> Option<v8::Local<'s, v8::Object>> {
+    read_image_bitmap(scope, deserializer).or_else(|| {
+        throw_data_clone_exception(scope, "Failed to deserialize ImageBitmap.");
         None
     })
 }
