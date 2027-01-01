@@ -762,7 +762,7 @@ impl RuntimeOwner {
             &self.config,
             &mut job.request.redirect_chain,
             &prepared_request.request,
-            &outgoing_headers,
+            outgoing_headers,
             request_cookie_report.as_ref(),
         );
         if let Err(error) = configure_network_observation(
@@ -948,7 +948,7 @@ impl RuntimeOwner {
             &self.config,
             &mut job.request.redirect_chain,
             &prepared_request.request,
-            &outgoing_headers,
+            outgoing_headers,
             request_cookie_report.as_ref(),
         );
         if let Err(error) = configure_network_observation(
@@ -1160,7 +1160,7 @@ impl RuntimeOwner {
             &self.config,
             &mut job.request.redirect_chain,
             &prepared_request.request,
-            &outgoing_headers,
+            outgoing_headers,
             request_cookie_report.as_ref(),
         );
         if let Err(error) = configure_network_observation(
@@ -3315,7 +3315,7 @@ fn prepare_network_request_info(
     config: &FetchConfig,
     redirect_chain: &mut [RedirectInfo],
     request: &Request,
-    outgoing_headers: &crate::RequestHeaders,
+    outgoing_headers: crate::RequestHeaders,
     cookie_report: Option<&StoredCookieQueryReport>,
 ) -> Option<NetworkRequestExtraInfo> {
     let observe = matches!(

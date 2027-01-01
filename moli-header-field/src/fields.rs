@@ -100,6 +100,21 @@ impl HeaderFields {
     pub fn to_byte_strings(&self) -> Vec<(String, String)> {
         headers_to_byte_strings(&self.0)
     }
+
+    /// Consume a finished header list, reusing names and ASCII value buffers.
+    /// Even valid UTF-8 above ASCII must still map each byte to one code point.
+    pub fn into_byte_strings(self) -> Vec<(String, String)> {
+        self.into_iter()
+            .map(|(name, value)| {
+                let text = if value.is_ascii() {
+                    String::from_utf8(value).expect("ASCII is valid UTF-8")
+                } else {
+                    value.into_iter().map(char::from).collect()
+                };
+                (name, text)
+            })
+            .collect()
+    }
 }
 
 impl From<Vec<(String, String)>> for HeaderFields {
@@ -143,6 +158,23 @@ impl std::ops::DerefMut for HeaderFields {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consuming_byte_strings_preserves_order_and_isomorphic_values() {
+        let fields = HeaderFields::from_bytes(vec![
+            ("X-Text".into(), b"hello".to_vec()),
+            ("x-text".into(), b"\xc3\xa9".to_vec()),
+            ("X-Empty".into(), Vec::new()),
+            ("X-Bytes".into(), (0..=255).collect()),
+        ]);
+        let expected = fields.to_byte_strings();
+        let name = fields[0].0.as_ptr();
+        let value = fields[0].1.as_ptr();
+        let owned = fields.into_byte_strings();
+        assert_eq!(owned, expected);
+        assert_eq!(owned[0].0.as_ptr(), name);
+        assert_eq!(owned[0].1.as_ptr(), value);
+    }
 
     #[test]
     fn persisted_headers_read_legacy_byte_strings_and_write_raw_bytes() {

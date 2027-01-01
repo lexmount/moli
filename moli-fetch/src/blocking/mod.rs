@@ -175,7 +175,7 @@ pub(crate) fn outgoing_request_headers_for_url(
         prepared.to_mut().prepare_accept_header(config);
     }
     outgoing_request_header_bytes_for_url(config, &prepared, request_url, cookie_header)
-        .to_byte_strings()
+        .into_byte_strings()
 }
 
 // Header emission and cache eligibility must select the same literal data,
@@ -325,14 +325,18 @@ fn outgoing_request_header_bytes_for_url(
 pub(crate) fn finalized_request_headers(
     config: &FetchConfig,
     request: &Request,
-    outgoing_headers: &crate::RequestHeaders,
+    outgoing_headers: crate::RequestHeaders,
 ) -> Vec<(String, String)> {
-    let mut headers = outgoing_headers.to_byte_strings();
-    append_header_if_missing(
-        &mut headers,
-        "User-Agent",
-        request.browser_identity(config).user_agent().to_owned(),
-    );
+    // Curl has its own list at this point. Keep the dispatched fields for
+    // redirects and observers, including the effective default User-Agent.
+    let mut headers = outgoing_headers.into_byte_strings();
+    if !header_present(&headers, "User-Agent") {
+        let value = request.browser_identity(config).user_agent();
+        headers.push((
+            "User-Agent".to_owned(),
+            crate::headers::decode_http_header_bytes(value.as_bytes()).into_owned(),
+        ));
+    }
     headers
 }
 
@@ -340,16 +344,6 @@ fn header_present<V>(headers: &[(String, V)], name: &str) -> bool {
     headers
         .iter()
         .any(|(header_name, _)| header_name.eq_ignore_ascii_case(name))
-}
-
-fn header_utf8_byte_string(value: &str) -> String {
-    crate::headers::decode_http_header_bytes(value.as_bytes()).into_owned()
-}
-
-fn append_header_if_missing(headers: &mut Vec<(String, String)>, name: &str, value: String) {
-    if !header_present(headers, name) {
-        headers.push((name.to_owned(), header_utf8_byte_string(&value)));
-    }
 }
 
 fn append_encoded_header_if_missing(
