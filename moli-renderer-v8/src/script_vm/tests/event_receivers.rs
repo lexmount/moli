@@ -199,3 +199,26 @@ fn borrowed_progress_events_expose_the_original_byte_counts() {
     })()"#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn progress_event_wrappers_only_define_the_unforgeable_trusted_attribute() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"
+        (() => {
+            class Child extends ProgressEvent {}
+            for (const Constructor of [ProgressEvent, Child]) {
+                const e = new Constructor('progress', {loaded: 3, total: 5, lengthComputable: true});
+                if (Object.getOwnPropertyNames(e).join() !== 'isTrusted') return 'own names';
+                const d = Object.getOwnPropertyDescriptor(e, 'isTrusted');
+                if (!d.enumerable || d.configurable || d.set || d.get.call(e)) return 'trust';
+                if (!(e instanceof Constructor) || !e.lengthComputable || e.total !== 5) return 'payload';
+                const read = Object.getOwnPropertyDescriptor(ProgressEvent.prototype, 'loaded').get;
+                Object.defineProperty(e, 'loaded', {value: 27});
+                Object.setPrototypeOf(e, null);
+                if (read.call(e) !== 3 || e.loaded !== 27 || e.isTrusted) return 'shadow';
+            }
+            return 'ok';
+        })()
+    "#).expect("ProgressEvent wrapper descriptors");
+    assert_eq!(result, "ok");
+}

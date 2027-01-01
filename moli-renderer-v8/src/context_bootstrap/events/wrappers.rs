@@ -87,6 +87,26 @@ pub(crate) fn initialize_event_wrapper<'s>(
     interface: &'static str,
 ) -> Option<()> {
     moli_webapi::events::state::attach_event_backing(scope, wrapper, state)?;
+    // Both ProgressEvent factories store the payload in private slots. All
+    // public fields except isTrusted are already on the intrinsic prototypes.
+    if interface == crate::web_api_interfaces::ProgressEvent::NAME {
+        super::base::define_event_is_trusted_accessor(scope, wrapper);
+    } else {
+        bind_event_attributes(scope, wrapper, state, interface)?;
+    }
+    if interface == "NavigateEvent" {
+        super::subclasses::initialize_navigate_event_methods(scope, wrapper);
+    }
+    world_wrappers::insert(scope, state, wrapper);
+    Some(())
+}
+
+fn bind_event_attributes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    wrapper: v8::Local<'s, v8::Object>,
+    state: v8::Local<'s, v8::Object>,
+    interface: &'static str,
+) -> Option<()> {
     let mut cached_getters = None;
     let trusted_key = v8str(scope, "isTrusted");
     // Some native events and optional dictionary members have different own
@@ -114,10 +134,6 @@ pub(crate) fn initialize_event_wrapper<'s>(
             bind_attribute(scope, getters, wrapper, property, attributes)?;
         }
     }
-    if interface == "NavigateEvent" {
-        super::subclasses::initialize_navigate_event_methods(scope, wrapper);
-    }
-    world_wrappers::insert(scope, state, wrapper);
     Some(())
 }
 
