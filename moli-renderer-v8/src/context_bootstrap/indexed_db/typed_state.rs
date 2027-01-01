@@ -1526,6 +1526,15 @@ pub(super) fn register_indexed_db_index_lifecycle<'s>(
     Some(())
 }
 
+// Only the native IndexedDB factory can install this private table key.
+// The dispatch callback checks the live owner before reading the event.
+pub(crate) fn has_indexed_db_wrapper_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    wrapper: v8::Local<'s, v8::Object>,
+) -> bool {
+    indexed_db_typed_state_id(scope, wrapper).is_some()
+}
+
 pub(super) fn indexed_db_typed_owner_scope<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     wrapper: v8::Local<'s, v8::Object>,

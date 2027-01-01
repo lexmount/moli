@@ -404,21 +404,21 @@ struct EventTargetTemplateMethodsDeclaration {
     #[webapi(
         method = "addEventListener",
         length = 2,
-        resolved_callback = window_host::event_target_add_event_listener_callback
+        callback = window_host::event_target_add_event_listener_callback
     )]
     add_event_listener: (),
 
     #[webapi(
         method = "removeEventListener",
         length = 2,
-        resolved_callback = window_host::event_target_remove_event_listener_callback
+        callback = window_host::event_target_remove_event_listener_callback
     )]
     remove_event_listener: (),
 
     #[webapi(
         method = "dispatchEvent",
         length = 1,
-        resolved_callback = window_host::event_target_dispatch_event_callback
+        callback = window_host::event_target_dispatch_event_callback
     )]
     dispatch_event: (),
 }

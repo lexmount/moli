@@ -109,6 +109,7 @@ use self::runtime::*;
 use self::storage_bucket::validate_storage_bucket_scope;
 use self::stores::*;
 use self::tasks::*;
+pub(crate) use self::typed_state::has_indexed_db_wrapper_state;
 use self::typed_state::*;
 use self::types::*;
 
