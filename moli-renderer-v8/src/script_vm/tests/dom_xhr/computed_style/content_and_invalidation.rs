@@ -2386,6 +2386,46 @@ fn computed_style_supports_revert_rule_keyword() {
 }
 
 #[test]
+fn class_prefix_selectors_update_queries_and_style_after_class_changes() {
+    let mut vm = new_parsed_test_vm("https://class-prefix.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  document.body.innerHTML = `<style>
+    .item-* { opacity: 0.5 }
+    section:has(> .item--*) { opacity: 0.25 }
+    :nth-child(2 of .item-*) { opacity: 0.75 }
+  </style><section><i></i><i class="item-last"></i></section>`;
+  const group = document.querySelector("section");
+  const [first, last] = group.children;
+  const read = () => [
+    group.querySelectorAll(".item-*").length,
+    getComputedStyle(first).opacity,
+    getComputedStyle(last).opacity,
+    getComputedStyle(group).opacity,
+  ].join(",");
+  const seen = [read()];
+  first.className = "other item-one item-two";
+  seen.push(read());
+  first.classList.remove("item-one");
+  seen.push(read());
+  first.className = "item--two";
+  seen.push(read());
+  first.className = "item-";
+  seen.push(read());
+  return seen.join("|");
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "1,1,0.5,1|2,0.5,0.75,1|2,0.5,0.75,1|1,1,0.5,0.25|1,1,0.5,1"
+    );
+}
+
+#[test]
 fn relative_state_dependencies_survive_insert_focus_change_and_removal() {
     let mut vm = new_parsed_test_vm("https://relative-states.test/", "<!doctype html><body>");
     let result = vm

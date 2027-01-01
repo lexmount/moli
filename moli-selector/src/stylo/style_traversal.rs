@@ -2858,6 +2858,14 @@ impl SelectorsElement for StyleElement<'_> {
         self.as_query().has_class(name, case_sensitivity)
     }
 
+    fn has_class_prefix(
+        &self,
+        prefix: &<Self::Impl as selectors::parser::SelectorImpl>::Identifier,
+        case_sensitivity: CaseSensitivity,
+    ) -> bool {
+        self.as_query().has_class_prefix(prefix, case_sensitivity)
+    }
+
     fn has_custom_state(
         &self,
         state: &<Self::Impl as selectors::parser::SelectorImpl>::Identifier,

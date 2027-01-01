@@ -723,6 +723,18 @@ impl SelectorsElement for QueryElement<'_> {
         })
     }
 
+    fn has_class_prefix(
+        &self,
+        prefix: &<Self::Impl as selectors::parser::SelectorImpl>::Identifier,
+        case_sensitivity: CaseSensitivity,
+    ) -> bool {
+        self.element().attribute("class").is_some_and(|classes| {
+            classes.split_ascii_whitespace().any(|class| {
+                case_sensitivity.matches_class_prefix(class.as_bytes(), prefix.as_bytes())
+            })
+        })
+    }
+
     fn has_custom_state(
         &self,
         state: &<Self::Impl as selectors::parser::SelectorImpl>::Identifier,

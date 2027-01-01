@@ -542,6 +542,18 @@ where
         })
     }
 
+    fn has_class_prefix(
+        &self,
+        prefix: &<Self::Impl as selectors::parser::SelectorImpl>::Identifier,
+        case_sensitivity: CaseSensitivity,
+    ) -> bool {
+        self.attribute_value("class").is_some_and(|classes| {
+            classes.split_ascii_whitespace().any(|class| {
+                case_sensitivity.matches_class_prefix(class.as_bytes(), prefix.as_bytes())
+            })
+        })
+    }
+
     fn has_custom_state(
         &self,
         _name: &<Self::Impl as selectors::parser::SelectorImpl>::Identifier,
@@ -781,6 +793,20 @@ mod tests {
         assert!(detached_stylo_selector_matches(&mut host, node, "#Exact.Second").unwrap());
         assert!(
             !detached_stylo_selector_matches(&mut host, node, "#exact, .second, .Sec").unwrap()
+        );
+    }
+
+    #[test]
+    fn detached_queries_match_class_prefixes_at_token_boundaries() {
+        let mut host = TestHost::default();
+        let root = host.push(None, TestNode::element("section"));
+        let child = host.push(Some(root), TestNode::element("div"));
+        host.set_attr(child, "class", "pre-item-x\titem-\x0citem--文");
+        assert!(!detached_stylo_selector_matches(&mut host, child, ".item-*").unwrap());
+        assert!(detached_stylo_selector_matches(&mut host, child, ".item--*").unwrap());
+        assert_eq!(
+            detached_stylo_selector_query_all(&mut host, root, ":scope > .item--*", true).unwrap(),
+            vec![child]
         );
     }
 
