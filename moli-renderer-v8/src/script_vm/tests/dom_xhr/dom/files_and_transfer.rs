@@ -1839,3 +1839,22 @@ fn file_system_attributes_live_on_the_prototype_and_require_file_systems() {
     ).expect("FileSystem getter checks");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn constructed_transfer_remains_writable_after_synthetic_event_dispatch() {
+    let mut vm = new_storage_test_vm("https://synthetic-transfer.test/");
+    assert_eq!(
+        vm.eval(
+            r#"
+      const dt = new DataTransfer();
+      const item = dt.items.add('before', 'text/plain');
+      document.dispatchEvent(new DragEvent('drop', {dataTransfer: dt}));
+      const retained = dt.items[0] === item && item.kind === 'string';
+      dt.setData('text/plain', 'after');
+      JSON.stringify([retained, dt.getData('text/plain'), dt.items[0] === item, item.kind, dt.items.length])
+    "#
+        )
+        .unwrap(),
+        r#"[true,"after",false,"",1]"#
+    );
+}
