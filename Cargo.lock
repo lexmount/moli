@@ -5400,6 +5400,7 @@ dependencies = [
  "crossbeam-channel",
  "curl",
  "curl-sys",
+ "encoding_rs",
  "foreign-types 0.3.2",
  "h2",
  "http",
