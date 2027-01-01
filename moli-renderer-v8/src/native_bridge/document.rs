@@ -939,6 +939,13 @@ fn return_document_title(
 ) {
     use moli_dom::native::NodeType;
     let host = runtime.dom_host();
+    let text = host.document_title_text(document);
+    // A lossy replacement can represent an unpaired surrogate whose exact
+    // UTF-16 units live on the script host.
+    if !text.contains(char::REPLACEMENT_CHARACTER) {
+        set_document_string_return_value(scope, rv, text);
+        return;
+    }
     let Some(title) = host.dom().document_title_element_for_document(document) else {
         rv.set_empty_string();
         return;

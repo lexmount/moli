@@ -890,9 +890,9 @@ mod tests {
         let mut ctx = TestContext::new();
         load_document(
             &mut ctx,
-            "<!doctype html><html><head><title>Parent Snapshot</title></head><body>\
-             <iframe id='child' srcdoc=\"<html><head><title>Child Snapshot</title></head>\
-             <body><main id='inside' style='display:inline;color:rgb(70,80,90)'>child live</main></body></html>\"></iframe>\
+            "<!doctype html><html><head><title>  Parent\n Snapshot </title></head><body>\
+             <iframe id='child' srcdoc=\"<html><body><svg><title>Icon</title></svg>\
+             <title>Child   Snapshot</title><main id='inside' style='display:inline;color:rgb(70,80,90)'>child live</main></body></html>\"></iframe>\
              </body></html>",
         )
         .await;
@@ -993,7 +993,7 @@ mod tests {
                     "expression": r#"(() => {
                       const frame = document.createElement("iframe");
                       frame.id = "detached-child";
-                      frame.setAttribute("srcdoc", `<!doctype html><html><head><title>Detached Snapshot</title></head><body><main id="detached-inside">detached</main><iframe id="nested-detached" srcdoc="<!doctype html><html><head><title>Nested Detached Snapshot</title></head><body><section id='nested-inside'>nested</section></body></html>"></iframe></body></html>`);
+                      frame.setAttribute("srcdoc", `<!doctype html><html><head><title>Detached Snapshot</title></head><body><main id="detached-inside">detached</main><iframe id="nested-detached" srcdoc="<!doctype html><html><head><title>  Nested   Detached Snapshot  </title></head><body><section id='nested-inside'>nested</section></body></html>"></iframe></body></html>`);
                       document.body.appendChild(frame);
                       return frame.isConnected;
                     })()"#,

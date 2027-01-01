@@ -220,6 +220,9 @@ impl std::iter::FusedIterator for NativeDomNodes<'_> {}
 pub struct NativeDom {
     nodes: NativeNodeStorage,
     document_node_id: NativeNodeId,
+    // Only the main Document needs a change signal. Keep it outside the
+    // shared node arena so clearing the bit never detaches a snapshot.
+    title_dirty: bool,
     stylesheet_candidate_registries: StylesheetCandidateRegistries,
     parse_errors: Vec<String>,
 }
@@ -231,6 +234,7 @@ impl Clone for NativeDom {
         Self {
             nodes: self.nodes.clone(),
             document_node_id: self.document_node_id,
+            title_dirty: self.title_dirty,
             stylesheet_candidate_registries: self.stylesheet_candidate_registries.clone(),
             parse_errors: self.parse_errors.clone(),
         }
@@ -266,6 +270,7 @@ impl NativeDom {
         Self {
             nodes: NativeNodeStorage::from_node(document_node),
             document_node_id,
+            title_dirty: false,
             stylesheet_candidate_registries: StylesheetCandidateRegistries::default(),
             parse_errors: Vec::new(),
         }
@@ -283,6 +288,7 @@ impl NativeDom {
         Self {
             nodes: NativeNodeStorage::from_node(document_node),
             document_node_id,
+            title_dirty: false,
             stylesheet_candidate_registries: StylesheetCandidateRegistries::default(),
             parse_errors: Vec::new(),
         }
@@ -313,6 +319,7 @@ impl NativeDom {
             true,
         );
         self.document_node_id = handle;
+        self.title_dirty = true;
         handle
     }
 
@@ -333,6 +340,18 @@ impl NativeDom {
     }
 
     pub fn node_mut(&mut self, node_id: NativeNodeId) -> Option<&mut Node> {
+        // Raw CharacterData edits (including XML parser text merges) can
+        // bypass the host's mutation records.
+        if let Some(node) = self.node(node_id)
+            && (node.is_text() || node.is_cdata_section())
+            && let Some(parent) = node.parent_node()
+        {
+            self.title_children_changed(parent, node.owner_document());
+        }
+        self.node_mut_preserving_text(node_id)
+    }
+
+    fn node_mut_preserving_text(&mut self, node_id: NativeNodeId) -> Option<&mut Node> {
         #[cfg(any(test, feature = "test-support"))]
         serialization_probe::record(serialization_probe::Access::MutableNode);
         self.nodes.get_mut(node_id.index())
@@ -839,123 +858,16 @@ impl NativeDom {
             .and_then(|document| document.head_handle(self, document_node_id))
     }
 
-    pub fn document_title(&self) -> String {
-        self.document_title_for_document(self.document_node_id)
-    }
-
-    pub fn document_title_for_document(&self, document_node_id: NativeNodeId) -> String {
-        let raw_title = self
-            .document_title_element_for_document(document_node_id)
-            .map(|title| self.child_text_content(title))
-            .unwrap_or_default();
-        strip_and_collapse_html_ascii_whitespace(&raw_title)
-    }
-
-    pub fn document_title_element_for_document(
-        &self,
-        document_node_id: NativeNodeId,
-    ) -> Option<NativeNodeId> {
-        let root = self.document_element_handle_for_document(document_node_id)?;
-        if self.is_svg_svg_element(root) {
-            return self.find_child(root, |handle| self.is_svg_title_element(handle));
-        }
-        self.find_first_html_element_in_tree_order(root, "title")
-    }
-
-    pub fn document_title_setter_target_for_document(
-        &self,
-        document_node_id: NativeNodeId,
-    ) -> Option<DocumentTitleSetterTarget> {
-        let root = self.document_element_handle_for_document(document_node_id)?;
-        if self.is_svg_svg_element(root) {
-            return Some(
-                self.find_child(root, |handle| self.is_svg_title_element(handle))
-                    .map(DocumentTitleSetterTarget::ExistingTitle)
-                    .unwrap_or(DocumentTitleSetterTarget::PrependToSvgRoot(root)),
-            );
-        }
-
-        let root_element = self.node(root).and_then(Node::as_element)?;
-        if root_element.namespace() != "http://www.w3.org/1999/xhtml" {
-            return None;
-        }
-        if let Some(title) = self.find_first_html_element_in_tree_order(root, "title") {
-            return Some(DocumentTitleSetterTarget::ExistingTitle(title));
-        }
-        if !root_element.is_html_element("html") {
-            return None;
-        }
-        let head = self.find_child(root, |handle| {
-            self.node(handle)
-                .is_some_and(|node| node.is_html_element_named("head"))
-        })?;
-        Some(DocumentTitleSetterTarget::AppendToHtmlHead(head))
-    }
-
-    /// Returns the first HTML `<title>` element found in tree order under the
-    /// document element. Spec: HTML §"the title element of the document".
-    pub fn first_html_title_in_tree_order(&self) -> Option<NativeNodeId> {
-        self.first_html_title_in_tree_order_for_document(self.document_node_id)
-    }
-
-    pub fn first_html_title_in_tree_order_for_document(
-        &self,
-        document_node_id: NativeNodeId,
-    ) -> Option<NativeNodeId> {
-        let root = self.document_element_handle_for_document(document_node_id)?;
-        self.find_first_html_element_in_tree_order(root, "title")
-    }
-
-    fn find_first_html_element_in_tree_order(
-        &self,
-        root: NativeNodeId,
-        local_name: &str,
-    ) -> Option<NativeNodeId> {
-        let mut stack = vec![root];
-        while let Some(node_id) = stack.pop() {
-            if self
-                .node(node_id)
-                .and_then(Node::as_element)
-                .is_some_and(|element| element.is_html_element(local_name))
-            {
-                return Some(node_id);
-            }
-            let mut child = self.last_child(node_id);
-            while let Some(child_id) = child {
-                child = self.previous_sibling(child_id);
-                stack.push(child_id);
-            }
-        }
-        None
-    }
-
-    fn is_svg_svg_element(&self, handle: NativeNodeId) -> bool {
-        self.node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.namespace() == "http://www.w3.org/2000/svg" && element.local_name() == "svg"
-            })
-    }
-
-    fn is_svg_title_element(&self, handle: NativeNodeId) -> bool {
-        self.node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.namespace() == "http://www.w3.org/2000/svg"
-                    && element.local_name() == "title"
-            })
-    }
-
     pub fn child_text_content(&self, handle: NativeNodeId) -> String {
+        self.child_text_runs(handle).collect()
+    }
+
+    fn child_text_runs(&self, handle: NativeNodeId) -> impl Iterator<Item = &str> {
         self.child_ids(handle)
             .filter_map(|child| match self.node(child)?.data() {
                 NodeData::Text(text) => Some(text.data()),
                 NodeData::CDataSection(cdata) => Some(cdata.data()),
                 _ => None,
-            })
-            .fold(String::new(), |mut value, text| {
-                value.push_str(text);
-                value
             })
     }
 
@@ -998,26 +910,6 @@ impl NativeDom {
             .map(Node::wrapper_prototype_name)
             .unwrap_or("Node")
     }
-}
-
-fn strip_and_collapse_html_ascii_whitespace(value: &str) -> String {
-    let mut result = String::with_capacity(value.len());
-    let mut pending_space = false;
-    for character in value.chars() {
-        if matches!(
-            character,
-            '\u{0009}' | '\u{000A}' | '\u{000C}' | '\u{000D}' | ' '
-        ) {
-            pending_space = !result.is_empty();
-        } else {
-            if pending_space {
-                result.push(' ');
-                pending_space = false;
-            }
-            result.push(character);
-        }
-    }
-    result
 }
 
 fn split_qualified_name(qualified_name: &str) -> Option<(Option<&str>, &str)> {
@@ -1372,6 +1264,20 @@ mod tests {
             svg_dom.document_title_setter_target_for_document(svg_document),
             Some(DocumentTitleSetterTarget::ExistingTitle(direct_title))
         );
+
+        let cdata = svg_dom.create_cdata_section(" and  CDATA");
+        assert!(svg_dom.append_child(direct_title, cdata));
+        assert_eq!(svg_dom.document_title(), "svg title and CDATA");
+        svg_dom
+            .node_mut(cdata)
+            .unwrap()
+            .data_mut()
+            .as_cdata_section_mut()
+            .unwrap()
+            .set_data(" changed ");
+        assert_eq!(svg_dom.document_title(), "svg title changed");
+        assert!(svg_dom.append_child(nested, direct_title));
+        assert_eq!(svg_dom.document_title(), "");
 
         let mut xml_dom = NativeDom::new_xml(test_url());
         let xml_document = xml_dom.document_node_id();

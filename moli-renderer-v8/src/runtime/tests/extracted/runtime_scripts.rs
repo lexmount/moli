@@ -3714,6 +3714,51 @@ async fn document_title_observation_precedes_dcl_for_exact_document() {
         .await
         .expect("title observation page should close");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn document_title_observation_coalesces_at_the_page_boundary() {
+    let runtime = JsRuntime::initialize();
+    let (tx, mut rx) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(tx);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let url = url::Url::parse("https://example.test/title-edits").unwrap();
+    let mut page =
+        create_test_html_page(&runtime, &loader, url, "<!doctype html><title>A</title>").await;
+    let mut titles = || {
+        rx.drain()
+            .into_iter()
+            .flat_map(RendererOutputPublication::into_records)
+            .filter_map(|record| match record.into_parts().1 {
+                RendererOutputItem::Observation(
+                    RendererProtocolObservation::DocumentTitleChanged(change),
+                ) => Some(change.title),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(), ["A"]);
+    let (reply, _) = page
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression:
+                "document.title = 'B'; const seen = document.title; document.title = '  A  '; seen"
+                    .to_owned(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(renderer_json_value(reply), Some(serde_json::json!("B")));
+    assert!(titles().is_empty());
+
+    page.run_async_command(RendererPageCommand::EvaluateExpression {
+        expression: "document.title = 'B'; document.title = 'C'; document.title".to_owned(),
+        await_promise: false,
+    })
+    .await
+    .unwrap();
+    assert_eq!(titles(), ["C"]);
+    page.close_async().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn document_commit_release_runs_parser_script_location_handoff_in_background() {
     let runtime = JsRuntime::initialize();

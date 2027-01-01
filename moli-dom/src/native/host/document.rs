@@ -196,6 +196,12 @@ impl DomHost {
         &self.dom
     }
 
+    /// Whether the main Document's title may have changed since the last
+    /// check. Ordinary title reads leave this flag untouched.
+    pub fn take_document_title_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dom.title_dirty)
+    }
+
     pub fn query_version(&self) -> u64 {
         self.query_version.get()
     }

@@ -553,28 +553,14 @@ fn normalize_ax_whitespace(value: &str) -> String {
 /// Name of the projected Document itself, which may be a child frame's
 /// Document sharing the arena with the page.
 fn ax_document_name(document: &NativeDom, node: &Node) -> String {
-    let title = document
-        .document_head_handle_for_document(node.id())
-        .and_then(|head| first_direct_html_child(document, head, "title"))
-        .and_then(|title| document.text_content(title))
-        .map(|title| title.trim().to_owned())
-        .filter(|title| !title.is_empty());
-    title
-        .or_else(|| node.as_document().map(|own| own.url().to_string()))
-        .unwrap_or_default()
-}
-
-fn first_direct_html_child(
-    document: &NativeDom,
-    parent: NodeId,
-    local_name: &str,
-) -> Option<NodeId> {
-    document.find_child(parent, |handle| {
-        document
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| element.is_html_element(local_name))
-    })
+    let title = document.document_title_text(node.id());
+    if title.is_empty() {
+        node.as_document()
+            .map(|own| own.url().to_string())
+            .unwrap_or_default()
+    } else {
+        title.to_owned()
+    }
 }
 
 pub(super) fn ax_value(document: &NativeDom, node_id: NodeId, node: &Node) -> Option<Value> {

@@ -1649,7 +1649,7 @@ pub(crate) struct PageVm {
     dom_agent_state: RendererDomAgentState,
     #[cfg(feature = "devtools")]
     pub(super) devtools: devtools::PageDevToolsState,
-    last_published_document_title: String,
+    last_published_document_title: Option<String>,
     // Page-owned task queue lives on the page VM itself so parse-time turns and later lifecycle
     // turns share one owner-lane carrier. The runtime still uses it in narrow slices today, but
     // it is now a page resource rather than two unrelated local queues created in different
@@ -1857,19 +1857,24 @@ impl PageVm {
     }
 
     fn record_document_title_change_if_needed(&mut self) {
-        // A PageVm can exist without a DevTools-facing Page residence in
-        // standalone embeddings and owner-boundary unit tests. Lifecycle
-        // progress must not depend on an observer being installed. Keep the
-        // last-published value untouched so a later binding still publishes
-        // the current title on its first owner settlement.
-        if !self.vm().has_renderer_output_journal() {
+        let vm = self.vm_mut();
+        if !vm.has_renderer_output_journal() {
+            return;
+        }
+        let dirty = vm
+            .document_runtime
+            .dom_host_mut()
+            .take_document_title_dirty();
+        // A newly bound page must check even a clean, restored document.
+        if !dirty && self.last_published_document_title.is_some() {
             return;
         }
         let title = self.vm().document_runtime.dom_host().dom().document_title();
-        if title == self.last_published_document_title {
+        let previous = self.last_published_document_title.get_or_insert_default();
+        if *previous == title {
             return;
         }
-        self.last_published_document_title.clone_from(&title);
+        previous.clone_from(&title);
         self.append_renderer_output_records(vec![PendingRendererOutputRecord::observation(
             None,
             RendererProtocolObservation::DocumentTitleChanged(RendererDocumentTitleChanged {
@@ -4477,7 +4482,7 @@ impl PageVm {
             dom_agent_state,
             #[cfg(feature = "devtools")]
             devtools: devtools::PageDevToolsState::new(env),
-            last_published_document_title: String::new(),
+            last_published_document_title: None,
             page_task_queue,
             #[cfg(feature = "devtools")]
             page_action_window: page_action_window::RendererPageActionWindow::default(),
