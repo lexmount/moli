@@ -6,6 +6,10 @@ use std::{
 
 use crate::{BindError, StaticInterfaceCatalog, WebApiInterfaceDescriptor, v8};
 
+mod binding;
+use binding::{NativeBinding, SharedBinding, Storage};
+use v8::cppgc;
+
 #[cfg(test)]
 mod signature_tests;
 
@@ -231,9 +235,9 @@ pub fn prototype_signature<'s>(
     (owner.prototype_template(scope) == prototype).then(|| v8::Signature::new(scope, owner))
 }
 
-// Only valid in the paired signed adapter. V8 already checked the template,
-// but the factory may not yet have committed the object's identity.
-// Keep the expected ID constant and let target-only getters drop the metadata.
+// Called only by the adapter paired with the declaring V8 Signature.
+// It already established the receiver family. The independently committed
+// native binding supplies the actual type, including for inherited calls.
 #[inline(always)]
 pub fn signed_instance<'s>(
     scope: &v8::PinScope<'s, '_>,
@@ -242,17 +246,18 @@ pub fn signed_instance<'s>(
 ) -> Option<WebApiInstance<'s>> {
     #[cfg(test)]
     signature_tests::SIGNED.update(|n| n + 1);
-    let (catalog, expected) = interface.static_identity()?;
-    let id = read_id(scope, target)?;
-    let ty = if id == expected {
-        InstanceType::Catalog(catalog)
-    } else if catalog.implements(id, expected) {
-        if !owns_signed_subtype(scope, target, expected, id) {
-            return None;
-        }
+    let (catalog, base) = interface.static_identity()?;
+    let id = NativeBinding::read(scope, target)?;
+    // A derived template is visible even while its native constructor
+    // has only initialized a base. Catalog indices are in preorder, so
+    // that earlier binding cannot supply this callback's native state.
+    if id < base {
+        return None;
+    }
+    let ty = if id < catalog.entries.len() {
         InstanceType::Catalog(catalog)
     } else {
-        InstanceType::Dynamic(signed_extension_type(scope, target, id, expected)?)
+        InstanceType::Dynamic(signed_extension_type(scope, target, id, base)?)
     };
     Some(WebApiInstance { target, ty, id })
 }
@@ -273,29 +278,8 @@ fn signed_extension_type<'s>(
         .then_some(WebApiType { name })
 }
 
-// Keep the registry lookup out of exact-type callbacks. V8 already proved
-// ownership by the base template. As in owns_field's base-factory case, the
-// only remaining ambiguity is a different registered descendant. Consult the
-// live index because constructors can be registered after the callback.
-#[inline(never)]
-fn owns_signed_subtype(
-    scope: &v8::PinScope<'_, '_>,
-    target: v8::Local<'_, v8::Object>,
-    base: usize,
-    id: usize,
-) -> bool {
-    let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() else {
-        return false;
-    };
-    let registry = registry.borrow();
-    registry
-        .constructors
-        .get(base)
-        .is_some_and(|set| set.descendants == [id])
-        || registry.owns_field(scope, target, id)
-}
-
 struct TypeRegistry {
+    identities: Vec<Option<Rc<cppgc::Persistent<NativeBinding>>>>,
     signatures: Option<fn(WebApiInterfaceDescriptor) -> bool>,
     types: RegisteredTypes,
     families: Vec<(usize, v8::Global<v8::FunctionTemplate>)>,
@@ -453,6 +437,7 @@ fn registry<C>(scope: &mut v8::PinScope<'_, '_, C>) -> Rc<RefCell<TypeRegistry>>
         return registry.clone();
     }
     let registry = Rc::new(RefCell::new(TypeRegistry {
+        identities: Vec::new(),
         signatures: None,
         families: Vec::new(),
         shells: OnceCell::new(),
@@ -852,9 +837,13 @@ impl TypeRegistry {
         scope: &v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<usize> {
-        // The number alone never confers identity. Verify the native template
-        // before using it as a type, even if the JS prototype was replaced.
-        let id = read_id(scope, object)?;
+        // Unlike a signed callback, this entry point accepts arbitrary objects.
+        // Preserve the template check, including for dynamic native families.
+        let id = if object.is_api_wrapper() {
+            NativeBinding::read(scope, object)?
+        } else {
+            read_id(scope, object)?
+        };
         (id < self.types.len() && self.owns_field(scope, object, id)).then_some(id)
     }
 }
@@ -863,19 +852,6 @@ fn missing_field(interface: &str) -> BindError {
     BindError::new(format!(
         "`{interface}` requires a native Web API template with a reserved type field"
     ))
-}
-
-fn write_id<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    id: u32,
-    interface: &str,
-) -> Result<(), BindError> {
-    let value = v8::Integer::new_from_unsigned(scope, id);
-    if !object.set_internal_field(TYPE_ID, value.into()) {
-        return Err(missing_field(interface));
-    }
-    Ok(())
 }
 
 /// Reads the receiver's own native identity. Prototype inheritance, proxies
@@ -909,7 +885,7 @@ pub fn implements_interface<'s>(
 pub struct WebApiObjectTemplate {
     template: v8::Global<v8::ObjectTemplate>,
     interface: crate::WebApiInterfaceDescriptor,
-    brand: OnceCell<u32>,
+    brand: OnceCell<SharedBinding>,
 }
 
 impl WebApiObjectTemplate {
@@ -932,6 +908,33 @@ impl WebApiObjectTemplate {
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Result<v8::Local<'s, v8::Object>, BindError> {
+        let (object, binding) = self.allocate(scope)?;
+        binding.commit(scope, object, self.interface.name())?;
+        Ok(object)
+    }
+
+    /// Allocate with the same template proof as a normal instance, but
+    /// install the private binding directly instead of the shared root.
+    pub fn new_instance_with_payload<'s, T: cppgc::GarbageCollected + 'static>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        payload: T,
+    ) -> Result<v8::Local<'s, v8::Object>, BindError> {
+        let (object, binding) = self.allocate(scope)?;
+        NativeBinding::commit_private(
+            scope,
+            object,
+            binding.id(),
+            self.interface.name(),
+            Storage::Private(Rc::new(payload)),
+        )?;
+        Ok(object)
+    }
+
+    fn allocate<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Result<(v8::Local<'s, v8::Object>, &SharedBinding), BindError> {
         // Opening the template checks its isolate. The registry belongs to
         // that isolate, while the object belongs to the current realm.
         let template = v8::Local::new(scope, &self.template);
@@ -941,21 +944,22 @@ impl WebApiObjectTemplate {
             .ok_or_else(|| BindError::new(format!("failed to allocate `{name}`")))?;
         // Only an allocation from this exact ObjectTemplate shares the proof.
         // Existing receivers must pass the ownership check in initialize_descriptor.
-        let id = match self.brand.get() {
-            Some(id) => *id,
+        let binding = match self.brand.get() {
+            Some(binding) => binding,
             None => {
                 self.interface.register(scope)?;
                 let registry = registry(scope);
-                let id = registry.borrow_mut().types.interface_id(self.interface);
-                if !registry.borrow().owns_field(scope, object, id) {
+                let mut registry = registry.borrow_mut();
+                let id = registry.types.interface_id(self.interface);
+                if !registry.owns_field(scope, object, id) {
                     return Err(missing_field(name));
                 }
-                let id = u32::try_from(id).map_err(|_| BindError::new("too many Web API types"))?;
-                *self.brand.get_or_init(|| id)
+                let shared = registry.shared_binding(scope, id)?;
+                let binding = SharedBinding::new(id, shared);
+                self.brand.get_or_init(|| binding)
             }
         };
-        write_id(scope, object, id, name)?;
-        Ok(object)
+        Ok((object, binding))
     }
 }
 
@@ -981,6 +985,15 @@ pub(crate) fn initialize_descriptor<'s>(
     object: v8::Local<'s, v8::Object>,
     descriptor: WebApiInterfaceDescriptor,
 ) -> Result<(), BindError> {
+    initialize_binding(scope, object, descriptor, Storage::Shared)
+}
+
+fn initialize_binding<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    descriptor: WebApiInterfaceDescriptor,
+    mut payload: Storage,
+) -> Result<(), BindError> {
     let interface = descriptor.name();
     if interface == "Object" {
         return Err(BindError::new(
@@ -993,9 +1006,29 @@ pub(crate) fn initialize_descriptor<'s>(
     let registry = registry(scope);
     let mut registry = registry.borrow_mut();
     let id = registry.types.interface_id(descriptor);
-    if let Some(existing) = registry.field_id(scope, object) {
+    // A fresh field is undefined. A copied number on an uninitialized
+    // wrapper must never be accepted as a previous successful commit.
+    if let Some(existing) = read_id(scope, object) {
+        if existing >= registry.types.len() || !registry.owns_field(scope, object, existing) {
+            return Err(missing_field(interface));
+        }
+        let previous = if object.is_api_wrapper() {
+            NativeBinding::previous(scope, object, existing)
+                .ok_or_else(|| missing_field(interface))?
+        } else {
+            Storage::Shared
+        };
+        if !matches!(payload, Storage::Shared) && !matches!(previous, Storage::Shared) {
+            return Err(BindError::new("cannot replace an existing native payload"));
+        }
         if registry.types.implements_index(existing, id) {
-            return Ok(());
+            return match payload {
+                Storage::Shared => Ok(()),
+                value => NativeBinding::commit_private(scope, object, existing, interface, value),
+            };
+        }
+        if matches!(payload, Storage::Shared) {
+            payload = previous;
         }
         if !registry.types.implements_index(id, existing) {
             let existing_name = registry.types.entry(existing).unwrap().name;
@@ -1007,6 +1040,9 @@ pub(crate) fn initialize_descriptor<'s>(
     if !registry.owns_field(scope, object, id) {
         return Err(missing_field(interface));
     }
-    let id = u32::try_from(id).map_err(|_| BindError::new("too many Web API types"))?;
-    write_id(scope, object, id, interface)
+    if !matches!(payload, Storage::Shared) {
+        return NativeBinding::commit_private(scope, object, id, interface, payload);
+    }
+    let shared = registry.shared_binding(scope, id)?;
+    NativeBinding::commit(scope, object, shared, id, interface)
 }
