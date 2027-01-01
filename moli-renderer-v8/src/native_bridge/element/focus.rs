@@ -1034,11 +1034,21 @@ fn transition_focus(
             return false;
         }
     }
+    let mut retained_interest =
+        previous_document.and_then(|doc| unsafe { &mut *runtime_ptr }.take_focus_interest(doc));
     let next = if let Some(previous) = previous {
         clear_element_focus_and_dispatch_blur(scope, runtime_ptr, previous, element)
     } else {
         element
     };
+    // Moving between descendants of the same invoker keeps its interest.
+    // A blur listener may have moved the destination or changed the target.
+    if let Some((source, target)) = retained_interest
+        && next.and_then(|node| focus_interest_invoker(runtime_ptr, node)) != retained_interest
+    {
+        lose_interest_if_needed(scope, runtime_ptr, source, target);
+        retained_interest = None;
+    }
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.active_element_handle().is_some() {
         return false;
@@ -1103,10 +1113,16 @@ fn transition_focus(
     // or changing selection. A blur listener may really have hidden the target.
     if recheck_with_focus && !can_focus_target(runtime, target) {
         runtime.clear_element_focus(None);
+        if let Some((source, target)) = retained_interest {
+            lose_interest_if_needed(scope, runtime_ptr, source, target);
+        }
         return false;
     }
     runtime.set_focused_viewport_document(None);
     runtime.mark_focus_changed(None, Some(next));
+    if let (Some(document), Some((source, target))) = (destination_document, retained_interest) {
+        runtime.record_focus_interest(document, source, target);
+    }
     if selection == SelectionBehaviorOnFocus::Restore {
         let _ = crate::context_bootstrap::focus_element_selection(scope, runtime_ptr, next);
         let runtime = unsafe { &mut *runtime_ptr };
@@ -1125,7 +1141,6 @@ fn clear_element_focus_and_dispatch_blur(
 ) -> Option<DomHandle> {
     let runtime = unsafe { &mut *runtime_ptr };
     let document = runtime.dom_host().owner_document_handle(previous);
-    let interest_target = document.and_then(|doc| runtime.take_focus_interest(doc));
     runtime.clear_element_focus(next);
     runtime.set_focused_viewport_document(document);
     dispatch_pending_text_control_change_if_needed(scope, runtime_ptr, previous);
@@ -1163,9 +1178,6 @@ fn clear_element_focus_and_dispatch_blur(
     }
     if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
         next = None;
-    }
-    if let Some(target) = interest_target {
-        lose_interest_if_needed(scope, runtime_ptr, previous, target);
     }
     next
 }
@@ -1262,35 +1274,46 @@ fn lose_interest_if_needed(
     }
 }
 
+fn focus_interest_invoker(
+    runtime_ptr: *mut PageScriptHost,
+    focused: DomHandle,
+) -> Option<(DomHandle, DomHandle)> {
+    let dom = unsafe { &*runtime_ptr }.dom_host();
+    std::iter::successors(Some(focused), |&node| dom.flat_tree_parent(node)).find_map(|source| {
+        interest_for_element_target(runtime_ptr, source).map(|target| (source, target))
+    })
+}
+
 fn gain_focus_interest_if_needed(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    source_handle: DomHandle,
+    focused: DomHandle,
     document: DomHandle,
 ) {
     let runtime = unsafe { &*runtime_ptr };
-    if !runtime
-        .dom_host()
-        .element_matches_focus_visible(source_handle)
+    if runtime.has_focus_interest(document)
+        || !runtime.dom_host().element_matches_focus_visible(focused)
     {
         return;
     }
-    let Some(target) = interest_for_element_target(runtime_ptr, source_handle) else {
+    let Some((source, target)) = focus_interest_invoker(runtime_ptr, focused) else {
         return;
     };
-    // An interest listener can move focus away and back during dispatch.
+    // An interest listener can move focus away and back, or move the
+    // focused node out of the invoker without changing focus.
     let epoch = runtime.focus_change_epoch(document);
-    if !request_interest(scope, runtime_ptr, source_handle, target) {
+    if !request_interest(scope, runtime_ptr, source, target) {
         return;
     }
     let runtime = unsafe { &mut *runtime_ptr };
-    if runtime.active_element_handle() != Some(source_handle)
+    if runtime.active_element_handle() != Some(focused)
         || runtime.focus_changed_since(document, epoch)
+        || !flat_tree_contains(runtime, source, focused)
     {
         return;
     }
-    runtime.record_focus_interest(document, target);
-    dispatch_popover_show_events(scope, runtime_ptr, target, source_handle);
+    runtime.record_focus_interest(document, source, target);
+    dispatch_popover_show_events(scope, runtime_ptr, target, source);
 }
 
 #[cfg(feature = "devtools")]

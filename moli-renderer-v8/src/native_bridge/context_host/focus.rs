@@ -27,7 +27,7 @@ pub(crate) use navigation::SequentialFocusStartingPoint;
 #[derive(Default)]
 pub(super) struct DocumentFocusChangeState {
     focused_area: Option<FocusTarget>,
-    focus_interest_target: Option<DomHandle>,
+    focus_interest: Option<(DomHandle, DomHandle)>,
     group_memory: std::collections::HashMap<DomHandle, FocusTarget>,
     sequential_starting_point: Option<SequentialFocusStartingPoint>,
     #[cfg(feature = "devtools")]
@@ -514,23 +514,30 @@ impl PageScriptHost {
             .is_some_and(|state| state.epoch != epoch)
     }
 
+    pub(in crate::native_bridge) fn has_focus_interest(&self, document: DomHandle) -> bool {
+        self.document_focus_changes
+            .get(&document)
+            .is_some_and(|state| state.focus_interest.is_some())
+    }
+
     pub(in crate::native_bridge) fn record_focus_interest(
         &mut self,
         document: DomHandle,
+        source: DomHandle,
         target: DomHandle,
     ) {
         if let Some(state) = self.document_focus_changes.get_mut(&document) {
-            state.focus_interest_target = Some(target);
+            state.focus_interest = Some((source, target));
         }
     }
 
     pub(in crate::native_bridge) fn take_focus_interest(
         &mut self,
         document: DomHandle,
-    ) -> Option<DomHandle> {
+    ) -> Option<(DomHandle, DomHandle)> {
         self.document_focus_changes
             .get_mut(&document)?
-            .focus_interest_target
+            .focus_interest
             .take()
     }
 
@@ -548,10 +555,10 @@ impl PageScriptHost {
             state.sequential_starting_point = Some(SequentialFocusStartingPoint::Target(area));
         }
         if state.focused_area != area {
-            // Blur consumes the old target after the focused area is cleared.
-            // A new focus must never inherit interest from an earlier one.
+            // The focus transition restores interest only for moves within
+            // the same invoker after blur listeners have run.
             if area.is_some() {
-                state.focus_interest_target = None;
+                state.focus_interest = None;
             }
             state.focused_area = area;
             #[cfg(feature = "devtools")]

@@ -669,6 +669,69 @@ fn focus_interest_requires_visible_focus() {
 }
 
 #[test]
+fn focus_interest_follows_the_invoker_across_focused_descendants() {
+    let mut vm = new_parsed_test_vm(
+        "https://descendant-interest.test/",
+        "<!doctype html><button interestfor=tip><span tabindex=0>one</span><span tabindex=0>two</span></button><div id=tip popover=hint>hint</div>",
+    );
+    vm.eval(
+        r#"
+(() => {
+  const invoker = document.querySelector("button");
+  const [one, two] = invoker.children;
+  const hint = document.getElementById("tip");
+  const events = [];
+  for (const type of ["interest", "loseinterest"])
+    hint.addEventListener(type, e => events.push(e));
+
+  one.focus({focusVisible: false});
+  one.blur();
+  if (events.length || hint.matches(":popover-open")) throw Error("non-visible focus");
+  one.focus({focusVisible: true});
+  if (document.activeElement !== one || !hint.matches(":popover-open"))
+    throw Error("visible descendant focus did not open the hint");
+  for (const node of [two, invoker, one]) {
+    node.focus({focusVisible: true});
+    if (document.activeElement !== node || events.length !== 1)
+      throw Error("focus within the invoker interrupted interest");
+  }
+  two.focus({focusVisible: false});
+  if (events.length !== 1) throw Error("focus visibility change interrupted interest");
+  two.blur();
+  if (events.map(e => e.type).join() !== "interest,loseinterest" ||
+      events.some(e => e.source !== invoker)) throw Error("unexpected interest events");
+})()
+"#,
+    )
+    .expect("the invoker should gain and lose interest once across descendant focus changes");
+}
+
+#[test]
+fn focus_interest_uses_the_invoker_around_a_slot() {
+    let mut vm = new_parsed_test_vm(
+        "https://slotted-interest.test/",
+        "<!doctype html><div><span tabindex=0>child</span></div>",
+    );
+    vm.eval(
+        r#"
+(() => {
+  const host = document.querySelector("div");
+  const root = host.attachShadow({mode: "open"});
+  root.innerHTML = "<button interestfor=tip><slot></slot></button><div id=tip></div>";
+  const sources = [];
+  for (const type of ["interest", "loseinterest"])
+    root.lastChild.addEventListener(type, e => sources.push(e.source));
+  host.firstChild.focus({focusVisible: true});
+  host.firstChild.blur();
+  if (sources.length !== 2 || sources.some(source => source !== root.firstChild))
+    throw Error("missing slotted invoker");
+})()
+"#,
+    )
+    .expect("slotted children should express interest through their flat tree ancestors");
+}
+
+#[test]
 fn canceled_or_interrupted_interest_does_not_activate_or_report_a_loss() {
     let mut vm = new_parsed_test_vm(
         "https://interest-cancellation.test/",
