@@ -16,8 +16,8 @@ mod tests;
 // Keep the outbound boundary bounded. A slow frontend is detached instead of
 // growing protocol output without limit or blocking the target owner.
 const DEFAULT_WRITER_QUEUE_CAPACITY: usize = 1024;
-const DEFAULT_MAX_PENDING_WRITER_BYTES: usize = 64 * 1024 * 1024;
-const DEFAULT_MAX_WRITER_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+const DEFAULT_MAX_PENDING_WRITER_BYTES: usize = 256 * 1024 * 1024;
+const DEFAULT_MAX_WRITER_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct CdpSocketSink {
@@ -146,59 +146,15 @@ impl CdpSocketSink {
         receiver.await.unwrap_or(false)
     }
 
-    fn reserve_output(&self, message: String) -> Result<ProtocolOutputEnvelope, BoundedJsonError> {
-        let reservation = self
-            .pending_byte_budget
-            .try_reserve(message.len())
-            .ok_or_else(|| BoundedJsonError::LimitExceeded {
-                limit: self.pending_byte_budget.available(),
-            })?;
-        Ok(ProtocolOutputEnvelope {
-            message,
-            _pending_bytes: reservation,
-        })
-    }
-
-    fn prepare_output(
-        &self,
-        mut message: InspectorJson,
-    ) -> Result<ProtocolOutputEnvelope, BoundedJsonError> {
-        let limit = || {
-            self.max_message_bytes
-                .min(self.pending_byte_budget.available())
-        };
-        if !matches!(
-            message.method(),
-            Some(
-                "Network.requestWillBeSent"
-                    | "Fetch.requestPaused"
-                    | "Fetch.authRequired"
-                    | "Target.receivedMessageFromTarget"
-            )
-        ) {
-            return self.reserve_output(serialize_owned_message_with_limit(message, limit())?);
-        }
-        // Budget admission can also fail after serialization if another producer
-        // claimed the available bytes. Each retry removes one optional field.
-        loop {
-            let result = to_string_with_limit(&message, limit())
-                .and_then(|encoded| self.reserve_output(encoded));
-            if !matches!(result, Err(BoundedJsonError::LimitExceeded { .. }))
-                || !omit_upload_field(message.value_mut())
-            {
-                return result;
-            }
-        }
-    }
-
     pub(crate) fn enqueue_owned_message(&self, message: impl Into<InspectorJson>) -> bool {
-        let envelope = match self.prepare_output(message.into()) {
-            Ok(envelope) => envelope,
+        let available_pending_bytes = self.pending_byte_budget.available();
+        let serialization_limit = self.max_message_bytes.min(available_pending_bytes);
+        let message = match serialize_owned_message_with_limit(message, serialization_limit) {
+            Ok(message) => message,
             Err(BoundedJsonError::LimitExceeded { .. }) => {
                 tracing::warn!(
                     max_message_bytes = self.max_message_bytes,
-                    available_pending_bytes = self.pending_byte_budget.available(),
-                    max_pending_bytes = self.pending_byte_budget.limit(),
+                    available_pending_bytes,
                     "closing CDP frontend after oversized protocol message"
                 );
                 self.close();
@@ -209,6 +165,19 @@ impl CdpSocketSink {
                 self.close();
                 return false;
             }
+        };
+        let Some(pending_bytes) = self.pending_byte_budget.try_reserve(message.len()) else {
+            tracing::warn!(
+                message_bytes = message.len(),
+                max_pending_bytes = self.pending_byte_budget.limit(),
+                "closing CDP frontend after outbound byte budget overflow"
+            );
+            self.close();
+            return false;
+        };
+        let envelope = ProtocolOutputEnvelope {
+            message,
+            _pending_bytes: pending_bytes,
         };
         if self
             .output_tx
@@ -265,38 +234,6 @@ impl CdpSocketSink {
                 close_rx,
             },
         )
-    }
-}
-
-// Prefer original bytes to the redundant, potentially lossy and heavily escaped
-// text. Never truncate either representation or change the upload itself.
-fn omit_upload_field(message: &mut Value) -> bool {
-    match message.get("method").and_then(Value::as_str) {
-        Some("Network.requestWillBeSent" | "Fetch.requestPaused" | "Fetch.authRequired") => {
-            let Some(request) = message
-                .pointer_mut("/params/request")
-                .and_then(Value::as_object_mut)
-            else {
-                return false;
-            };
-            request.remove("postData").is_some() || request.remove("postDataEntries").is_some()
-        }
-        Some("Target.receivedMessageFromTarget") => {
-            // Non-flat sessions carry the original notification as a JSON string.
-            // Decode it only on overflow. Leave unrelated Inspector payloads intact.
-            let Some(Value::String(inner)) = message.pointer_mut("/params/message") else {
-                return false;
-            };
-            let Ok(mut event) = serde_json::from_str(inner) else {
-                return false;
-            };
-            if !omit_upload_field(&mut event) {
-                return false;
-            }
-            *inner = event.to_string();
-            true
-        }
-        _ => false,
     }
 }
 
