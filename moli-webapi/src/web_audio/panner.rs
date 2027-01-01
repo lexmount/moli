@@ -13,7 +13,7 @@ const POSITION: [&str; 3] = ["positionX", "positionY", "positionZ"];
 const ORIENTATION: [&str; 3] = ["orientationX", "orientationY", "orientationZ"];
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PannerNode, enumerable)]
+#[webapi(interface = web_api_interfaces::PannerNode, enumerable, signature)]
 struct PrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = set_enum, data = v8str(scope, PANNING_MODEL))]
     panning_model: (),

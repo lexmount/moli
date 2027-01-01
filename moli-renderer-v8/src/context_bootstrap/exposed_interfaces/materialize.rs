@@ -376,14 +376,13 @@ fn finish_materialized_interface<'s>(
     let id = metadata.id;
     let public_interface = match metadata.kind {
         ConstructorKind::HtmlElement => {
-            let proxy =
-                html_element_constructor_with_early_sanity_trap(scope, constructor, metadata.name)
-                    .ok_or_else(|| {
-                        anyhow!(
-                            "failed to create HTML constructor sanity proxy for `{}`",
-                            metadata.name
-                        )
-                    })?;
+            let proxy = html_element_constructor_with_early_sanity_trap(scope, constructor)
+                .ok_or_else(|| {
+                    anyhow!(
+                        "failed to create HTML constructor sanity proxy for `{}`",
+                        metadata.name
+                    )
+                })?;
             set_interface_prototype_constructor(scope, constructor_prototype, proxy.into())?;
             v8::Local::<v8::Object>::from(proxy)
         }

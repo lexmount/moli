@@ -14,7 +14,7 @@ use crate::{
 };
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGAnimationElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGAnimationElement, enumerable, signature)]
 struct SvgAnimationDeclaration {
     #[webapi(accessor_property = "targetElement", resolved_getter = target_element_getter)]
     target_element: (),

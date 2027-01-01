@@ -74,7 +74,7 @@ struct TrackSlots<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaStream, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaStream, enumerable, signature)]
 struct StreamPrototype {
     #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, ID))]
     id: (),
@@ -101,7 +101,7 @@ struct StreamPrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaStreamTrack, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaStreamTrack, enumerable, signature)]
 struct TrackPrototype {
     #[webapi(accessor_property, getter = source_slot_getter, data = v8str(scope, KIND))]
     kind: (),

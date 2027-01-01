@@ -17,7 +17,7 @@ use moli_webapi::window_values::{
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaSession, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaSession, enumerable, signature)]
 struct MediaSessionPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = metadata, resolved_setter = set_metadata)]
     metadata: (),
