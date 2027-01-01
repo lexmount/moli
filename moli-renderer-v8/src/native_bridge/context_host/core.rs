@@ -207,9 +207,31 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         handle: DomHandle,
     ) {
-        if !self.dom_agent_state.has_node_stack_trace_capture_interest() {
-            return;
+        if self.dom_agent_state.has_node_stack_trace_capture_interest() {
+            self.record_node_creation_stack_trace(scope, handle);
         }
+    }
+
+    pub(in crate::native_bridge) fn capture_element_creation_stack_trace(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        element: v8::Local<'_, v8::Object>,
+    ) {
+        // Custom element construction returns a wrapper. Only resolve it
+        // back to a node if a DevTools session requested creation stacks.
+        if self.dom_agent_state.has_node_stack_trace_capture_interest()
+            && let Ok((_, handle)) =
+                crate::native_bridge::node_runtime_and_handle_from_object(scope, element)
+        {
+            self.record_node_creation_stack_trace(scope, handle);
+        }
+    }
+
+    fn record_node_creation_stack_trace(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        handle: DomHandle,
+    ) {
         let Some(document_id) = self.document_id_for_backend_node_identity_handle(handle) else {
             return;
         };
