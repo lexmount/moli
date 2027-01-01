@@ -45,7 +45,7 @@ pub fn supports_image_mime_essence(essence: &str) -> bool {
     }
     let essence = match essence {
         "image/x-png" | "image/apng" => "image/png",
-        "image/pjpeg" => "image/jpeg",
+        "image/jpg" | "image/pjpeg" => "image/jpeg",
         _ => essence,
     };
     ImageFormat::from_mime_type(essence)

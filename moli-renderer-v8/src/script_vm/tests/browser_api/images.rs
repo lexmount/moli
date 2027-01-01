@@ -2644,6 +2644,7 @@ async fn picture_selects_the_first_supported_type_hint() {
         (" IMAGE/PNG; charset=ignored ", "first"),
         ("image/x-png", "first"),
         ("image/apng", "first"),
+        ("image/jpg", "first"),
         ("image/pjpeg", "first"),
         ("image/svg+xml", "first"),
         ("image/tiff", "second"),
