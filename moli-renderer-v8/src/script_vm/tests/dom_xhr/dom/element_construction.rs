@@ -654,3 +654,24 @@ fn create_element_respects_html_and_xml_document_kinds() {
         .unwrap();
     assert_eq!(result, "MiXeD||mixed|http://www.w3.org/1999/xhtml");
 }
+
+#[test]
+fn child_registry_definitions_stay_with_the_owning_document() {
+    let mut vm = new_parsed_test_vm("https://custom-elements.test/", "<!doctype html><body>");
+    let result = vm.eval(
+        r#"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  class Outer extends HTMLElement {}
+  class Inner extends child.HTMLElement {}
+  customElements.define('x-shared', Outer);
+  child.customElements.define('x-shared', Inner);
+  const inner = child.document.createElement('x-shared');
+  const outer = document.createElement('x-shared');
+  return [inner instanceof Inner, outer instanceof Outer,
+          child.customElements.get('x-shared') === Inner, customElements.get('x-shared') === Outer].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "true|true|true|true");
+}
