@@ -685,7 +685,7 @@ impl<'s> WebIdlConverter<'s> for moli_webidl_callback::WebIdlCallbackFunction {
     }
 }
 
-impl<'s> WebIdlConverter<'s> for moli_webidl_callback::WebIdlCallbackInterface {
+impl<'s> WebIdlConverter<'s> for moli_webidl_callback::LocalWebIdlCallbackInterface<'s> {
     type Options = ();
 
     fn convert(
@@ -706,12 +706,27 @@ impl<'s> WebIdlConverter<'s> for moli_webidl_callback::WebIdlCallbackInterface {
             .unwrap_or(current_context);
         let incumbent_context = scope.get_incumbent_context().unwrap_or(current_context);
 
-        Ok(moli_webidl_callback::WebIdlCallbackInterface::new(
-            scope,
+        Ok(moli_webidl_callback::LocalWebIdlCallbackInterface::new(
             callback,
             relevant_context,
             incumbent_context,
         ))
+    }
+}
+
+impl<'s> WebIdlConverter<'s> for moli_webidl_callback::WebIdlCallbackInterface {
+    type Options = ();
+
+    fn convert(
+        scope: &mut v8::PinScope<'s, '_>,
+        value: v8::Local<'s, v8::Value>,
+        context: Context,
+        options: &Self::Options,
+    ) -> Result<Self, WebIdlError> {
+        let local = moli_webidl_callback::LocalWebIdlCallbackInterface::convert(
+            scope, value, context, options,
+        )?;
+        Ok(local.root(scope))
     }
 }
 
@@ -1716,6 +1731,23 @@ mod tests {
         let callback = v8::Local::new(scope, &callback);
         let incumbent_scope = std::pin::pin!(v8::BackupIncumbentScope::new(incumbent_context));
         let _incumbent_scope = incumbent_scope.init();
+
+        let local = moli_webidl_callback::LocalWebIdlCallbackInterface::convert(
+            scope,
+            callback.into(),
+            Context::argument("Test.callback", 1),
+            &(),
+        )
+        .unwrap();
+        assert_eq!(local.callback(), callback);
+        assert_eq!(local.relevant_context(), relevant_context);
+        assert_eq!(local.incumbent_context(), incumbent_context);
+        assert!(!local.callable_at_conversion());
+        let reopened = local.root(scope).local(scope);
+        assert_eq!(reopened.callback(), callback);
+        assert_eq!(reopened.relevant_context(), relevant_context);
+        assert_eq!(reopened.incumbent_context(), incumbent_context);
+        assert!(!reopened.callable_at_conversion());
 
         let converted = WebIdlCallbackInterface::convert(
             scope,

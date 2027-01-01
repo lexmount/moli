@@ -20,7 +20,9 @@ mod invocation;
 mod rooted_callback;
 
 pub use callback_function::{PreparedWebIdlCallbackFunction, WebIdlCallbackFunction};
-pub use callback_interface::{PreparedWebIdlCallbackInterface, WebIdlCallbackInterface};
+pub use callback_interface::{
+    LocalWebIdlCallbackInterface, PreparedWebIdlCallbackInterface, WebIdlCallbackInterface,
+};
 pub use invocation::{
     WebIdlCallbackInvocation, WebIdlCallbackResolutionFailure, invoke_webidl_callback,
     invoke_webidl_callback_function, with_webidl_callback_contexts,

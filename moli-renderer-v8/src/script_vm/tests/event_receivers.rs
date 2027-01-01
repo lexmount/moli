@@ -312,3 +312,57 @@ fn borrowed_progress_events_expose_the_original_byte_counts() {
     })()"#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn event_listener_conversion_keeps_the_original_object_through_reentry_and_gc() {
+    fn collect_garbage<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        _: v8::FunctionCallbackArguments<'s>,
+        _: v8::ReturnValue<'s>,
+    ) {
+        scope.low_memory_notification();
+    }
+
+    let mut vm = new_storage_page_task_executor_test_vm("https://listener-local.test/");
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let collect = v8::Function::new(scope, collect_garbage).unwrap();
+        let global = scope.get_current_context().global(scope);
+        let name = crate::util::v8str(scope, "collect");
+        assert_eq!(global.set(scope, name.into(), collect.into()), Some(true));
+        Ok(())
+    })
+    .unwrap();
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(
+        r#"(() => {
+      const child = document.querySelector('iframe').contentWindow;
+      const {addEventListener: add, removeEventListener: remove} = child.EventTarget.prototype;
+      for (const target of [document.createElement('div'), new EventTarget()]) {
+        const calls = [];
+        const listener = new child.Object();
+        listener.handleEvent = () => calls.push('old');
+        add.call(target, 'probe', listener, {
+          get capture() {
+            listener.handleEvent = function(e) {
+              calls.push(this === listener && e.target === target ? 'original' : 'wrong');
+            };
+            add.call(target, 'probe', listener);
+            collect();
+            return false;
+          }
+        });
+        target.dispatchEvent(new Event('probe'));
+        remove.call(target, 'probe', listener, {get capture() { collect(); return false; }});
+        target.dispatchEvent(new Event('probe'));
+        if (calls.join() !== 'original') throw Error('lost listener identity: ' + calls);
+        add.call(target, 'probe', {handleEvent() { calls.push('retained'); }}, {once: true});
+        collect();
+        target.dispatchEvent(new Event('probe'));
+        target.dispatchEvent(new Event('probe'));
+        if (calls.join() !== 'original,retained') throw Error('lost stored callback: ' + calls);
+      }
+    })()"#,
+    )
+    .unwrap();
+}

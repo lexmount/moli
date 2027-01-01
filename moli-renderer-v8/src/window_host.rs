@@ -194,10 +194,9 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     let passive = options
         .passive
         .unwrap_or_else(|| default_passive_value(host, target, call.event_type.as_str_lossy()));
-    let callback = v8::Local::<v8::Object>::try_from(listener.value(scope))
-        .expect("converted EventListener must remain an object");
-    let callback_relevant_context = listener.relevant_context(scope);
-    let incumbent_context = listener.incumbent_context(scope);
+    let callback = listener.callback();
+    let callback_relevant_context = listener.relevant_context();
+    let incumbent_context = listener.incumbent_context();
     let Some(callback_id) = host.register_target_event_listener(
         scope,
         target,
@@ -312,8 +311,7 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
         throw_type_error(scope, "Illegal invocation");
         return;
     };
-    let callback = v8::Local::<v8::Object>::try_from(listener.value(scope))
-        .expect("converted EventListener must remain an object");
+    let callback = listener.callback();
     host.remove_registered_event_listener(
         scope,
         target,

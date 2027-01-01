@@ -246,6 +246,7 @@ pub(crate) fn simple_object_event_target_register_webidl_listener<'s>(
     let Some(registry) = simple_object_event_listener_registry(scope, target) else {
         return;
     };
+    let listener = listener.local(scope);
     let listener = simple_object_event_listener_parts(scope, listener);
     simple_object_event_target_register_resolved_listener(
         scope,
@@ -342,7 +343,7 @@ pub(super) fn simple_object_event_target_remove_listener_in_registry<'s>(
     let Some(listener) = call.listener else {
         return;
     };
-    let listener = listener.value(scope);
+    let listener = listener.callback().into();
     simple_object_event_remove_listener_from_registry(
         scope,
         registry,
@@ -880,13 +881,11 @@ fn remove_simple_object_event_type_order<'s>(
 
 fn simple_object_event_listener_parts<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    listener: webidl::WebIdlCallbackInterface,
+    listener: webidl::LocalWebIdlCallbackInterface<'s>,
 ) -> SimpleObjectResolvedEventListener<'s> {
-    let callback_value = listener.value(scope);
-    let callback = v8::Local::<v8::Object>::try_from(callback_value)
-        .expect("converted EventListener callback must remain an object");
-    let relevant_context = listener.relevant_context(scope);
-    let incumbent_context = listener.incumbent_context(scope);
+    let callback = listener.callback();
+    let relevant_context = listener.relevant_context();
+    let incumbent_context = listener.incumbent_context();
     let (relevant_context_anchor, incumbent_context_anchor) =
         simple_callback_context_anchors_for_contexts(scope, relevant_context, incumbent_context);
     SimpleObjectResolvedEventListener {

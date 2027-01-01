@@ -1,5 +1,59 @@
 use super::rooted_callback::RootedCallback;
 
+/// A callback interface converted for use within the current handle scope.
+/// Keep the original object, both realms and callability across reentrant
+/// argument conversion. Only callbacks that outlive this scope need rooting.
+#[derive(Clone, Copy)]
+pub struct LocalWebIdlCallbackInterface<'s> {
+    callback: v8::Local<'s, v8::Object>,
+    relevant_context: v8::Local<'s, v8::Context>,
+    incumbent_context: v8::Local<'s, v8::Context>,
+    callable_at_conversion: bool,
+}
+
+impl<'s> LocalWebIdlCallbackInterface<'s> {
+    pub fn new(
+        callback: v8::Local<'s, v8::Object>,
+        relevant_context: v8::Local<'s, v8::Context>,
+        incumbent_context: v8::Local<'s, v8::Context>,
+    ) -> Self {
+        Self {
+            callback,
+            relevant_context,
+            incumbent_context,
+            callable_at_conversion: callback.is_callable(),
+        }
+    }
+
+    pub fn callback(self) -> v8::Local<'s, v8::Object> {
+        self.callback
+    }
+
+    pub fn relevant_context(self) -> v8::Local<'s, v8::Context> {
+        self.relevant_context
+    }
+
+    pub fn incumbent_context(self) -> v8::Local<'s, v8::Context> {
+        self.incumbent_context
+    }
+
+    pub fn callable_at_conversion(self) -> bool {
+        self.callable_at_conversion
+    }
+
+    pub fn root(self, scope: &mut v8::PinScope<'s, '_>) -> WebIdlCallbackInterface {
+        WebIdlCallbackInterface {
+            rooted: RootedCallback::new(
+                scope,
+                self.callback,
+                self.relevant_context,
+                self.incumbent_context,
+            ),
+            callable_at_conversion: self.callable_at_conversion,
+        }
+    }
+}
+
 /// A rooted single-operation Web IDL callback interface and the Realm anchors
 /// captured at conversion.
 ///
@@ -19,9 +73,15 @@ impl WebIdlCallbackInterface {
         relevant_context: v8::Local<'s, v8::Context>,
         incumbent_context: v8::Local<'s, v8::Context>,
     ) -> Self {
-        Self {
-            rooted: RootedCallback::new(scope, callback, relevant_context, incumbent_context),
-            callable_at_conversion: callback.is_callable(),
+        LocalWebIdlCallbackInterface::new(callback, relevant_context, incumbent_context).root(scope)
+    }
+
+    pub fn local<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> LocalWebIdlCallbackInterface<'s> {
+        LocalWebIdlCallbackInterface {
+            callback: self.rooted.callback(scope),
+            relevant_context: self.rooted.relevant_context(scope),
+            incumbent_context: self.rooted.incumbent_context(scope),
+            callable_at_conversion: self.callable_at_conversion,
         }
     }
 
