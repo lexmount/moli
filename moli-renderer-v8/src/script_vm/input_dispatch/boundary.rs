@@ -74,12 +74,18 @@ impl PreparedPointerEvent<'_> {
             sampled,
             ["pointerout", "pointerleave", "pointerover", "pointerenter"],
             |name, target, related, coordinates| {
-                let related = related_target_value(scope, related);
+                let related = related_target_value(scope, runtime_ptr, related);
                 let boundary = Self {
                     coordinates,
                     ..self
                 };
-                if let Some(event) = boundary.construct_with_related_target(scope, name, related) {
+                if let Some(event) = boundary.construct_with_related_target(
+                    scope,
+                    runtime_ptr,
+                    target,
+                    name,
+                    related,
+                ) {
                     let _ = dispatch_public_event(scope, runtime_ptr, target, event);
                 }
             },
@@ -107,7 +113,7 @@ pub(super) fn update_mouse_boundary(
         sampled,
         ["mouseout", "mouseleave", "mouseover", "mouseenter"],
         |name, target, related, coordinates| {
-            let related = related_target_value(scope, related);
+            let related = related_target_value(scope, runtime_ptr, related);
             if let Some(event) = construct_mouse_event_with_related_target_for_target(
                 scope,
                 runtime_ptr,

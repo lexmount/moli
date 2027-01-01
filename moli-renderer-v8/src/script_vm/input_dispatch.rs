@@ -48,7 +48,7 @@ use crate::native_bridge::element::{
     activate_handle_via_keyboard, cache_input_files_from_selected_files,
     construct_drag_event_with_related_target, construct_keyboard_event,
     construct_mouse_event_for_target, construct_mouse_event_with_detail_for_target,
-    construct_mouse_event_with_related_target_for_target, construct_pointer_event,
+    construct_mouse_event_with_related_target_for_target, construct_pointer_event_for_target,
     construct_simple_event, construct_touch_event_with_points, construct_wheel_event_for_target,
     contenteditable_editing_host, dispatch_click_event, dispatch_public_event,
     input_surface_hit_test, input_target_in_document, is_disabled_form_control,
@@ -78,9 +78,17 @@ use crate::{
 
 fn related_target_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
     handle: Option<DomHandle>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    node_wrapper_from_handle(scope, handle?).map(Into::into)
+    let handle = handle?;
+    let context =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, handle)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .wrap_handle(scope, runtime_ptr, handle)
+        .map(Into::into)
 }
 
 /// Native input arrives in root viewport coordinates. The headless input
@@ -249,7 +257,7 @@ fn dispatch_native_drag_event<'s>(
     let context =
         crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, target)?;
     let scope = &mut v8::ContextScope::new(scope, context);
-    let related = related_target_value(scope, related);
+    let related = related_target_value(scope, runtime_ptr, related);
     let event = construct_drag_event_with_related_target(
         scope,
         event_type,
@@ -647,13 +655,19 @@ impl From<RendererPointerEventProperties> for MousePointerInput {
     }
 }
 
+/// Chromium takes movement from whole screen pixels, so it adds up to the
+/// distance between the integer positions that mouse events report.
+fn movement_between(from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
+    (to.0.floor() - from.0.floor(), to.1.floor() - from.1.floor())
+}
+
 impl MousePointerInput {
     fn movement(&self) -> (f64, f64) {
         let Some(last) = self.samples.last() else {
             return (0., 0.);
         };
         let start = self.previous_position.unwrap_or(self.samples[0].position);
-        (last.position.0 - start.0, last.position.1 - start.1)
+        movement_between(start, last.position)
     }
 }
 
@@ -781,19 +795,25 @@ impl PreparedPointerEvent<'_> {
     fn construct<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        target: DomHandle,
         event_name: &str,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        self.construct_with_related_target(scope, event_name, None)
+        self.construct_with_related_target(scope, runtime_ptr, target, event_name, None)
     }
 
     fn construct_with_related_target<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        target: DomHandle,
         event_name: &str,
         related: Option<v8::Local<'s, v8::Value>>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        construct_pointer_event(
+        construct_pointer_event_for_target(
             scope,
+            runtime_ptr,
+            target,
             event_name,
             self.coordinates,
             self.button,
@@ -808,6 +828,8 @@ impl PreparedPointerEvent<'_> {
     fn construct_move<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        target: DomHandle,
         event_name: &str,
         input: &MousePointerInput,
         transform: Option<LayoutTransform2D>,
@@ -818,11 +840,13 @@ impl PreparedPointerEvent<'_> {
             let (px, py) = previous.replace((x, y)).unwrap_or((x, y));
             let point = InputPosition::headless(x, y)
                 .coordinates(transform)
-                .with_movement((x - px, y - py));
+                .with_movement(movement_between((px, py), (x, y)));
             (point, sample.sampled_at)
         });
-        construct_pointer_event(
+        construct_pointer_event_for_target(
             scope,
+            runtime_ptr,
+            target,
             event_name,
             self.coordinates.with_movement(input.movement()),
             self.button,
@@ -843,7 +867,7 @@ impl PreparedPointerEvent<'_> {
         let id = self.pointer.pointer_id;
         let (lost, pending) = unsafe { &mut *runtime_ptr }.begin_pointer_capture_transition(id);
         let dispatch = move |scope: &mut v8::PinScope<'s, '_>, name, target| {
-            if let Some(event) = self.construct(scope, name) {
+            if let Some(event) = self.construct(scope, runtime_ptr, target, name) {
                 if let Some(trigger) = trigger {
                     moli_webapi::events::state::inherit_event_time_stamp(scope, event, trigger);
                 }
@@ -1330,7 +1354,9 @@ impl ScriptVm {
                     .active_pointer_capture_target(id)
                     .or_else(last_target);
                 cancel.coordinates = coordinates_for(target);
-                let event = cancel.construct(scope, "pointercancel");
+                let event = target.and_then(|target| {
+                    cancel.construct(scope, runtime_ptr, target, "pointercancel")
+                });
                 if let (Some(target), Some(event)) = (target, event) {
                     let _ = dispatch_public_event(scope, runtime_ptr, target, event);
                 }
@@ -1779,7 +1805,12 @@ impl ScriptVm {
             let initial_transform = transform_for(initial_target);
             let mut pointer_data = PreparedPointerEvent {
                 coordinates: position.coordinates(initial_transform),
-                button,
+                // A move changes no button, whichever one is held.
+                button: if event_name == "mousemove" {
+                    -1
+                } else {
+                    button
+                },
                 buttons,
                 pointer,
                 modifiers,
@@ -1792,19 +1823,24 @@ impl ScriptVm {
                 let trigger = if is_move {
                     pointer_data.construct_move(
                         scope,
+                        runtime_ptr,
+                        initial_target,
                         "pointerrawupdate",
                         &input,
                         initial_transform,
                     )
                 } else {
-                    pointer_data.construct(scope, name)
+                    pointer_data.construct(scope, runtime_ptr, initial_target, name)
                 };
                 let Some(trigger) = trigger else {
                     return Ok(input_dispatch_outcome(false));
                 };
                 if !is_move
                     && let Some(sample) = input.samples.last()
-                    && let Some(clock) = moli_webapi::performance::clock::current(scope)
+                    && let Some(clock) = trigger.get_creation_context(scope).and_then(|context| {
+                        let scope = &mut v8::ContextScope::new(scope, context);
+                        moli_webapi::performance::clock::current(scope)
+                    })
                 {
                     let time = clock
                         .relative_millis(moli_time::monotonic_epoch_millis_at(sample.sampled_at));
@@ -1896,9 +1932,14 @@ impl ScriptVm {
                         return Ok(input_dispatch_outcome(false));
                     };
                     input_document = next_document;
-                    let Some(event) =
-                        pointer_data.construct_move(scope, name, &input, next_transform)
-                    else {
+                    let Some(event) = pointer_data.construct_move(
+                        scope,
+                        runtime_ptr,
+                        next_target,
+                        name,
+                        &input,
+                        next_transform,
+                    ) else {
                         return Ok(input_dispatch_outcome(false));
                     };
                     pointer_data.process_capture(scope, runtime_ptr, Some(event));
@@ -2249,7 +2290,9 @@ impl ScriptVm {
                         modifiers,
                     };
                     unsafe { &mut *runtime_ptr }.set_pointer_buttons_active(pointer_id, false);
-                    let event = cancel.construct(scope, "pointercancel");
+                    let event = cancel_target.and_then(|target| {
+                        cancel.construct(scope, runtime_ptr, target, "pointercancel")
+                    });
                     if let (Some(target), Some(event)) = (cancel_target, event) {
                         let _ = dispatch_public_event(scope, runtime_ptr, target, event);
                     }
@@ -2772,7 +2815,9 @@ impl ScriptVm {
                     modifiers: 0,
                 };
                 'pointer: {
-                    let Some(event) = data.construct(scope, event_name_for_pointer) else {
+                    let Some(event) =
+                        data.construct(scope, runtime_ptr, chosen_target, event_name_for_pointer)
+                    else {
                         break 'pointer;
                     };
                     // Pending capture still belongs to the previous active Document.

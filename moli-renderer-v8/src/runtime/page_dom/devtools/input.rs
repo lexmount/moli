@@ -37,7 +37,21 @@ impl PageVm {
                 ..Default::default()
             });
         }
-        let pointer = pointer.into();
+        let mut pointer = pointer.into();
+        if pointer.samples.is_empty()
+            && pointer.properties.pointer_type == "mouse"
+            && matches!(event_name, "mousemove" | "mousedown" | "mouseup")
+        {
+            // Protocol input delivers one position at a time. Give it the same
+            // movement, coalesced event and timing as input from the shell.
+            pointer.previous_position = self.vm_mut().last_mouse_position.replace((x, y));
+            pointer
+                .samples
+                .push(crate::runtime::RendererViewportPointerSample {
+                    position: (x, y),
+                    sampled_at: std::time::Instant::now(),
+                });
+        }
         #[cfg(feature = "molio")]
         let tracks_viewport_cursor = pointer.properties.pointer_type == "mouse"
             && matches!(event_name, "mousemove" | "mousedown" | "mouseup" | "wheel");
