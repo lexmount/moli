@@ -48,6 +48,11 @@ fn svg_element_receivers() {
 }
 
 #[test]
+fn document_import_realms() {
+    check_cases(include_str!("document_import_realms.js"), 240);
+}
+
+#[test]
 fn document_node_realms() {
     check_cases(include_str!("document_node_realms.js"), 816);
 }
