@@ -82,7 +82,7 @@ impl ExposedInterfaceTemplateRegistry {
             if let Some(id) = metadata.id_by_name(descriptor.interface.name())
                 && !matches!(templates[id.index()].builder, TemplateBuilder::Override(_))
             {
-                templates[id.index()].builder = TemplateBuilder::Native;
+                templates[id.index()].builder = TemplateBuilder::Reflector;
             }
         }
         // Record callback ancestors before materializing any template.

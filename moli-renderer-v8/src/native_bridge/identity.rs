@@ -690,6 +690,16 @@ impl BridgeIdentityStore {
             .map(ReflectorId::from_index)
     }
 
+    /// The caller needs only a tree node. Avoid cloning a general
+    /// bridge handle, which can also own style and collection data.
+    #[inline]
+    pub(super) fn node_handle(&self, reflector: ReflectorId) -> Option<DomHandle> {
+        match self.reflector_handles.get_index(reflector.index()?)? {
+            BridgeHandle::Node(handle) => Some(*handle),
+            _ => None,
+        }
+    }
+
     pub(super) fn bridge_handle(&self, reflector_id: ReflectorId) -> Option<BridgeHandle> {
         self.reflector_handles
             .get_index(reflector_id.index()?)

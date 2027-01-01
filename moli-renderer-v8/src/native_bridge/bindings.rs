@@ -132,7 +132,7 @@ pub(crate) fn prepare_node_instance_template<'s>(
     let templates = NodeWrapperTemplates::for_isolate(scope);
     if let Some(slot) = templates.entries.get(name) {
         let template = constructor.instance_template(scope);
-        assert!(template.set_internal_field_count(2));
+        assert_eq!(template.internal_field_count(), 1);
         install_node_wrapper_template(scope, template, slot.descriptor);
     }
 }
@@ -162,10 +162,9 @@ impl NodeWrapperTemplate {
         let prototype_name = self.descriptor.interface.name();
         let factory = self.factory(scope);
         factory.interface.ensure_ready(scope)?;
-        let wrapper = factory.objects.new_instance(scope)?;
-        if let Some(id) = reflector_id {
-            set_reflector_id(scope, wrapper, id);
-        }
+        let wrapper = factory
+            .objects
+            .new_instance_with_handle(scope, reflector_id.map(ReflectorId::raw))?;
         if matches!(prototype_name, "Document" | "HTMLDocument" | "XMLDocument") {
             crate::context_bootstrap::install_constructed_document_location_runtime_state(
                 scope, wrapper,

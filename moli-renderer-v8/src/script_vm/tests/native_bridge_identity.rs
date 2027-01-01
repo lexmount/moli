@@ -17,13 +17,34 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
         let native = v8::Local::<v8::Object>::try_from(value).unwrap();
         let (owner, handle) = node_runtime_and_handle_from_object(scope, native).unwrap();
         assert_eq!(owner, host_ptr);
-        assert_eq!(native.internal_field_count(), 2);
-        let type_field = native.get_internal_field(scope, 0).unwrap();
-        assert!(v8::Local::<v8::Uint32>::try_from(type_field).is_ok());
+        assert_eq!(native.internal_field_count(), 1);
+        let field = native.get_internal_field(scope, 0).unwrap();
+        assert!(v8::Local::<v8::Uint32>::try_from(field).is_err());
         assert!(crate::web_api_interfaces::HTMLDivElement::is_instance(
             scope, native
         ));
-        let reflector = native.get_internal_field(scope, 1).unwrap();
+        let id = moli_webapi_declare::web_api_object_handle(scope, native).unwrap();
+        let reflector = v8::Number::new(scope, id as f64);
+
+        // Copying the payload does not give a private shell a Node brand.
+        let shell = moli_webapi_declare::web_api_object(scope);
+        assert!(shell.set_internal_field(0, field));
+        assert!(NativeNodeReference::from_object(scope, shell).is_none());
+
+        // Neither a boxed handle nor a legacy positive ID is a live node.
+        let boxed = v8::Local::<v8::Number>::try_from(field)
+            .unwrap()
+            .to_object(scope)
+            .unwrap();
+        for invalid in [v8::Local::<v8::Data>::from(boxed), reflector.into()] {
+            assert!(native.set_internal_field(0, invalid));
+            assert!(node_runtime_and_handle_from_object(scope, native).is_err());
+        }
+        assert!(native.set_internal_field(0, field));
+        assert_eq!(
+            node_runtime_and_handle_from_object(scope, native).unwrap(),
+            (owner, handle)
+        );
 
         // The same numeric value in a collection's descriptor slot must
         // never resolve through the node reflector table, even with a host.
@@ -32,7 +53,7 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
         crate::web_api_interfaces::HTMLCollection::DESCRIPTOR
             .initialize(scope, collection)
             .unwrap();
-        assert!(collection.set_internal_field(1, reflector));
+        assert!(collection.set_internal_field(1, reflector.into()));
         let token = v8::Object::new(scope);
         assert!(
             collection.set_internal_field(crate::native_bridge::WRAPPER_HOST_FIELD, token.into())
@@ -46,7 +67,7 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
             let scope = &mut v8::ContextScope::new(scope, context);
             let template = moli_webapi_declare::web_api_object_template(scope, 3);
             let object = template.new_instance(scope).unwrap();
-            assert!(object.set_internal_field(1, reflector));
+            assert!(object.set_internal_field(1, reflector.into()));
             crate::web_api_interfaces::Node::DESCRIPTOR
                 .initialize(scope, object)
                 .unwrap();
@@ -76,13 +97,10 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
         assert_eq!((node.runtime_ptr, node.handle), (owner, handle));
 
         // ToNumber would convert a boxed ID back to the genuine reflector.
-        let boxed = v8::Local::<v8::Number>::try_from(reflector)
-            .unwrap()
-            .to_object(scope)
-            .unwrap();
+        let boxed = reflector.to_object(scope).unwrap();
         assert!(unowned.set_internal_field(1, boxed.into()));
         assert!(NativeNodeReference::from_object(scope, unowned).is_none());
-        assert!(unowned.set_internal_field(1, reflector));
+        assert!(unowned.set_internal_field(1, reflector.into()));
 
         for state in [
             ContextHostLifecycle::Detached,
@@ -209,4 +227,40 @@ fn window_registry_borrowing_preserves_constructor_ownership_and_promise_errors(
         assert(other.document.createElement(name) instanceof Entry, 'element upgrade');
         "#,
     );
+}
+
+#[test]
+fn attributes_need_no_type_or_reflector_field() {
+    let mut vm = new_storage_test_vm("https://attribute-identity.test/");
+    vm.eval(
+        r#"(() => {
+        const div = document.createElement('div');
+        div.id = 'initial';
+        globalThis.attr = div.getAttributeNode('id');
+        const nodeType = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType').get;
+        const nodeName = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName').get;
+        Object.setPrototypeOf(attr, null);
+        if (nodeType.call(attr) !== 2 || nodeName.call(attr) !== 'id')
+            throw new Error('wrong attribute');
+        div.removeAttributeNode(attr);
+        if (nodeType.call(attr) !== 2 || !Node.prototype.isSameNode.call(attr, attr))
+            throw new Error('lost detached attribute');
+    })()"#,
+    )
+    .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "attr");
+        let attr =
+            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        assert_eq!(attr.internal_field_count(), 0);
+        assert!(crate::web_api_interfaces::Node::is_instance(scope, attr));
+        assert!(crate::web_api_interfaces::Attr::is_instance(scope, attr));
+        assert!(!crate::web_api_interfaces::Element::is_instance(
+            scope, attr
+        ));
+        assert!(moli_webapi_declare::web_api_object_handle(scope, attr).is_none());
+        Ok(())
+    })
+    .unwrap();
 }

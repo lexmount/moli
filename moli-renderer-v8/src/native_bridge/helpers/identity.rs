@@ -6,7 +6,13 @@ use anyhow::{Context, bail, ensure};
 fn object_reflector_id(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
+    fields: usize,
 ) -> anyhow::Result<ReflectorId> {
+    if fields == 1 {
+        return moli_webapi_declare::web_api_object_handle(scope, object)
+            .map(ReflectorId::from_raw)
+            .context("node has no live reflector");
+    }
     let value = object
         .get_internal_field(scope, 1)
         .context("wrapper has no reflector")?;
@@ -27,8 +33,9 @@ pub(in crate::native_bridge) fn bridge_handle_from_object(
 ) -> anyhow::Result<(*mut PageScriptHost, BridgeHandle)> {
     // Only the third field can change the producer. Ordinary nodes and
     // tokens go straight to their creation context without a private lookup.
-    let context = match object.internal_field_count() {
-        2 => object.get_creation_context(scope),
+    let fields = object.internal_field_count();
+    let context = match fields {
+        1 | 2 => object.get_creation_context(scope),
         3 => {
             let object = v8::Local::new(scope, object);
             // Collection and iterator IDs can equal a valid reflector ID.
@@ -51,10 +58,10 @@ pub(in crate::native_bridge) fn bridge_handle_from_object(
                 .unwrap_or(object)
                 .get_creation_context(scope)
         }
-        count => bail!("wrapper has {count} internal fields, expected 2 or 3"),
+        count => bail!("wrapper has {count} internal fields, expected 1, 2 or 3"),
     }
     .context("native wrapper has no creation context")?;
-    let reflector_id = object_reflector_id(scope, object)?;
+    let reflector_id = object_reflector_id(scope, object, fields)?;
     let runtime_ptr = context_host_ptr_from_context_slot(context)
         .context("native wrapper's creation context has no PageScriptHost")?;
     let handle = unsafe { &*runtime_ptr }

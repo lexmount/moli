@@ -104,6 +104,46 @@ impl<'s> WebApiInstance<'s> {
         Self::resolve_matching(scope, object, ReceiverFilter::OneOf(interfaces))
     }
 
+    pub(crate) fn accepts_descriptor(
+        scope: &v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        interface: WebApiInterfaceDescriptor,
+    ) -> bool {
+        #[cfg(test)]
+        signature_tests::RESOLVED.update(|n| n + 1);
+        let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() else {
+            return false;
+        };
+        let registry = registry.borrow();
+        let types = &registry.types;
+        let Some(base) = types
+            .catalog
+            .and_then(|c| interface.index_in(c))
+            .or_else(|| types.lookup(interface.name()))
+        else {
+            return false;
+        };
+        if let Some(value) = read_identity_field(scope, object) {
+            // A typed argument needs only its declared interface. Check a
+            // ready reflector against the native base without resolving its
+            // concrete class. Guarded descendants can still carry an ID.
+            if let Some(owner) = registry.constructors.get(base)
+                && owner.identity == Identity::Handle
+                && object.internal_field_count() == 1
+                && handle_ready(value)
+            {
+                return v8::Local::new(scope, &owner.exact[0]).has_instance(object.into());
+            }
+            if let Some(id) = type_id(value) {
+                return types.implements_index(id, base) && registry.owns_field(scope, object, id);
+            }
+            if object.internal_field_count() != 1 || !handle_ready(value) {
+                return false;
+            }
+        }
+        registry.template_id(scope, object, Some(base)).is_some()
+    }
+
     pub(crate) fn resolve_descriptor(
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
@@ -178,19 +218,51 @@ struct TypeEntry {
     declared: bool,
 }
 
-// Only our native templates reserve the first field. An unrelated V8
-// embedder can store the same number in a field of its own.
+// Positive host indices are represented by negative Numbers to keep them
+// disjoint from legacy Uint32 type IDs. No bits encode an interface.
+const MAX_HANDLE: u64 = (1 << 53) - 1;
 const TYPE_ID: usize = 0;
 
 #[inline]
-fn read_id<'s>(scope: &v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> Option<usize> {
+fn decode_handle(value: v8::Local<'_, v8::Data>) -> Option<u64> {
+    let n = -v8::Local::<v8::Number>::try_from(value).ok()?.value();
+    // Converting back rules out fractions without a separate truncation.
+    // The bounds also exclude saturated conversions, infinities and NaN.
+    let id = n as i64;
+    (id > 0 && id <= MAX_HANDLE as i64 && id as f64 == n).then_some(id as u64)
+}
+
+fn handle_ready(value: v8::Local<'_, v8::Value>) -> bool {
+    decode_handle(value.into()).is_some() || value.is_null()
+}
+
+/// Read the payload of a native wrapper. This does not check its type or
+/// authorize access to a host. The caller must use its owning realm.
+#[inline]
+pub fn web_api_object_handle(
+    scope: &v8::PinScope<'_, '_>,
+    object: v8::Local<'_, v8::Object>,
+) -> Option<u64> {
+    let field = object.get_internal_field(scope, 0)?;
+    decode_handle(field)
+}
+
+#[inline]
+fn read_identity_field<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Value>> {
     #[cfg(test)]
     signature_tests::READ_IDS.update(|n| n + 1);
+    let field = object.get_internal_field(scope, TYPE_ID)?;
+    v8::Local::<v8::Value>::try_from(field).ok()
+}
+
+#[inline]
+fn read_id<'s>(scope: &v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> Option<usize> {
     // The Data -> Uint32 cast also calls IsNumber. Once we have a Value,
     // IsUint32 alone checks the exact type without coercing the field.
-    let field = object.get_internal_field(scope, TYPE_ID)?;
-    let value = v8::Local::<v8::Value>::try_from(field).ok()?;
-    type_id(value)
+    type_id(read_identity_field(scope, object)?)
 }
 
 #[inline]
@@ -366,6 +438,14 @@ pub fn signed_instance<'s>(
         });
     };
     let ty = if id == expected {
+        if target.internal_field_count() == 1
+            && scope
+                .get_slot::<Rc<RefCell<TypeRegistry>>>()?
+                .borrow()
+                .reserved_handle_slot(scope, target, id)
+        {
+            return None;
+        }
         InstanceType::Catalog(catalog)
     } else if catalog.implements(id, expected) {
         if !owns_signed_subtype(scope, target, expected, id) {
@@ -424,11 +504,9 @@ fn owns_signed_subtype(
         return false;
     };
     let registry = registry.borrow();
-    registry
-        .constructors
-        .get(base)
-        .is_some_and(|set| set.descendants == [id])
-        || registry.owns_field(scope, target, id)
+    registry.constructors.get(base).is_some_and(|set| {
+        set.descendants == [id] && !registry.reserved_handle_slot(scope, target, id)
+    }) || registry.owns_field(scope, target, id)
 }
 
 struct TypeRegistry {
@@ -438,6 +516,9 @@ struct TypeRegistry {
     shells: OnceCell<v8::Global<v8::FunctionTemplate>>,
     constructors: Vec<ConstructorTemplates>,
     template_ids: Vec<usize>,
+    handle_ids: Vec<usize>,
+    handle_roots: Vec<usize>,
+    last_handle: Cell<Option<usize>>,
     // Unknown-type consumers such as structured clone often ask twice.
     // Cache only the candidate index. Always check the actual native object.
     last_factory: Cell<Option<usize>>,
@@ -448,6 +529,7 @@ enum Identity {
     #[default]
     TypeField,
     Template,
+    Handle,
 }
 
 #[derive(Default)]
@@ -608,6 +690,9 @@ fn registry<C>(scope: &mut v8::PinScope<'_, '_, C>) -> Rc<RefCell<TypeRegistry>>
         shells: OnceCell::new(),
         constructors: Vec::new(),
         template_ids: Vec::new(),
+        handle_ids: Vec::new(),
+        handle_roots: Vec::new(),
+        last_handle: Cell::new(None),
         last_factory: Cell::new(None),
         types: RegisteredTypes::default(),
     }));
@@ -748,6 +833,9 @@ pub enum WebApiConstructor<'s> {
     /// Every result has its own canonical native template, including
     /// derived and factory-created objects. No identity refinements.
     Canonical(v8::Local<'s, v8::FunctionTemplate>),
+    /// A native reflector allocated by [`WebApiObjectTemplate`]. Its only
+    /// field stores the host handle.
+    Handle(v8::Local<'s, v8::FunctionTemplate>),
 }
 
 impl<'s> From<v8::Local<'s, v8::FunctionTemplate>> for WebApiConstructor<'s> {
@@ -759,9 +847,10 @@ impl<'s> From<v8::Local<'s, v8::FunctionTemplate>> for WebApiConstructor<'s> {
 impl<'s> WebApiConstructor<'s> {
     pub fn template(self) -> v8::Local<'s, v8::FunctionTemplate> {
         match self {
-            Self::Callback(template) | Self::Initialized(template) | Self::Canonical(template) => {
-                template
-            }
+            Self::Callback(template)
+            | Self::Initialized(template)
+            | Self::Canonical(template)
+            | Self::Handle(template) => template,
         }
     }
 }
@@ -809,7 +898,34 @@ pub fn register_web_api_constructor<'s>(
         }
     }
     let instance = template.instance_template(scope);
-    let identity = if matches!(constructor, WebApiConstructor::Canonical(_)) {
+    let identity = if matches!(constructor, WebApiConstructor::Handle(_)) {
+        if instance.internal_field_count() > 1
+            || registry.types.catalog.and_then(|c| interface.index_in(c)) != Some(id)
+            || !registry.constructors[id].exact.is_empty()
+        {
+            return Err(BindError::new(
+                "native handles require a unique static template",
+            ));
+        }
+        // Catalog order is depth first, so reverse order visits subtypes
+        // before any of their ancestors, regardless of registration order.
+        let index = registry.handle_ids.partition_point(|&other| other > id);
+        registry.handle_ids.insert(index, id);
+        // Only keep the outermost templates for layout checks. A base can
+        // be registered after its children.
+        let catalog = registry.types.catalog.unwrap();
+        if !registry
+            .handle_roots
+            .iter()
+            .any(|&root| catalog.implements(id, root))
+        {
+            registry
+                .handle_roots
+                .retain(|&root| !catalog.implements(root, id));
+            registry.handle_roots.push(id);
+        }
+        Identity::Handle
+    } else if matches!(constructor, WebApiConstructor::Canonical(_)) {
         if instance.internal_field_count() == 0
             && registry.types.catalog.is_some_and(|catalog| {
                 interface.index_in(catalog) == Some(id) && catalog.entries[id].end == id + 1
@@ -1044,6 +1160,28 @@ impl TypeRegistry {
         self.constructors.get(id)?.exact.first()
     }
 
+    // A malformed handle must not be accepted as a legacy ID, even if
+    // the number names the template itself or one of its ancestors.
+    fn reserved_handle_slot(
+        &self,
+        scope: &v8::PinScope<'_, '_>,
+        object: v8::Local<'_, v8::Object>,
+        id: usize,
+    ) -> bool {
+        if self.handle_roots.is_empty() || object.internal_field_count() != 1 {
+            return false;
+        }
+        let handle = self
+            .constructors
+            .get(id)
+            .is_some_and(|owner| owner.identity == Identity::Handle);
+        self.handle_roots.iter().any(|&root| {
+            (handle || self.types.implements_index(root, id))
+                && v8::Local::new(scope, &self.constructors[root].exact[0])
+                    .has_instance(object.into())
+        })
+    }
+
     fn owns_field(
         &self,
         scope: &v8::PinScope<'_, '_>,
@@ -1052,6 +1190,9 @@ impl TypeRegistry {
     ) -> bool {
         #[cfg(test)]
         signature_tests::OWNERSHIP_CHECKS.update(|n| n + 1);
+        if self.reserved_handle_slot(scope, object, id) {
+            return false;
+        }
         let matches = |root: &v8::Global<v8::FunctionTemplate>| {
             v8::Local::new(scope, root).has_instance(object.into())
         };
@@ -1095,7 +1236,30 @@ impl TypeRegistry {
         false
     }
 
-    // Fieldless factories own the identity themselves. A JS prototype,
+    fn handle_id(
+        &self,
+        scope: &v8::PinScope<'_, '_>,
+        object: v8::Local<'_, v8::Object>,
+        base: Option<usize>,
+    ) -> Option<usize> {
+        let catalog = self.types.catalog?;
+        let matches = |&id: &usize| {
+            base.is_none_or(|base| catalog.implements(id, base))
+                && v8::Local::new(scope, &self.constructors[id].exact[0])
+                    .has_instance(object.into())
+        };
+        if let Some(id) = self.last_handle.get().filter(matches) {
+            return Some(id);
+        }
+        let id = self.handle_ids.iter().copied().find(matches)?;
+        // A cached base would also accept a more specific native wrapper.
+        if catalog.entries[id].end == id + 1 {
+            self.last_handle.set(Some(id));
+        }
+        Some(id)
+    }
+
+    // Native factories own the identity themselves. A JS prototype,
     // constructor name or field count never proves template membership.
     fn template_id(
         &self,
@@ -1103,11 +1267,18 @@ impl TypeRegistry {
         object: v8::Local<'_, v8::Object>,
         base: Option<usize>,
     ) -> Option<usize> {
-        if self.template_ids.is_empty()
-            || !object.is_api_wrapper()
-            || object.internal_field_count() != 0
-        {
+        if !object.is_api_wrapper() {
             return None;
+        }
+        match object.internal_field_count() {
+            0 if !self.template_ids.is_empty() => {}
+            1 if !self.handle_ids.is_empty() => {
+                let field = object.get_internal_field(scope, 0)?;
+                let value = v8::Local::<v8::Value>::try_from(field).ok()?;
+                handle_ready(value).then_some(())?;
+                return self.handle_id(scope, object, base);
+            }
+            _ => return None,
         }
         let matches = |&id: &usize| {
             let owner = &self.constructors[id];
@@ -1193,6 +1364,7 @@ pub fn implements_interface<'s>(
 #[derive(Clone, Copy)]
 enum Initialization {
     NativeTemplate,
+    Handle,
     TypeField(u32),
 }
 
@@ -1225,6 +1397,17 @@ impl WebApiObjectTemplate {
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Result<v8::Local<'s, v8::Object>, BindError> {
+        self.new_instance_with_handle(scope, None)
+    }
+
+    /// Allocate a wrapper and publish its host handle before returning it.
+    /// A detached wrapper has no live handle. Its null field is distinct
+    /// from V8's provisional undefined field.
+    pub fn new_instance_with_handle<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        handle: Option<u64>,
+    ) -> Result<v8::Local<'s, v8::Object>, BindError> {
         // Opening the template checks its isolate. The registry belongs to
         // that isolate, while the object belongs to the current realm.
         let template = v8::Local::new(scope, &self.template);
@@ -1246,6 +1429,13 @@ impl WebApiObjectTemplate {
                         .template_id(scope, object, Some(id))
                         .ok_or_else(|| missing_field(name))?;
                     Initialization::NativeTemplate
+                } else if object.internal_field_count() == 1
+                    && registry.constructors.get(id).is_some_and(|owner| {
+                        owner.identity == Identity::Handle
+                            && v8::Local::new(scope, &owner.exact[0]).has_instance(object.into())
+                    })
+                {
+                    Initialization::Handle
                 } else {
                     if !registry.owns_field(scope, object, id) {
                         return Err(missing_field(name));
@@ -1257,8 +1447,20 @@ impl WebApiObjectTemplate {
                 *self.initialization.get_or_init(|| initialization)
             }
         };
-        if let Initialization::TypeField(id) = initialization {
-            write_id(scope, object, id, name)?;
+        match (initialization, handle) {
+            (Initialization::Handle, handle) => {
+                let value: v8::Local<v8::Value> = match handle {
+                    None => v8::null(scope).into(),
+                    Some(id @ 1..=MAX_HANDLE) => v8::Number::new(scope, -(id as f64)).into(),
+                    _ => return Err(BindError::new("invalid native handle")),
+                };
+                if !object.set_internal_field(0, value.into()) {
+                    return Err(missing_field(name));
+                }
+            }
+            (Initialization::TypeField(id), None) => write_id(scope, object, id, name)?,
+            (Initialization::NativeTemplate, None) => {}
+            (_, Some(_)) => return Err(BindError::new("unexpected native handle")),
         }
         Ok(object)
     }
@@ -1331,6 +1533,12 @@ fn commit_identity<'s>(
             .ok_or_else(|| missing_field(interface));
     };
     let field = v8::Local::<v8::Value>::try_from(field).map_err(|_| missing_field(interface))?;
+    if object.internal_field_count() == 1 && handle_ready(field) {
+        return registry
+            .handle_id(scope, object, Some(id))
+            .map(|_| ())
+            .ok_or_else(|| missing_field(interface));
+    }
     // Only an empty slot can begin initialization. A populated but invalid
     // slot must not be silently overwritten by a later constructor or factory.
     if !field.is_undefined() {

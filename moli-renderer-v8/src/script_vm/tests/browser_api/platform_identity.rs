@@ -377,7 +377,7 @@ fn canonical_factories_need_no_type_slot_for_native_identity() {
 }
 
 #[test]
-fn platform_wrappers_keep_their_type_in_the_first_field() {
+fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
     let mut vm = new_storage_test_vm("https://field-zero.test/");
     vm.eval(r#"(() => {
         const a = document.createElement('div');
@@ -417,10 +417,16 @@ fn platform_wrappers_keep_their_type_in_the_first_field() {
             let id = target
                 .get_internal_field(scope, 0)
                 .unwrap_or_else(|| panic!("missing field on {name} at {index}"));
-            assert!(
-                v8::Local::<v8::Uint32>::try_from(id).is_ok(),
-                "{name} at {index}"
-            );
+            if matches!(index, 0 | 11 | 12 | 26) {
+                assert_eq!(target.internal_field_count(), 1, "{name} at {index}");
+                assert!(instance.implements(scope, crate::web_api_interfaces::Node::DESCRIPTOR));
+                assert!(v8::Local::<v8::Uint32>::try_from(id).is_err());
+            } else {
+                assert!(
+                    v8::Local::<v8::Uint32>::try_from(id).is_ok(),
+                    "{name} at {index}"
+                );
+            }
             assert!(target.set_internal_field(0, v8::undefined(scope).into()));
             assert!(
                 moli_webapi_declare::web_api_object_type(scope, value).is_none(),

@@ -1111,3 +1111,137 @@ fn factory_identity_survives_borrowing_and_has_no_writable_type_slot() {
         }
     }
 }
+
+#[test]
+fn native_handles_are_never_type_numbers_and_require_the_registered_template() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    interfaces::CATALOG.install(scope, []).unwrap();
+    crate::enable_web_api_signatures(scope);
+    let base = interfaces::Base::DESCRIPTOR;
+    let sample = interfaces::Sample::DESCRIPTOR;
+    let sibling = interfaces::Sibling::DESCRIPTOR;
+    let parent = base.illegal_constructor_template(scope);
+    let child = sample.illegal_constructor_template(scope);
+    let other = sibling.illegal_constructor_template(scope);
+    child.inherit(parent);
+    other.inherit(parent);
+    for (interface, template) in [(sibling, other), (sample, child), (base, parent)] {
+        crate::register_web_api_constructor(
+            scope,
+            interface,
+            crate::WebApiConstructor::Handle(template),
+        )
+        .unwrap();
+    }
+    let prototype = parent.prototype_template(scope);
+    Batch::initialize_prototype_template(scope, prototype);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let template = child.instance_template(scope);
+    let raw = template.new_instance(scope).unwrap();
+    assert!(crate::web_api_object_type(scope, raw).is_none());
+    assert!(sample.initialize(scope, raw).is_err());
+    for descriptor in [base, sample, sibling] {
+        let id = descriptor.static_identity().unwrap().1;
+        let value = v8::Integer::new_from_unsigned(scope, id as u32);
+        assert!(raw.set_internal_field(0, value.into()));
+        assert!(!base.is_instance(scope, raw));
+        assert!(sample.resolve_instance(scope, raw).is_none());
+        assert!(crate::web_api_object_type(scope, raw).is_none());
+        assert!(super::signed_instance(scope, raw, base).is_none());
+        assert!(super::signed_instance(scope, raw, sample).is_none());
+        assert!(base.initialize(scope, raw).is_err());
+        assert!(sample.initialize(scope, raw).is_err());
+    }
+    let make = |scope: &mut v8::PinScope<'_, '_>, interface| {
+        crate::WebApiObjectTemplate::new(v8::Global::new(scope, template), interface)
+    };
+    let factory = make(scope, sample);
+    assert!(
+        make(scope, sibling)
+            .new_instance_with_handle(scope, Some(1))
+            .is_err()
+    );
+    for value in [
+        -0.0,
+        -0.25,
+        -1.5,
+        -(super::MAX_HANDLE as f64 + 1.0),
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ] {
+        let field = v8::Number::new(scope, value);
+        assert!(raw.set_internal_field(0, field.into()));
+        assert!(crate::web_api_object_handle(scope, raw).is_none());
+        assert!(!base.is_instance(scope, raw));
+        assert!(sample.resolve_instance(scope, raw).is_none());
+        assert!(crate::web_api_object_type(scope, raw).is_none());
+    }
+    for id in [0, super::MAX_HANDLE + 1, u64::MAX] {
+        assert!(factory.new_instance_with_handle(scope, Some(id)).is_err());
+    }
+    for id in [None, Some(1), Some(2), Some(super::MAX_HANDLE)] {
+        let obj = factory.new_instance_with_handle(scope, id).unwrap();
+        assert_eq!(obj.internal_field_count(), 1);
+        assert_eq!(crate::web_api_object_handle(scope, obj), id);
+        assert_eq!(
+            crate::web_api_object_type(scope, obj).unwrap().name(),
+            "Sample"
+        );
+        base.initialize(scope, obj).unwrap();
+        sample.initialize(scope, obj).unwrap();
+        assert!(sibling.initialize(scope, obj).is_err());
+        assert!(sibling.resolve_instance(scope, obj).is_none());
+        let unrelated = crate::web_api_object(scope);
+        let field = obj.get_internal_field(scope, 0).unwrap();
+        assert!(unrelated.set_internal_field(0, field));
+        assert!(crate::web_api_object_type(scope, unrelated).is_none());
+        assert!(sample.initialize(scope, unrelated).is_err());
+        context
+            .global(scope)
+            .set(scope, v8str(scope, "obj").into(), obj.into())
+            .unwrap();
+        READ_IDS.set(0);
+        assert!(eval(scope, "obj.regular() === undefined"));
+        assert_eq!(READ_IDS.get(), 0);
+        assert!(eval(
+            scope,
+            "obj.identify() === 'Sample' && obj.excluded() === undefined"
+        ));
+    }
+}
+
+#[test]
+fn a_base_cannot_initialize_the_handle_slot_of_a_native_child() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    interfaces::CATALOG.install(scope, []).unwrap();
+    let base = interfaces::Base::DESCRIPTOR;
+    let sample = interfaces::Sample::DESCRIPTOR;
+    let parent = base.illegal_constructor_template(scope);
+    let child = sample.illegal_constructor_template(scope);
+    child.inherit(parent);
+    register_web_api_constructor(scope, base, parent).unwrap();
+    crate::register_web_api_constructor(scope, sample, crate::WebApiConstructor::Handle(child))
+        .unwrap();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let child_template = child.instance_template(scope);
+    let object = child_template.new_instance(scope).unwrap();
+    assert!(base.initialize(scope, object).is_err());
+    assert!(
+        crate::WebApiObjectTemplate::new(v8::Global::new(scope, child_template), base)
+            .new_instance(scope)
+            .is_err()
+    );
+    let value = v8::Integer::new_from_unsigned(scope, base.static_identity().unwrap().1 as u32);
+    assert!(object.set_internal_field(0, value.into()));
+    assert!(!base.is_instance(scope, object));
+    assert!(super::signed_instance(scope, object, base).is_none());
+    let parent = parent.instance_template(scope).new_instance(scope).unwrap();
+    base.initialize(scope, parent).unwrap();
+    assert!(base.is_instance(scope, parent));
+}
