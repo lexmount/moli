@@ -3048,3 +3048,26 @@ fn text_input_type_change_keeps_the_focused_range() {
         .unwrap();
     assert_eq!(result, "true|1|4|backward|true");
 }
+
+#[test]
+fn selection_conversion_that_blurs_a_control_preserves_the_new_focus() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms.test/",
+        r#"<!doctype html><body><input value="abcde"><button>next</button>"#,
+    );
+    let result = vm.eval(
+        r#"
+(() => {
+  const input = document.querySelector('input');
+  const button = document.querySelector('button');
+  input.focus();
+  input.setSelectionRange(1, 2);
+  getSelection().removeAllRanges();
+  let calls = 0;
+  input.selectionEnd = {valueOf() { calls++; button.focus(); return 4; }};
+  return [document.activeElement === button, getSelection().rangeCount, input.selectionEnd, calls].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "true|0|4|1");
+}
