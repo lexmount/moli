@@ -28,15 +28,15 @@ const TRACKS: &str = "__moliSourceBufferTracks";
 const MAX_APPEND_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaSource, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaSource, enumerable, signature)]
 struct SourcePrototype {
-    #[webapi(accessor_property, getter = source_state)]
+    #[webapi(accessor_property, resolved_getter = source_state)]
     ready_state: (),
-    #[webapi(accessor_property, getter = duration, setter = set_duration)]
+    #[webapi(accessor_property, resolved_getter = duration, resolved_setter = set_duration)]
     duration: (),
-    #[webapi(accessor_property, getter = lists, data = v8str(scope, SOURCE_BUFFERS))]
+    #[webapi(accessor_property, resolved_getter = lists, data = v8str(scope, SOURCE_BUFFERS))]
     source_buffers: (),
-    #[webapi(accessor_property, getter = lists, data = v8str(scope, ACTIVE_BUFFERS))]
+    #[webapi(accessor_property, resolved_getter = lists, data = v8str(scope, ACTIVE_BUFFERS))]
     active_source_buffers: (),
     #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onsourceopen"))]
     onsourceopen: (),
@@ -44,20 +44,20 @@ struct SourcePrototype {
     onsourceclose: (),
     #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onsourceended"))]
     onsourceended: (),
-    #[webapi(method, length = 1, callback = add_source_buffer)]
+    #[webapi(method, length = 1, resolved_callback = add_source_buffer)]
     add_source_buffer: (),
-    #[webapi(method, length = 0, callback = end_of_stream)]
+    #[webapi(method, length = 0, resolved_callback = end_of_stream)]
     end_of_stream: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SourceBuffer, enumerable)]
+#[webapi(interface = web_api_interfaces::SourceBuffer, enumerable, signature)]
 struct BufferPrototype {
-    #[webapi(accessor_property, getter = updating)]
+    #[webapi(accessor_property, resolved_getter = updating)]
     updating: (),
-    #[webapi(accessor_property, getter = buffered)]
+    #[webapi(accessor_property, resolved_getter = buffered)]
     buffered: (),
-    #[webapi(accessor_property, getter = timestamp_offset, setter = set_timestamp_offset)]
+    #[webapi(accessor_property, resolved_getter = timestamp_offset, resolved_setter = set_timestamp_offset)]
     timestamp_offset: (),
     #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onupdatestart"))]
     onupdatestart: (),
@@ -67,13 +67,17 @@ struct BufferPrototype {
     onupdateend: (),
     #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onerror"))]
     onerror: (),
-    #[webapi(method, length = 1, callback = append_buffer)]
+    #[webapi(method, length = 1, resolved_callback = append_buffer)]
     append_buffer: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SourceBufferList, enumerable)]
+#[webapi(interface = web_api_interfaces::SourceBufferList, enumerable, signature)]
 struct ListPrototype {
+    #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onaddsourcebuffer"))]
+    onaddsourcebuffer: (),
+    #[webapi(accessor_property, getter = handler, setter = set_handler, data = v8str(scope, "onremovesourcebuffer"))]
+    onremovesourcebuffer: (),
     #[webapi(accessor_property, getter = list_length)]
     length: (),
     #[webapi(intrinsic_data_property = v8::Intrinsic::ArrayProtoValues, symbol = "iterator")]
@@ -92,6 +96,20 @@ struct BufferObject<'s> {
 struct ListObject<'s> {
     #[webapi(slot = MEDIA_SOURCE)]
     source: v8::Local<'s, v8::Object>,
+}
+
+#[derive(webidl::WebIdlEnum)]
+#[webidl(name = "EndOfStreamError", rename_all = "lowercase")]
+enum EndOfStreamError {
+    Network,
+    Decode,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "MediaSource.endOfStream")]
+struct EndOfStreamArgs {
+    #[webidl(name = "error", converter = "enum")]
+    _error: Option<EndOfStreamError>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -123,18 +141,11 @@ pub(super) fn install<'s>(
             template.prototype_template(scope),
         ),
         "SourceBufferList" => {
-            ListPrototype::initialize_prototype_template(scope, template.prototype_template(scope))
+            ListPrototype::initialize_prototype_template(scope, template.prototype_template(scope));
+            install_list_index(template.instance_template(scope));
         }
         _ => {}
     }
-}
-
-fn target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    moli_webapi_declare::web_api_object_target(scope, object)
-        .expect("validated media-source receiver")
 }
 
 pub(super) fn media_source_object<'s>(
@@ -241,20 +252,22 @@ fn source_attachment<'s>(
 
 fn source_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let source = target(scope, args.this());
+    let source = instance.target();
     let state = state(scope, source);
     rv.set(v8str(scope, state).into());
 }
 
 fn duration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let source = target(scope, args.this());
+    let source = instance.target();
     let duration = get_private_value(scope, source, DURATION)
         .and_then(|value| value.number_value(scope))
         .unwrap_or(f64::NAN);
@@ -263,6 +276,7 @@ fn duration<'s>(
 
 fn set_duration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -272,7 +286,7 @@ fn set_duration<'s>(
     if value.is_nan() || value < 0.0 {
         return crate::util::throw_type_error(scope, "MediaSource duration must be nonnegative.");
     }
-    let source = target(scope, args.this());
+    let source = instance.target();
     let Some((host, media)) = open_source(scope, source) else {
         return;
     };
@@ -303,6 +317,7 @@ fn invalid_state(scope: &mut v8::PinScope<'_, '_>) {
 
 fn add_source_buffer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -322,7 +337,7 @@ fn add_source_buffer<'s>(
             "NotSupportedError",
         );
     };
-    let source = target(scope, args.this());
+    let source = instance.target();
     let Some((host, media)) = open_source(scope, source) else {
         return;
     };
@@ -361,10 +376,14 @@ fn add_source_buffer<'s>(
 
 fn end_of_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let source = target(scope, args.this());
+    if webidl::parse_args::<EndOfStreamArgs>(scope, &args).is_none() {
+        return;
+    }
+    let source = instance.target();
     let Some((host, media)) = open_source(scope, source) else {
         return;
     };
@@ -385,10 +404,11 @@ fn end_of_stream<'s>(
 
 fn lists<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let source = target(scope, args.this());
+    let source = instance.target();
     let key = args.data().to_rust_string_lossy(scope);
     if let Some(list) = get_private_object(scope, source, &key) {
         rv.set(list.into());
@@ -398,18 +418,13 @@ fn lists<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let template = v8::ObjectTemplate::new(scope);
-    template.set_indexed_property_handler(
-        v8::IndexedPropertyHandlerConfiguration::new()
-            .getter(index)
-            .query(query_index),
-    );
-    let Some(list) = template.new_instance(scope) else {
+    let Ok(list) = web_api_interfaces::SourceBufferList::DESCRIPTOR.bind_indexed(
+        scope,
+        ListObject::new(source),
+        install_list_index,
+    ) else {
         return;
     };
-    if ListObject::new(source).bind_into(scope, list).is_err() {
-        return;
-    }
     initialize_simple_event_target(scope, list);
     set_private_value(scope, source, &key, list.into());
     rv.set(list.into());
@@ -444,8 +459,16 @@ fn list_length<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let list = target(scope, args.this());
+    let list = args.this();
     rv.set_uint32(list_buffers(scope, list).map_or(0, |buffers| buffers.length()));
+}
+
+fn install_list_index(template: v8::Local<'_, v8::ObjectTemplate>) {
+    template.set_indexed_property_handler(
+        v8::IndexedPropertyHandlerConfiguration::new()
+            .getter(index)
+            .query(query_index),
+    );
 }
 
 fn index<'s>(
@@ -480,10 +503,11 @@ fn query_index<'s>(
 
 fn updating<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let buffer = target(scope, args.this());
+    let buffer = instance.target();
     rv.set_bool(flag(scope, buffer, UPDATING));
 }
 
@@ -516,10 +540,11 @@ fn buffer_tracks<'s>(
 
 fn buffered<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let buffer = target(scope, args.this());
+    let buffer = instance.target();
     let Some((host, media, _)) = buffer_attachment(scope, buffer) else {
         return;
     };
@@ -535,15 +560,17 @@ fn offset<'s>(scope: &mut v8::PinScope<'s, '_>, buffer: v8::Local<'s, v8::Object
 
 fn timestamp_offset<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let buffer = target(scope, args.this());
+    let buffer = instance.target();
     rv.set_double(offset(scope, buffer));
 }
 
 fn set_timestamp_offset<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -555,7 +582,7 @@ fn set_timestamp_offset<'s>(
         Ok(value) => value.0,
         Err(error) => return webidl::throw_error(scope, &error),
     };
-    let buffer = target(scope, args.this());
+    let buffer = instance.target();
     if buffer_attachment(scope, buffer).is_none() {
         return;
     }
@@ -568,6 +595,7 @@ fn set_timestamp_offset<'s>(
 
 fn append_buffer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -582,7 +610,7 @@ fn append_buffer<'s>(
         Ok(data) => data,
         Err(error) => return webidl::throw_error(scope, &error),
     };
-    let buffer = target(scope, args.this());
+    let buffer = instance.target();
     let Some((host, media, source)) = buffer_attachment(scope, buffer) else {
         return;
     };

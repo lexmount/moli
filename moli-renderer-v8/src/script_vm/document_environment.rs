@@ -1,5 +1,3 @@
-use crate::content_security_policy::ContentSecurityPolicy;
-
 use super::*;
 
 pub(crate) struct ScriptVmCapturedDocumentEnvironment {
@@ -127,6 +125,15 @@ impl ScriptVm {
             .forces_opaque_origin;
         self.document_runtime
             .set_main_navigation_policy_container(policy);
+        let is_opaque = self
+            .document_runtime
+            .document_sandbox_policy()
+            .forces_opaque_origin;
+        if was_opaque != is_opaque {
+            self._context_host
+                .borrow_mut()
+                .refresh_main_document_object_url_access();
+        }
         // A deferred Context reads the policy during bootstrap.
         let _ = self.with_current_main_world_scope(|scope, host_ptr| {
             let key = unsafe { &*host_ptr }.main_default_world_security_token_key();
@@ -142,7 +149,6 @@ impl ScriptVm {
                 context.global(scope),
                 host.cross_origin_isolated(),
             );
-            let is_opaque = host.document_sandbox_policy().forces_opaque_origin;
             if was_opaque != is_opaque {
                 let origin = if is_opaque {
                     "null".into()
@@ -157,13 +163,6 @@ impl ScriptVm {
             }
             Ok(())
         });
-    }
-
-    pub(crate) fn document_content_security_policies(&self) -> Vec<ContentSecurityPolicy> {
-        self._context_host
-            .borrow()
-            .document_content_security_policies()
-            .to_vec()
     }
 
     pub(crate) fn set_stored_document_start_scripts(&mut self, scripts: &[DocumentStartScript]) {
@@ -277,7 +276,7 @@ impl ScriptVm {
         .map(|_| ())
     }
 
-    pub(crate) fn stylesheet_preload_media_matches(&self, media: Option<&str>) -> bool {
+    pub(crate) fn preload_media_matches(&self, media: Option<&str>) -> bool {
         let Some(media) = media.map(str::trim).filter(|media| !media.is_empty()) else {
             return true;
         };

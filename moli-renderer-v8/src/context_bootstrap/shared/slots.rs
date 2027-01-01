@@ -12,6 +12,7 @@ pub(in crate::context_bootstrap) const WINDOW_NAVIGATION_SLOT: &str = "__moliWin
 pub(in crate::context_bootstrap) const WINDOW_SCREEN_SLOT: &str = "__moliWindowScreen";
 pub(in crate::context_bootstrap) const WINDOW_CRYPTO_SLOT: &str = "__moliWindowCrypto";
 pub(in crate::context_bootstrap) const WINDOW_PERFORMANCE_SLOT: &str = "__moliWindowPerformance";
+pub(in crate::context_bootstrap) const WINDOW_VIEWPORT_SLOT: &str = "__moliWindowViewport";
 pub(in crate::context_bootstrap) const WINDOW_VISUAL_VIEWPORT_SLOT: &str =
     "__moliWindowVisualViewport";
 pub(in crate::context_bootstrap) const WINDOW_SPEECH_SYNTHESIS_SLOT: &str =
@@ -31,8 +32,6 @@ pub(in crate::context_bootstrap) const WINDOW_TOP_SLOT: &str = "__moliWindowTop"
 pub(in crate::context_bootstrap) const WINDOW_FRAMES_SLOT: &str = "__moliWindowFrames";
 // Each SimpleEventTarget stores its own listener registry directly under this key.
 pub(crate) use moli_webapi::event_target::SIMPLE_EVENT_TARGET_LISTENERS_SLOT;
-pub(in crate::context_bootstrap) const DOM_IMPLEMENTATION_SINGLETON_SLOT: &str =
-    "__moliDOMImplementationSingleton";
 pub(in crate::context_bootstrap) const SELECTION_RANGE_SLOT: &str = "__moliSelectionRange";
 
 pub(in crate::context_bootstrap) const MESSAGE_PORT_PEER_SLOT: &str = "__moliMessagePortPeer";
@@ -61,8 +60,6 @@ pub(in crate::context_bootstrap) const RESIZE_OBSERVER_TARGETS_SLOT: &str =
     "__moliResizeObserverTargets";
 pub(in crate::context_bootstrap) const RESIZE_OBSERVER_PENDING_TARGETS_SLOT: &str =
     "__moliResizeObserverPendingTargets";
-pub(in crate::context_bootstrap) const RESIZE_OBSERVER_SCHEDULED_SLOT: &str =
-    "__moliResizeObserverScheduled";
 pub(in crate::context_bootstrap) const PERFORMANCE_OBSERVER_CALLBACK_ID_SLOT: &str =
     "__moliPerformanceObserverCallbackId";
 pub(in crate::context_bootstrap) const PERFORMANCE_OBSERVER_CALLBACK_VALUE_SLOT: &str =
@@ -90,9 +87,7 @@ pub(in crate::context_bootstrap) const PERFORMANCE_OBSERVER_QUEUE_SLOT: &str =
 pub(in crate::context_bootstrap) const PERFORMANCE_OBSERVER_SUPPORTED_ENTRY_TYPES_SLOT: &str =
     "__moliPerformanceObserverSupportedEntryTypes";
 pub(in crate::context_bootstrap) const PERFORMANCE_ENTRIES_SLOT: &str = "__moliPerformanceEntries";
-pub(in crate::context_bootstrap) use moli_webapi::media_query_list::{
-    MEDIA_QUERY_LIST_MEDIA_SLOT, MEDIA_QUERY_LIST_ONCHANGE_SLOT,
-};
+pub(in crate::context_bootstrap) use moli_webapi::media_query_list::MEDIA_QUERY_LIST_ONCHANGE_SLOT;
 pub(in crate::context_bootstrap) use moli_webapi::streams::slots::{
     READABLE_STREAM_CONTROLLER_SLOT, READABLE_STREAM_HWM_SLOT, READABLE_STREAM_PENDING_READS_SLOT,
     STREAM_CONTROLLER_ALGORITHMS_SLOT, TRANSFORM_STREAM_READABLE_SLOT,

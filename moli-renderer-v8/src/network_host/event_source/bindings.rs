@@ -44,7 +44,7 @@ struct EventSourceObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::EventSource, enumerable)]
+#[webapi(interface = web_api_interfaces::EventSource, enumerable, signature)]
 struct EventSourceTemplateDeclaration {
     #[webapi(constant = "CONNECTING", value = EVENT_SOURCE_CONNECTING)]
     connecting: (),
@@ -60,7 +60,7 @@ struct EventSourceTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::EventSource)]
+#[webapi(interface = web_api_interfaces::EventSource, signature)]
 struct EventSourceAccessorsDeclaration {
     #[webapi(accessor_property, getter = event_source_url_getter, enumerable)]
     url: (),
@@ -556,7 +556,9 @@ fn dispatch_event_source_named_event<'s>(
     let Some(event_type_value) = v8_string(scope, event_type) else {
         return;
     };
-    let Some(event) = constructor.new_instance(scope, &[event_type_value.into()]) else {
+    let Ok(event) =
+        moli_v8_util::js::pending::construct(scope, constructor, &[event_type_value.into()])
+    else {
         return;
     };
     mark_event_trusted(scope, event);

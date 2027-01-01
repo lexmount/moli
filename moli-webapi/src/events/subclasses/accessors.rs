@@ -65,30 +65,33 @@ pub(super) fn before_unload_event_return_value_setter<'s>(
 
 pub(super) fn close_event_was_clean_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = event_private_value(scope, args.this(), CLOSE_EVENT_WAS_CLEAN_SLOT)
+    let value = event_private_value(scope, instance.target(), CLOSE_EVENT_WAS_CLEAN_SLOT)
         .unwrap_or_else(|| v8::Boolean::new(scope, false).into());
     rv.set(value);
 }
 
 pub(super) fn close_event_code_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = event_private_value(scope, args.this(), CLOSE_EVENT_CODE_SLOT)
+    let value = event_private_value(scope, instance.target(), CLOSE_EVENT_CODE_SLOT)
         .unwrap_or_else(|| v8::Number::new(scope, 0.0).into());
     rv.set(value);
 }
 
 pub(super) fn close_event_reason_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = event_private_value(scope, args.this(), CLOSE_EVENT_REASON_SLOT)
+    let value = event_private_value(scope, instance.target(), CLOSE_EVENT_REASON_SLOT)
         .unwrap_or_else(|| v8str(scope, "").into());
     rv.set(value);
 }
@@ -105,28 +108,37 @@ pub(super) fn track_event_track_getter_function<'s>(
 
 pub(super) fn clipboard_event_clipboard_data_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_subclass_kind(scope, args.this()) != Some(EventSubclassKind::ClipboardEvent) {
+    if event_subclass_kind(scope, instance.target()) != Some(EventSubclassKind::ClipboardEvent) {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    let value = event_private_value(scope, args.this(), CLIPBOARD_EVENT_CLIPBOARD_DATA_SLOT)
-        .unwrap_or_else(|| v8::null(scope).into());
+    let value = event_private_value(
+        scope,
+        instance.target(),
+        CLIPBOARD_EVENT_CLIPBOARD_DATA_SLOT,
+    )
+    .unwrap_or_else(|| v8::null(scope).into());
     rv.set(value);
 }
 
 pub(super) fn clipboard_change_event_types_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_subclass_kind(scope, args.this()) != Some(EventSubclassKind::ClipboardChangeEvent) {
+    if event_subclass_kind(scope, instance.target())
+        != Some(EventSubclassKind::ClipboardChangeEvent)
+    {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    let Some(value) = event_private_value(scope, args.this(), CLIPBOARD_CHANGE_EVENT_TYPES_SLOT)
+    let Some(value) =
+        event_private_value(scope, instance.target(), CLIPBOARD_CHANGE_EVENT_TYPES_SLOT)
     else {
         throw_type_error(scope, "Illegal invocation");
         return;
@@ -136,16 +148,21 @@ pub(super) fn clipboard_change_event_types_getter_function<'s>(
 
 pub(super) fn clipboard_change_event_change_id_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_subclass_kind(scope, args.this()) != Some(EventSubclassKind::ClipboardChangeEvent) {
+    if event_subclass_kind(scope, instance.target())
+        != Some(EventSubclassKind::ClipboardChangeEvent)
+    {
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    let Some(value) =
-        event_private_value(scope, args.this(), CLIPBOARD_CHANGE_EVENT_CHANGE_ID_SLOT)
-    else {
+    let Some(value) = event_private_value(
+        scope,
+        instance.target(),
+        CLIPBOARD_CHANGE_EVENT_CHANGE_ID_SLOT,
+    ) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };

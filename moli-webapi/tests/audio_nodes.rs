@@ -3,7 +3,7 @@ mod support;
 mod targets;
 
 use moli_v8_test_util::ensure_v8;
-use moli_v8_util::{set_private_value, v8str};
+use moli_v8_util::set_private_value;
 use moli_webapi::{interfaces, web_audio as audio};
 use std::pin::pin;
 use support::{eval, finish_template, illegal_constructor, install_errors, publish};
@@ -32,13 +32,6 @@ fn install<'s>(scope: &mut v8::PinScope<'s, '_>) {
     let context = v8::FunctionTemplate::new(scope, illegal_constructor);
     context.inherit(target);
     let prototype = context.prototype_template(scope);
-    let listener = v8::FunctionTemplate::new(scope, audio::listener::get);
-    prototype.set_accessor_property(
-        v8str(scope, "listener").into(),
-        Some(listener),
-        None,
-        Default::default(),
-    );
     audio::install(scope, context, "BaseAudioContext");
     audio::install_base_audio_context_node_factories(scope, prototype);
     finish_template(scope, interfaces::BaseAudioContext::DESCRIPTOR, context);
@@ -234,7 +227,9 @@ fn audio_graph_ports_contexts_and_native_parameters_survive_extraction() {
       const splitter = new ChannelSplitterNode(context, {numberOfOutputs: 4});
       check(merger.numberOfInputs === 3 && merger.numberOfOutputs === 1, 'merger ports');
       check(splitter.numberOfOutputs === 4 && splitter.channelCount === 4, 'splitter ports');
-      check(context.destination.numberOfOutputs === 0, 'terminal destination');
+      check(context.destination.connect(splitter) === splitter, 'capture destination output');
+      context.destination.disconnect(splitter);
+      throws('InvalidAccessError', () => context.destination.connect(new GainNode(otherContext)));
       check(context.listener === context.listener && context.listener instanceof AudioListener, 'listener');
       check(context.listener.forwardZ.value === -1, 'listener orientation');
       const getContext = Object.getOwnPropertyDescriptor(AudioNode.prototype, 'context').get;
@@ -350,7 +345,7 @@ fn audio_media_source_delegates_native_ownership_before_graph_binding() {
     );
     let media = v8::FunctionTemplate::new(scope, illegal_constructor);
     finish_template(scope, interfaces::HTMLMediaElement::DESCRIPTOR, media);
-    let element = v8::Object::new(scope);
+    let element = moli_webapi_declare::web_api_object(scope);
     interfaces::initialize(scope, element, "HTMLMediaElement").unwrap();
     publish(scope, "element", element);
     eval(
@@ -392,7 +387,12 @@ fn audio_port_counts_bound_connect_and_disconnect_indices() {
         const split = ctx.createChannelSplitter(3);
         const merge = ctx.createChannelMerger(2);
         check(source.numberOfInputs === 0 && source.numberOfOutputs === 1, 'source ports');
-        check(ctx.destination.numberOfInputs === 1 && ctx.destination.numberOfOutputs === 0, 'sink ports');
+        check(ctx.destination.numberOfInputs === 1 && ctx.destination.numberOfOutputs === 1, 'destination ports');
+        ctx.destination.connect(split, 0, 0);
+        throws('IndexSizeError', () => ctx.destination.connect(split, 1, 0));
+        throws('IndexSizeError', () => ctx.destination.disconnect(1));
+        ctx.destination.disconnect(split, 0, 0);
+        throws('InvalidAccessError', () => ctx.destination.disconnect(split));
         split.connect(merge, 2, 1);
         throws('IndexSizeError', () => split.connect(merge, 3, 1));
         throws('IndexSizeError', () => split.disconnect(merge, 2, 2));

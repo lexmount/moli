@@ -104,6 +104,13 @@ async fn run_cli_with_transport<W: Write>(
     stdout: &mut W,
     transport: ServeTransport,
 ) -> Result<()> {
+    #[cfg(all(
+        feature = "media-ext",
+        target_os = "macos",
+        target_pointer_width = "64"
+    ))]
+    moli_audio::output::install_system_output(moli_audio::output::OutputMode::MediaOnly);
+
     match cli.command {
         Commands::Fetch(mut args) => {
             reject_conflicting_stdin_sources(&args)?;
@@ -267,31 +274,37 @@ async fn run_cli_with_transport<W: Write>(
                     return Err(error);
                 }
 
+                // --fail skips interactions on a failed initial response. An
+                // interaction can replace the document, so check the final
+                // status and URL after it completes, before writing any output.
+                let eval_value = if let Some(expression) = eval_expression.as_deref()
+                    && (!args.fail || page.status() < 400)
+                {
+                    eval_output::evaluate(
+                        &mut page,
+                        expression,
+                        config.browser.layout_policy(),
+                        args.dump.is_some(),
+                    )
+                    .await
+                    .map_err(|error| {
+                        with_http_status_context(error, &args, page.status(), page.final_url().as_str())
+                    })?
+                } else {
+                    None
+                };
                 let page_status = page.status();
                 let final_url = page.final_url().clone();
                 let http_failure = http_status_failure(&args, page_status, final_url.as_str());
                 let with_output_context =
                     |error| with_http_status_context(error, &args, page_status, final_url.as_str());
                 if !args.fail || http_failure.is_none() {
-                    let rendered = async {
-                        if let Some(expression) = eval_expression.as_deref() {
-                            // Lazy needs an explicit sample before the script.
-                            // Realtime refreshes at each geometry demand itself.
-                            if config.browser.layout_policy() == moli_core::LayoutPolicy::Lazy {
-                                page.publish_layout_async()
-                                    .await
-                                    .context("failed to publish layout before evaluating JavaScript")?;
-                            }
-                            if args.dump.is_none() {
-                                return eval_output::evaluate(&mut page, expression).await;
-                            }
-                            eval_output::execute(&mut page, expression)
-                                .await?;
-                        }
-                        fetch_dump::render_page_output_async(&mut page, &config.fetch).await
-                    }
-                    .await
-                    .map_err(with_output_context)?;
+                    let rendered = match eval_value {
+                        Some(value) => value,
+                        None => fetch_dump::render_page_output_async(&mut page, &config.fetch)
+                            .await
+                            .map_err(with_output_context)?,
+                    };
                     stdout
                         .write_all(&rendered)
                         .context("failed to write fetch output")
@@ -313,7 +326,10 @@ async fn run_cli_with_transport<W: Write>(
             finalize_fetch_browser(browser, args.cookie_jar.as_deref(), stdout, result)
                 .map_err(|error| with_fetch_context(error, &args.url))?;
         }
-        Commands::Serve(args) => {
+        Commands::Serve(mut args) => {
+            // Only the export path is needed after parsing the server options.
+            let cookie_jar = args.cookie_jar.take();
+            drop(args);
             let additional_cookies = cookie_header_from_args(&config)?;
             config
                 .browser
@@ -331,7 +347,7 @@ async fn run_cli_with_transport<W: Write>(
             let storage_partition =
                 Arc::new(StoragePartitionState::open(config.browser.profile_dir())?);
             storage_partition.import_cookies(load_cookie_state_cookies(&config)?)?;
-            if args.cookie_jar.is_some() {
+            if cookie_jar.is_some() {
                 // serve() drains cookie producers and closes the databases.
                 // Load the jar while SQLite is open so the final export can
                 // snapshot its in-memory state after that drain, even if the
@@ -341,10 +357,12 @@ async fn run_cli_with_transport<W: Write>(
                     .context("failed to prepare cookie jar export")?;
             }
             let server = ProtocolServer::new_with_storage_partition_and_runtime_config(
-                config.server.clone(),
+                config.server,
                 Arc::clone(&storage_partition),
                 NavigationRuntimeConfig::from(&config.browser),
             );
+            // Do not retain the CLI's copy of startup scripts for the lifetime of the listener.
+            drop(config.browser);
             let result = match transport {
                 #[cfg(unix)]
                 ServeTransport::Pipe(input, output) => server
@@ -353,7 +371,7 @@ async fn run_cli_with_transport<W: Write>(
                     .context("protocol pipe failed"),
                 ServeTransport::Tcp => server.serve().await.context("protocol server failed"),
             };
-            finalize_serve_cookies(&storage_partition, args.cookie_jar.as_deref(), stdout);
+            finalize_serve_cookies(&storage_partition, cookie_jar.as_deref(), stdout);
             result?;
         }
         Commands::Import(args) => {

@@ -1,7 +1,7 @@
 use std::sync::{Arc, LazyLock};
 
 use super::svg::SvgDomState;
-use super::{Attribute, CustomElementState, ElementControlState};
+use super::{Attribute, CustomElementState, ElementControlState, Prefix};
 use crate::forms::{InputType, InputValueSanitizationContext};
 use crate::native::NativeNodeId;
 
@@ -23,7 +23,9 @@ struct ElementRareDataPayload {
     control_state: Option<Arc<ElementControlState>>,
     svg_state: Option<Arc<SvgDomState>>,
     custom_element_state: Option<CustomElementState>,
-    custom_element_is_name: Option<String>,
+    // Qualified name lookups only need this atom on prefixed elements.
+    prefix: Option<Prefix>,
+    custom_element_is_name: Option<Box<str>>,
     parser_associated_form_owner: Option<NativeNodeId>,
     template_contents: Option<NativeNodeId>,
 }
@@ -33,6 +35,7 @@ impl ElementRareDataPayload {
         self.control_state.is_none()
             && self.svg_state.is_none()
             && self.custom_element_state.is_none()
+            && self.prefix.is_none()
             && self.custom_element_is_name.is_none()
             && self.parser_associated_form_owner.is_none()
             && self.template_contents.is_none()
@@ -43,6 +46,7 @@ impl ElementRareData {
     pub(super) fn from_element_parts(
         namespace: &str,
         local_name: &str,
+        prefix: Option<Prefix>,
         attributes: &[Attribute],
         custom_element_state: CustomElementState,
     ) -> Self {
@@ -51,7 +55,7 @@ impl ElementRareData {
                 .map(Arc::new);
         let custom_element_state = (custom_element_state != CustomElementState::Uncustomized)
             .then_some(custom_element_state);
-        if control_state.is_none() && custom_element_state.is_none() {
+        if control_state.is_none() && custom_element_state.is_none() && prefix.is_none() {
             return Self::default();
         }
         Self {
@@ -59,10 +63,24 @@ impl ElementRareData {
                 control_state,
                 svg_state: None,
                 custom_element_state,
+                prefix,
                 custom_element_is_name: None,
                 parser_associated_form_owner: None,
                 template_contents: None,
             })),
+        }
+    }
+
+    pub(super) fn prefix(&self) -> Option<&Prefix> {
+        self.payload.as_deref()?.prefix.as_ref()
+    }
+
+    pub(super) fn set_prefix(&mut self, prefix: Option<Prefix>) {
+        if let Some(prefix) = prefix {
+            self.payload_mut().prefix = Some(prefix);
+        } else if let Some(payload) = self.payload.as_deref_mut() {
+            payload.prefix = None;
+            self.release_empty_payload();
         }
     }
 
@@ -153,7 +171,7 @@ impl ElementRareData {
         }
 
         if let Some(is_name) = is_name {
-            self.payload_mut().custom_element_is_name = Some(is_name);
+            self.payload_mut().custom_element_is_name = Some(is_name.into_boxed_str());
         } else if let Some(payload) = self.payload.as_deref_mut() {
             payload.custom_element_is_name = None;
         }
@@ -268,5 +286,5 @@ impl ElementRareData {
 #[test]
 fn rare_header_contains_only_component_pointers_and_associations() {
     assert_eq!(size_of::<ElementRareData>(), size_of::<usize>());
-    assert!(size_of::<ElementRareDataPayload>() <= 64);
+    assert!(size_of::<ElementRareDataPayload>() <= 56);
 }

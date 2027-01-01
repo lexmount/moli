@@ -33,7 +33,7 @@ use super::super::{
     navigation_surface::{install_history_bindings, install_navigation_bindings},
     navigator_runtime::{
         install_navigator_template_bindings, install_screen_template_bindings,
-        install_storage_manager_constructor_template_bindings,
+        install_storage_manager_constructor_template_bindings, install_viewport_template_bindings,
         install_visual_viewport_template_bindings,
     },
     notification_runtime::install_notification_template_bindings,
@@ -46,7 +46,6 @@ use super::super::{
     shared::{
         install_abort_template_bindings, install_attr_template_bindings,
         install_constructor_constant_template_bindings,
-        install_css_style_declaration_template_accessors,
     },
     specs::ConstructorSpec,
     speech_synthesis::install_speech_synthesis_template_bindings,
@@ -83,37 +82,6 @@ use moli_webapi::rtc::install_template_bindings as install_webrtc_template_bindi
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSStyleDeclaration, enumerable)]
-struct CssStyleDeclarationTemplateMethodsDeclaration {
-    #[webapi(
-        method = "getPropertyPriority",
-        length = 1,
-        callback = element::style_get_property_priority_callback
-    )]
-    get_property_priority: (),
-
-    #[webapi(
-        method = "getPropertyValue",
-        length = 1,
-        callback = element::style_get_property_value_callback
-    )]
-    get_property_value: (),
-
-    #[webapi(method = "item", length = 1, callback = element::style_item_callback)]
-    item: (),
-
-    #[webapi(
-        method = "removeProperty",
-        length = 1,
-        callback = element::style_remove_property_callback
-    )]
-    remove_property: (),
-
-    #[webapi(method = "setProperty", length = 2, callback = element::style_set_property_callback)]
-    set_property: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLDocument, enumerable, receiver = web_api_interfaces::Document::is_instance)]
 struct HtmlDocumentTemplateAccessorsDeclaration {
     #[webapi(
@@ -125,44 +93,44 @@ struct HtmlDocumentTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Animation, enumerable)]
+#[webapi(interface = web_api_interfaces::Animation, enumerable, signature)]
 struct AnimationTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "playState", resolved_getter = animation_play_state_getter)]
+    #[webapi(accessor_property = "playState", getter = animation_play_state_getter)]
     play_state: (),
 
-    #[webapi(accessor_property, resolved_getter = animation_pending_getter)]
+    #[webapi(accessor_property, getter = animation_pending_getter)]
     pending: (),
 
-    #[webapi(accessor_property, resolved_getter = animation_ready_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = animation_ready_getter)]
     ready: (),
 
-    #[webapi(accessor_property, resolved_getter = animation_finished_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = animation_finished_getter)]
     finished: (),
 
     #[webapi(
         accessor_property,
-        resolved_getter = animation_effect_getter,
-        resolved_setter = animation_effect_setter
+        getter = animation_effect_getter,
+        setter = animation_effect_setter
     )]
     effect: (),
 
     #[webapi(
         accessor_property,
-        resolved_getter = animation_timeline_getter,
-        resolved_setter = animation_timeline_setter
+        getter = animation_timeline_getter,
+        setter = animation_timeline_setter
     )]
     timeline: (),
 
     #[webapi(
         accessor_property = "startTime",
-        resolved_getter = animation_start_time_getter,
-        resolved_setter = animation_start_time_setter
+        getter = animation_start_time_getter,
+        setter = animation_start_time_setter
     )]
     start_time: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLCanvasElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLCanvasElement, enumerable, signature)]
 struct HtmlCanvasElementTemplateMethodsDeclaration {
     #[webapi(
         method,
@@ -174,10 +142,10 @@ struct HtmlCanvasElementTemplateMethodsDeclaration {
     #[webapi(method = "getContext", length = 1, callback = element::canvas_get_context_callback)]
     get_context: (),
 
-    #[webapi(method = "toDataURL", length = 0, callback = element::canvas_to_data_url_callback)]
+    #[webapi(method = "toDataURL", length = 0, resolved_callback = element::canvas_to_data_url_callback)]
     to_data_url: (),
 
-    #[webapi(method = "toBlob", length = 1, callback = element::canvas_to_blob_callback)]
+    #[webapi(method = "toBlob", length = 1, resolved_callback = element::canvas_to_blob_callback)]
     to_blob: (),
 
     #[webapi(
@@ -189,7 +157,7 @@ struct HtmlCanvasElementTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Worker, enumerable)]
+#[webapi(interface = web_api_interfaces::Worker, enumerable, signature)]
 struct WorkerTemplateMethodsDeclaration {
     #[webapi(
         method = "postMessage",
@@ -207,57 +175,57 @@ struct WorkerTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DataTransfer, enumerable)]
+#[webapi(interface = web_api_interfaces::DataTransfer, enumerable, signature)]
 struct DataTransferTemplateMethodsDeclaration {
     #[webapi(
         method = "getData",
         length = 1,
-        callback = super::super::file_api::data_transfer_get_data_callback
+        resolved_callback = super::super::file_api::data_transfer_get_data_callback
     )]
     get_data: (),
 
     #[webapi(
         method = "setData",
         length = 2,
-        callback = super::super::file_api::data_transfer_set_data_callback
+        resolved_callback = super::super::file_api::data_transfer_set_data_callback
     )]
     set_data: (),
 
     #[webapi(
         method = "clearData",
         length = 0,
-        callback = super::super::file_api::data_transfer_clear_data_callback
+        resolved_callback = super::super::file_api::data_transfer_clear_data_callback
     )]
     clear_data: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DataTransferItem, enumerable)]
+#[webapi(interface = web_api_interfaces::DataTransferItem, enumerable, signature)]
 struct DataTransferItemTemplateMethodsDeclaration {
     #[webapi(
         method = "getAsFile",
         length = 0,
-        callback = super::super::file_api::data_transfer_item_get_as_file_callback
+        resolved_callback = super::super::file_api::data_transfer_item_get_as_file_callback
     )]
     get_as_file: (),
 
     #[webapi(
         method = "getAsString",
         length = 1,
-        callback = super::super::file_api::data_transfer_item_get_as_string_callback
+        resolved_callback = super::super::file_api::data_transfer_item_get_as_string_callback
     )]
     get_as_string: (),
 
     #[webapi(
         method = "webkitGetAsEntry",
         length = 0,
-        callback = super::super::file_api::data_transfer_item_webkit_get_as_entry_callback
+        resolved_callback = super::super::file_api::data_transfer_item_webkit_get_as_entry_callback
     )]
     webkit_get_as_entry: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DataTransferItemList, enumerable)]
+#[webapi(interface = web_api_interfaces::DataTransferItemList, enumerable, signature)]
 struct DataTransferItemListTemplateMethodsDeclaration {
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
@@ -268,34 +236,27 @@ struct DataTransferItemListTemplateMethodsDeclaration {
     #[webapi(
         method = "add",
         length = 1,
-        callback = super::super::file_api::data_transfer_item_list_add_callback
+        resolved_callback = super::super::file_api::data_transfer_item_list_add_callback
     )]
     add: (),
 
     #[webapi(
-        method = "item",
-        length = 1,
-        callback = super::super::file_api::data_transfer_item_list_item_callback
-    )]
-    item: (),
-
-    #[webapi(
         method = "remove",
         length = 1,
-        callback = super::super::file_api::data_transfer_item_list_remove_callback
+        resolved_callback = super::super::file_api::data_transfer_item_list_remove_callback
     )]
     remove: (),
 
     #[webapi(
         method = "clear",
         length = 0,
-        callback = super::super::file_api::data_transfer_item_list_clear_callback
+        resolved_callback = super::super::file_api::data_transfer_item_list_clear_callback
     )]
     clear: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemFileEntry, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemFileEntry, signature, enumerable)]
 struct FileSystemFileEntryTemplateMethodsDeclaration {
     #[webapi(
         method = "file",
@@ -306,7 +267,7 @@ struct FileSystemFileEntryTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemDirectoryEntry, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemDirectoryEntry, enumerable, signature)]
 struct FileSystemDirectoryEntryTemplateMethodsDeclaration {
     #[webapi(
         method = "createReader",
@@ -317,7 +278,7 @@ struct FileSystemDirectoryEntryTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileSystemDirectoryReader, enumerable)]
+#[webapi(interface = web_api_interfaces::FileSystemDirectoryReader, enumerable, signature)]
 struct FileSystemDirectoryReaderTemplateMethodsDeclaration {
     #[webapi(
         method = "readEntries",
@@ -346,8 +307,8 @@ struct StorageBucketManagerTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::StorageBucket, enumerable)]
-struct StorageBucketTemplateMethodsDeclaration {
+#[webapi(interface = web_api_interfaces::StorageBucket, enumerable, signature)]
+struct StorageBucketTemplateAccessorsDeclaration {
     #[webapi(accessor_property, getter = storage_bucket_name_getter_callback)]
     name: (),
 
@@ -359,10 +320,18 @@ struct StorageBucketTemplateMethodsDeclaration {
 
     #[webapi(accessor_property, getter = storage_bucket_caches_getter_callback)]
     caches: (),
+}
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::StorageBucket, enumerable)]
+struct StorageBucketWindowTemplateMethodsDeclaration {
     #[webapi(returns_promise, method = "persist", length = 0, callback = storage_bucket_persist_callback)]
     persist: (),
+}
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::StorageBucket, enumerable)]
+struct StorageBucketTemplateMethodsDeclaration {
     #[webapi(returns_promise, method = "persisted", length = 0, callback = storage_bucket_persisted_callback)]
     persisted: (),
 
@@ -370,6 +339,7 @@ struct StorageBucketTemplateMethodsDeclaration {
     estimate: (),
 
     #[webapi(
+        returns_promise,
         method = "durability",
         length = 0,
         callback = storage_bucket_durability_callback
@@ -404,7 +374,6 @@ pub(super) fn install_constructor_template_bindings<'s>(
 ) {
     install_node_mixin_unscopables(scope, template, spec.interface.name());
     install_constructor_constant_template_bindings(scope, template, spec.interface.name());
-    install_css_style_declaration_template_accessors(scope, template, spec.interface.name());
     install_abort_template_bindings(scope, template, spec.interface.name());
     match spec.interface.name() {
         "Scheduler" => crate::scheduling::scheduler_template(scope, template),
@@ -421,6 +390,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
     install_dom_rect_template_bindings(scope, template, spec.interface.name());
     install_time_ranges_template_bindings(scope, template, spec.interface.name());
     install_dom_rect_list_template_bindings(scope, template, spec.interface.name());
+    super::super::video_playback_quality::install(scope, template, spec.interface.name());
     install_dom_exception_template_bindings(scope, template, spec.interface.name());
     install_dom_implementation_template_bindings(scope, template, spec.interface.name());
     install_custom_element_registry_template_bindings(scope, template, spec.interface.name());
@@ -582,7 +552,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
     );
     install_svg_template_bindings(scope, template, spec.interface.name());
     install_opfs_constructor_template_bindings(scope, template, spec.interface.name());
-    install_css_typed_om_template_bindings(scope, template, spec.interface.name());
+    install_css_typed_om_template_bindings(scope, template, spec.interface.name(), profile);
     install_css_stylesheet_template_bindings(scope, template, spec.interface.name());
     install_range_template_bindings(scope, template, spec.interface.name());
     install_indexed_db_template_bindings(scope, template, spec.interface.name());
@@ -608,6 +578,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
         template,
         spec.interface.name(),
     );
+    install_viewport_template_bindings(scope, template, spec.interface.name());
     install_visual_viewport_template_bindings(scope, template, spec.interface.name());
     install_speech_synthesis_template_bindings(scope, template, spec.interface.name());
     install_storage_access_template_bindings(scope, template, spec.interface.name());
@@ -620,6 +591,18 @@ pub(super) fn install_constructor_template_bindings<'s>(
     );
 
     match spec.interface.name() {
+        "BatteryManager" => {
+            crate::context_bootstrap::window_runtime::install_battery_template_bindings(
+                scope, template,
+            );
+        }
+        "SharedWorker" => {
+            crate::context_bootstrap::shared_worker_host::SharedWorkerEventHandlers::initialize_instance_template(scope, template);
+        }
+        "NavigationHistoryEntry" => {
+            crate::context_bootstrap::navigation_entry::NavigationHistoryEntryMembers::initialize_instance_template(scope, template);
+            crate::context_bootstrap::shared_event_targets::NavigationHistoryEntryHandlers::initialize_instance_template(scope, template);
+        }
         "NavigationDestination" => {
             crate::context_bootstrap::navigation_events::install_navigation_destination_template_bindings(
                 scope, template,
@@ -662,16 +645,16 @@ pub(super) fn install_constructor_template_bindings<'s>(
         }
         "StorageBucket" => {
             let proto = template.prototype_template(scope);
+            StorageBucketTemplateAccessorsDeclaration::initialize_prototype_template(scope, proto);
+            if profile == TemplateBuildProfile::Window {
+                StorageBucketWindowTemplateMethodsDeclaration::initialize_prototype_template(
+                    scope, proto,
+                );
+            }
             StorageBucketTemplateMethodsDeclaration::initialize_prototype_template(scope, proto);
         }
-        "CSSStyleDeclaration" => {
-            let proto = template.prototype_template(scope);
-            CssStyleDeclarationTemplateMethodsDeclaration::initialize_prototype_template(
-                scope, proto,
-            );
-        }
         "DOMTokenList" => {
-            element::install_dom_token_list_prototype_bindings(scope, template);
+            element::install_dom_token_list_template_bindings(scope, template);
         }
         "Request" => {
             network_host::install_request_bindings(scope, template);
@@ -695,6 +678,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
             install_navigation_bindings(scope, template);
         }
         "Worker" => {
+            crate::context_bootstrap::worker_host::WorkerEventHandlers::initialize_instance_template(scope, template);
             let proto = template.prototype_template(scope);
             WorkerTemplateMethodsDeclaration::initialize_prototype_template(scope, proto);
         }

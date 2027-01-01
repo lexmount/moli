@@ -83,6 +83,7 @@ pub(super) fn register_dedicated_worker_target(
         network::emit_request_will_be_sent(
             &mut events,
             session_id.as_deref(),
+            None,
             &target_id,
             &owner_target_id,
             &owner_target_id,

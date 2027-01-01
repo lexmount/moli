@@ -1,5 +1,6 @@
 mod async_queues;
 mod completion_port;
+mod dynamic;
 mod execution_lane;
 mod frame_classic_owner;
 mod frame_document_ready;
@@ -38,6 +39,7 @@ use self::async_queues::{
     AsyncFallbackEntry, AsyncFallbackQueue, AsyncLoadCompletion, AsyncParseTimeQueue,
     ParseTimeAsyncEntry,
 };
+pub(crate) use self::dynamic::{DynamicScriptItem, DynamicScriptLanes};
 pub(crate) use self::execution_lane::{
     DocumentScriptExecutionLane, DocumentScriptSourceFailureLane,
 };
@@ -295,11 +297,19 @@ impl<
     }
 
     pub(super) fn watch_module_script(&mut self, key: ParserPendingScriptKey) -> bool {
-        match self.parser_runner.watch_module_script(key) {
+        let result = self.parser_runner.watch_module_script(key);
+        self.apply_module_watch_result(result)
+    }
+
+    fn apply_module_watch_result(
+        &mut self,
+        result: ParserModulePendingScriptWatchResult<Target, ParserModuleGraphFailure>,
+    ) -> bool {
+        match result {
             ParserModulePendingScriptWatchResult::Missing => false,
             ParserModulePendingScriptWatchResult::WaitingForTree => true,
-            ParserModulePendingScriptWatchResult::Ready(terminals) => {
-                self.enqueue_parser_module_terminals(terminals);
+            ParserModulePendingScriptWatchResult::Ready(terminal) => {
+                self.runner.enqueue_parser_module_terminal_work(terminal);
                 true
             }
         }
@@ -310,14 +320,10 @@ impl<
         key: ParserPendingScriptKey,
         work: ModuleScriptGraphReadyWork<Target>,
     ) -> bool {
-        let Some(terminals) = self
+        let result = self
             .parser_runner
-            .notify_module_tree_load_finished(key, work)
-        else {
-            return false;
-        };
-        self.enqueue_parser_module_terminals(terminals);
-        true
+            .notify_module_terminal(key, ParserModuleGraphTerminalWork::Ready(Box::new(work)));
+        self.apply_module_watch_result(result)
     }
 
     pub(super) fn notify_module_script_graph_failed_action(
@@ -325,14 +331,10 @@ impl<
         key: ParserPendingScriptKey,
         failure: ParserModuleGraphFailure,
     ) -> bool {
-        let Some(terminals) = self
+        let result = self
             .parser_runner
-            .notify_module_tree_load_failed(key, failure)
-        else {
-            return false;
-        };
-        self.enqueue_parser_module_terminals(terminals);
-        true
+            .notify_module_terminal(key, ParserModuleGraphTerminalWork::Failed(failure));
+        self.apply_module_watch_result(result)
     }
 
     pub(super) fn notify_module_script_evaluation_completed(
@@ -485,15 +487,6 @@ impl<
         &self,
     ) -> &std::collections::VecDeque<ResolvedDeferPhaseScript> {
         self.parser_runner.after_parsing_scripts()
-    }
-
-    fn enqueue_parser_module_terminals(
-        &mut self,
-        terminals: Vec<ParserModuleGraphTerminalWork<Target, ParserModuleGraphFailure>>,
-    ) {
-        for terminal in terminals {
-            self.runner.enqueue_parser_module_terminal_work(terminal);
-        }
     }
 }
 
@@ -688,7 +681,9 @@ mod tests {
             crate::document_runtime::DomHandle::new(5),
             request_key.clone(),
             moli_module_script_tree::ModuleTreeId(6),
-            crate::frame_owner_model::DocumentLoadDelayTokenId(10),
+            crate::frame_owner_model::DocumentLoadDelay::Pending(
+                crate::frame_owner_model::DocumentLoadDelayTokenId(10),
+            ),
             crate::module_runtime::ModuleGraphHandle {
                 root_entry: crate::module_runtime::ModuleEntryId::from_raw(7),
                 entries: vec![
@@ -790,7 +785,9 @@ mod tests {
             crate::document_runtime::DomHandle::new(5),
             request_key,
             moli_module_script_tree::ModuleTreeId(6),
-            crate::frame_owner_model::DocumentLoadDelayTokenId(10),
+            crate::frame_owner_model::DocumentLoadDelay::Pending(
+                crate::frame_owner_model::DocumentLoadDelayTokenId(10),
+            ),
             crate::module_runtime::ModuleGraphHandle {
                 root_entry: crate::module_runtime::ModuleEntryId::from_raw(7),
                 entries: vec![crate::module_runtime::ModuleEntryId::from_raw(7)],

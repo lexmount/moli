@@ -42,7 +42,7 @@ impl FileReaderTask {
         let total = file_reader_pending_total(scope, reader);
         let next = match self.phase {
             RendererPageFileReaderPhase::LoadStart => {
-                dispatch_file_reader_event(scope, reader, "loadstart", 0.0, total);
+                dispatch_file_reader_event(scope, reader, "loadstart", 0.0, Some(total));
                 Some(RendererPageFileReaderPhase::Progress)
             }
             RendererPageFileReaderPhase::Progress => {
@@ -54,7 +54,7 @@ impl FileReaderTask {
                 }
                 set_file_reader_progress_waiting(scope, reader, false);
                 if total > 0.0 && file_reader_pending_error(scope, reader).is_none() {
-                    dispatch_file_reader_event(scope, reader, "progress", total, total);
+                    dispatch_file_reader_event(scope, reader, "progress", total, Some(total));
                 }
                 Some(RendererPageFileReaderPhase::Complete)
             }
@@ -67,10 +67,10 @@ impl FileReaderTask {
                 if let Some(error) = error {
                     set_file_reader_error(scope, reader, error);
                     set_file_reader_result(scope, reader, v8::null(scope).into());
-                    dispatch_file_reader_event(scope, reader, "error", 0.0, total);
+                    dispatch_file_reader_event(scope, reader, "error", 0.0, Some(total));
                 } else {
                     set_file_reader_result(scope, reader, result);
-                    dispatch_file_reader_event(scope, reader, "load", total, total);
+                    dispatch_file_reader_event(scope, reader, "load", total, Some(total));
                 }
                 // This native task has no enclosing JavaScript execution.
                 // Clean up the load callback before continuing the completion
@@ -90,7 +90,7 @@ impl FileReaderTask {
                         reader,
                         "loadend",
                         if error.is_some() { 0.0 } else { total },
-                        total,
+                        Some(total),
                     );
                 }
                 None

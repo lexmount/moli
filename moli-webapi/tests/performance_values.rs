@@ -63,7 +63,7 @@ fn install<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
         }
         finish_template(scope, interface, template);
     }
-    let object = v8::Object::new(scope);
+    let object = moli_webapi_declare::web_api_object(scope);
     let prototype = moli_v8_util::global_constructor_prototype(scope, "Performance").unwrap();
     object.set_prototype(scope, prototype.into()).unwrap();
     interfaces::initialize(scope, object, "Performance").unwrap();

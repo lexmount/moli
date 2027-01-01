@@ -295,3 +295,74 @@ fn raw_utf16_serialization_obeys_the_same_exact_wire_byte_limit() {
         message.retained_bytes(|_| panic!("raw payload must use raw accounting")) >= text.len()
     );
 }
+
+#[test]
+fn overlapping_uploads_are_queued_intact_and_release_their_budget_on_delivery() {
+    // Hold the receiver idle until all four messages are queued. With JSON
+    // escaping, these two 2.5 MiB uploads occupy over 73 MiB in the writer.
+    let (sink, mut rx, close) = test_sink_with_limits(
+        4,
+        DEFAULT_MAX_PENDING_WRITER_BYTES,
+        DEFAULT_MAX_WRITER_MESSAGE_BYTES,
+    );
+    let size = 5 * 1024 * 1024 / 2;
+    let text = "\0".repeat(size);
+    let entry = moli_base64::encode(text.as_bytes());
+    for id in ["a", "b"] {
+        for method in ["Network.requestWillBeSent", "Fetch.requestPaused"] {
+            assert!(sink.enqueue_owned_message(json!({
+                "method": method,
+                "params": {
+                    "requestId": id,
+                    "request": {
+                        "hasPostData": true,
+                        "postData": text,
+                        "postDataEntries": [{"bytes": entry}]
+                    }
+                }
+            })));
+        }
+    }
+    let mut pending = sink.pending_byte_budget.current();
+    assert!(pending > 73 * 1024 * 1024);
+    assert!(pending <= DEFAULT_MAX_PENDING_WRITER_BYTES);
+    for _ in 0..4 {
+        let SocketWriterCommand::Output(event) = rx.try_recv().unwrap() else {
+            panic!("expected a queued upload event")
+        };
+        let msg: Value = serde_json::from_str(&event.message).unwrap();
+        let request = &msg["params"]["request"];
+        assert_eq!(request["hasPostData"], true);
+        assert!(request["postData"].as_str() == Some(&text));
+        assert!(request["postDataEntries"][0]["bytes"].as_str() == Some(&entry));
+        pending -= event.message.len();
+        drop(event);
+        assert_eq!(sink.pending_byte_budget.current(), pending);
+    }
+    assert_eq!(sink.pending_byte_budget.current(), 0);
+    assert!(sink.enqueue_owned_message(json!({"id": 1, "result": {}})));
+    assert!(!*close.borrow());
+}
+
+#[test]
+fn oversized_upload_events_close_the_connection_without_rewriting_the_payload() {
+    let upload = json!({
+        "method": "Fetch.requestPaused",
+        "params": {
+            "requestId": "a",
+            "request": {"hasPostData": true, "postData": "abc", "postDataEntries": [{"bytes": "YWJj"}]}
+        }
+    });
+    let nested = json!({
+        "method": "Target.receivedMessageFromTarget",
+        "params": {"sessionId": "inner", "message": upload.to_string()}
+    });
+    for event in [upload, nested] {
+        let limit = event.to_string().len() - 1;
+        let (sink, mut rx, close) = test_sink_with_limits(1, limit, limit);
+        assert!(!sink.enqueue_owned_message(event));
+        assert!(*close.borrow());
+        assert!(rx.try_recv().is_err());
+        assert_eq!(sink.pending_byte_budget.current(), 0);
+    }
+}

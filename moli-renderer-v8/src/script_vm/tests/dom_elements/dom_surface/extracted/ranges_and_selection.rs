@@ -79,6 +79,41 @@ fn stable_both_edges_preserve_numeric_layout_and_scroll_ranges() {
         "[[200,100,200,100,200,100],[200,100,200,100,200,100],[200,100,200,100,200,100],[200,100,400,200,400,200]]"
     );
 }
+#[cfg(feature = "devtools")]
+#[test]
+fn design_mode_typing_does_not_replace_the_body_for_a_noneditable_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://design-mode-typing.test/",
+        "<!doctype html><body><div></div><p contenteditable=false>read only</p></body>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        const shadow = host.attachShadow({mode:"open"});
+        shadow.textContent = "outside";
+        const original = document.body.innerHTML;
+        document.designMode = "on";
+        document.body.focus();
+        getSelection().collapse(shadow.firstChild, 1);
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("host.isConnected && shadow.textContent === 'outside' && document.body.innerHTML === original").unwrap(),
+        "true"
+    );
+    vm.eval("getSelection().collapse(document.querySelector('p').firstChild, 1);")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("document.body.innerHTML === original").unwrap(),
+        "true"
+    );
+}
+
 #[test]
 fn set_range_text_validates_range_before_clamping_offsets() {
     let mut vm = new_storage_test_vm("https://forms-selection-set-range-text-order.test/");
@@ -462,6 +497,81 @@ fn selection_modify_move_line_and_paragraph_collapses_selection_to_adjacent_text
     );
 }
 #[test]
+fn exec_command_select_all_uses_the_focused_control_in_its_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-all-controls.test/",
+        "<!doctype html><div contenteditable>left<input><textarea readonly></textarea>right</div><input type=password>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          let inputs = 0;
+          document.oninput = () => ++inputs;
+          const unexpected = () => { throw new Error("author method invoked"); };
+          document.getSelection = unexpected;
+          getSelection().selectAllChildren = unexpected;
+          const fields = document.querySelectorAll("input,textarea");
+          for (const field of fields) {
+            field.select = field.setSelectionRange = unexpected;
+            field.value = "a😀b";
+            field.focus();
+            field.selectionStart = 1;
+            field.selectionEnd = 3;
+            if (!document.queryCommandEnabled("selectAll") ||
+                !document.execCommand("selectAll") || !document.execCommand("selectAll") ||
+                field.selectionStart !== 0 || field.selectionEnd !== 4 ||
+                document.activeElement !== field || field.value !== "a😀b") return false;
+          }
+          const host = document.querySelector("div");
+          host.focus();
+          if (!document.execCommand("selectAll")) return false;
+          const range = getSelection().getRangeAt(0);
+          return range.startContainer === host && range.startOffset === 0 &&
+            range.endContainer === host && range.endOffset === host.childNodes.length && !inputs;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn exec_command_select_all_ignores_focus_in_other_documents() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-all-documents.test/",
+        "<!doctype html><div contenteditable>parent</div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const frame = document.body.appendChild(document.createElement("iframe"));
+          const child = frame.contentDocument;
+          const root = child.documentElement || child.appendChild(child.createElement("html"));
+          const body = child.body || root.appendChild(child.createElement("body"));
+          body.innerHTML = "<p>before</p><input value=abc><p>after</p>";
+          const parentHost = document.querySelector("div");
+          const selectBody = doc => {
+            if (!doc.execCommand("selectAll")) return false;
+            const range = doc.getSelection().getRangeAt(0);
+            return range.startContainer === doc.body && range.startOffset === 0 &&
+              range.endContainer === doc.body && range.endOffset === doc.body.childNodes.length;
+          };
+          parentHost.focus();
+          if (!selectBody(child)) return false;
+          const field = body.querySelector("input");
+          field.focus();
+          field.setSelectionRange(1, 2);
+          return selectBody(document) && field.selectionStart === 1 && field.selectionEnd === 2;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn selection_modify_skips_contenteditable_false_islands() {
     let mut vm = new_storage_test_vm("https://selection-modify-non-editable.test/");
 
@@ -751,6 +861,68 @@ fn live_selection_observes_cascaded_content_visibility() {
 }
 
 #[test]
+fn selection_preserves_non_breaking_and_typographic_spaces_during_collapse() {
+    let mut vm = new_storage_html_test_vm("https://selection-spaces.test/");
+    vm.eval(
+        r#"
+            const box = document.createElement("div");
+            box.innerHTML = "<span>&nbsp;A   B&nbsp;</span><span>&nbsp;</span><span>C\u2003D\u202f</span>";
+            document.body.appendChild(box);
+            const range = document.createRange();
+            range.selectNodeContents(box);
+            const selection = getSelection();
+            selection.addRange(range);
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(
+        vm.eval("String(selection)").unwrap(),
+        "\u{a0}A B\u{a0}\u{a0}C\u{2003}D\u{202f}"
+    );
+    assert_eq!(
+        vm.eval("String(range)").unwrap(),
+        "\u{a0}A   B\u{a0}\u{a0}C\u{2003}D\u{202f}"
+    );
+    vm.eval("range.selectNodeContents(box.children[1])")
+        .unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "\u{a0}");
+}
+
+#[test]
+fn selection_to_string_preserves_a_space_at_a_partial_range_end() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-partial-space.test/",
+        "<!doctype html><div></div>",
+    );
+    vm.eval(
+        r#"
+const block = document.querySelector("div");
+block.innerHTML = "one <span>two</span> ";
+const selection = getSelection();
+selection.selectAllChildren(block);
+"#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one two");
+    assert_eq!(
+        vm.eval("String(selection.getRangeAt(0))").unwrap(),
+        "one two "
+    );
+    vm.eval("selection.extend(block.firstChild, 4)").unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one ");
+    vm.eval("selection.setBaseAndExtent(block.firstChild, 4, block, 0)")
+        .unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one ");
+
+    vm.eval("block.style.whiteSpace = 'pre-wrap'; selection.selectAllChildren(block)")
+        .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one two ");
+}
+
+#[test]
 fn selection_contains_node_uses_native_node_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://selection-node.test/",
@@ -773,6 +945,37 @@ fn selection_contains_node_uses_native_node_boundaries() {
         )
         .unwrap();
     assert_eq!(result, "false,true,true,false,true");
+}
+
+#[test]
+fn exec_command_delete_keeps_the_typing_position_in_surviving_inline_content() {
+    let mut vm = new_parsed_test_vm(
+        "https://nonempty-line.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  document.execCommand("styleWithCSS", false, "true");
+  for (const html of ["a<b><i>kept</i>abc</b>b", "<p><i><img>abc</i></p>", "<p><b><br>abc</b></p>",
+                      '<blockquote><font color="blue">abc</font></blockquote>']) {
+    host.innerHTML = html;
+    host.focus();
+    const wrapper = host.querySelector("b, i, font");
+    const text = wrapper.lastChild;
+    getSelection().setBaseAndExtent(text, 0, text, 3);
+    if (!document.execCommand("delete") || !document.execCommand("insertText", false, "x")
+        || !wrapper.isConnected || host.innerHTML !== html.replace("abc", "x"))
+      return host.innerHTML;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -804,6 +1007,107 @@ fn typing_consumes_only_a_lone_editable_padding_break() {
         })()
     "##).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn selection_text_separates_visible_blocks_in_a_live_range() {
+    let mut vm = new_storage_test_vm("https://selection-blocks.test/");
+    vm.eval(
+        r#"
+          const selected = document.createElement("div");
+          selected.textContent = "some text";
+          const container = document.createElement("div");
+          container.append(selected, "\n    \n");
+          (document.body || document.documentElement || document).appendChild(container);
+          const range = document.createRange();
+          range.selectNode(selected);
+          const selection = getSelection();
+          selection.addRange(range);
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "some text");
+    vm.eval(
+        r#"
+          const child = selected.appendChild(document.createElement("div"));
+          child.textContent = "new text";
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "some text\nnew text");
+    assert_eq!(vm.eval("String(range)").unwrap(), "some textnew text");
+    vm.eval("container.lastChild.data = 'following text'")
+        .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(
+        vm.eval("String(selection)").unwrap(),
+        "some text\nnew text\n"
+    );
+    assert_eq!(vm.eval("String(range)").unwrap(), "some textnew text");
+
+    vm.eval(
+        r#"
+          selected.innerHTML = "left<div style='display:inline'>!</div><span style='display:block'><div>middle</div></span><div hidden>hidden</div>right";
+          range.selectNodeContents(selected);
+        "#,
+    ).unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(
+        vm.eval("String(selection)").unwrap(),
+        "left!\nmiddle\nright"
+    );
+    vm.eval(
+        r#"
+          range.setStart(selected.children[1].firstChild.firstChild, 3);
+          range.setEnd(selected.lastChild, 2);
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "dle\nri");
+    assert_eq!(vm.eval("String(range)").unwrap(), "dlehiddenri");
+    vm.eval(
+        r#"
+          selected.innerHTML = "a <p> b </p><div style='display:contents'>c</div>d";
+          range.selectNodeContents(selected);
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("String(selection)").unwrap(), "a\nb\n\ncd");
+}
+
+#[test]
+fn selection_text_observes_the_winning_user_select_and_preserved_spaces() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-cascade.test/",
+        r#"<!doctype html><style>
+            #a { user-select: text !important; white-space: pre }
+            #b { user-select: none !important }
+        </style><div id=fixture><span id=a style="user-select:none">a  b</span><span id=b style="user-select:text">x</span></div>"#,
+    );
+    vm.eval(
+        r#"
+        const fixture = document.getElementById('fixture');
+        const selection = getSelection();
+        function selectContentsOf(node) {
+            selection.removeAllRanges();
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            selection.addRange(range);
+            return String(selection);
+        }
+    "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    assert_eq!(vm.eval("selectContentsOf(fixture)").unwrap(), "a  b");
+    assert_eq!(
+        vm.eval("selectContentsOf(fixture.querySelector('#a').firstChild)")
+            .unwrap(),
+        "a  b"
+    );
 }
 
 #[test]
@@ -1164,6 +1468,33 @@ fn cdata_split_text_preserves_cdata_node_type_and_updates_ranges() {
         .expect("CDATA splitText regression probe should evaluate");
 
     assert_eq!(result, "ab|cd|4|true|true|2|true|1|true|2");
+}
+
+#[test]
+fn splitting_cdata_across_a_surrogate_pair_preserves_the_xml_tree_and_code_units() {
+    let mut vm = new_parsed_test_vm(
+        "https://xml-cdata-split-utf16.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = new DOMParser().parseFromString('<root><end/></root>', 'application/xml');
+  const root = doc.documentElement;
+  const left = doc.createCDATASection('a\u{1f600}b');
+  root.prepend(left);
+  const right = left.splitText(2);
+  return [
+    right.nodeType === Node.CDATA_SECTION_NODE, right.ownerDocument === doc,
+    left.data.charCodeAt(1), right.data.charCodeAt(0), left.nextSibling === right,
+    right.nextSibling.localName, root.textContent === 'a\u{1f600}b',
+  ].join('|');
+})()
+"#,
+        )
+        .expect("split XML CDATA inside a surrogate pair");
+    assert_eq!(result, "true|true|55357|56832|true|end|true");
 }
 
 #[test]
@@ -1838,4 +2169,171 @@ fn live_range_boundaries_track_text_edits_and_both_sides_of_a_split() {
         })()
     "##).unwrap();
     assert_eq!(result, "true");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_typing_past_a_link_preserves_only_the_linked_prefix() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing-past-a-link.test/",
+        r#"<!doctype html><div contenteditable><p><a href="x">abc</a><a href="x">def</a></p></div>"#,
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const [left, right] = editor.querySelectorAll("a");
+        getSelection().setBaseAndExtent(left.firstChild, 1, right.firstChild, 2);
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("editor.innerHTML").unwrap(),
+        r#"<p><a href="x">a</a>x<a href="x">f</a></p>"#
+    );
+    assert_eq!(
+        vm.eval(
+            "getSelection().anchorNode === left.nextSibling && getSelection().anchorOffset === 1"
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn editing_commands_do_not_target_another_documents_focused_control() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing.test/",
+        "<!doctype html><iframe></iframe><iframe></iframe>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+            const [a, b] = Array.from(document.querySelectorAll('iframe'), f => f.contentDocument);
+            const detached = document.implementation.createHTMLDocument();
+            for (const [source, other] of [[document, a], [a, document], [a, b], [document, detached]]) {
+                for (const tag of ['input', 'textarea', 'div']) {
+                    const node = source.body.appendChild(source.createElement(tag));
+                    const rich = tag === 'div';
+                    if (rich) {
+                        node.contentEditable = 'true';
+                        node.textContent = 'ABCD';
+                        node.focus();
+                        source.getSelection().setBaseAndExtent(node.firstChild, 1, node.firstChild, 3);
+                    } else {
+                        node.value = 'ABCD';
+                        node.focus();
+                        node.setSelectionRange(1, 3);
+                    }
+                    let events = 0;
+                    node.oninput = node.onbeforeinput = () => events++;
+                    if (source.activeElement !== node) return 'focus ' + tag;
+                    for (const cmd of ['insertText', 'insertHTML', 'delete', 'forwardDelete']) {
+                        if (other.queryCommandEnabled(cmd) || other.execCommand(cmd, false, 'X') ||
+                            Document.prototype.execCommand.call(other, cmd, false, 'X') ||
+                            (rich ? node.textContent : node.value) !== 'ABCD' || events)
+                            return tag + ' ' + cmd;
+                    }
+                    if (!Document.prototype.execCommand.call(source, 'delete') ||
+                        (rich ? node.textContent : node.value) !== 'AD' || events !== 1)
+                        return 'local delete ' + tag;
+                    node.remove();
+                    source.getSelection().removeAllRanges();
+                }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn insert_text_rechecks_the_command_document_after_script_callbacks() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing.test/",
+        "<!doctype html><input><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        const field = document.querySelector('input');
+        const child = document.querySelector('iframe').contentDocument;
+        const other = child.body.appendChild(child.createElement('textarea'));
+        field.focus();
+        const moved = document.execCommand('insertText', false, {
+            toString() { other.focus(); return 'wrong'; }
+        });
+        field.focus();
+        field.onbeforeinput = () => child.body.appendChild(field);
+        const adopted = document.execCommand('insertText', false, 'wrong');
+        JSON.stringify([moved, adopted, field.ownerDocument === child, field.value, other.value])
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"[false,false,true,"",""]"#);
+}
+
+#[test]
+fn deletion_commands_require_an_editable_selection_but_selection_api_does_not() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing.test/",
+        "<!doctype html><main>app</main><footer>tail</footer>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const s = getSelection(), body = document.body;
+            const original = body.innerHTML;
+            for (const cmd of ['delete', 'forwardDelete']) {
+                for (const select of [
+                    () => document.execCommand('selectAll'),
+                    () => s.selectAllChildren(body.firstChild),
+                    () => s.collapse(body, 0),
+                    () => s.collapse(body, 1),
+                ]) {
+                    select();
+                    if (document.queryCommandEnabled(cmd) || document.execCommand(cmd) ||
+                        body.innerHTML !== original) return cmd;
+                }
+            }
+            s.selectAllChildren(body.lastChild);
+            s.deleteFromDocument();
+            return body.innerHTML;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "<main>app</main><footer></footer>");
+}
+
+#[test]
+fn deletion_respects_editing_boundaries_and_document_design_mode() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing.test/",
+        "<!doctype html><main contenteditable>abc<span contenteditable=false>fixed</span></main><p>xyz</p>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const host = document.querySelector('main'), end = document.querySelector('p');
+            host.focus();
+            const s = getSelection();
+            s.setBaseAndExtent(host.firstChild, 1, end.firstChild, 1);
+            if (document.execCommand('delete')) return 'cross-boundary';
+            for (const mode of ['off', 'on']) {
+                document.designMode = mode;
+                s.selectAllChildren(host.lastChild);
+                if (document.execCommand('delete')) return 'read-only descendant';
+            }
+            s.setBaseAndExtent(end.firstChild, 1, end.firstChild, 2);
+            if (!document.execCommand('delete')) return 'designMode';
+            return document.body.textContent;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "abcfixedxz");
 }

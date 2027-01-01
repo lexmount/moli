@@ -172,12 +172,15 @@ fn window_scheduler<'s>(
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let host = unsafe { &*context_host_ptr_from_global_bridge(scope)? };
-    let binding = WindowOperationReceiver::capture_and_authorize(scope, receiver, host)
+    let (binding, identity) = WindowOperationReceiver::capture_and_authorize(scope, receiver, host)
         .ok()?
-        .resolve_live_binding(host)?;
-    let identity = binding.resolve_identity(host)?;
+        .resolve_live_binding_with_identity(host)?;
     let context = binding.context(scope);
-    let receiver = moli_webapi_declare::web_api_object_target(scope, receiver)?;
+    // The authorized realm identifies its exact global. Other wrappers,
+    // including lightweight popups, still need their own native identity.
+    if !receiver.strict_equals(context.global(scope).into()) {
+        moli_webapi_declare::web_api_object_target(scope, receiver)?;
+    }
     let scope = &mut v8::ContextScope::new(scope, context);
     scheduler_object(scope, receiver, Some(identity))
 }
@@ -303,7 +306,7 @@ fn schedule<'s>(
             "The scheduler's global is no longer active.",
             "NotSupportedError",
         );
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return Some(promise);
     };
     let body = match (callback, &owner) {
@@ -322,7 +325,7 @@ fn schedule<'s>(
         let reason = signal
             .reason(scope)
             .unwrap_or_else(|| v8::undefined(scope).into());
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return Some(promise);
     }
     let registration = if let Some(signal) = abort_signal {
@@ -356,7 +359,7 @@ fn schedule<'s>(
             "The scheduler's global is no longer active.",
             "NotSupportedError",
         );
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
         return Some(promise);
     };
     if let Some((signal, algorithm, data)) = registration {
@@ -397,6 +400,6 @@ fn abort_task(
     {
         // The first element is the resolver installed by schedule().
         let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(resolver) };
-        let _ = resolver.reject(scope, args.get(0));
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, args.get(0));
     }
 }

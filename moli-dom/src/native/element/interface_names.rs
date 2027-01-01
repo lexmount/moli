@@ -3,9 +3,7 @@ use crate::custom_elements::is_valid_custom_element_name;
 const MATHML_NAMESPACE: &str = "http://www.w3.org/1998/Math/MathML";
 
 pub fn html_element_interface_name(local_name: &str) -> &'static str {
-    if local_name != local_name.to_ascii_lowercase() {
-        return "HTMLUnknownElement";
-    }
+    // Built-ins match exactly. The custom-element fallback also rejects ASCII uppercase.
     match local_name {
         "a" => "HTMLAnchorElement",
         "abbr" | "acronym" | "address" | "article" | "aside" | "b" | "basefont" | "bdi" | "bdo"
@@ -55,6 +53,7 @@ pub fn html_element_interface_name(local_name: &str) -> &'static str {
         "map" => "HTMLMapElement",
         "marquee" => "HTMLMarqueeElement",
         "menu" => "HTMLMenuElement",
+        "menubar" => "HTMLMenuBarElement",
         "menulist" => "HTMLMenuListElement",
         "meta" => "HTMLMetaElement",
         "meter" => "HTMLMeterElement",
@@ -69,10 +68,12 @@ pub fn html_element_interface_name(local_name: &str) -> &'static str {
         "progress" => "HTMLProgressElement",
         "script" => "HTMLScriptElement",
         "select" => "HTMLSelectElement",
+        "selectedcontent" => "HTMLSelectedContentElement",
         "slot" => "HTMLSlotElement",
         "source" => "HTMLSourceElement",
         "span" => "HTMLSpanElement",
         "style" => "HTMLStyleElement",
+        "submenu" => "HTMLSubMenuElement",
         "table" => "HTMLTableElement",
         "tbody" | "tfoot" | "thead" => "HTMLTableSectionElement",
         "td" | "th" => "HTMLTableCellElement",
@@ -93,8 +94,11 @@ pub fn svg_element_interface_name(local_name: &str) -> &'static str {
     moli_svg::svg_descriptor_by_name(local_name).interface
 }
 
-pub fn mathml_element_interface_name(_local_name: &str) -> &'static str {
-    "MathMLElement"
+pub fn mathml_element_interface_name(local_name: &str) -> &'static str {
+    match local_name {
+        "a" => "MathMLAnchorElement",
+        _ => "MathMLElement",
+    }
 }
 
 pub fn is_mathml_namespace(namespace: &str) -> bool {

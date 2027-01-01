@@ -14,15 +14,15 @@ impl TreeNodeReference {
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
         let instance = web_api_interfaces::Node::DESCRIPTOR.resolve_instance(scope, object)?;
-        Self::from_instance(scope, instance)
+        Self::from_target(scope, instance.target())
     }
 
-    fn from_instance<'s>(
+    fn from_target<'s>(
         scope: &mut v8::PinScope<'s, '_>,
-        instance: WebApiInstance<'s>,
+        target: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
         let (runtime_ptr, handle) =
-            node_runtime_and_handle_from_target_or_detached(scope, instance.target()).ok()?;
+            node_runtime_and_handle_from_target_or_detached(scope, target).ok()?;
         Some(Self {
             runtime_ptr,
             handle,
@@ -61,46 +61,39 @@ impl<'s> NativeNodeReference<'s> {
         Self::from_instance(scope, instance)
     }
 
-    fn from_instance(
+    pub(super) fn from_instance(
         scope: &mut v8::PinScope<'s, '_>,
         instance: WebApiInstance<'s>,
     ) -> Option<Self> {
         if instance.ty().name() == web_api_interfaces::Attr::NAME {
-            return AttrReference::from_instance(scope, instance).map(Self::Attr);
+            return AttrReference::from_node_target(scope, instance.target()).map(Self::Attr);
         }
         Some(Self::Tree {
             object: instance.target(),
-            node: TreeNodeReference::from_instance(scope, instance)?,
+            node: TreeNodeReference::from_target(scope, instance.target())?,
         })
     }
 
-    pub fn receiver(
+    // Called only with the receiver of a Node member. The binding already
+    // checked Node. Resolve the live backing here, after any conversions.
+    // Other objects still use from_instance with their independently checked type.
+    pub(super) fn receiver(
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
         method: &str,
     ) -> Option<Self> {
-        let node = Self::from_object(scope, object);
-        Self::require_receiver(scope, node, method)
-    }
-
-    pub(super) fn resolved_receiver(
-        scope: &mut v8::PinScope<'s, '_>,
-        instance: WebApiInstance<'s>,
-        method: &str,
-    ) -> Option<Self> {
-        let node = Self::from_instance(scope, instance);
-        Self::require_receiver(scope, node, method)
-    }
-
-    fn require_receiver(
-        scope: &mut v8::PinScope<'s, '_>,
-        node: Option<Self>,
-        method: &str,
-    ) -> Option<Self> {
-        if node.is_none() {
-            throw_incompatible_method_receiver(scope, "Node", method);
+        // An Attr uses the standard one-field template. Tree reflectors
+        // carry an additional handle. Only the private state proves Attr.
+        if object.internal_field_count() == 1
+            && let Some(attr) = AttrReference::from_node_target(scope, object)
+        {
+            return Some(Self::Attr(attr));
         }
-        node
+        if let Some(node) = TreeNodeReference::from_target(scope, object) {
+            return Some(Self::Tree { object, node });
+        }
+        throw_incompatible_method_receiver(scope, "Node", method);
+        None
     }
 
     pub fn tree_node(&self) -> Option<TreeNodeReference> {

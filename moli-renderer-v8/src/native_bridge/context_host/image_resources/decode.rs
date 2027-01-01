@@ -6,10 +6,7 @@ use std::{
 use parking_lot::Mutex;
 use tokio::sync::OwnedSemaphorePermit;
 
-use super::{
-    ImageDecodeMetadata, ImageResourceRequestIdentity, ImageResponseDescriptor,
-    css::{CssImageResourceRequestIdentity, CssImageResourceStore},
-};
+use super::{ImageDecodeMetadata, ImageResourceRequestIdentity, ImageResponseDescriptor};
 use crate::{
     native_bridge::WindowDocumentTaskTarget,
     network::RendererResourceTaskRunner,
@@ -132,9 +129,15 @@ impl DecodeRoute {
 
 impl Default for ImageDecodeCoordinator {
     fn default() -> Self {
+        Self::with_cache(RasterCache::new(SharedImageResourceBudget::default()))
+    }
+}
+
+impl ImageDecodeCoordinator {
+    fn with_cache(cache: Arc<RasterCache>) -> Self {
         Self {
             inner: Arc::new(ImageDecodeCoordinatorInner {
-                cache: RasterCache::new(SharedImageResourceBudget::default()),
+                cache,
                 inputs: Mutex::default(),
             }),
         }
@@ -220,43 +223,7 @@ impl ImageDecodeCoordinator {
         )
     }
 
-    pub(super) fn submit_css(
-        &self,
-        runner: RendererResourceTaskRunner,
-        store: CssImageResourceStore,
-        identity: CssImageResourceRequestIdentity,
-        descriptor: ImageResponseDescriptor,
-        encoded: EncodedImage,
-    ) -> Result<(), ImageDecodeQueueError> {
-        self.submit_job(
-            runner,
-            descriptor,
-            encoded,
-            None,
-            move |result, _job_permit| match result {
-                ImageDecodeResult::Ready(ready) => {
-                    if !store.complete_decode(&identity, ready) {
-                        tracing::debug!(
-                            document = identity.document_handle.index(),
-                            request_id = identity.request_id,
-                            "discarded stale CSS image decode completion"
-                        );
-                    }
-                }
-                ImageDecodeResult::Failed(error) => {
-                    tracing::debug!(
-                        document = identity.document_handle.index(),
-                        request_id = identity.request_id,
-                        %error,
-                        "CSS image resource decode failed"
-                    );
-                    let _ = store.fail(&identity);
-                }
-            },
-        )
-    }
-
-    pub(super) fn submit_preload(
+    pub(super) fn submit_resource(
         &self,
         runner: RendererResourceTaskRunner,
         descriptor: ImageResponseDescriptor,
@@ -462,6 +429,11 @@ fn parse_svg(
 
 #[cfg(test)]
 impl crate::native_bridge::PageScriptHost {
+    pub(crate) fn set_image_source_limit_for_test(&mut self, limit: usize) {
+        let cache = RasterCache::with_source_limit(SharedImageResourceBudget::default(), limit);
+        self.image_resources.decode = ImageDecodeCoordinator::with_cache(cache);
+    }
+
     pub(crate) fn image_decode_budget_for_test(&self) -> SharedImageResourceBudget {
         self.image_resources.decode.budget().clone()
     }
@@ -483,7 +455,7 @@ mod tests {
     ) -> Arc<ImageSource> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         coordinator
-            .submit_preload(
+            .submit_resource(
                 RendererResourceTaskRunner::from_current_tokio().unwrap(),
                 descriptor,
                 encoded,
@@ -515,7 +487,7 @@ mod tests {
             EncodedImage::uncached(ParkableImageManager::default().from_frozen_bytes(bytes));
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         coordinator
-            .submit_preload(
+            .submit_resource(
                 RendererResourceTaskRunner::from_current_tokio().unwrap(),
                 descriptor,
                 encoded,
@@ -888,7 +860,7 @@ mod tests {
         let (complete_tx, complete_rx) = tokio::sync::oneshot::channel();
 
         coordinator
-            .submit_preload(
+            .submit_resource(
                 runner,
                 ImageResponseDescriptor::raster(metadata),
                 resource.clone(),

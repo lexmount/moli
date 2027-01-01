@@ -371,7 +371,7 @@ impl PendingFetchNavigation {
             navigation.request_method = method;
         }
         if let Some(body) = body {
-            navigation.set_request_body_bytes(body);
+            navigation.request_body = Some(body.into());
         }
         if let Some(headers) = headers {
             let previous = std::mem::replace(&mut navigation.request_headers, headers);
@@ -1899,8 +1899,7 @@ impl PendingSubresourceFetchRequest {
             chain.method_overridden = true;
         }
         if let Some(body) = body {
-            chain.request.body = Some(String::from_utf8_lossy(&body).into_owned());
-            chain.request.body_bytes = Some(body.clone());
+            chain.request.body = Some(body.clone().into());
             chain.body_override = Some(body);
         }
         if let Some(headers) = headers {

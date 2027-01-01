@@ -84,9 +84,11 @@ fn selection_contains_node_boundary_points<'s>(
 
 pub(in crate::context_bootstrap) fn selection_get_range_at_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let selection = instance.target();
     let Some(parsed) = webidl::parse_args::<SelectionGetRangeAtArgs>(scope, &args) else {
         return;
     };
@@ -94,7 +96,7 @@ pub(in crate::context_bootstrap) fn selection_get_range_at_callback<'s>(
         throw_index_size_error(scope, "Index or offset is out of range.");
         return;
     }
-    if let Some(range) = selection_range(scope, args.this()) {
+    if let Some(range) = selection_range(scope, selection) {
         let Some(start_node) =
             range_boundary_container_object(scope, range, RangeBoundarySide::Start)
         else {
@@ -106,7 +108,7 @@ pub(in crate::context_bootstrap) fn selection_get_range_at_callback<'s>(
             throw_index_size_error(scope, "Index or offset is out of range.");
             return;
         };
-        if !selection_range_belongs_to_document(scope, args.this(), start_node, end_node) {
+        if !selection_range_belongs_to_document(scope, selection, start_node, end_node) {
             throw_index_size_error(scope, "Index or offset is out of range.");
             return;
         }
@@ -116,42 +118,64 @@ pub(in crate::context_bootstrap) fn selection_get_range_at_callback<'s>(
     }
 }
 
+#[derive(Default, webidl::WebIdlDictionary)]
+#[webidl(prefix = "GetComposedRangesOptions")]
+struct GetComposedRangesOptions<'scope> {
+    #[webidl(name = "shadowRoots", sequence, interface = crate::web_api_interfaces::ShadowRoot, default = Vec::new())]
+    shadow_roots: Vec<v8::Local<'scope, v8::Object>>,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "Selection.getComposedRanges")]
+struct GetComposedRangesArgs<'scope> {
+    #[webidl(dictionary)]
+    options: GetComposedRangesOptions<'scope>,
+}
+
 pub(in crate::context_bootstrap) fn selection_get_composed_ranges_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(parsed) = webidl::parse_args::<GetComposedRangesArgs>(scope, &args) else {
+        return;
+    };
+    let shadow_roots: Vec<_> = parsed
+        .options
+        .shadow_roots
+        .into_iter()
+        .filter_map(|root| callback_value_dom_handle(scope, root.into()))
+        .collect();
+    let selection = instance.target();
     let empty = v8::Array::new(scope, 0);
-    if !selection_has_range(scope, args.this()) {
+    if !selection_has_range(scope, selection) {
         rv.set(empty.into());
         return;
     }
-    let Some(shadow_roots) = selection_get_composed_range_shadow_roots(scope, &args) else {
-        return;
-    };
 
     let (start_container, start_offset, end_container, end_offset) =
         if let (Some(start_node), Some(end_node)) = (
-            selection_composed_start_node(scope, args.this()),
-            selection_composed_end_node(scope, args.this()),
+            selection_composed_start_node(scope, selection),
+            selection_composed_end_node(scope, selection),
         ) {
             (
                 start_node,
-                selection_composed_start_offset(scope, args.this()),
+                selection_composed_start_offset(scope, selection),
                 end_node,
-                selection_composed_end_offset(scope, args.this()),
+                selection_composed_end_offset(scope, selection),
             )
         } else {
-            let Some(anchor_node) = selection_anchor_node(scope, args.this()) else {
+            let Some(anchor_node) = selection_anchor_node(scope, selection) else {
                 rv.set(empty.into());
                 return;
             };
-            let Some(focus_node) = selection_focus_node(scope, args.this()) else {
+            let Some(focus_node) = selection_focus_node(scope, selection) else {
                 rv.set(empty.into());
                 return;
             };
-            let anchor_offset = selection_anchor_offset(scope, args.this());
-            let focus_offset = selection_focus_offset(scope, args.this());
+            let anchor_offset = selection_anchor_offset(scope, selection);
+            let focus_offset = selection_focus_offset(scope, selection);
             match selection_composed_boundary_order(
                 scope,
                 anchor_node,
@@ -204,64 +228,6 @@ pub(in crate::context_bootstrap) fn selection_get_composed_ranges_callback<'s>(
     let ranges = v8::Array::new(scope, 1);
     let _ = ranges.set_index(scope, 0, static_range.into());
     rv.set(ranges.into());
-}
-
-fn selection_get_composed_range_shadow_roots<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<Vec<DomHandle>> {
-    if args.length() == 0 {
-        return Some(Vec::new());
-    }
-    let options_value = args.get(0);
-    if options_value.is_null_or_undefined() {
-        return Some(Vec::new());
-    }
-    let Ok(options) = v8::Local::<v8::Object>::try_from(options_value) else {
-        throw_type_error(
-            scope,
-            "Selection.getComposedRanges options must be an object.",
-        );
-        return None;
-    };
-    let Some(shadow_roots_value) = options.get(scope, v8str(scope, "shadowRoots").into()) else {
-        return Some(Vec::new());
-    };
-    if shadow_roots_value.is_null_or_undefined() {
-        return Some(Vec::new());
-    }
-    let Ok(shadow_roots_array) = v8::Local::<v8::Array>::try_from(shadow_roots_value) else {
-        throw_type_error(
-            scope,
-            "Selection.getComposedRanges shadowRoots must be a sequence.",
-        );
-        return None;
-    };
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return Some(Vec::new());
-    };
-    let mut roots = Vec::with_capacity(shadow_roots_array.length() as usize);
-    for index in 0..shadow_roots_array.length() {
-        let Some(value) = shadow_roots_array.get_index(scope, index) else {
-            continue;
-        };
-        let Some(handle) = callback_value_dom_handle(scope, value) else {
-            throw_type_error(
-                scope,
-                "Selection.getComposedRanges shadowRoots must contain ShadowRoot objects.",
-            );
-            return None;
-        };
-        if !unsafe { &*host_ptr }.dom_host().is_shadow_root(handle) {
-            throw_type_error(
-                scope,
-                "Selection.getComposedRanges shadowRoots must contain ShadowRoot objects.",
-            );
-            return None;
-        }
-        roots.push(handle);
-    }
-    Some(roots)
 }
 
 fn selection_rescope_composed_boundary<'s>(
@@ -353,20 +319,22 @@ fn selection_new_static_range<'s>(
         "endOffset",
         v8::Integer::new_from_unsigned(scope, end_offset).into(),
     );
-    ctor.new_instance(scope, &[init.into_value()])
+    moli_v8_util::js::pending::construct(scope, ctor, &[init.into_value()]).ok()
 }
 
 pub(in crate::context_bootstrap) fn selection_add_range_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let selection = instance.target();
     let Some(range) =
         selection_required_range_arg(scope, &args, "Selection.addRange requires a Range")
     else {
         return;
     };
-    if let Some(current) = selection_range(scope, args.this()) {
+    if let Some(current) = selection_range(scope, selection) {
         if current.strict_equals(range.into()) {
             return;
         }
@@ -380,7 +348,7 @@ pub(in crate::context_bootstrap) fn selection_add_range_callback<'s>(
     else {
         return;
     };
-    if !selection_range_belongs_to_document(scope, args.this(), start_node, end_node) {
+    if !selection_range_belongs_to_document(scope, selection, start_node, end_node) {
         return;
     }
     let start_offset = range_boundary_offset(scope, range, RangeBoundarySide::Start) as u32;
@@ -392,7 +360,7 @@ pub(in crate::context_bootstrap) fn selection_add_range_callback<'s>(
     };
     selection_store(
         scope,
-        args.this(),
+        selection,
         range,
         start_node,
         start_offset,
@@ -406,15 +374,17 @@ pub(in crate::context_bootstrap) fn selection_add_range_callback<'s>(
 
 pub(in crate::context_bootstrap) fn selection_remove_range_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let selection = instance.target();
     let Some(range) =
         selection_required_range_arg(scope, &args, "Selection.removeRange requires a Range")
     else {
         return;
     };
-    let Some(current) = selection_range(scope, args.this()) else {
+    let Some(current) = selection_range(scope, selection) else {
         throw_not_found_error(scope, "The specified range was not found.");
         return;
     };
@@ -422,31 +392,34 @@ pub(in crate::context_bootstrap) fn selection_remove_range_callback<'s>(
         throw_not_found_error(scope, "The specified range was not found.");
         return;
     }
-    selection_clear(scope, args.this());
+    selection_clear(scope, selection);
     selection_dispatch_change(scope);
 }
 
 pub(in crate::context_bootstrap) fn selection_remove_all_ranges_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !selection_has_range(scope, args.this()) {
+    let selection = instance.target();
+    if !selection_has_range(scope, selection) {
         return;
     }
-    selection_clear(scope, args.this());
+    selection_clear(scope, selection);
     selection_dispatch_change(scope);
 }
 
 pub(in crate::context_bootstrap) fn selection_contains_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<SelectionContainsNodeArgs>(scope, &args) else {
         return;
     };
-    let Some(range) = selection_range(scope, args.this()) else {
+    let Some(range) = selection_range(scope, instance.target()) else {
         rv.set(v8::Boolean::new(scope, false).into());
         return;
     };

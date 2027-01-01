@@ -366,3 +366,74 @@ fn popup_document_event_authority_follows_its_window_instead_of_parser_provenanc
         assert_eq!(facts, "[true,false,1,true,true,true]", "{policy:?}");
     }
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn current_child_isolated_world_can_post_messages_to_its_native_window() {
+    let mut vm = new_storage_test_vm("https://isolated-child-message.test/");
+    vm.eval(
+        r#"
+      globalThis.frame = document.createElement('iframe');
+      (document.body || document.documentElement || document).appendChild(frame);
+      void frame.contentWindow;
+    "#,
+    )
+    .expect("child Window should be exposed");
+    let context_id =
+        materialize_single_child_default_realm_for_test(&mut vm, "isolated child postMessage");
+    let frame_id = vm
+        .live_child_default_runtime_realm_inventory()
+        .into_iter()
+        .find(|realm| realm.context_id == context_id)
+        .and_then(|realm| realm.frame_id)
+        .expect("child frame id");
+    let isolated = vm
+        .create_isolated_world_for_frame(&frame_id, "child-post-message", false)
+        .expect("child isolated world should be created");
+    assert!(!vm._context_host.borrow().has_pending_window_messages());
+    vm.eval_in_isolated_context(
+        isolated,
+        "window.postMessage('isolated-self', '*'); 'posted'",
+    )
+    .expect("isolated child Window should accept postMessage");
+    assert!(
+        vm._context_host.borrow().has_pending_window_messages(),
+        "a current isolated global must resolve to the native child Window, despite having a distinct V8 proxy"
+    );
+}
+
+#[test]
+fn inline_handlers_cache_and_replace_functions_in_the_owner_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-handlers.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm.eval(include_str!("inline_handler_identity.js")).unwrap();
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "20");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
+            .unwrap()
+    );
+}
+
+#[test]
+fn invalid_inline_handlers_cache_the_parse_failure_in_the_owner_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-handlers.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(include_str!("inline_handler_syntax_errors.js"))
+        .unwrap();
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "86");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed))")
+            .unwrap()
+    );
+}

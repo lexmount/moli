@@ -9,8 +9,8 @@ use super::owner_local_store::{
     LivePageEntryCheckoutError, LivePageNavigationFailureRecipient,
     LivePageNavigationFollowEntryAdvance, LivePageNavigationFollowOutcome,
     LivePageNavigationFollowTurn, LivePagePendingNavigationCompletion,
-    LivePagePendingNavigationPhaseOneAdvance, NavigationReplyPolicy, PendingPhaseOneEntryAdvance,
-    RendererDisplacedOrdinaryTurn, RendererDocumentIsolateAllocator,
+    LivePagePendingNavigationPhaseOneAdvance, NavigationReplyPolicy, PageRestore,
+    PendingPhaseOneEntryAdvance, RendererDisplacedOrdinaryTurn, RendererDocumentIsolateAllocator,
     RendererDocumentIsolateReservation, RendererOwnerLocalContext, RendererOwnerLocalStore,
     RendererPageCommandDispatch, RendererPageCreationResolution, RendererPageScheduledTurn,
     RendererPageToken, RendererPageTurnAdmission, RendererPageTurnCheckoutError,
@@ -38,7 +38,8 @@ use super::owner_local_store::{
     install_phase_one_blocked_page_on_bound_owner_local_store,
     next_owner_maintenance_deadline_on_bound_owner_local_store,
     next_page_task_deadline_on_bound_owner_local_store, observe_document_lifecycle_on_entry,
-    owner_local_store_session, page_turn_readiness_after_restore_on_bound_owner_local_store,
+    owner_local_store_session, page_accepts_continuations_on_bound_owner_local_store,
+    page_turn_readiness_after_restore_on_bound_owner_local_store,
     pending_phase_one_admission_after_restore_on_bound_owner_local_store,
     publish_page_navigation_failure_on_bound_owner_local_store,
     release_lifecycle_gate_on_bound_owner_local_store,
@@ -67,7 +68,6 @@ use super::page_vm::{
 use super::phase_one::{
     ConcurrentParseTimeRuntime, ExternalRawDocumentBodyStream, ParseTimePageVmCreationOutcome,
     StreamingHtmlPageCreationResult, StreamingNavigationPageCreationResult,
-    response_headers_indicate_download,
 };
 use super::*;
 use crate::RendererTopLevelNavigationDispatch;
@@ -751,12 +751,12 @@ const LIVE_PAGE_COMMAND_WAIT_TURN_SLICE: std::time::Duration =
 const LIVE_PAGE_RUNTIME_EXPRESSION_AWAIT_TIMEOUT_MS: u64 = 30_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RuntimeEvaluationNavigationPolicy {
+enum PageCommandNavigationPolicy {
     DoNotFollow,
     Follow,
 }
 
-impl RuntimeEvaluationNavigationPolicy {
+impl PageCommandNavigationPolicy {
     const fn follows_pending_navigation(self) -> bool {
         matches!(self, Self::Follow)
     }
@@ -766,7 +766,7 @@ struct RuntimeExpressionAwaitSpec {
     execution_context_id: Option<i64>,
     expression: String,
     result_mode: RuntimeEvaluateResultMode,
-    navigation_policy: RuntimeEvaluationNavigationPolicy,
+    navigation_policy: PageCommandNavigationPolicy,
 }
 
 struct RendererPostResponseOwnerWork {
@@ -892,7 +892,7 @@ enum RenderRuntimeTurn {
         pending_call: Option<PendingRuntimeEvaluateCall>,
         deadline: Instant,
         result_mode: RuntimeEvaluateResultMode,
-        navigation_policy: RuntimeEvaluationNavigationPolicy,
+        navigation_policy: PageCommandNavigationPolicy,
         capture_policy: super::RendererPageStateCapturePolicy,
     },
     WaitLivePageSubresourceResponse {
@@ -1150,24 +1150,23 @@ impl RenderRuntimeTurn {
     }
 }
 
-fn live_page_command_should_follow_pending_navigation(command: &RendererPageCommand) -> bool {
-    // CDP Runtime.evaluate must not use the owner command tail as a generic
-    // lifecycle pump. High-level Page API evaluation has an explicit follow
-    // variant because callers expect a location.assign side effect to replace
-    // the live page state. Input dispatch commands are CDP protocol
-    // commands, not page-load commands: they may enqueue a pending location
-    // navigation, but the browser/protocol navigation pipeline owns starting,
-    // loading, and committing that navigation.
+fn live_page_command_navigation_policy(
+    command: &RendererPageCommand,
+) -> PageCommandNavigationPolicy {
+    // High-level Page evaluations adopt the destination document even when
+    // they return a value serialized in the source document. CDP Runtime.evaluate
+    // and input dispatch leave navigation to the browser's protocol pipeline.
     match command {
-        RendererPageCommand::EvaluateExpressionAndFollowPendingNavigation { .. }
+        RendererPageCommand::EvaluateExpressionByValue { .. }
+        | RendererPageCommand::EvaluateExpressionAndFollowPendingNavigation { .. }
         | RendererPageCommand::EvaluateExpressionInExecutionContextAndFollowPendingNavigation {
             ..
-        } => true,
+        } => PageCommandNavigationPolicy::Follow,
         #[cfg(feature = "molio")]
         RendererPageCommand::NavigateViewport(..)
         | RendererPageCommand::OpenViewportResource { .. }
-        | RendererPageCommand::TraverseViewportHistory(..) => true,
-        _ => false,
+        | RendererPageCommand::TraverseViewportHistory(..) => PageCommandNavigationPolicy::Follow,
+        _ => PageCommandNavigationPolicy::DoNotFollow,
     }
 }
 
@@ -1266,6 +1265,8 @@ pub(super) struct RendererOwnerState {
     context_shutdown_notify: tokio::sync::Notify,
     #[cfg(test)]
     command_dispatch_gate: Mutex<Option<RendererCommandDispatchGateForTesting>>,
+    #[cfg(test)]
+    phase_one_restore_gate: Mutex<Option<RendererCommandDispatchGateForTesting>>,
     #[cfg(test)]
     publish_next_command_output_before_settlement: std::sync::atomic::AtomicBool,
     #[cfg(debug_assertions)]

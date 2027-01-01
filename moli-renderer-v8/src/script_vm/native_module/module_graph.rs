@@ -312,6 +312,7 @@ impl ScriptVm {
                     format!("native root module entry {root_entry:?} is not compiled"),
                 )
             })?;
+        let mut caught_error_constructor = None;
         self.renderer_document_isolate
             .with_entered_renderer_document_isolate(|isolate| {
                 let scope = pin!(v8::HandleScope::new(isolate));
@@ -319,9 +320,13 @@ impl ScriptVm {
                 let context = unsafe { v8::Local::new(scope, &*context_ptr) };
                 let scope = &mut v8::ContextScope::new(scope, context);
                 let try_catch = pin!(v8::TryCatch::new(scope));
-                let scope = try_catch.init();
+                let mut scope = try_catch.init();
 
                 let root_module = v8::Local::new(&scope, &root_module);
+                if has_wasm_entry {
+                    unsafe { &*document_modulator }
+                        .register_wasm_evaluation_graph(&mut scope, graph);
+                }
                 let _resolver_scope = ResolverScopeGuard::new(document_modulator);
                 match root_module.instantiate_module2(
                     &scope,
@@ -331,11 +336,17 @@ impl ScriptVm {
                     Some(true) => Ok(()),
                     Some(false) => Err(anyhow::anyhow!("v8 reported module instantiate failure")),
                     None => {
-                        let exception = scope
-                            .exception()
-                            .and_then(|exception| exception.to_string(&scope))
-                            .map(|message| message.to_rust_string_lossy(&scope))
-                            .unwrap_or_else(|| "unknown instantiate exception".to_owned());
+                        let exception = match scope.exception() {
+                            Some(exception) => {
+                                caught_error_constructor =
+                                    script_error_constructor_kind_from_value(&mut scope, exception);
+                                exception
+                                    .to_string(&scope)
+                                    .map(|message| message.to_rust_string_lossy(&scope))
+                                    .unwrap_or_else(|| "unknown instantiate exception".to_owned())
+                            }
+                            None => "unknown instantiate exception".to_owned(),
+                        };
                         Err(anyhow::anyhow!(
                             "{}",
                             canonical_native_module_instantiate_error(&exception, &graph_urls)
@@ -344,19 +355,11 @@ impl ScriptVm {
                 }
             })
             .map_err(|error| {
-                let message = error.to_string();
-                let load_error =
-                    ModuleLoadError::new(ModuleLoadStage::Instantiate, message.clone());
-                if message.contains("does not provide an export named")
-                    || message.contains("does not export")
-                {
-                    load_error.with_error_constructor(ScriptErrorConstructorKind::SyntaxError)
-                } else if has_wasm_entry {
-                    load_error
-                        .with_error_constructor(ScriptErrorConstructorKind::WebAssemblyLinkError)
-                } else {
-                    load_error
-                }
+                native_module_instantiate_load_error(
+                    error.to_string(),
+                    caught_error_constructor,
+                    has_wasm_entry,
+                )
             })?;
         self.document_runtime
             .mark_native_module_instantiated(root_entry);
@@ -461,11 +464,17 @@ impl ScriptVm {
             })?;
         self.document_runtime
             .mark_native_module_evaluating(root_entry);
-        let promise =
+        let evaluation =
             self.evaluate_compiled_native_module_in_context(context_ptr, &root_module, owner)?;
-        if promise.is_none()
-            && self.current_main_document_task_owner() == Some(document_owner_before_evaluation)
-        {
+        let current =
+            self.current_main_document_task_owner() == Some(document_owner_before_evaluation);
+        let promise = evaluation.into_promise(|error| {
+            if current {
+                self.document_runtime
+                    .fail_interrupted_module_evaluation(root_entry, error);
+            }
+        })?;
+        if promise.is_none() && current {
             self.document_runtime
                 .mark_native_module_evaluated(root_entry);
         }
@@ -480,7 +489,7 @@ impl ScriptVm {
         context_ptr: *const v8::Global<v8::Context>,
         root_module: &v8::Global<v8::Module>,
         owner: NativeModuleEvaluationOwner,
-    ) -> std::result::Result<Option<v8::Global<v8::Promise>>, ModuleLoadError> {
+    ) -> std::result::Result<CompiledModuleEvaluation, ModuleLoadError> {
         self.renderer_document_isolate
             .with_entered_renderer_document_isolate(|isolate| {
                 let scope = pin!(v8::HandleScope::new(isolate));
@@ -490,9 +499,46 @@ impl ScriptVm {
                 let try_catch = pin!(v8::TryCatch::new(scope));
                 let mut scope = try_catch.init();
 
+                // A module script has no currentScript. Enter the counter only
+                // for evaluation, after any suspended graph fetches have resumed.
+                let _ignore_writes = if owner == NativeModuleEvaluationOwner::Script {
+                    let host = self._context_host.borrow();
+                    host.current_window_document_task_target(&mut scope)
+                        .and_then(|target| {
+                            host.window_document_handle_for_dispatch_scope(target.dispatch_scope())
+                        })
+                        .map(|document| host.ignore_destructive_writes(document))
+                } else {
+                    None
+                };
                 let root_module = v8::Local::new(&scope, root_module);
-                let Some(value) = crate::script_execution::evaluate_module(&mut scope, root_module)
-                else {
+                let evaluation =
+                    crate::v8_execution_watchdog::V8ExecutionWatchdog::with_script_budget(
+                        &mut scope,
+                        |scope| crate::script_execution::evaluate_module(scope, root_module),
+                    );
+                let interrupted = |message: String| {
+                    CompiledModuleEvaluation::Interrupted(ModuleLoadError::new(
+                        ModuleLoadStage::Evaluate,
+                        message,
+                    ))
+                };
+                if moli_v8_util::js::propagate_termination(&mut scope)
+                    || matches!(evaluation, Ok(Err(moli_v8_util::js::JsFailure::Terminated)))
+                {
+                    return Ok(Ok(interrupted(
+                        "module evaluation was terminated".to_owned(),
+                    )));
+                }
+                let result = match evaluation {
+                    Ok(result) => result,
+                    Err(timeout) => {
+                        return Ok(Ok(interrupted(format!(
+                            "module evaluation exceeded {timeout:?} and was terminated"
+                        ))));
+                    }
+                };
+                let Ok(value) = result else {
                     let error = scope
                         .exception()
                         .map(|exception| {
@@ -519,10 +565,12 @@ impl ScriptVm {
                     // handler is attached before V8 can report an unhandled
                     // rejection for synchronously rejected module evaluation.
                     match promise.state() {
-                        v8::PromiseState::Fulfilled => return Ok(Ok(None)),
+                        v8::PromiseState::Fulfilled => {
+                            return Ok(Ok(CompiledModuleEvaluation::Fulfilled));
+                        }
                         v8::PromiseState::Rejected | v8::PromiseState::Pending => {
                             let promise = v8::Global::new(scope.as_ref(), promise);
-                            return Ok(Ok(Some(promise)));
+                            return Ok(Ok(CompiledModuleEvaluation::Pending(promise)));
                         }
                     }
                 }
@@ -533,9 +581,11 @@ impl ScriptVm {
                     promise.mark_as_handled();
                 }
                 if let Err(error) = Self::perform_microtask_checkpoints(&mut scope, None) {
-                    return Ok(Err(ModuleLoadError::new(
-                        ModuleLoadStage::Evaluate,
-                        error.to_string(),
+                    return Ok(Ok(interrupted(error.to_string())));
+                }
+                if moli_v8_util::js::propagate_termination(&mut scope) {
+                    return Ok(Ok(interrupted(
+                        "module checkpoint was terminated".to_owned(),
                     )));
                 }
                 if root_module.get_status() == v8::ModuleStatus::Errored {
@@ -548,7 +598,9 @@ impl ScriptVm {
                 }
                 if let Some(promise) = promise {
                     match promise.state() {
-                        v8::PromiseState::Fulfilled => return Ok(Ok(None)),
+                        v8::PromiseState::Fulfilled => {
+                            return Ok(Ok(CompiledModuleEvaluation::Fulfilled));
+                        }
                         v8::PromiseState::Rejected => {
                             let result = promise.result(&scope);
                             return Ok(Err(native_module_evaluation_exception_error(
@@ -559,11 +611,11 @@ impl ScriptVm {
                         }
                         v8::PromiseState::Pending => {
                             let promise = v8::Global::new(scope.as_ref(), promise);
-                            return Ok(Ok(Some(promise)));
+                            return Ok(Ok(CompiledModuleEvaluation::Pending(promise)));
                         }
                     }
                 }
-                Ok(Ok(None))
+                Ok(Ok(CompiledModuleEvaluation::Fulfilled))
             })
             .map_err(|error| ModuleLoadError::new(ModuleLoadStage::Evaluate, error.to_string()))?
     }

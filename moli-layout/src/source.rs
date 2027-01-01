@@ -186,6 +186,23 @@ pub enum LayoutFormControlKind {
 }
 
 impl LayoutFormControlKind {
+    /// The controls with a single-line editor and an optional placeholder.
+    pub(crate) const fn is_text_field(self) -> bool {
+        use LayoutInputControlKind as Input;
+        matches!(
+            self,
+            Self::Input(
+                Input::Email
+                    | Input::Number
+                    | Input::Password
+                    | Input::Search
+                    | Input::Telephone
+                    | Input::Text
+                    | Input::Url
+            )
+        )
+    }
+
     const fn debug_name(self) -> &'static str {
         match self {
             Self::Button => "form-button",
@@ -305,6 +322,12 @@ pub enum LayoutReplacedKind {
 }
 
 impl LayoutReplacedKind {
+    /// CSS determines the outer box. The contents have a separate layout
+    /// step that can run after the owner's constraints have been accepted.
+    pub(crate) const fn is_viewport_owner(self) -> bool {
+        matches!(self, Self::Svg | Self::Frame)
+    }
+
     pub(crate) const fn is_live_paint_image(self) -> bool {
         matches!(self, Self::Image | Self::Canvas | Self::Media)
     }
@@ -452,6 +475,13 @@ impl LayoutElementSemantics {
             LayoutElementCategory::FormControl(LayoutFormControlKind::Input(
                 LayoutInputControlKind::Image
             ))
+        )
+    }
+
+    pub(crate) const fn is_text_area(&self) -> bool {
+        matches!(
+            self.category,
+            LayoutElementCategory::FormControl(LayoutFormControlKind::TextArea)
         )
     }
 
@@ -661,6 +691,12 @@ pub trait LayoutSource {
     fn root_is_document_element(&self) -> bool {
         false
     }
+
+    /// Used page scheme when the document element generates no box.
+    fn page_uses_dark_scheme(&self) -> bool {
+        false
+    }
+
     /// The source Document's rendering mode, sampled for this layout pass.
     /// Synthetic sources use standards mode unless they explicitly opt in.
     fn quirks_mode(&self) -> style::context::QuirksMode {
@@ -958,10 +994,19 @@ impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgSolveOptions<'_, N> {
     }
 }
 
+/// A screen pass can name all eager consumers, including ones that started
+/// observing a previously deferred root since the last publication.
+#[derive(Clone, Copy)]
+pub enum InlineSvgDemand<'a, N> {
+    Deferred,
+    Roots(&'a std::collections::HashSet<N>),
+    Filter(&'a dyn Fn(N) -> bool),
+}
+
 pub struct InlineSvgConsumers<'a, N: Copy + Debug + Eq + Hash> {
     pub solve: Option<&'a SvgLayoutLookup<'a, N>>,
     /// Roots whose inputs must be available as soon as the CSS layout publishes.
-    pub freeze: &'a dyn Fn(N) -> bool,
+    pub freeze: InlineSvgDemand<'a, N>,
     pub paint: Option<&'a InlineSvgImageLookup<'a, N>>,
 }
 
@@ -969,7 +1014,7 @@ impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgConsumers<'_, N> {
     fn default() -> Self {
         Self {
             solve: None,
-            freeze: &|_| false,
+            freeze: InlineSvgDemand::Deferred,
             paint: None,
         }
     }
@@ -1053,7 +1098,8 @@ impl ResolvedLayoutPseudoStyle {
 pub enum LayoutSourceUpdate {
     /// Walk through this node to reach pending descendant work.
     Descendants,
-    /// Review this node's inputs.
+    /// Review this node's inputs. The caller has already included any
+    /// dependent descendants, including those affected by inheritance.
     Node,
     /// Review this node and all descendants, even if its style matches.
     Subtree,

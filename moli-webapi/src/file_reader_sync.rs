@@ -5,7 +5,7 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 use moli_webidl as webidl;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FileReaderSync, enumerable)]
+#[webapi(interface = web_api_interfaces::FileReaderSync, enumerable, signature)]
 struct FileReaderSyncPrototypeDeclaration {
     #[webapi(method, length = 1, callback = file_reader_sync_read_as_text_callback)]
     read_as_text: (),
@@ -144,9 +144,7 @@ fn file_reader_sync_blob_bytes<'s>(
     value: v8::Local<'s, v8::Object>,
     operation: &'static str,
 ) -> Option<(Vec<u8>, String)> {
-    let object =
-        moli_webapi_declare::web_api_object_target(scope, value).expect("converted Blob argument");
-    let data = match blob::blob_data_from_object(scope, object) {
+    let data = match blob::blob_data_from_object(scope, value) {
         Some(data) => data,
         None => {
             throw_type_error(
@@ -168,6 +166,6 @@ fn file_reader_sync_blob_bytes<'s>(
             return None;
         }
     };
-    let mime_type = blob::blob_mime_type_from_object(scope, object).unwrap_or_default();
+    let mime_type = blob::blob_mime_type_from_object(scope, value).unwrap_or_default();
     Some((bytes, mime_type))
 }

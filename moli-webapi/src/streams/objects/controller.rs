@@ -61,61 +61,63 @@ struct WritableStreamControllerObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReadableStreamDefaultController, enumerable)]
+#[webapi(interface = web_api_interfaces::ReadableStreamDefaultController, enumerable, signature)]
 struct ReadableStreamDefaultControllerPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = readable_stream_controller_enqueue_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_controller_enqueue_callback)]
     enqueue: (),
-    #[webapi(method, length = 0, callback = readable_stream_controller_close_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_controller_close_callback)]
     close: (),
-    #[webapi(method, length = 0, callback = readable_stream_controller_error_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_controller_error_callback)]
     error: (),
-    #[webapi(accessor_property, getter = readable_stream_controller_desired_size_getter)]
+    #[webapi(accessor_property, resolved_getter = readable_stream_controller_desired_size_getter)]
     desired_size: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReadableByteStreamController, enumerable)]
+#[webapi(interface = web_api_interfaces::ReadableByteStreamController, enumerable, signature)]
 struct ReadableByteStreamControllerPrototypeDeclaration {
-    #[webapi(method, length = 1, callback = readable_stream_controller_enqueue_callback)]
+    #[webapi(method, length = 1, resolved_callback = readable_stream_controller_enqueue_callback)]
     enqueue: (),
-    #[webapi(method, length = 0, callback = readable_stream_controller_close_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_controller_close_callback)]
     close: (),
-    #[webapi(method, length = 0, callback = readable_stream_controller_error_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_controller_error_callback)]
     error: (),
-    #[webapi(accessor_property, getter = readable_stream_controller_desired_size_getter)]
+    #[webapi(accessor_property, resolved_getter = readable_stream_controller_desired_size_getter)]
     desired_size: (),
-    #[webapi(accessor_property, getter = readable_byte_stream_controller_byob_request_getter)]
+    #[webapi(accessor_property, resolved_getter = readable_byte_stream_controller_byob_request_getter)]
     byob_request: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TransformStreamDefaultController, enumerable)]
+#[webapi(interface = web_api_interfaces::TransformStreamDefaultController, enumerable, signature)]
 struct TransformStreamDefaultControllerPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = readable_stream_controller_enqueue_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_controller_enqueue_callback)]
     enqueue: (),
-    #[webapi(method, length = 0, callback = transform_stream_controller_error_callback)]
+    #[webapi(method, length = 0, resolved_callback = transform_stream_controller_error_callback)]
     error: (),
-    #[webapi(method, length = 0, callback = transform_stream_controller_terminate_callback)]
+    #[webapi(method, length = 0, resolved_callback = transform_stream_controller_terminate_callback)]
     terminate: (),
-    #[webapi(accessor_property, getter = readable_stream_controller_desired_size_getter)]
+    #[webapi(accessor_property, resolved_getter = readable_stream_controller_desired_size_getter)]
     desired_size: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WritableStreamDefaultController, enumerable)]
+#[webapi(interface = web_api_interfaces::WritableStreamDefaultController, enumerable, signature)]
 struct WritableStreamControllerPrototypeDeclaration {
-    #[webapi(accessor_property, getter = writable_stream_controller_signal_getter)]
+    #[webapi(accessor_property, resolved_getter = writable_stream_controller_signal_getter)]
     signal: (),
-    #[webapi(method, length = 0, callback = writable_stream_controller_error_callback)]
+    #[webapi(method, length = 0, resolved_callback = writable_stream_controller_error_callback)]
     error: (),
 }
 
 fn readable_stream_controller_enqueue_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(stream) = stream_slot_object(scope, args.this(), STREAM_CONTROLLER_STREAM_SLOT) else {
+    let Some(stream) = stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_STREAM_SLOT)
+    else {
         throw_type_error(
             scope,
             "Readable stream controller called on incompatible receiver",
@@ -134,7 +136,10 @@ fn readable_stream_controller_enqueue_callback<'s>(
     let result = if byte_stream {
         enqueue_byte_chunk(scope, stream, chunk)
     } else {
-        enqueue_chunk(scope, stream, chunk)
+        let Ok(result) = js::catch(enqueue_chunk(scope, stream, chunk)) else {
+            return;
+        };
+        result
     };
     if let Err(error) = result {
         match error {
@@ -145,9 +150,11 @@ fn readable_stream_controller_enqueue_callback<'s>(
                 );
             }
             EnqueueChunkError::Strategy(mut error) => {
-                if let Some(writable) =
-                    stream_slot_object(scope, args.this(), STREAM_CONTROLLER_WRITABLE_STREAM_SLOT)
-                {
+                if let Some(writable) = stream_slot_object(
+                    scope,
+                    instance.target(),
+                    STREAM_CONTROLLER_WRITABLE_STREAM_SLOT,
+                ) {
                     error = readable_stream_error(scope, stream).unwrap_or(error);
                     error_transform_stream_with_value(scope, writable, stream, error);
                 }
@@ -165,10 +172,12 @@ fn readable_stream_controller_enqueue_callback<'s>(
 
 fn readable_byte_stream_controller_byob_request_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(stream) = stream_slot_object(scope, args.this(), STREAM_CONTROLLER_STREAM_SLOT) else {
+    let Some(stream) = stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_STREAM_SLOT)
+    else {
         throw_type_error(
             scope,
             "ReadableByteStreamController.byobRequest called on incompatible receiver",
@@ -177,17 +186,19 @@ fn readable_byte_stream_controller_byob_request_getter<'s>(
     };
     rv.set(readable_byte_stream_byob_request(
         scope,
-        args.this(),
+        instance.target(),
         stream,
     ));
 }
 
 fn readable_stream_controller_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(stream) = stream_slot_object(scope, args.this(), STREAM_CONTROLLER_STREAM_SLOT) else {
+    let Some(stream) = stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_STREAM_SLOT)
+    else {
         throw_type_error(
             scope,
             "Readable stream controller called on incompatible receiver",
@@ -213,10 +224,12 @@ fn readable_stream_controller_close_callback<'s>(
 
 fn readable_stream_controller_error_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(stream) = stream_slot_object(scope, args.this(), STREAM_CONTROLLER_STREAM_SLOT) else {
+    let Some(stream) = stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_STREAM_SLOT)
+    else {
         throw_type_error(
             scope,
             "Readable stream controller called on incompatible receiver",
@@ -229,10 +242,12 @@ fn readable_stream_controller_error_callback<'s>(
 
 fn transform_stream_controller_error_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(readable) = stream_slot_object(scope, args.this(), STREAM_CONTROLLER_STREAM_SLOT)
+    let Some(readable) =
+        stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_STREAM_SLOT)
     else {
         throw_type_error(
             scope,
@@ -240,9 +255,11 @@ fn transform_stream_controller_error_callback<'s>(
         );
         return;
     };
-    let Some(writable) =
-        stream_slot_object(scope, args.this(), STREAM_CONTROLLER_WRITABLE_STREAM_SLOT)
-    else {
+    let Some(writable) = stream_slot_object(
+        scope,
+        instance.target(),
+        STREAM_CONTROLLER_WRITABLE_STREAM_SLOT,
+    ) else {
         error_stream(scope, readable, args.get(0));
         rv.set_undefined();
         return;
@@ -253,10 +270,12 @@ fn transform_stream_controller_error_callback<'s>(
 
 fn transform_stream_controller_terminate_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(readable) = stream_slot_object(scope, args.this(), STREAM_CONTROLLER_STREAM_SLOT)
+    let Some(readable) =
+        stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_STREAM_SLOT)
     else {
         throw_type_error(
             scope,
@@ -264,9 +283,11 @@ fn transform_stream_controller_terminate_callback<'s>(
         );
         return;
     };
-    let Some(writable) =
-        stream_slot_object(scope, args.this(), STREAM_CONTROLLER_WRITABLE_STREAM_SLOT)
-    else {
+    let Some(writable) = stream_slot_object(
+        scope,
+        instance.target(),
+        STREAM_CONTROLLER_WRITABLE_STREAM_SLOT,
+    ) else {
         let _ = close_stream(scope, readable);
         rv.set_undefined();
         return;
@@ -277,10 +298,12 @@ fn transform_stream_controller_terminate_callback<'s>(
 
 fn writable_stream_controller_error_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(stream) = stream_slot_object(scope, args.this(), STREAM_CONTROLLER_STREAM_SLOT) else {
+    let Some(stream) = stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_STREAM_SLOT)
+    else {
         throw_type_error(
             scope,
             "WritableStreamDefaultController called on incompatible receiver",
@@ -293,10 +316,11 @@ fn writable_stream_controller_error_callback<'s>(
 
 fn writable_stream_controller_signal_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    match stream_slot_object(scope, args.this(), STREAM_CONTROLLER_SIGNAL_SLOT) {
+    match stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_SIGNAL_SLOT) {
         Some(signal) => rv.set(signal.into()),
         None => throw_type_error(
             scope,
@@ -307,10 +331,12 @@ fn writable_stream_controller_signal_getter<'s>(
 
 fn readable_stream_controller_desired_size_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(stream) = stream_slot_object(scope, args.this(), STREAM_CONTROLLER_STREAM_SLOT) else {
+    let Some(stream) = stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_STREAM_SLOT)
+    else {
         throw_type_error(
             scope,
             "Readable stream controller called on incompatible receiver",
@@ -362,20 +388,29 @@ pub(in crate::streams) fn new_transform_stream_controller_object<'s>(
 pub(in crate::streams) fn new_writable_stream_controller_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
+) -> js::PendingResult<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    let abort_controller = global
-        .get(scope, v8str(scope, "AbortController").into())
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-        .and_then(|constructor| constructor.new_instance(scope, &[]))
-        .expect("AbortController must be installed before WritableStream");
-    let signal = abort_controller
-        .get(scope, v8str(scope, "signal").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .expect("AbortController must expose its signal");
-    WritableStreamControllerObjectDeclaration::new(stream, signal)
-        .bind(scope)
-        .expect("WritableStreamDefaultController declaration should bind")
+    let constructor = js::pending::get(scope, global, v8str(scope, "AbortController").into())?;
+    let constructor = v8::Local::<v8::Function>::try_from(constructor).map_err(|_| {
+        throw_type_error(scope, "AbortController is not a constructor");
+        JsFailure::Exception(())
+    })?;
+    let abort_controller = js::pending::construct(scope, constructor, &[])?;
+    let signal = js::pending::get(scope, abort_controller, v8str(scope, "signal").into())?;
+    let signal = v8::Local::<v8::Object>::try_from(signal).map_err(|_| {
+        throw_type_error(scope, "AbortController did not provide a signal");
+        JsFailure::Exception(())
+    })?;
+    super::super::adapter::require_internal_stream_value(
+        scope,
+        "controller creation",
+        "writable stream",
+        |scope| {
+            WritableStreamControllerObjectDeclaration::new(stream, signal)
+                .bind(scope)
+                .ok()
+        },
+    )
 }
 
 pub(in crate::streams) fn install_stream_controller_template_bindings<'s>(

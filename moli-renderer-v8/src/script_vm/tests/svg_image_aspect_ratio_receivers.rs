@@ -1,6 +1,77 @@
 use super::*;
 
 #[test]
+fn svg_href_distinguishes_empty_missing_and_namespaced_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-href-distinguishes-empty-missing-and.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const svg = tag => document.createElementNS("http://www.w3.org/2000/svg", tag);
+                const xlink = "http://www.w3.org/1999/xlink";
+                for (const tag of ["image", "use", "textPath"]) {
+                    const element = svg(tag);
+                    const value = element.href;
+                    const expect = expected => {
+                        check(element.href === value, tag + " wrapper");
+                        check(value.baseVal === expected && value.animVal === expected, tag + " " + expected);
+                    };
+                    element.setAttribute("xlink:href", "lookalike");
+                    element.setAttributeNS("urn:other", "other:href", "wrong namespace");
+                    expect("");
+                    element.setAttributeNS(xlink, "xlink:href", "legacy");
+                    expect("legacy");
+                    element.setAttribute("href", "current");
+                    expect("current");
+                    element.setAttribute("href", "");
+                    expect("");
+                    element.removeAttribute("href");
+                    expect("legacy");
+                    element.removeAttributeNS(xlink, "href");
+                    expect("");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+fn svg_fit_to_view_box_accessors_require_the_specific_element_interface() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-viewbox-declaring-element.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const nodes = ['svg', 'symbol', 'marker', 'pattern', 'view'].map(tag =>
+    document.createElementNS('http://www.w3.org/2000/svg', tag));
+  for (const [i, node] of nodes.entries()) {
+    for (const name of ['viewBox', 'preserveAspectRatio']) {
+      const get = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), name).get;
+      if (get.call(node) !== node[name]) return 'identity ' + name;
+      try { get.call(nodes[(i + 1) % nodes.length]); return 'borrowed ' + name; }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+    }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("validate viewBox attributes against the declaring SVG element");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_image_aspect_ratio_receivers_reject_forgery_before_conversion_in_the_callee_realm() {
     let mut vm = new_storage_html_test_vm("https://svg-image-aspect-ratio-receivers.test/");
     let result = vm.eval(r#"

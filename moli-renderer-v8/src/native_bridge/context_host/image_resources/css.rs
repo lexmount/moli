@@ -1,7 +1,6 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use moli_layout::LayoutCssImageState;
-use parking_lot::Mutex;
 
 use super::{
     ImageResponseDescriptor,
@@ -43,13 +42,12 @@ struct CssImageResourceKey {
     request_key: ImageRequestKey,
 }
 
-#[derive(Clone)]
+/// Only the renderer may publish decoded pixels or invalidate a paint
+/// snapshot. A worker receives the request identity and a completion port.
 pub(super) struct CssImageResourceStore {
-    inner: Arc<Mutex<CssImageResourceStoreInner>>,
+    inner: RefCell<CssImageResourceStoreInner>,
     ready_by_request: ReadyImageResourceIndex,
     visual_generation: VisualResourceGeneration,
-    #[cfg(test)]
-    completion_notify: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Default)]
@@ -116,11 +114,9 @@ impl CssImageResourceStore {
         visual_generation: VisualResourceGeneration,
     ) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(CssImageResourceStoreInner::default())),
+            inner: RefCell::default(),
             ready_by_request,
             visual_generation,
-            #[cfg(test)]
-            completion_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -137,7 +133,7 @@ impl CssImageResourceStore {
             document_handle,
             request_key: request_key.clone(),
         };
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.borrow_mut();
         if inner
             .slots
             .get(&key)
@@ -175,8 +171,6 @@ impl CssImageResourceStore {
         inner.paint_states = None;
         self.visual_generation.bump();
         if reused {
-            #[cfg(test)]
-            self.completion_notify.notify_waiters();
             CssImageResourceAdmission::Reused
         } else {
             CssImageResourceAdmission::Fetch(identity)
@@ -191,7 +185,7 @@ impl CssImageResourceStore {
     ) -> bool {
         let request_key = css_image_request_key(resolved_url.to_owned());
         self.inner
-            .lock()
+            .borrow()
             .slots
             .get(&CssImageResourceKey {
                 document_handle,
@@ -205,7 +199,7 @@ impl CssImageResourceStore {
         identity: &CssImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
     ) -> bool {
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.borrow_mut();
         let Some(slot) = current_slot_mut(&mut inner, identity) else {
             return false;
         };
@@ -221,7 +215,7 @@ impl CssImageResourceStore {
         identity: &CssImageResourceRequestIdentity,
         ready: Arc<ImageSource>,
     ) -> bool {
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.borrow_mut();
         let Some(slot) = current_slot_mut(&mut inner, identity) else {
             return false;
         };
@@ -238,13 +232,11 @@ impl CssImageResourceStore {
         slot.state = CssImageResourceState::Ready(resource);
         inner.paint_states = None;
         self.visual_generation.bump();
-        #[cfg(test)]
-        self.completion_notify.notify_waiters();
         true
     }
 
     pub(super) fn fail(&self, identity: &CssImageResourceRequestIdentity) -> bool {
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.borrow_mut();
         let Some(slot) = current_slot_mut(&mut inner, identity) else {
             return false;
         };
@@ -257,13 +249,11 @@ impl CssImageResourceStore {
         slot.state = CssImageResourceState::Failed;
         inner.paint_states = None;
         self.visual_generation.bump();
-        #[cfg(test)]
-        self.completion_notify.notify_waiters();
         true
     }
 
     pub(super) fn paint_snapshot(&self, reuse_shared: bool) -> CssImagePaintSnapshot {
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.borrow_mut();
         let documents = inner.paint_states.clone().unwrap_or_else(|| {
             let mut documents = CssImagePaintStates::new();
             for (key, slot) in &inner.slots {
@@ -290,7 +280,7 @@ impl CssImageResourceStore {
     }
 
     pub(super) fn retire_document(&self, document_handle: DomHandle) -> usize {
-        let mut inner = self.inner.lock();
+        let mut inner = self.inner.borrow_mut();
         let before = inner.slots.len();
         inner
             .slots
@@ -299,8 +289,6 @@ impl CssImageResourceStore {
         if removed != 0 {
             inner.paint_states = None;
             self.visual_generation.bump();
-            #[cfg(test)]
-            self.completion_notify.notify_waiters();
         }
         drop(inner);
         self.ready_by_request.prune_dead();
@@ -309,7 +297,7 @@ impl CssImageResourceStore {
 
     #[cfg(test)]
     pub(super) fn observability_for_test(&self) -> (usize, usize, usize, usize, Vec<String>) {
-        let inner = self.inner.lock();
+        let inner = self.inner.borrow();
         let mut pending = 0;
         let mut decode_queued = 0;
         let mut ready = 0;
@@ -326,11 +314,6 @@ impl CssImageResourceStore {
         }
         urls.sort();
         (pending, decode_queued, ready, failed, urls)
-    }
-
-    #[cfg(test)]
-    pub(super) fn completion_notify_for_test(&self) -> Arc<tokio::sync::Notify> {
-        self.completion_notify.clone()
     }
 }
 
@@ -371,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_completion_publishes_a_new_css_paint_snapshot() {
+    fn renderer_completion_publishes_a_new_css_paint_snapshot() {
         let generation = VisualResourceGeneration::default();
         let store =
             CssImageResourceStore::new(ReadyImageResourceIndex::default(), generation.clone());
@@ -392,12 +375,7 @@ mod tests {
         assert!(store.mark_decode_queued(&identity, descriptor));
         let pending = store.paint_snapshot(true);
         let before = generation.current();
-        let worker_store = store.clone();
-        let completed =
-            std::thread::spawn(move || worker_store.complete_decode(&identity, ready_red_pixel()))
-                .join()
-                .expect("CSS decoder worker must finish");
-        assert!(completed);
+        assert!(store.complete_decode(&identity, ready_red_pixel()));
         assert_eq!(generation.current(), before + 1);
         assert!(matches!(
             pending.image(document, url),

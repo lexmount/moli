@@ -127,6 +127,70 @@ document.addEventListener("DOMContentLoaded", () => {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn domcontentloaded_microtask_focus_consumes_autofocus_without_moving_focus() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let document_url = Url::parse("https://example.com/manual-focus-before-autofocus").unwrap();
+        let (mut page_vm, _resource_source, _owner_wake_rx) =
+            page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
+
+        page_vm.vm_mut().eval(
+            r#"
+document.body.innerHTML = `
+  <input id="defaultFocus" autofocus>
+  <input id="manualFocus">
+`;
+document.addEventListener("DOMContentLoaded", () => {
+  Promise.resolve().then(() => manualFocus.focus());
+});
+"installed"
+"#,
+        )?;
+        dispatch_main_document_domcontentloaded_for_rendering_test(&mut page_vm).await?;
+
+        assert_eq!(
+            page_vm
+                .vm_mut()
+                .eval("document.activeElement === manualFocus")?,
+            "true",
+            "DOMContentLoaded's checkpoint must settle manual focus before admission"
+        );
+        assert!(
+            page_vm
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::RenderingUpdate,
+                    &loader,
+                )
+                .await?,
+            "rendering must consume candidates even when author code already focused"
+        );
+        assert_eq!(
+            page_vm.vm_mut().eval("document.activeElement === manualFocus")?,
+            "true"
+        );
+        page_vm.vm_mut().eval(
+            "manualFocus.blur(); document.body.insertAdjacentHTML('beforeend', '<input autofocus>')",
+        )?;
+        assert!(
+            page_vm
+                .claim_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::RenderingUpdate,
+                )
+                .is_none(),
+            "blur must not re-enable a Document's completed autofocus decision"
+        );
+        assert_eq!(
+            page_vm.vm_mut().eval("document.activeElement === document.body")?,
+            "true"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("manual focus must consume autofocus at the rendering opportunity");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn claimed_autofocus_rendering_task_does_not_retarget_document_open_replacement() {
     run_page_vm_async_test(async move {
         let loader =

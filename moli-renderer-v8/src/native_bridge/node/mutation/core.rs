@@ -49,12 +49,10 @@ fn required_tree_insertion_node_arg(
 
 pub(in crate::native_bridge) fn node_append_child_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = NativeNodeReference::resolved_receiver(scope, instance, "appendChild")
-    else {
+    let Some(receiver) = NativeNodeReference::receiver(scope, args.this(), "appendChild") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<AppendChildArgs>(scope, &args) else {
@@ -111,12 +109,10 @@ pub(in crate::native_bridge) fn node_append_child_callback<'s>(
 
 pub(in crate::native_bridge) fn node_insert_before_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = NativeNodeReference::resolved_receiver(scope, instance, "insertBefore")
-    else {
+    let Some(receiver) = NativeNodeReference::receiver(scope, args.this(), "insertBefore") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<InsertBeforeArgs>(scope, &args) else {
@@ -499,12 +495,10 @@ fn node_move_before_shadow_including_root(
 
 pub(in crate::native_bridge) fn node_remove_child_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = NativeNodeReference::resolved_receiver(scope, instance, "removeChild")
-    else {
+    let Some(receiver) = NativeNodeReference::receiver(scope, args.this(), "removeChild") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<RequiredNodeArgs>(scope, &args) else {
@@ -576,12 +570,10 @@ pub(in crate::native_bridge) fn node_remove_child_callback<'s>(
 
 pub(in crate::native_bridge) fn node_replace_child_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = NativeNodeReference::resolved_receiver(scope, instance, "replaceChild")
-    else {
+    let Some(receiver) = NativeNodeReference::receiver(scope, args.this(), "replaceChild") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<ReplaceChildArgs>(scope, &args) else {

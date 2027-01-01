@@ -6,14 +6,12 @@ use moli_webapi_declare::WebApiObjectTemplate;
 use super::super::context_bootstrap::bridge_descriptor::{
     BridgeDescriptor, WrapperKind, node_bridge_descriptors,
 };
-use super::{
-    BridgeHandle, PageScriptHost, ReflectorId, collections, document, element, traversal, window,
-};
+use super::{BridgeHandle, PageScriptHost, ReflectorId, element, window};
 
 mod native_template;
 mod node_template;
 
-use crate::context_bootstrap::NodeInterface;
+use crate::context_bootstrap::IntrinsicInterface;
 pub(crate) use native_template::native_bridge_template;
 use node_template::install_node_wrapper_template;
 
@@ -121,7 +119,7 @@ struct NodeWrapperTemplate {
 
 struct NodeFactory {
     objects: WebApiObjectTemplate,
-    interface: Option<NodeInterface>,
+    interface: IntrinsicInterface,
 }
 
 // Called before V8 publishes the FunctionTemplate, even if it is first
@@ -132,45 +130,20 @@ pub(crate) fn prepare_node_instance_template<'s>(
     name: &str,
 ) {
     let templates = NodeWrapperTemplates::for_isolate(scope);
-    if let Some(slot) = templates.entries.get(name)
-        && slot.uses_interface_template()
-    {
-        if name == "Node" {
-            moli_webapi_declare::register_web_api_type_field(scope, constructor)
-                .expect("one Node template per isolate");
-        }
+    if let Some(slot) = templates.entries.get(name) {
         let template = constructor.instance_template(scope);
-        // Keep the reflector in the last slot as for Window. Slot zero
-        // belongs to the native type on linked Node instances.
         assert!(template.set_internal_field_count(2));
         install_node_wrapper_template(scope, template, slot.descriptor);
     }
 }
 
 impl NodeWrapperTemplate {
-    fn uses_interface_template(&self) -> bool {
-        // Named/indexed interceptors on these wrappers must not be added
-        // to the receiver allocated by a public constructor or subclass.
-        !matches!(
-            self.descriptor.interface.name(),
-            "HTMLDocument" | "HTMLFormElement" | "HTMLSelectElement"
-        )
-    }
-
     fn factory(&self, scope: &mut v8::PinScope<'_, '_>) -> &NodeFactory {
         self.factory.get_or_init(|| {
             v8::scope!(let scope, scope);
-            let (template, interface) = if self.uses_interface_template() {
-                let (template, id) =
-                    NodeInterface::template(scope, self.descriptor.interface.name())
-                        .expect("node interface template must be available");
-                (template, Some(id))
-            } else {
-                let template = v8::ObjectTemplate::new(scope);
-                assert!(template.set_internal_field_count(1));
-                install_node_wrapper_template(scope, template, self.descriptor);
-                (template, None)
-            };
+            let (template, interface) =
+                IntrinsicInterface::template(scope, self.descriptor.interface.name())
+                    .expect("node interface template must be available");
             NodeFactory {
                 objects: WebApiObjectTemplate::new(
                     v8::Global::new(scope, template),
@@ -184,41 +157,41 @@ impl NodeWrapperTemplate {
     fn instantiate<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        reflector_id: ReflectorId,
-    ) -> v8::Local<'s, v8::Object> {
+        reflector_id: Option<ReflectorId>,
+    ) -> anyhow::Result<v8::Local<'s, v8::Object>> {
         let prototype_name = self.descriptor.interface.name();
         let factory = self.factory(scope);
-        if let Some(interface) = factory.interface {
-            interface
-                .ensure_ready(scope)
-                .expect("node interface must be initialized in the current realm");
-        }
-        let wrapper = factory
-            .objects
-            .new_instance(scope)
-            .expect("native node wrapper should initialize");
-        set_reflector_id(
-            scope,
-            wrapper,
-            usize::from(factory.interface.is_some()),
-            reflector_id,
-        );
-        if factory.interface.is_none() {
-            set_named_constructor_prototype(scope, wrapper, prototype_name);
+        factory.interface.ensure_ready(scope)?;
+        let wrapper = factory.objects.new_instance(scope)?;
+        if let Some(id) = reflector_id {
+            set_reflector_id(scope, wrapper, id);
         }
         if matches!(prototype_name, "Document" | "HTMLDocument" | "XMLDocument") {
             crate::context_bootstrap::install_constructed_document_location_runtime_state(
                 scope, wrapper,
-            )
-            .expect("Document.location should initialize on its native wrapper");
+            )?;
         }
         element::install_specialized_instance_properties(
             scope,
             wrapper,
             self.descriptor.instance_cleanup,
         );
-        wrapper
+        Ok(wrapper)
     }
+}
+
+// Detached nodes use the same realm-specific interface and handlers as
+// live wrappers. Their identity lives in detached state, not a reflector.
+pub(super) fn new_detached_node_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    interface: &'static str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let templates = NodeWrapperTemplates::for_isolate(scope);
+    templates
+        .entries
+        .get(interface)?
+        .instantiate(scope, None)
+        .ok()
 }
 
 // The owning host is already installed in every live V8 context. Only
@@ -226,14 +199,10 @@ impl NodeWrapperTemplate {
 fn set_reflector_id(
     scope: &mut v8::PinScope<'_, '_>,
     wrapper: v8::Local<'_, v8::Object>,
-    index: usize,
     reflector_id: ReflectorId,
 ) {
     assert!(
-        wrapper.set_internal_field(
-            index,
-            v8::Number::new(scope, reflector_id.raw() as f64).into()
-        ),
+        wrapper.set_internal_field(1, v8::Number::new(scope, reflector_id.raw() as f64).into()),
         "native wrapper must expose its reflector identity field"
     );
 }
@@ -243,15 +212,7 @@ pub(crate) struct NativeBridgeTemplates {
     window_global_template: v8::Global<v8::ObjectTemplate>,
     cross_origin_window_global_template: v8::Global<v8::ObjectTemplate>,
     node_wrapper_templates: Rc<NodeWrapperTemplates>,
-    collection_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    static_handle_node_list_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    live_collection_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    node_iterator_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    tree_walker_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    dom_token_list_wrapper_template: v8::Global<v8::ObjectTemplate>,
     dom_string_map_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    style_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    named_node_map_wrapper_template: v8::Global<v8::ObjectTemplate>,
 }
 
 fn open_object_template<'a>(
@@ -283,31 +244,25 @@ fn prototype_name_for_handle(host_ptr: *mut PageScriptHost, handle: &BridgeHandl
         BridgeHandle::Dataset(_) => "DOMStringMap",
         BridgeHandle::Style(_) | BridgeHandle::ComputedStyle(_, _) => "CSSStyleProperties",
         BridgeHandle::Node(node_handle) => {
+            use crate::dom::native::NodeData;
             let runtime = unsafe { &*host_ptr };
-            if runtime.dom_host().is_shadow_root(*node_handle) {
-                "ShadowRoot"
-            } else {
-                runtime
-                    .dom_host()
-                    .node(*node_handle)
-                    .map(|node| match node.data() {
-                        crate::dom::native::NodeData::Document(document) => {
-                            document.interface_name()
-                        }
-                        _ if node
-                            .local_name()
-                            .is_some_and(crate::custom_elements::is_valid_custom_element_name)
-                            && runtime
-                                .custom_elements_for_node_handle(*node_handle)
-                                .is_some_and(|store| {
-                                    store.is_failed_construction_handle(*node_handle)
-                                }) =>
-                        {
-                            "HTMLUnknownElement"
-                        }
-                        _ => node.wrapper_prototype_name(),
-                    })
-                    .unwrap_or("Node")
+            let dom = runtime.dom_host();
+            let Some(node) = dom.node(*node_handle) else {
+                return "Node";
+            };
+            match node.data() {
+                NodeData::Document(document) => document.interface_name(),
+                NodeData::DocumentFragment(_) if dom.is_shadow_root(*node_handle) => "ShadowRoot",
+                NodeData::Element(element)
+                    if crate::custom_elements::is_valid_custom_element_name(
+                        element.local_name(),
+                    ) && runtime
+                        .custom_elements_for_node_handle(*node_handle)
+                        .is_some_and(|store| store.is_failed_construction_handle(*node_handle)) =>
+                {
+                    "HTMLUnknownElement"
+                }
+                _ => node.wrapper_prototype_name(),
             }
         }
     }
@@ -333,18 +288,7 @@ impl NativeBridgeTemplates {
         cross_origin_window_global_template: v8::Local<'_, v8::ObjectTemplate>,
     ) -> Self {
         let node_wrapper_templates = NodeWrapperTemplates::for_isolate(scope);
-        let collection_wrapper_template = collections::build_collection_wrapper_template(scope);
-        let static_handle_node_list_wrapper_template =
-            collections::build_static_handle_node_list_wrapper_template(scope);
-        let live_collection_wrapper_template =
-            collections::build_live_collection_wrapper_template(scope);
-        let node_iterator_wrapper_template = traversal::build_node_iterator_wrapper_template(scope);
-        let tree_walker_wrapper_template = traversal::build_tree_walker_wrapper_template(scope);
-        let dom_token_list_wrapper_template = element::build_dom_token_list_wrapper_template(scope);
         let dom_string_map_wrapper_template = element::build_dom_string_map_wrapper_template(scope);
-        let style_wrapper_template = element::build_style_wrapper_template(scope);
-        let named_node_map_wrapper_template =
-            document::build_named_node_map_wrapper_template(scope);
 
         Self {
             isolate_ptr,
@@ -354,29 +298,9 @@ impl NativeBridgeTemplates {
                 cross_origin_window_global_template,
             ),
             node_wrapper_templates,
-            collection_wrapper_template: v8::Global::new(scope, collection_wrapper_template),
-            static_handle_node_list_wrapper_template: v8::Global::new(
-                scope,
-                static_handle_node_list_wrapper_template,
-            ),
-            live_collection_wrapper_template: v8::Global::new(
-                scope,
-                live_collection_wrapper_template,
-            ),
-            node_iterator_wrapper_template: v8::Global::new(scope, node_iterator_wrapper_template),
-            tree_walker_wrapper_template: v8::Global::new(scope, tree_walker_wrapper_template),
-            dom_token_list_wrapper_template: v8::Global::new(
-                scope,
-                dom_token_list_wrapper_template,
-            ),
             dom_string_map_wrapper_template: v8::Global::new(
                 scope,
                 dom_string_map_wrapper_template,
-            ),
-            style_wrapper_template: v8::Global::new(scope, style_wrapper_template),
-            named_node_map_wrapper_template: v8::Global::new(
-                scope,
-                named_node_map_wrapper_template,
             ),
         }
     }
@@ -406,7 +330,9 @@ impl NativeBridgeTemplates {
                     .unwrap_or_else(|| {
                         panic!("missing native wrapper template for `{prototype_name}`")
                     });
-                let wrapper = template.instantiate(scope, reflector_id);
+                let wrapper = template
+                    .instantiate(scope, Some(reflector_id))
+                    .expect("native node wrapper should initialize");
                 // The first reference may come from ownerDocument, without
                 // ever reading Window.document. Detached documents keep null.
                 if matches!(prototype_name, "HTMLDocument" | "Document" | "XMLDocument")
@@ -425,10 +351,20 @@ impl NativeBridgeTemplates {
                 return wrapper;
             }
             WrapperKind::Window => window::window_wrapper_template(scope).new_instance(scope),
-            WrapperKind::ClassList => self.dom_token_list_wrapper_template().new_instance(scope),
+            WrapperKind::ClassList => {
+                let wrapper = web_api_interfaces::DOMTokenList::DESCRIPTOR
+                    .new_instance(scope)
+                    .expect("DOMTokenList wrapper should initialize");
+                set_reflector_id(scope, wrapper, reflector_id);
+                return wrapper;
+            }
             WrapperKind::Dataset => self.dom_string_map_wrapper_template().new_instance(scope),
             WrapperKind::Style | WrapperKind::ComputedStyle => {
-                self.style_wrapper_template().new_instance(scope)
+                let wrapper = web_api_interfaces::CSSStyleProperties::DESCRIPTOR
+                    .new_instance(scope)
+                    .expect("CSSStyleProperties wrapper should initialize");
+                set_reflector_id(scope, wrapper, reflector_id);
+                return wrapper;
             }
         }
         .unwrap_or_else(|| panic!("failed to instantiate `{prototype_name}` wrapper"));
@@ -437,7 +373,7 @@ impl NativeBridgeTemplates {
             // number of Window wrappers retain their object-local host marker.
             let host_external = v8::External::new(scope, host_ptr as *mut c_void);
             assert!(
-                wrapper.set_internal_field(0, host_external.into()),
+                wrapper.set_internal_field(super::WRAPPER_HOST_FIELD, host_external.into()),
                 "Window wrapper must expose its runtime field"
             );
             assert!(
@@ -448,7 +384,7 @@ impl NativeBridgeTemplates {
                 "Window wrapper must expose its reflector identity field"
             );
         } else {
-            set_reflector_id(scope, wrapper, 0, reflector_id);
+            set_reflector_id(scope, wrapper, reflector_id);
         }
         web_api_interfaces::initialize(scope, wrapper, prototype_name)
             .expect("native wrapper identity should initialize");
@@ -469,7 +405,7 @@ impl NativeBridgeTemplates {
             .expect("failed to instantiate synthetic Window wrapper");
         let host_external = v8::External::new(scope, host_ptr as *mut c_void);
         assert!(
-            wrapper.set_internal_field(0, host_external.into()),
+            wrapper.set_internal_field(super::WRAPPER_HOST_FIELD, host_external.into()),
             "synthetic Window wrapper must expose its runtime field"
         );
         assert!(
@@ -525,56 +461,8 @@ impl NativeBridgeTemplates {
             .then_some(context)
     }
 
-    pub(super) fn collection_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.collection_wrapper_template)
-    }
-
-    pub(super) fn static_handle_node_list_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(
-            &mut self.isolate_ptr,
-            &self.static_handle_node_list_wrapper_template,
-        )
-    }
-
-    pub(super) fn live_collection_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(
-            &mut self.isolate_ptr,
-            &self.live_collection_wrapper_template,
-        )
-    }
-
-    pub(super) fn node_iterator_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.node_iterator_wrapper_template)
-    }
-
-    pub(super) fn tree_walker_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.tree_walker_wrapper_template)
-    }
-
-    pub(super) fn node_wrapper_template<'s>(
-        &self,
-        scope: &mut v8::PinScope<'s, '_>,
-        prototype_name: &'static str,
-    ) -> Option<v8::Local<'s, v8::ObjectTemplate>> {
-        let template = self.node_wrapper_templates.entries.get(prototype_name)?;
-        let factory = template.factory(scope);
-        Some(v8::Local::new(scope, factory.objects.template()))
-    }
-
-    fn dom_token_list_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.dom_token_list_wrapper_template)
-    }
-
     fn dom_string_map_wrapper_template(&mut self) -> &v8::ObjectTemplate {
         open_object_template(&mut self.isolate_ptr, &self.dom_string_map_wrapper_template)
-    }
-
-    fn style_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.style_wrapper_template)
-    }
-
-    pub(super) fn named_node_map_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.named_node_map_wrapper_template)
     }
 }
 
@@ -611,6 +499,7 @@ mod tests {
         let mut isolate = v8::Isolate::new(Default::default());
         let scope = pin!(v8::HandleScope::new(&mut isolate));
         let scope = &mut scope.init();
+        let _assets = crate::context_bootstrap::ContextBootstrapAssets::build(scope).unwrap();
         let templates = NodeWrapperTemplates::for_isolate(scope);
         assert!(
             templates
@@ -623,6 +512,8 @@ mod tests {
             let scope = &mut v8::ContextScope::new(scope, context);
             let peer = NodeWrapperTemplates::for_isolate(scope);
             assert!(Rc::ptr_eq(&templates, &peer));
+            let (owner, _) =
+                IntrinsicInterface::constructor_template(scope, "HTMLFormElement").unwrap();
             let factory = peer.entries["HTMLFormElement"].factory(scope);
             let raw = v8::Local::new(scope, factory.objects.template())
                 .new_instance(scope)
@@ -630,6 +521,7 @@ mod tests {
             assert!(moli_webapi_declare::web_api_object_type(scope, raw).is_none());
             let live = factory.objects.new_instance(scope).unwrap();
             assert_eq!(live.get_creation_context(scope), Some(context));
+            assert!(owner.has_instance(live.into()));
             assert!(moli_webapi_declare::implements_interface(
                 scope, live, "Node"
             ));

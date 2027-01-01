@@ -6,15 +6,17 @@ use crate::util::{
 };
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 use moli_webapi::web_audio::{
-    context, graph, listener, set_web_audio_number_slot, web_audio_array_slot,
-    web_audio_number_slot, web_audio_object_slot,
+    context, graph, set_web_audio_number_slot, web_audio_array_slot, web_audio_number_slot,
+    web_audio_object_slot,
 };
 
 mod media_element_source;
 mod offline_context;
+#[cfg(feature = "audio-ext")]
+pub(super) mod realtime;
 pub(in crate::context_bootstrap) use offline_context::constructor as offline_audio_context_constructor_callback;
 
 const AUDIO_CONTEXT_MODULES_SLOT: &str = "__moliAudioContextModules";
@@ -116,18 +118,20 @@ struct OfflineAudioCompletePayloadDeclaration<'scope> {
     interface = web_api_interfaces::AudioContext,
     constructor_callback = audio_context_constructor_callback,
     constructor_length = 0,
-    enumerable
-)]
+    enumerable, signature)]
 struct AudioContextTemplateDeclaration {
-    #[webapi(method = "close", length = 0, callback = audio_context_close_callback)]
+    #[webapi(accessor_property, resolved_getter = moli_webapi::web_audio::context::base_latency_getter)]
+    base_latency: (),
+    #[webapi(returns_promise, method = "close", length = 0, resolved_callback = audio_context_close_callback)]
     close: (),
-    #[webapi(method = "createMediaElementSource", length = 1, callback = moli_webapi::web_audio::media_element_source::create)]
+    #[webapi(method = "createMediaElementSource", length = 1, resolved_callback = moli_webapi::web_audio::media_element_source::create)]
     create_media_element_source: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::AudioWorkletNode,
+    signature,
     constructor_callback = audio_worklet_node_constructor_callback,
     constructor_length = 2,
     enumerable
@@ -145,14 +149,12 @@ struct AudioWorkletNodeTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
+#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable, signature)]
 struct BaseAudioContextPrototypeDeclaration {
-    #[webapi(accessor_property = "currentTime", resolved_getter = context::current_time_getter)]
+    #[webapi(accessor_property = "currentTime", getter = context::current_time_getter)]
     current_time: (),
-    #[webapi(accessor_property, resolved_getter = audio_context_state_getter)]
+    #[webapi(accessor_property, getter = audio_context_state_getter)]
     state: (),
-    #[webapi(accessor_property, getter = listener::get, enumerable)]
-    listener: (),
 
     #[webapi(
         accessor_property = "onstatechange",
@@ -166,7 +168,7 @@ struct BaseAudioContextPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::OfflineAudioContext, enumerable)]
+#[webapi(interface = web_api_interfaces::OfflineAudioContext, enumerable, signature)]
 struct OfflineAudioContextPrototypeDeclaration {
     #[webapi(
         accessor_property = "oncomplete",
@@ -182,7 +184,7 @@ struct OfflineAudioContextPrototypeDeclaration {
         method = "startRendering",
         returns_promise,
         length = 0,
-        callback = offline_audio_context_start_rendering_callback
+        resolved_callback = offline_audio_context_start_rendering_callback
     )]
     start_rendering: (),
 }
@@ -210,8 +212,12 @@ pub(in crate::context_bootstrap) fn install_web_audio_template_bindings<'s>(
         "Worklet" => WorkletPrototypeDeclaration::initialize_prototype_template(scope, prototype),
         "BaseAudioContext" => {
             BaseAudioContextPrototypeDeclaration::initialize_prototype_template(scope, prototype);
+            #[cfg(feature = "audio-ext")]
+            realtime::BaseMethods::initialize_prototype_template(scope, prototype);
             moli_webapi::web_audio::install_base_audio_context_node_factories(scope, prototype);
         }
+        #[cfg(feature = "audio-ext")]
+        "AudioContext" => realtime::ContextMethods::initialize_prototype_template(scope, prototype),
         "OfflineAudioContext" => {
             OfflineAudioContextPrototypeDeclaration::initialize_prototype_template(scope, prototype)
         }
@@ -225,6 +231,8 @@ fn audio_context_constructor_callback<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     if let Some(context) = context::initialize_realtime(scope, &args) {
+        #[cfg(feature = "audio-ext")]
+        realtime::initialize(scope, context);
         reset_worklets(scope, context);
         rv.set(context.into());
     }
@@ -258,21 +266,21 @@ pub(in crate::context_bootstrap) fn is_audio_context_object<'s>(
 
 fn audio_context_state_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    let context = instance.target();
+    let context = args.this();
     let active = offline_context::owner_document_is_active(scope, context);
     rv.set(context::state(scope, context, active));
 }
 
 fn audio_context_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let context = args.this();
+    let context = instance.target();
     if let Some(module_list) = web_audio_array_slot(scope, context, AUDIO_CONTEXT_MODULE_LIST_SLOT)
     {
         let length = module_list
@@ -324,7 +332,7 @@ struct WorkletPrototypeDeclaration {
 }
 
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "BaseAudioContext", enumerable, receiver = web_api_interfaces::BaseAudioContext::is_instance)]
+#[webapi(fragment, prototype = "BaseAudioContext", enumerable, receiver = [web_api_interfaces::BaseAudioContext], signature)]
 struct BaseAudioContextSecureAttributes {
     #[webapi(accessor_property = "audioWorklet", getter = audio_worklet_getter)]
     audio_worklet: (),
@@ -399,7 +407,7 @@ fn audio_worklet_add_module_callback<'s>(
             "AudioWorklet.addModule module URL is invalid.",
             "SyntaxError",
         );
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return;
     };
     let Some(modules) = web_audio_object_slot(scope, context, AUDIO_CONTEXT_MODULES_SLOT) else {
@@ -407,18 +415,22 @@ fn audio_worklet_add_module_callback<'s>(
             scope,
             v8str(scope, "AudioWorklet context state is unavailable."),
         );
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return;
     };
-    if let Some(module_state) = map_get_object(scope, modules, &module_url) {
+    if let Some(module_state) = map_get_object(scope, modules, module_url.as_str()) {
         if audio_worklet_module_bool_slot(scope, module_state, AUDIO_WORKLET_MODULE_SETTLED_SLOT) {
             if audio_worklet_module_bool_slot(scope, module_state, AUDIO_WORKLET_MODULE_LOADED_SLOT)
             {
-                let _ = resolver.resolve(scope, v8::undefined(scope).into());
+                let _ = moli_v8_util::js::pending::resolve(
+                    scope,
+                    resolver,
+                    v8::undefined(scope).into(),
+                );
             } else if let Some(error) =
                 get_private_value(scope, module_state, AUDIO_WORKLET_MODULE_ERROR_SLOT)
             {
-                let _ = resolver.reject(scope, error);
+                let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
             }
         } else if let Some(resolvers) =
             web_audio_array_slot(scope, module_state, AUDIO_WORKLET_MODULE_RESOLVERS_SLOT)
@@ -428,12 +440,14 @@ fn audio_worklet_add_module_callback<'s>(
         }
         return;
     }
-    let Some(worker) =
-        create_audio_worklet_module_worker(scope, &module_url, parsed.options.credentials.0.into())
-    else {
+    let Some(worker) = create_audio_worklet_module_worker(
+        scope,
+        module_url.as_str(),
+        parsed.options.credentials.0.into(),
+    ) else {
         let error = type_error_value(scope, "AudioWorklet module failed.")
             .unwrap_or_else(|| v8::undefined(scope).into());
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return;
     };
     let resolvers = v8::Array::new_with_elements(scope, &[resolver.into()]);
@@ -442,7 +456,7 @@ fn audio_worklet_add_module_callback<'s>(
             .bind(scope)
             .expect("AudioWorklet module state declaration should bind");
     install_audio_worklet_worker_callbacks(scope, worker, module_state);
-    let _ = map_set_object(scope, modules, &module_url, module_state);
+    let _ = map_set_object(scope, modules, module_url.as_str(), module_state);
     if let Some(module_list) = web_audio_array_slot(scope, context, AUDIO_CONTEXT_MODULE_LIST_SLOT)
     {
         let key = v8_string(scope, &module_list.length().to_string()).expect("array index");
@@ -620,7 +634,7 @@ fn resolved_undefined_promise<'s>(
 ) -> Option<v8::Local<'s, v8::Promise>> {
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope);
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     Some(promise)
 }
 
@@ -664,7 +678,7 @@ fn map_set_object<'s>(
 fn resolve_audio_worklet_module_url(
     scope: &mut v8::PinScope<'_, '_>,
     input: &str,
-) -> Option<String> {
+) -> Option<url::Url> {
     use crate::native_bridge::OwnerDispatchScope;
 
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
@@ -676,10 +690,7 @@ fn resolve_audio_worklet_module_url(
         OwnerDispatchScope::Child(handle) => host.child_browsing_context_document_handle(handle)?,
         OwnerDispatchScope::LightweightPopup(id) => host.lightweight_popup_document_handle(id)?,
     };
-    host.document_base_url_for_handle(document)
-        .join(input)
-        .ok()
-        .map(|url| url.to_string())
+    host.document_base_url_for_handle(document).join(input).ok()
 }
 
 fn create_audio_worklet_module_worker<'s>(
@@ -709,7 +720,8 @@ fn create_text_javascript_blob<'s>(
     let options = AudioWorkletBlobOptionsDeclaration::new("text/javascript")
         .bind(scope)
         .expect("AudioWorklet Blob options declaration should bind");
-    blob_constructor.new_instance(scope, &[parts.into(), options.into()])
+    moli_v8_util::js::pending::construct(scope, blob_constructor, &[parts.into(), options.into()])
+        .ok()
 }
 
 fn create_object_url<'s>(
@@ -741,14 +753,12 @@ fn construct_module_worker<'s>(
     script_url: v8::Local<'s, v8::Value>,
     credentials: &'static str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    let worker_constructor = global
-        .get(scope, v8str(scope, "Worker").into())
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
+    let worker_constructor = ensure_intrinsic_interface_constructor(scope, "Worker").ok()?;
     let options = AudioWorkletWorkerOptionsDeclaration::new("module", credentials)
         .bind(scope)
         .expect("AudioWorklet Worker options declaration should bind");
-    worker_constructor.new_instance(scope, &[script_url, options.into()])
+    moli_v8_util::js::pending::construct(scope, worker_constructor, &[script_url, options.into()])
+        .ok()
 }
 
 fn audio_worklet_worker_bootstrap_source(module_url: &str) -> String {
@@ -836,11 +846,8 @@ postMessage({{ __moliAudioWorkletType: "module-loaded", url: {module_url_literal
 fn new_message_channel_ports<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>)> {
-    let global = scope.get_current_context().global(scope);
-    let constructor = global
-        .get(scope, v8str(scope, "MessageChannel").into())
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    let channel = constructor.new_instance(scope, &[])?;
+    let constructor = ensure_intrinsic_interface_constructor(scope, "MessageChannel").ok()?;
+    let channel = moli_v8_util::js::pending::construct(scope, constructor, &[]).ok()?;
     let port1 = object_property_as_object(scope, channel, "port1")?;
     let port2 = object_property_as_object(scope, channel, "port2")?;
     Some((port1, port2))
@@ -901,10 +908,14 @@ fn settle_audio_worklet_module<'s>(
         let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(object) };
         match result {
             Ok(()) => {
-                let _ = resolver.resolve(scope, v8::undefined(scope).into());
+                let _ = moli_v8_util::js::pending::resolve(
+                    scope,
+                    resolver,
+                    v8::undefined(scope).into(),
+                );
             }
             Err(error) => {
-                let _ = resolver.reject(scope, error);
+                let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
             }
         }
     }
@@ -932,10 +943,11 @@ fn set_audio_worklet_module_bool_slot<'s>(
 
 fn offline_audio_context_start_rendering_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let context = args.this();
+    let context = instance.target();
     if !offline_context::owner_document_is_active(scope, context) {
         throw_dom_exception(
             scope,
@@ -966,7 +978,7 @@ fn offline_audio_context_start_rendering_callback<'s>(
 
     if let Some(resolver) = v8::PromiseResolver::new(scope) {
         let promise = resolver.get_promise(scope);
-        let _ = resolver.resolve(scope, rendered_buffer.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, rendered_buffer.into());
         rv.set(promise.into());
         return;
     }

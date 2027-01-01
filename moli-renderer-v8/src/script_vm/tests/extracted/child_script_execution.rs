@@ -1,5 +1,144 @@
 use super::*;
 
+const OPEN_CHILD_DOCUMENT: &str = r#"
+    const frame = document.createElement('iframe');
+    (document.body || document.documentElement || document).appendChild(frame);
+    const d = frame.contentDocument;
+    d.open();
+    globalThis.trace = [];
+    d.addEventListener('readystatechange', () => trace.push(d.readyState));
+    d.addEventListener('DOMContentLoaded', () => trace.push('dcl:' + d.readyState));
+    frame.contentWindow.addEventListener('load', () => trace.push('window:' + d.readyState));
+    frame.onload = () => trace.push('frame:' + d.readyState);
+"#;
+
+#[test]
+fn child_document_close_finishes_split_writes_and_fires_events_once_before_return() {
+    let mut vm = new_storage_test_vm("https://child-close.test/");
+    vm.eval(OPEN_CHILD_DOCUMENT).unwrap();
+    let result = vm
+        .eval(
+            r#"
+        d.write('<!doctype html><p>a');
+        d.write('b</p>');
+        d.close();
+        JSON.stringify([d.body.textContent, d.readyState, trace]);
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"["ab","complete",["interactive","dcl:interactive","complete","window:complete","frame:complete"]]"#
+    );
+    vm.eval("d.close()").unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(vm.eval("trace.length").unwrap(), "5");
+}
+
+#[test]
+fn child_document_close_does_not_complete_a_stream_reopened_at_interactive() {
+    let mut vm = new_storage_test_vm("https://child-close-reopen.test/");
+    vm.eval(OPEN_CHILD_DOCUMENT).unwrap();
+    let result = vm
+        .eval(
+            r#"
+        d.addEventListener('readystatechange', () => {
+            d.open();
+            d.write('<p>new</p>');
+        }, {once:true});
+        d.write('<p>old</p>');
+        d.close();
+        JSON.stringify([d.readyState, d.body.textContent, trace]);
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["loading","new",["interactive"]]"#);
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(
+        vm.eval("d.readyState + ':' + trace.join()").unwrap(),
+        "loading:interactive"
+    );
+    assert_eq!(
+        vm.eval("d.close(); trace.join()").unwrap(),
+        "interactive,frame:complete"
+    );
+}
+
+#[test]
+fn child_document_close_publishes_readiness_but_waits_for_descendant_load() {
+    let mut vm = new_storage_test_vm("https://child-close-descendant.test/");
+    vm.eval(OPEN_CHILD_DOCUMENT).unwrap();
+    let result = vm
+        .eval(
+            r#"
+        d.write('<iframe srcdoc="<p>child</p>"></iframe>');
+        d.close();
+        JSON.stringify([d.readyState, trace]);
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"["complete",["interactive","dcl:interactive","complete"]]"#
+    );
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(
+        vm.eval("trace.join()").unwrap(),
+        "interactive,dcl:interactive,complete,window:complete,frame:complete"
+    );
+}
+
+#[tokio::test]
+async fn child_document_close_runs_one_ready_deferred_script_before_return() {
+    for count in [1, 2] {
+        let server = StaticHttpServer::spawn_with_responder(
+            count,
+            "Content-Type: text/javascript\r\n",
+            |_, _| "parent.trace.push('script:' + document.readyState)".to_owned(),
+        )
+        .await;
+        let base = server.base_url();
+        let loader = static_http_loader([]);
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(base.as_str(), &loader);
+        vm.eval(OPEN_CHILD_DOCUMENT).unwrap();
+        vm.run_one_child_frame_task_executor_turn(
+            ChildFrameSemanticTurnKind::RealmMaterialization,
+            &loader,
+        )
+        .await
+        .unwrap();
+        // The parser starts defer fetches as it encounters each script.
+        // Deliver the responses before EOF, while execution is still blocked.
+        for i in 0..count {
+            vm.eval(&format!(
+                r#"d.write('<script defer src="{base}{i}.js"></script>')"#
+            ))
+            .unwrap();
+            wait_for_one_page_resource_completion_selected_task_executor_test_turn(
+                &mut vm,
+                &loader,
+                "deferred script fetched before close",
+            )
+            .await;
+        }
+        server.finish().await;
+        let immediate = vm.eval("d.close(); trace.join()").unwrap();
+        if count == 1 {
+            assert_eq!(
+                immediate,
+                "interactive,script:interactive,dcl:interactive,complete,window:complete,frame:complete"
+            );
+        } else {
+            assert_eq!(immediate, "interactive,script:interactive,complete");
+            advance_page_task_executor_until_eval_equals(
+                &mut vm, &loader, "trace.join()",
+                "interactive,script:interactive,complete,script:complete,dcl:complete,window:complete,frame:complete",
+                "the second deferred script runs in its own task",
+            ).await;
+        }
+    }
+}
+
 #[test]
 fn child_parser_script_document_close_drains_restored_parent_input() {
     let mut vm = new_storage_test_vm("https://child-parser-close.test/");
@@ -522,7 +661,7 @@ async fn child_external_classic_script_load_executes_as_frame_script_job() {
                 stale_task_owner,
                 owner_realm_id,
                 script_handle,
-                crate::frame_owner_model::FrameDocumentScriptElementEventKind::Load,
+                crate::frame_owner_model::ScriptEventKind::Load,
             )
             .is_err(),
         "script element event helper with stale owner token should not dispatch"
@@ -534,7 +673,7 @@ async fn child_external_classic_script_load_executes_as_frame_script_job() {
             crate::frame_owner_model::DocumentId(owner.document_id.0 + 1),
         ),
         script_handle,
-        kind: crate::frame_owner_model::FrameDocumentScriptElementEventKind::Load,
+        kind: crate::frame_owner_model::ScriptEventKind::Load,
     };
     assert!(
         super::child_document_event::ChildDocumentEventOwner::new(&mut vm)
@@ -797,6 +936,7 @@ globalThis.__childParserModuleEvalValue = 144;"#
         )
         .expect("child frame module record should compile");
     let mut document_modulator = vm
+        .document_runtime
         .child_document_modulator_store
         .take_or_create_document_modulator(task_owner.document_owner(), owner_realm_id);
     let root_entry = document_modulator.insert_compiled_record_with_metadata(
@@ -806,6 +946,7 @@ globalThis.__childParserModuleEvalValue = 144;"#
         metadata,
     );
     let tasks = vm
+        .document_runtime
         .child_document_modulator_store
         .restore_document_modulator(task_owner, owner_realm_id, document_modulator);
     vm.push_child_module_terminal_batch_to_frame_lane(tasks);
@@ -836,7 +977,9 @@ globalThis.__childParserModuleEvalValue = 144;"#
         script_handle,
         key,
         moli_module_script_tree::ModuleTreeId(1),
-        crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+        crate::frame_owner_model::DocumentLoadDelay::Pending(
+            crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+        ),
         crate::module_runtime::ModuleGraphHandle {
             root_entry,
             entries: vec![root_entry],
@@ -1240,6 +1383,7 @@ parent.__childParserModuleTlaEvents.push("module-after");"#
         )
         .expect("child frame TLA module record should compile");
     let mut document_modulator = vm
+        .document_runtime
         .child_document_modulator_store
         .take_or_create_document_modulator(task_owner.document_owner(), owner_realm_id);
     let root_entry = document_modulator.insert_compiled_record_with_metadata(
@@ -1249,6 +1393,7 @@ parent.__childParserModuleTlaEvents.push("module-after");"#
         metadata,
     );
     let tasks = vm
+        .document_runtime
         .child_document_modulator_store
         .restore_document_modulator(task_owner, owner_realm_id, document_modulator);
     vm.push_child_module_terminal_batch_to_frame_lane(tasks);
@@ -1279,7 +1424,9 @@ parent.__childParserModuleTlaEvents.push("module-after");"#
         script_handle,
         key,
         moli_module_script_tree::ModuleTreeId(1),
-        crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+        crate::frame_owner_model::DocumentLoadDelay::Pending(
+            crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+        ),
         crate::module_runtime::ModuleGraphHandle {
             root_entry,
             entries: vec![root_entry],
@@ -1465,7 +1612,9 @@ async fn child_parser_module_graph_failure_dispatches_error_from_scheduler_lane(
         script_handle,
         key,
         None,
-        crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+        crate::frame_owner_model::DocumentLoadDelay::Pending(
+            crate::frame_owner_model::DocumentLoadDelayTokenId(1),
+        ),
         crate::module_runtime::ModuleLoadError::new(
             crate::module_runtime::ModuleLoadStage::Fetch,
             "network failed",
@@ -1878,7 +2027,8 @@ async fn child_dynamic_import_root_fetch_uses_child_import_map_and_initiator_url
         .child_parts()
         .expect("dynamic import owner should identify the child document");
     assert!(
-        !vm.child_document_modulator_store
+        !vm.document_runtime
+            .child_document_modulator_store
             .contains_execution_context(task_owner.document_owner()),
         "a child classic script should not eagerly create module state"
     );
@@ -1890,7 +2040,8 @@ async fn child_dynamic_import_root_fetch_uses_child_import_map_and_initiator_url
         "the classic-script import() callback should enqueue a graph job"
     );
     assert!(
-        vm.child_document_modulator_store
+        vm.document_runtime
+            .child_document_modulator_store
             .contains_execution_context(task_owner.document_owner()),
         "the first child dynamic import graph start should lazily create its document modulator"
     );

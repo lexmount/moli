@@ -3,10 +3,7 @@ use crate::dom::native::ShadowRootInit;
 use crate::{
     context_bootstrap::selection_value_for_window,
     custom_elements,
-    native_bridge::document::{
-        detached_install::install_detached_parent_node_instance_properties,
-        validate_registry_association_for_document,
-    },
+    native_bridge::document::validate_registry_association_for_document,
     native_bridge::element::shadow_root_init_from_attach_shadow_value,
     util::{context_host_ptr_from_global_bridge, throw_type_error},
 };
@@ -51,11 +48,7 @@ pub(in crate::native_bridge::document) fn build_detached_shadow_root_object_for_
     root_handle: Option<DomHandle>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let owner_document = detached_owner_document_object(scope, host)?;
-    let object = new_detached_object_with_prototype(
-        scope,
-        DetachedPrototype::ShadowRoot,
-        Some("ShadowRoot"),
-    )?;
+    let object = new_detached_node_object(scope, "ShadowRoot")?;
     let state = new_detached_state_object(scope, "shadowRoot", 11, "#document-fragment")?;
     let _ = state.set(
         scope,
@@ -72,8 +65,6 @@ pub(in crate::native_bridge::document) fn build_detached_shadow_root_object_for_
     if let Some(root_handle) = root_handle {
         define_detached_native_handle(scope, object, root_handle);
     }
-    install_detached_node_core_instance_properties(scope, object);
-    install_detached_parent_node_instance_properties(scope, object);
     Some(object)
 }
 

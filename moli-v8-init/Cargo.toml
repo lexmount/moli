@@ -4,7 +4,12 @@ name = "moli-v8-init"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+desktop-allocator = ["dep:anyhow", "dep:tokio", "v8/moli_pa_thread_cache"]
+
 [dependencies]
+anyhow = { version = "1", optional = true }
+tokio = { version = "1", features = ["time"], optional = true }
 v8.workspace = true
 
 # Select the V8 ABI once for the renderer, mobile SDKs and standalone V8 tests.

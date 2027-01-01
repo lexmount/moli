@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn form_enum_reflection_keeps_namespaced_attributes_distinct() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-enum-reflection-keeps-namespaced.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const [tag, key, value] of [['form', 'method', 'post'],
+                                   ['form', 'autocomplete', 'off'], ['button', 'type', 'reset']]) {
+    const node = document.createElement(tag);
+    node.setAttributeNS('urn:foreign', key, 'untouched');
+    const foreign = node.getAttributeNodeNS('urn:foreign', key);
+    const observer = new MutationObserver(() => {});
+    observer.observe(node, {attributes: true, attributeOldValue: true});
+    node[key] = value.toUpperCase();
+    if (node[key] !== value || node.getAttributeNS(null, key) !== value.toUpperCase()) return key;
+    if (node.getAttributeNodeNS('urn:foreign', key) !== foreign || foreign.value !== 'untouched')
+      return key + ':foreign';
+    const records = observer.takeRecords();
+    if (records.length !== 1 || records[0].attributeNamespace !== null ||
+        records[0].attributeName !== key || records[0].oldValue !== null) return key + ':record';
+    observer.disconnect();
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("distinguish foreign attributes during enumerated property writes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn reflection_keeps_foreign_attribute_identity_across_documents() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm.eval(r##"

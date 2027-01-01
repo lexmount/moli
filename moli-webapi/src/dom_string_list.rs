@@ -7,13 +7,13 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMStringList, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMStringList, enumerable, signature)]
 struct DomStringListPrototypeDeclaration {
-    #[webapi(accessor_property, getter = dom_string_list_length_getter)]
+    #[webapi(accessor_property, resolved_getter = dom_string_list_length_getter)]
     length: (),
-    #[webapi(method, length = 1, callback = dom_string_list_contains_callback)]
+    #[webapi(method, length = 1, resolved_callback = dom_string_list_contains_callback)]
     contains: (),
-    #[webapi(method, length = 1, callback = dom_string_list_item_callback)]
+    #[webapi(method, length = 1, resolved_callback = dom_string_list_item_callback)]
     item: (),
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
@@ -47,26 +47,32 @@ pub fn new_dom_string_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: v8::Local<'s, v8::Array>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
+    web_api_interfaces::DOMStringList::DESCRIPTOR
+        .bind_indexed(
+            scope,
+            DomStringListObjectDeclaration::new(values),
+            install_indexed,
+        )
+        .expect("IDB DOMStringList declaration should bind")
+}
+
+fn install_indexed(template: v8::Local<'_, v8::ObjectTemplate>) {
     template.set_indexed_property_handler(
         readonly_index_handler().definer(dom_string_list_indexed_definer),
     );
-    let object = template
-        .new_instance(scope)
-        .expect("IDB DOMStringList object template should instantiate");
-    DomStringListObjectDeclaration::new(values)
-        .bind_into(scope, object)
-        .expect("IDB DOMStringList declaration should bind");
-    object
 }
 
 pub fn install_dom_string_list_template_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
     if interface_name == "DOMStringList" {
-        DomStringListPrototypeDeclaration::initialize_prototype_template(scope, prototype);
+        DomStringListPrototypeDeclaration::initialize_prototype_template(
+            scope,
+            template.prototype_template(scope),
+        );
+        install_indexed(template.instance_template(scope));
     }
 }
 
@@ -86,10 +92,12 @@ fn require_dom_string_list_values<'s>(
 
 fn dom_string_list_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(values) = require_dom_string_list_values(scope, args.this(), "get length") else {
+    let Some(values) = require_dom_string_list_values(scope, instance.target(), "get length")
+    else {
         return;
     };
     rv.set_uint32(values.length());
@@ -97,10 +105,11 @@ fn dom_string_list_length_getter<'s>(
 
 fn dom_string_list_contains_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(values) = require_dom_string_list_values(scope, args.this(), "contains") else {
+    let Some(values) = require_dom_string_list_values(scope, instance.target(), "contains") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<DomStringListContainsArgs>(scope, &args) else {
@@ -128,10 +137,11 @@ fn dom_string_list_contains_callback<'s>(
 
 fn dom_string_list_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(values) = require_dom_string_list_values(scope, args.this(), "item") else {
+    let Some(values) = require_dom_string_list_values(scope, instance.target(), "item") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<DomStringListItemArgs>(scope, &args) else {

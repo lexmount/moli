@@ -88,7 +88,7 @@ struct ReportingObserverDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReportingObserver, enumerable)]
+#[webapi(interface = web_api_interfaces::ReportingObserver, enumerable, signature)]
 pub(super) struct ReportingObserverPrototypeDeclaration {
     #[webapi(method, length = 0, resolved_callback = disconnect)]
     disconnect: (),

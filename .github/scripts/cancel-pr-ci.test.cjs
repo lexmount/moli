@@ -191,6 +191,34 @@ test('ignores a completion race and still cancels the other revisions', async ()
   assert.deepEqual(f.calls.warnings, []);
 });
 
+const notQueued = 'Cannot cancel a workflow run that has not been queued yet.';
+
+test('defers a queued run GitHub cannot cancel yet and still cancels the next revision', async () => {
+  const f = fixture({
+    pages: [[run(1, { status: 'queued' }), run(2)]],
+    cancel: async (id) => {
+      if (id === 1) throw Object.assign(new Error(notQueued), { status: 409 });
+    },
+    getRun: async () => ({ status: 'queued' }),
+  });
+  assert.deepEqual(await cancelClosedPrCi(f), [2]);
+  assert.deepEqual(f.calls.cancelled, [1, 2]);
+  assert.match(f.calls.notices[0], /run 1.*next sweep/);
+  assert.deepEqual(f.calls.warnings, []);
+});
+
+test('other conflicts and runs that already started still fail the sweep', async () => {
+  for (const [message, status] of [['Conflict', 'queued'], [notQueued, 'in_progress']]) {
+    const f = fixture({
+      pages: [[run(1, { status: 'queued' })]],
+      cancel: async () => { throw Object.assign(new Error(message), { status: 409 }); },
+      getRun: async () => ({ status }),
+    });
+    await assert.rejects(cancelClosedPrCi(f), /Could not cancel 1 CI run/);
+    assert.match(f.calls.warnings[0], /Could not cancel CI run 1/);
+  }
+});
+
 test('a conflict for a still-running revision fails without leaving later runs untouched', async () => {
   const f = fixture({
     pages: [[run(1), run(2)]],

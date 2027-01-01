@@ -378,6 +378,25 @@ result.finished.catch(() => {});
 }
 
 #[test]
+fn navigation_state_uses_storage_serialization_before_dispatch() {
+    let mut vm = new_storage_test_vm("https://history-snapshot.test/current");
+    let script = include_str!("history_state_storage.js");
+    vm.eval(&format!(
+        "{script}\nglobalThis.storageResult = null; historyStateStoragePolicy().then(value => storageResult = value);"
+    )).unwrap();
+    let result: serde_json::Value =
+        serde_json::from_str(&vm.eval("JSON.stringify(storageResult)").unwrap()).unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!({
+            "errors": ["DataCloneError", "DataCloneError", "DataCloneError", "DataCloneError", "DataCloneError", "DataCloneError"],
+            "events": 0, "entryUnchanged": true, "history": "safe", "navigation": true,
+            "runtimeCloneAllowed": true,
+        })
+    );
+}
+
+#[test]
 fn cross_document_pending_navigation_slot_is_not_script_writable() {
     let mut vm = new_storage_test_vm("https://cross-document-pending-slot.test/start.html");
 
@@ -433,6 +452,38 @@ fn cross_document_pending_navigation_slot_is_not_script_writable() {
         settled,
         "firstCommittedRejected:AbortError|firstFinishedRejected:AbortError"
     );
+}
+
+#[test]
+fn replace_state_reserializes_the_current_cyclic_graph_and_retains_internal_aliases() {
+    let mut vm = new_parsed_test_vm(
+        "https://history-replace-cyclic-snapshot.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const shared = { value: 4 };
+  const state = { a: shared, b: shared };
+  state.self = state;
+  history.pushState(state, '');
+  const pushed = history.state;
+  shared.value = 9;
+  const before = [
+    pushed === history.state, pushed.self === pushed, pushed.a === pushed.b, pushed.a.value,
+  ];
+  history.replaceState(pushed, '');
+  const replaced = history.state;
+  return [
+    ...before, pushed !== replaced, replaced.self === replaced,
+    replaced.a === replaced.b, replaced.a.value,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("reserialize cyclic history state with shared references on replace");
+    assert_eq!(result, "true|true|true|4|true|true|true|4");
 }
 
 #[test]
@@ -532,6 +583,100 @@ fn location_navigates_to_the_current_fragment_without_adding_history() {
         );
         assert!(vm.take_pending_location_navigation_with_seed().is_none());
     }
+}
+
+#[test]
+fn pending_location_navigation_keeps_the_address_of_the_current_document() {
+    for navigation in [
+        "location.href = '/late'",
+        "location = '/late'",
+        "location.assign('/late')",
+        "location.replace('/late')",
+        "location.pathname = '/late'",
+    ] {
+        let mut vm = new_storage_test_vm("https://pending-address.test/page");
+        let result = vm
+            .eval(&format!(
+                r#"
+                {navigation};
+                JSON.stringify([location.href, document.URL, document.baseURI, history.length]);
+                "#
+            ))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+            serde_json::json!([
+                "https://pending-address.test/page",
+                "https://pending-address.test/page",
+                "https://pending-address.test/page",
+                1
+            ]),
+            "{navigation}"
+        );
+
+        let pending = vm
+            .take_pending_document_location_navigation()
+            .expect("the navigation should be pending");
+        assert_eq!(pending.url.as_str(), "https://pending-address.test/late");
+    }
+}
+
+#[test]
+fn same_document_history_changes_keep_a_pending_location_navigation() {
+    for (destination, change, changed_address) in [
+        (
+            "https://pending-address.test/late",
+            "location.hash = 'x'",
+            "https://pending-address.test/page#x",
+        ),
+        (
+            "https://pending-address.test/late",
+            "history.pushState(null, '', 'x')",
+            "https://pending-address.test/x",
+        ),
+        (
+            "https://other-address.test/late",
+            "history.pushState(null, '', 'x')",
+            "https://pending-address.test/x",
+        ),
+    ] {
+        let mut vm = new_storage_test_vm("https://pending-address.test/page");
+        // Before that, a new fragment replaces the history entry.
+        vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+            .unwrap();
+        let result = vm
+            .eval(&format!(
+                r#"
+                location.href = {destination:?};
+                {change};
+                JSON.stringify([location.href, document.URL, history.length]);
+                "#
+            ))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+            serde_json::json!([changed_address, changed_address, 2]),
+            "{destination} {change}"
+        );
+
+        let pending = vm
+            .take_pending_document_location_navigation()
+            .expect("the first navigation should still be pending");
+        assert_eq!(pending.url.as_str(), destination, "{change}");
+        assert_eq!(vm.eval("location.href").unwrap(), changed_address);
+    }
+}
+
+#[test]
+fn changing_a_location_component_ignores_the_pending_address() {
+    let mut vm = new_storage_test_vm("https://pending-address.test/page");
+    vm.eval("location.href = '/late'; location.search = '?q';")
+        .unwrap();
+
+    let pending = vm
+        .take_pending_document_location_navigation()
+        .expect("the second navigation should be pending");
+    assert_eq!(pending.url.as_str(), "https://pending-address.test/page?q");
 }
 
 #[tokio::test]

@@ -927,15 +927,14 @@ fn ax_child_document_root_uses_its_own_title_url_and_focus() {
     let top_html = append_element(&mut document, top, "html");
     let top_head = append_element(&mut document, top_html, "head");
     let top_title = append_element(&mut document, top_head, "title");
-    append_text(&mut document, top_title, "Top title");
+    append_text(&mut document, top_title, " Top  \n title ");
     let child = document.create_detached_html_document_with_url(
         url::Url::parse("https://example.test/sub/child.html").expect("valid child URL"),
     );
     let html = append_element(&mut document, child, "html");
-    let head = append_element(&mut document, html, "head");
-    let title = append_element(&mut document, head, "title");
+    let body = append_element(&mut document, html, "body");
+    let title = append_element(&mut document, body, "title");
     append_text(&mut document, title, "Child title");
-    append_element(&mut document, html, "body");
 
     let root = |nodes: Vec<Value>, node: NodeId| -> (String, Value) {
         let root = node_by_id(&nodes, node).clone();
@@ -1045,4 +1044,27 @@ fn an_image_uses_only_preceding_sources_in_an_html_picture() {
     assert!(document.append_child(host, source));
     assert!(document.append_child(host, image));
     assert_control_name(&document, image, "none", "");
+}
+
+#[test]
+fn list_marker_is_the_listitem_first_child_and_mirrored_in_child_ids() {
+    let (mut document, host) = document_with_host();
+    let list = append_element(&mut document, host, "ul");
+    let item = append_element(&mut document, list, "li");
+    append_text(&mut document, item, "bullet content");
+    let nodes = tree(&document);
+
+    let marker = nodes
+        .iter()
+        .find(|node| node["role"]["value"] == "ListMarker")
+        .expect("ListMarker payload for ul > li");
+    assert_eq!(marker["name"]["value"], "• ");
+    assert_eq!(marker["parentId"], node_by_id(&nodes, item)["nodeId"]);
+
+    // Blink keeps the marker as the listitem's first AX child. Without the
+    // mirror entry, CDP clients see a parent_id that no childIds list owns.
+    let child_ids = node_by_id(&nodes, item)["childIds"]
+        .as_array()
+        .expect("listitem childIds");
+    assert_eq!(child_ids.first(), Some(&marker["nodeId"]));
 }

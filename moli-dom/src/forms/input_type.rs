@@ -1,4 +1,7 @@
-use super::numeric::{is_valid_number_input_value, number_aligns_to_step};
+use super::numeric::{
+    is_valid_number_input_value, number_aligns_to_step,
+    parse_number_input_value as parse_valid_range_number,
+};
 use moli_html_input_temporal::{
     datetime_local_input_milliseconds, datetime_local_input_value_from_milliseconds,
     is_valid_date_input_value, is_valid_month_input_value, is_valid_time_input_value,
@@ -92,30 +95,34 @@ pub(crate) fn sanitize_input_value_for_type_with_context(
 
 fn sanitize_email_input_value(value: &str, multiple: bool) -> String {
     let stripped = strip_input_value_line_breaks(value);
-    if !multiple {
-        return sanitize_email_address(stripped.trim_ascii());
+    let mut output = String::with_capacity(stripped.len());
+    if multiple {
+        for (index, address) in stripped.split(',').enumerate() {
+            if index != 0 {
+                output.push(',');
+            }
+            append_email_address(&mut output, address.trim_ascii());
+        }
+    } else {
+        append_email_address(&mut output, stripped.trim_ascii());
     }
-    stripped
-        .split(',')
-        .map(str::trim_ascii)
-        .map(sanitize_email_address)
-        .collect::<Vec<String>>()
-        .join(",")
+    output
 }
 
-fn sanitize_email_address(address: &str) -> String {
-    let Some((local, domain)) = address.rsplit_once('@') else {
-        return address.to_owned();
-    };
-    // Only IDN domains need conversion. URL host parsing would also lowercase
-    // ordinary addresses and percent-decode invalid email domain syntax.
-    if domain.is_ascii() || domain.contains('%') {
-        return address.to_owned();
+fn append_email_address(output: &mut String, address: &str) {
+    // Parse only internationalized domains. Parsing ASCII domains would
+    // change their case and could decode invalid percent sequences.
+    if let Some((local, domain)) = address.rsplit_once('@')
+        && !domain.is_ascii()
+        && !domain.contains('%')
+        && let Ok(url::Host::Domain(ascii)) = url::Host::parse(domain)
+    {
+        output.push_str(local);
+        output.push('@');
+        output.push_str(&ascii);
+    } else {
+        output.push_str(address);
     }
-    let Ok(url::Host::Domain(domain)) = url::Host::parse(domain) else {
-        return address.to_owned();
-    };
-    format!("{local}@{domain}")
 }
 
 fn strip_input_value_line_breaks(value: &str) -> String {
@@ -126,18 +133,10 @@ fn strip_input_value_line_breaks(value: &str) -> String {
 }
 
 fn sanitize_range_value(value: &str, context: InputValueSanitizationContext<'_>) -> String {
-    let minimum = context
-        .min
-        .and_then(parse_valid_range_number)
-        .unwrap_or(0.0);
-    let maximum = context
-        .max
-        .and_then(parse_valid_range_number)
-        .unwrap_or(100.0)
-        .max(minimum);
-    let step_base = context
-        .min
-        .and_then(parse_valid_range_number)
+    let parsed_min = context.min.and_then(parse_valid_range_number);
+    let minimum = parsed_min.unwrap_or(0.0);
+    let maximum = super::numeric::range_maximum(minimum, context.max);
+    let step_base = parsed_min
         .or_else(|| context.value_attribute.and_then(parse_valid_range_number))
         .unwrap_or(0.0);
     let step = match context.step {
@@ -150,17 +149,8 @@ fn sanitize_range_value(value: &str, context: InputValueSanitizationContext<'_>)
         None => Some(1.0),
     };
 
-    let clamp = |value| clamp_range_value(value, minimum, maximum, step_base, step);
-    let default_value = clamp(minimum / 2.0 + maximum / 2.0);
-    let value = parse_valid_range_number(value).unwrap_or(default_value);
-    serialize_range_number(clamp(value))
-}
-
-fn parse_valid_range_number(value: &str) -> Option<f64> {
-    if value.is_empty() || !is_valid_number_input_value(value) {
-        return None;
-    }
-    value.parse::<f64>().ok().filter(|value| value.is_finite())
+    let value = parse_valid_range_number(value).unwrap_or(minimum / 2.0 + maximum / 2.0);
+    serialize_range_number(clamp_range_value(value, minimum, maximum, step_base, step))
 }
 
 fn clamp_range_value(
@@ -381,6 +371,23 @@ mod tests {
     }
 
     #[test]
+    fn email_lists_preserve_empty_positions_while_normalizing_each_domain() {
+        let mixed = " , A@TEST.test,\r\n, X@bücher.test , a@é%20.test, ";
+        assert_eq!(
+            sanitize_input_value_for_type_with_multiple(InputType::Email, mixed, true),
+            ",A@TEST.test,,X@xn--bcher-kva.test,a@é%20.test,"
+        );
+        assert_eq!(
+            sanitize_input_value_for_type_with_multiple(
+                InputType::Email,
+                "  X@bücher.test  ",
+                false
+            ),
+            "X@xn--bcher-kva.test"
+        );
+    }
+
+    #[test]
     fn multiple_email_trims_each_comma_separated_address() {
         assert_eq!(
             sanitize_input_value_for_type_with_multiple(
@@ -430,6 +437,27 @@ mod tests {
             "100"
         );
         assert_eq!(sanitize_input_value_for_type(InputType::Range, "-5"), "0");
+    }
+
+    #[test]
+    fn range_alignment_distinguishes_an_invalid_minimum_from_an_explicit_zero() {
+        let sanitize = |value, min, step| {
+            sanitize_input_value_for_type_with_context(
+                InputType::Range,
+                value,
+                InputValueSanitizationContext {
+                    min: Some(min),
+                    max: Some("10"),
+                    step: Some(step),
+                    value_attribute: Some("1"),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(sanitize("bad", "bad", "2"), "5");
+        assert_eq!(sanitize("bad", "0", "2"), "6");
+        assert_eq!(sanitize("3.25", "0", "any"), "3.25");
+        assert_eq!(sanitize("17", "0", "4"), "8");
     }
 
     #[test]
@@ -539,6 +567,31 @@ mod tests {
         ] {
             assert_eq!(sanitize_input_value_for_type(input_type, INITIAL), INITIAL);
         }
+    }
+
+    #[test]
+    fn number_and_range_share_strict_parsing_but_keep_different_empty_defaults() {
+        for token in ["", " +2", "+2", "2.", "3 ", "1e500", "NaN", "inf"] {
+            assert_eq!(
+                sanitize_input_value_for_type(InputType::Number, token),
+                "",
+                "{token}"
+            );
+            assert_eq!(
+                sanitize_input_value_for_type(InputType::Range, token),
+                "50",
+                "{token}"
+            );
+        }
+        assert_eq!(
+            sanitize_input_value_for_type(InputType::Number, "2.5e1"),
+            "2.5e1"
+        );
+        assert_eq!(
+            sanitize_input_value_for_type(InputType::Range, "2.5e1"),
+            "25"
+        );
+        assert!(super::is_valid_number_input_value(""));
     }
 
     #[test]

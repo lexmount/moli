@@ -83,6 +83,7 @@ impl DataTransferStringCallbackTask {
 
 pub(crate) fn data_transfer_item_get_as_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -92,10 +93,10 @@ pub(crate) fn data_transfer_item_get_as_string_callback<'s>(
     let Some(callback) = parsed.callback else {
         return;
     };
-    if item_kind(scope, args.this()).as_deref() != Some("string") {
+    if item_kind(scope, instance.target()).as_deref() != Some("string") {
         return;
     }
-    let Some(value) = item_string_value(scope, args.this()) else {
+    let Some(value) = item_string_value(scope, instance.target()) else {
         return;
     };
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {

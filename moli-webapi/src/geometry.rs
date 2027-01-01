@@ -6,8 +6,8 @@ use moli_geometry::{
     parse_dom_matrix_value_with_dimension,
 };
 use moli_v8_util::{
-    callback_data_index_value, callback_data_item, get_private_value, set_private_value,
-    throw_type_error, v8_string, v8str,
+    CachedPrivateSlot, callback_data_index_value, callback_data_item, get_private_value,
+    set_private_value, throw_type_error, v8_string, v8str,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
@@ -17,8 +17,18 @@ const DOM_POINT_X_SLOT: &str = "__moliDomPointX";
 const DOM_POINT_Y_SLOT: &str = "__moliDomPointY";
 const DOM_POINT_Z_SLOT: &str = "__moliDomPointZ";
 const DOM_POINT_W_SLOT: &str = "__moliDomPointW";
-const DOM_POINT_RESTRICTED_NUMBER_SLOT: &str = "__moliDomPointRestrictedNumber";
-const DOM_POINT_READ_ONLY_SLOT: &str = "__moliDomPointReadOnly";
+
+// Every coordinate assignment checks both flags. Cache the keys only, since
+// converting the supplied value can run JS and change the point's state.
+struct SvgPointRestrictedNumber;
+impl CachedPrivateSlot for SvgPointRestrictedNumber {
+    const NAME: &'static str = "__moliDomPointRestrictedNumber";
+}
+
+struct SvgPointReadOnly;
+impl CachedPrivateSlot for SvgPointReadOnly {
+    const NAME: &'static str = "__moliDomPointReadOnly";
+}
 
 const DOM_MATRIX_M11_SLOT: &str = "__moliDomMatrixM11";
 const DOM_MATRIX_M12_SLOT: &str = "__moliDomMatrixM12";
@@ -155,66 +165,62 @@ struct DomMatrixJsonDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMPoint)]
+#[webapi(interface = web_api_interfaces::DOMPoint, signature)]
 struct DomPointPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
-        resolved_getter = dom_point_getter_callback,
-        resolved_setter = dom_point_setter_callback,
-        data = callback_data_index_value(scope, 0),
+        getter = dom_point_getter_callback::<0>,
+        resolved_setter = dom_point_setter_callback::<0>,
         enumerable
     )]
     x: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_point_getter_callback,
-        resolved_setter = dom_point_setter_callback,
-        data = callback_data_index_value(scope, 1),
+        getter = dom_point_getter_callback::<1>,
+        resolved_setter = dom_point_setter_callback::<1>,
         enumerable
     )]
     y: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_point_getter_callback,
-        resolved_setter = dom_point_setter_callback,
-        data = callback_data_index_value(scope, 2),
+        getter = dom_point_getter_callback::<2>,
+        resolved_setter = dom_point_setter_callback::<2>,
         enumerable
     )]
     z: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_point_getter_callback,
-        resolved_setter = dom_point_setter_callback,
-        data = callback_data_index_value(scope, 3),
+        getter = dom_point_getter_callback::<3>,
+        resolved_setter = dom_point_setter_callback::<3>,
         enumerable
     )]
     w: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMPointReadOnly, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMPointReadOnly, enumerable, signature)]
 struct DomPointReadOnlyPrototypeMethodsDeclaration {
     #[webapi(
         method = "matrixTransform",
         length = 0,
-        resolved_callback = dom_point_matrix_transform_callback
+        callback = dom_point_matrix_transform_callback
     )]
     matrix_transform: (),
 
-    #[webapi(method = "toJSON", enumerable, resolved_callback = dom_point_to_json_callback)]
+    #[webapi(method = "toJSON", enumerable, callback = dom_point_to_json_callback)]
     to_json: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMPointReadOnly)]
+#[webapi(interface = web_api_interfaces::DOMPointReadOnly, signature)]
 struct DomPointReadOnlyPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, resolved_getter = dom_point_getter_callback, data = callback_data_index_value(scope, 0), enumerable)]
+    #[webapi(accessor_property, getter = dom_point_getter_callback::<0>, enumerable)]
     x: (),
-    #[webapi(accessor_property, resolved_getter = dom_point_getter_callback, data = callback_data_index_value(scope, 1), enumerable)]
+    #[webapi(accessor_property, getter = dom_point_getter_callback::<1>, enumerable)]
     y: (),
-    #[webapi(accessor_property, resolved_getter = dom_point_getter_callback, data = callback_data_index_value(scope, 2), enumerable)]
+    #[webapi(accessor_property, getter = dom_point_getter_callback::<2>, enumerable)]
     z: (),
-    #[webapi(accessor_property, resolved_getter = dom_point_getter_callback, data = callback_data_index_value(scope, 3), enumerable)]
+    #[webapi(accessor_property, getter = dom_point_getter_callback::<3>, enumerable)]
     w: (),
 }
 
@@ -237,7 +243,7 @@ struct DomPointReadOnlyConstructorDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMMatrixReadOnly)]
+#[webapi(interface = web_api_interfaces::DOMMatrixReadOnly, signature)]
 struct DomMatrixReadOnlyPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, getter = dom_matrix_getter_callback, data = callback_data_index_value(scope, 0), enumerable)]
     a: (),
@@ -290,7 +296,7 @@ struct DomMatrixReadOnlyPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMMatrixReadOnly, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMMatrixReadOnly, enumerable, signature)]
 struct DomMatrixReadOnlyPrototypeMethodsDeclaration {
     #[webapi(method = "toJSON", enumerable, callback = dom_matrix_to_json_callback)]
     to_json: (),
@@ -345,7 +351,7 @@ struct DomMatrixReadOnlyPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMMatrixReadOnly, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMMatrixReadOnly, enumerable, signature)]
 struct DomMatrixReadOnlyWindowPrototypeMethodsDeclaration {
     #[webapi(method = "toString", callback = dom_matrix_to_string_callback)]
     to_string: (),
@@ -377,7 +383,7 @@ struct DomMatrixReadOnlyConstructorDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMMatrix)]
+#[webapi(interface = web_api_interfaces::DOMMatrix, signature)]
 struct DomMatrixPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, getter = dom_matrix_getter_callback, setter = dom_matrix_setter_callback, data = callback_data_index_value(scope, 0), enumerable)]
     a: (),
@@ -426,7 +432,7 @@ struct DomMatrixPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMMatrix, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMMatrix, enumerable, signature)]
 struct DomMatrixPrototypeMethodsDeclaration {
     #[webapi(method = "translateSelf", callback = dom_matrix_translate_self_callback)]
     translate_self: (),
@@ -469,7 +475,7 @@ struct DomMatrixPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(name = "DOMMatrix", enumerable)]
+#[webapi(interface = web_api_interfaces::DOMMatrix, enumerable, signature)]
 struct DomMatrixWindowPrototypeMethodsDeclaration {
     #[webapi(
         method = "setMatrixValue",
@@ -582,7 +588,9 @@ pub fn dom_point_constructor_callback<'s>(
     let Some(init) = dom_point_constructor_init(scope, &args, "DOMPoint") else {
         return;
     };
-    initialize_dom_point_object(scope, args.this(), init.x, init.y, init.z, init.w);
+    // The constructor adapter commits the native identity after success.
+    init.initialize_snapshot(scope, args.this())
+        .expect("DOMPoint state");
     rv.set(args.this().into());
 }
 
@@ -601,7 +609,9 @@ pub fn dom_point_readonly_constructor_callback<'s>(
     let Some(init) = dom_point_constructor_init(scope, &args, "DOMPointReadOnly") else {
         return;
     };
-    initialize_dom_point_readonly_object(scope, args.this(), init.x, init.y, init.z, init.w);
+    // The constructor adapter commits the native identity after success.
+    init.initialize_snapshot(scope, args.this())
+        .expect("DOMPointReadOnly state");
     rv.set(args.this().into());
 }
 
@@ -736,22 +746,6 @@ pub fn initialize_dom_point_object<'s>(
         .expect("DOMPoint declaration should initialize object");
 }
 
-fn initialize_dom_point_readonly_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    x: f64,
-    y: f64,
-    z: f64,
-    w: f64,
-) {
-    DomPointInit { x, y, z, w }
-        .initialize_snapshot(scope, object)
-        .expect("DOMPointReadOnly state");
-    DomPointReadOnlyObjectDeclaration::new()
-        .initialize(scope, object)
-        .expect("DOMPointReadOnly declaration should initialize object");
-}
-
 pub fn build_dom_point_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     x: f64,
@@ -826,13 +820,22 @@ pub fn build_svg_point_object_with_coordinates<'s>(
 ) -> v8::Local<'s, v8::Object> {
     let object = build_dom_point_object(scope, x, y, z, w);
     let restricted = v8::Boolean::new(scope, true);
-    set_private_value(
-        scope,
-        object,
-        DOM_POINT_RESTRICTED_NUMBER_SLOT,
-        restricted.into(),
-    );
+    SvgPointRestrictedNumber::set(scope, object, restricted.into());
     object
+}
+
+pub fn is_svg_point<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    point: v8::Local<'s, v8::Object>,
+) -> bool {
+    SvgPointRestrictedNumber::get(scope, point).is_some_and(|value| value.is_true())
+}
+
+pub fn svg_point_is_read_only<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    point: v8::Local<'s, v8::Object>,
+) -> bool {
+    SvgPointReadOnly::get(scope, point).is_some_and(|value| value.is_true())
 }
 
 pub fn set_svg_point_read_only<'s>(
@@ -840,12 +843,7 @@ pub fn set_svg_point_read_only<'s>(
     point: v8::Local<'s, v8::Object>,
     read_only: bool,
 ) {
-    set_private_value(
-        scope,
-        point,
-        DOM_POINT_READ_ONLY_SLOT,
-        v8::Boolean::new(scope, read_only).into(),
-    );
+    SvgPointReadOnly::set(scope, point, v8::Boolean::new(scope, read_only).into());
 }
 
 fn build_dom_point_readonly_object<'s>(
@@ -940,38 +938,32 @@ pub fn install_geometry_template_bindings<'s>(
     }
 }
 
-fn dom_point_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(slot) = callback_data_item(scope, &args, DOM_POINT_ATTRIBUTE_SLOTS, "DOMPoint slots")
-    else {
-        rv.set_undefined();
-        return;
-    };
-    let point = instance.target();
-    rv.set(get_private_value(scope, point, slot).unwrap_or_else(|| v8::undefined(scope).into()));
+struct PointCoordinate<const INDEX: usize>;
+
+impl<const INDEX: usize> CachedPrivateSlot for PointCoordinate<INDEX> {
+    const NAME: &'static str = DOM_POINT_ATTRIBUTE_SLOTS[INDEX];
 }
 
-fn dom_point_setter_callback<'s>(
+fn dom_point_getter_callback<'s, const INDEX: usize>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    rv.set(
+        PointCoordinate::<INDEX>::get(scope, args.this())
+            .unwrap_or_else(|| v8::undefined(scope).into()),
+    );
+}
+
+fn dom_point_setter_callback<'s, const INDEX: usize>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(slot) = callback_data_item(scope, &args, DOM_POINT_ATTRIBUTE_SLOTS, "DOMPoint slots")
-    else {
-        rv.set_undefined();
-        return;
-    };
     let point = instance.target();
-
-    let context = webidl::Context::member("DOMPoint", slot);
-    let value = if get_private_value(scope, point, DOM_POINT_RESTRICTED_NUMBER_SLOT)
-        .is_some_and(|value| value.boolean_value(scope))
-    {
+    let context = webidl::Context::member("DOMPoint", PointCoordinate::<INDEX>::NAME);
+    let value = if is_svg_point(scope, point) {
         match webidl::convert::<webidl::Double>(scope, args.get(0), context) {
             Ok(value) => value.0,
             Err(error) => {
@@ -985,9 +977,7 @@ fn dom_point_setter_callback<'s>(
         };
         value
     };
-    if get_private_value(scope, point, DOM_POINT_READ_ONLY_SLOT)
-        .is_some_and(|value| value.boolean_value(scope))
-    {
+    if svg_point_is_read_only(scope, point) {
         embedding::throw_dom_exception_value(
             scope,
             "The SVG point is read-only.",
@@ -995,7 +985,7 @@ fn dom_point_setter_callback<'s>(
         );
         return;
     }
-    set_private_value(scope, point, slot, v8::Number::new(scope, value).into());
+    PointCoordinate::<INDEX>::set(scope, point, v8::Number::new(scope, value).into());
     embedding::reflect_point_mutation(scope, point);
     rv.set_undefined();
 }
@@ -1080,7 +1070,6 @@ fn dom_point_readonly_from_point_callback<'s>(
 
 fn dom_point_matrix_transform_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1088,7 +1077,7 @@ fn dom_point_matrix_transform_callback<'s>(
     else {
         return;
     };
-    let point = dom_point_init_from_object(scope, instance.target());
+    let point = dom_point_init_from_object(scope, args.this());
     rv.set(build_transformed_dom_point(scope, matrix, point).into());
 }
 
@@ -1316,11 +1305,10 @@ fn dom_matrix_readonly_from_float64_array_callback<'s>(
 
 fn dom_point_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = instance.target();
+    let this = args.this();
     let point = dom_point_init_from_object(scope, this);
     let Some(object) = point.to_js_snapshot(scope, SnapshotPrototype::Ordinary) else {
         return;
@@ -1371,38 +1359,9 @@ pub(crate) fn dom_matrix_clone_data_from_instance<'s>(
     let is_2d = dom_matrix_is_2d(scope, object);
     let mut components = dom_matrix_components(scope, object);
     if is_2d {
-        components = DomMatrixComponents {
-            m11: components.m11,
-            m12: components.m12,
-            m21: components.m21,
-            m22: components.m22,
-            m41: components.m41,
-            m42: components.m42,
-            ..DomMatrixComponents::identity()
-        };
+        components = components.flattened_2d();
     }
-    Some((
-        mutable,
-        is_2d,
-        [
-            components.m11,
-            components.m12,
-            components.m13,
-            components.m14,
-            components.m21,
-            components.m22,
-            components.m23,
-            components.m24,
-            components.m31,
-            components.m32,
-            components.m33,
-            components.m34,
-            components.m41,
-            components.m42,
-            components.m43,
-            components.m44,
-        ],
-    ))
+    Some((mutable, is_2d, components.to_array()))
 }
 
 pub fn build_dom_matrix_clone_object<'s>(
@@ -2345,35 +2304,12 @@ fn dom_matrix_attribute_value_preserves_2d(slot: &'static str, value: f64) -> bo
     }
 }
 
-fn dom_matrix_array_values(
-    components: DomMatrixComponents,
-) -> [f64; DOM_MATRIX_TYPED_ARRAY_LENGTH] {
-    [
-        components.m11,
-        components.m12,
-        components.m13,
-        components.m14,
-        components.m21,
-        components.m22,
-        components.m23,
-        components.m24,
-        components.m31,
-        components.m32,
-        components.m33,
-        components.m34,
-        components.m41,
-        components.m42,
-        components.m43,
-        components.m44,
-    ]
-}
-
 fn build_dom_matrix_float32_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     components: DomMatrixComponents,
 ) -> v8::Local<'s, v8::Value> {
     let mut bytes = Vec::with_capacity(DOM_MATRIX_TYPED_ARRAY_LENGTH * std::mem::size_of::<f32>());
-    for value in dom_matrix_array_values(components) {
+    for value in components.to_array() {
         bytes.extend_from_slice(&(value as f32).to_ne_bytes());
     }
     let backing_store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
@@ -2388,7 +2324,7 @@ fn build_dom_matrix_float64_array<'s>(
     components: DomMatrixComponents,
 ) -> v8::Local<'s, v8::Value> {
     let mut bytes = Vec::with_capacity(DOM_MATRIX_TYPED_ARRAY_LENGTH * std::mem::size_of::<f64>());
-    for value in dom_matrix_array_values(components) {
+    for value in components.to_array() {
         bytes.extend_from_slice(&value.to_ne_bytes());
     }
     let backing_store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
@@ -2779,8 +2715,18 @@ pub fn dom_matrix_2d_init_arg<'s>(
     index: i32,
     prefix: &'static str,
 ) -> Option<[f64; 6]> {
+    let init = dom_matrix_2d_init_dictionary_arg(scope, args, index, prefix)?;
+    validated_dom_matrix_2d_init(scope, &init)
+}
+
+pub fn dom_matrix_2d_init_dictionary_arg<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    index: i32,
+    prefix: &'static str,
+) -> Option<DomMatrix2DInit> {
     if index >= args.length() || args.get(index).is_undefined() {
-        return Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        return Some(DomMatrix2DInit::default());
     }
     let init = match webidl::parse_dictionary::<DomMatrix2DInit>(
         scope,
@@ -2794,10 +2740,10 @@ pub fn dom_matrix_2d_init_arg<'s>(
             return None;
         }
     };
-    validated_dom_matrix_2d_init(scope, &init)
+    Some(init)
 }
 
-pub(crate) fn validated_dom_matrix_2d_init(
+pub fn validated_dom_matrix_2d_init(
     scope: &mut v8::PinScope<'_, '_>,
     init: &DomMatrix2DInit,
 ) -> Option<[f64; 6]> {

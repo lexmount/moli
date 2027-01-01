@@ -109,6 +109,15 @@ enum NetworkCookieRequestType {
     TopLevelNavigation,
 }
 
+impl NetworkCookieRequestType {
+    fn cross_site_context(self) -> NetworkSameSiteContext {
+        match self {
+            Self::Subresource => NetworkSameSiteContext::CrossSite,
+            Self::TopLevelNavigation => NetworkSameSiteContext::SameSiteLax,
+        }
+    }
+}
+
 /// Storage Access API status supplied by the embedding browser facade.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NetworkStorageAccessStatus {
@@ -452,6 +461,16 @@ impl NetworkCookieRequestContext {
         self.request_type = NetworkCookieRequestType::Subresource;
     }
 
+    /// Re-evaluate a subresource's site relation as a navigation. Explicit
+    /// limits and redirect history still constrain the result.
+    pub fn set_top_level_navigation_request_type(&mut self, request_url: &Url) {
+        if self.is_top_level_navigation() {
+            return;
+        }
+        self.request_type = NetworkCookieRequestType::TopLevelNavigation;
+        self.replace_site(self.site_context_for_request(request_url, None));
+    }
+
     pub fn is_top_level_navigation(&self) -> bool {
         matches!(
             self.request_type,
@@ -467,14 +486,22 @@ impl NetworkCookieRequestContext {
         ))
     }
 
-    pub fn with_cross_site_context(mut self) -> Self {
-        self.replace_site(NetworkSiteContext::cross_site());
+    pub fn with_cross_site_context(self) -> Self {
+        self.with_site_context(NetworkSiteContext::cross_site())
+    }
+
+    /// An opaque initiator cannot be same-site with any target. Keep stricter
+    /// frame/redirect limits and let the current method refine top-level Lax.
+    pub fn with_opaque_initiator(mut self) -> Self {
+        let limit = self.request_type.cross_site_context();
         self.history.site_is_limit = true;
+        self.replace_site(NetworkSiteContext::new(limit, limit));
         self
     }
 
     pub fn with_site_context(mut self, site_context: NetworkSiteContext) -> Self {
         self.replace_site(site_context.without_method());
+        self.history.site_is_limit = true;
         self
     }
 
@@ -801,10 +828,8 @@ fn approximate_same_site_context(
                 == normalized_network_same_site_scheme(initiator_url.scheme()));
     if same_site {
         NetworkSameSiteContext::SameSiteStrict
-    } else if matches!(request_type, NetworkCookieRequestType::TopLevelNavigation) {
-        NetworkSameSiteContext::SameSiteLax
     } else {
-        NetworkSameSiteContext::CrossSite
+        request_type.cross_site_context()
     }
 }
 

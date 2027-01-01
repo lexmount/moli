@@ -75,6 +75,55 @@ for (const [name, create] of factories) {
 }
 
 #[test]
+fn non_special_urls_round_trip_paths_that_begin_with_two_slashes() {
+    let mut vm = new_parsed_test_vm(
+        "https://url-hierarchical-authority-roundtrip.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  return ['custom:/.//a', 'custom:/x/..//a', 'custom:////a'].map(input => {
+    const url = new URL(input);
+    const reparsed = new URL(url.href);
+    return [url.href, url.hostname, url.pathname, reparsed.pathname === url.pathname].join();
+  }).join('|');
+})()
+"#,
+        )
+        .expect("round-trip hierarchical paths that resemble an authority");
+    assert_eq!(
+        result,
+        "custom:/.//a,,//a,true|custom:/.//a,,//a,true|custom:////a,,//a,true"
+    );
+}
+
+#[test]
+fn url_components_encode_carets_only_in_hierarchical_paths() {
+    assert_url_components(
+        r#"
+for (const [name, create] of factories) {
+  for (const prefix of ['https://host', 'file://', 'custom:', 'custom://host']) {
+    const object = create(prefix + '/a^b/%5e?^#^');
+    assert(object.href === prefix + '/a%5Eb/%5e?^#^', name + ': path caret encoded once');
+    assert(object.pathname === '/a%5Eb/%5e', name + ': pathname uses the path encode set');
+    object.pathname = '/^/%5e';
+    assert(object.href === prefix + '/%5E/%5e?^#^', name + ': pathname setter shares encoding');
+    object.search = '^';
+    object.hash = '^';
+    assert(object.search === '?^' && object.hash === '#^', name + ': suffix carets are literal');
+  }
+  const opaque = create('data:a b^c?^#^');
+  assert(opaque.href === 'data:a b^c?^#^', name + ': opaque path uses its own encode set');
+  opaque.pathname = '/replacement^';
+  assert(opaque.pathname === 'a b^c', name + ': opaque pathname is not mutable');
+}
+"#,
+    );
+}
+
+#[test]
 fn url_components_setters_strip_only_one_delimiter() {
     assert_url_components(
         r#"
@@ -289,6 +338,34 @@ for (const [name, create] of factories) {
 }
 
 #[test]
+fn retained_search_params_follow_href_replacement_after_sorting_duplicate_keys() {
+    let mut vm = new_parsed_test_vm(
+        "https://url-query-sort-replacement.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const url = new URL('https://a.example/x?x=1');
+  const params = url.searchParams;
+  url.search = '?z=~&b=a%20b&b=2';
+  params.sort();
+  const sorted = url.href;
+  url.href = 'https://b.example/#end';
+  params.append('x', '+');
+  return [sorted, url.href, params === url.searchParams].join('|');
+})()
+"#,
+        )
+        .expect("retain sorted search parameters across complete href replacement");
+    assert_eq!(
+        result,
+        "https://a.example/x?b=a+b&b=2&z=%7E|https://b.example/?x=%2B#end|true"
+    );
+}
+
+#[test]
 fn hyperlink_component_setters_update_href_after_parser_rejection_but_not_for_opaque_paths() {
     assert_url_components(
         r#"
@@ -463,4 +540,25 @@ fn location_components_child_getters_preserve_committed_urls() {
             "child URL {href}"
         );
     }
+}
+
+#[test]
+fn borrowed_url_edits_preserve_the_original_search_params_object() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const address = new URL('https://one.test/path?q=1');
+        const params = address.searchParams;
+        const proto = Object.getPrototypeOf(address);
+        if (Reflect.get(proto, 'hostname', address) !== 'one.test' || Reflect.get(proto, 'origin', address) !== address.origin ||
+            Reflect.get(proto, 'searchParams', address) !== params) return 'read';
+        Reflect.set(proto, 'pathname', '/second path', address);
+        Reflect.set(proto, 'hash', 'part', address);
+        if (String(address) !== 'https://one.test/second%20path?q=1#part' || address.href !== proto.toJSON.call(address)) return 'edit';
+        Reflect.set(proto, 'href', 'https://two.test/?q=2', address);
+        if (params.get('q') !== '2' || address.host !== 'two.test' || Reflect.get(proto, 'searchParams', address) !== params) return 'href';
+        try { Reflect.set(proto, 'href', 'not an absolute url', address); return 'invalid'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        if (address.href !== 'https://two.test/?q=2') return 'partial';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }

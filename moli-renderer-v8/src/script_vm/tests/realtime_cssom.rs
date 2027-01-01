@@ -595,6 +595,60 @@ fn realtime_child_animation_queries_observe_current_parent_viewport() {
 }
 
 #[test]
+fn realtime_cssom_horizontal_margins_follow_sampled_parent_width() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>body{margin:0}main{width:180px}div{width:64px;height:8px}
+        #end{margin-left:auto}#middle{margin:auto}#pct{margin-left:20%}
+        #pad{margin-left:auto;border:2px solid;padding-left:6px}
+        #wide{width:280px;margin-right:auto}</style>
+        <main id=box><div id=end></div><div id=middle></div><div id=pct></div>
+        <div id=pad></div><div id=wide></div></main>"#,
+    );
+    vm.eval(
+        r#"
+        window.motion = box.animate({width:['180px','260px']}, {duration:1000,fill:'both'});
+        motion.pause();
+        const [a,b,c,d,e] = Array.from(box.children, el => getComputedStyle(el));
+        window.readMargins = () => [a.marginLeft, b.marginRight, c.marginLeft,
+            d.marginLeft, e.marginRight, end.offsetLeft].join(',');
+    "#,
+    )
+    .unwrap();
+    for (seek, expected) in [
+        ("motion.currentTime=500", "156px,78px,44px,146px,-60px,156"),
+        ("motion.currentTime=250", "136px,68px,40px,126px,-80px,136"),
+        ("motion.cancel()", "116px,58px,36px,106px,-100px,116"),
+    ] {
+        assert_eq!(vm.eval(&format!("{seek};readMargins()")).unwrap(), expected);
+        let passes = vm.layout_pass_observability_for_test().1;
+        assert_eq!(vm.eval("readMargins()").unwrap(), expected);
+        assert_eq!(vm.layout_pass_observability_for_test().1, passes);
+    }
+}
+
+#[test]
+fn computed_map_entries_and_get_agree_after_grid_resize() {
+    let mut vm = realtime_vm(
+        "<!doctype html><div id=target style='display:grid;width:200px;grid-template-columns:1fr 1fr'><div>A</div><div>B</div></div>",
+    );
+    vm.eval("const map = target.computedStyleMap(); map.get('grid-template-columns')")
+        .unwrap();
+    let before = vm.layout_pass_observability_for_test().1;
+    assert_eq!(
+        vm.eval(
+            r#"
+        target.style.width = '400px';
+        const tracks = new Map(map.entries()).get('grid-template-columns')[0];
+        String(tracks) === '1fr 1fr' && String(tracks) === String(map.get('grid-template-columns'))
+    "#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert!(vm.layout_pass_observability_for_test().1 <= before + 1);
+}
+
+#[test]
 fn realtime_cssom_grid_tracks_share_current_geometry() {
     let mut vm = realtime_vm(
         "<!doctype html><div id=target style='display:grid;width:200px;grid-template-columns:1fr 1fr'><div>A</div><div>B</div></div>",
@@ -940,9 +994,7 @@ fn realtime_cssom_inherited_zoom_refreshes_the_source_container_dependency() {
 }
 
 #[test]
-fn realtime_cssom_existing_custom_function_projection_refreshes_container_width() {
-    // Reuse the existing no-argument renderer @function projection; this does
-    // not assert new stylesheet container-query or arbitrary function support.
+fn realtime_cssom_custom_function_refreshes_container_width() {
     let mut vm = realtime_vm(
         r#"<!doctype html><style>
         #container {container:--measure / size;width:100px;height:20px}
@@ -1066,4 +1118,140 @@ fn legacy_css_clip_applies_to_filter_output() {
     assert_eq!(pixel(62, 125), [255, 255, 255, 255]);
     assert_eq!(pixel(198, 45), [0, 128, 0, 255]);
     assert_eq!(pixel(202, 45), [255, 255, 255, 255]);
+}
+
+#[test]
+fn ancestor_overflow_clips_filter_output_but_own_overflow_clips_the_source() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+        body { margin: 0; background: white }
+        .frame { position: absolute; top: 20px; width: 40px; height: 40px; overflow: hidden }
+        .frame > div { width: 80px; height: 40px; background: red }
+        #blur { left: 20px; border-radius: 12px }
+        #blur > div { filter: blur(4px) }
+        #shadow { left: 100px; overflow: clip }
+        #shadow > div { margin-left: 40px; width: 40px; filter: drop-shadow(-40px 0 green) }
+        #own { left: 180px; clip: rect(0, 80px, 40px, 0); filter: drop-shadow(20px 0 blue) }
+        </style>
+        <div class=frame id=blur><div></div></div>
+        <div class=frame id=shadow><div></div></div>
+        <div class=frame id=own><div></div></div>"#,
+    );
+    let snapshot = vm
+        .screenshot_layout_snapshot(moli_layout::PaintViewport::new(280, 80, 1.0))
+        .unwrap()
+        .unwrap();
+    let image = moli_paint::raster_snapshot(&snapshot).unwrap();
+    let pixel = |x, y| {
+        let index = ((y * image.width + x) * 4) as usize;
+        &image.rgba[index..index + 4]
+    };
+    // Blur samples beyond the right edge, but its output respects the rounded clip.
+    assert_eq!(pixel(62, 40), [255; 4]);
+    assert_eq!(pixel(21, 21), [255; 4]);
+    assert_eq!(pixel(58, 40), [255, 0, 0, 255]);
+    // Only the shadow of an entirely clipped child falls inside its parent.
+    assert_eq!(pixel(120, 40), [0, 128, 0, 255]);
+    assert_eq!(pixel(160, 40), [255; 4]);
+    // The same box owns both clip types. Its overflow clips the child before
+    // filtering, while the wider CSS clip leaves room for the resulting shadow.
+    assert_eq!(pixel(230, 40), [0, 0, 255, 255]);
+    assert_eq!(pixel(250, 40), [255; 4]);
+}
+
+#[test]
+fn cssom_reads_expanded_longhands_from_the_inline_declarations() {
+    let mut vm = realtime_vm("<!doctype html><div id=target></div>");
+    let values = vm.eval(r#"
+        const style = target.style;
+        const pairs = ["calc(10px + 5px) auto", "calc(50% + 2px) 4px", "4px calc(50% + 2px)"]
+          .map(value => {
+            style.margin = value;
+            return [style.marginTop, style.marginRight].join("/");
+          });
+        style.cssText = "transition: opacity 1s allow-discrete !important; transition-property: color; --Foo: 3";
+        JSON.stringify([...pairs, style.transitionProperty, style.transitionBehavior,
+             style.getPropertyPriority("transition-property"), style.getPropertyValue("--Foo"),
+             style.getPropertyValue("--foo")])
+    "#).unwrap();
+    assert_eq!(
+        values,
+        r#"["calc(15px)/auto","calc(50% + 2px)/4px","4px/calc(50% + 2px)","opacity","allow-discrete","important","3",""]"#
+    );
+}
+
+#[test]
+fn cssom_animation_names_follow_the_shorthand_grammar() {
+    let mut vm = realtime_vm("<!doctype html><div id=target></div>");
+    let names = vm.eval(r#"
+        ["1s linear infinite alternate anim", "spin 1s ease, 200ms fade-in forwards", "none", '1s "linear"']
+          .map(value => { target.style.animation = value; return target.style.animationName; })
+          .join("|")
+    "#).unwrap();
+    assert_eq!(names, "anim|spin, fade-in|none|linear");
+}
+
+#[test]
+fn cssom_keyframes_survive_deeply_nested_media_rules() {
+    for depth in [32, 33] {
+        let mut vm = realtime_vm(&format!(
+            "<!doctype html><style>{}@keyframes anim {{ from {{ left: 0px }} to {{ left: 10px }} }}{}</style>\
+             <div id=target style='animation: anim 10s paused'></div>",
+            "@media all {".repeat(depth),
+            "}".repeat(depth),
+        ));
+        assert_eq!(
+            vm.eval("target.getAnimations()[0].animationName").unwrap(),
+            "anim"
+        );
+    }
+}
+
+#[test]
+fn cssom_keyframe_endpoints_use_the_nested_live_rules() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+          @media all {
+            @supports (display: block) {
+              @keyframes move { from { left: 0px; } to { left: 20px; } }
+            }
+          }
+        </style><div id=target style="animation: move 10s paused"></div>"#,
+    );
+    let values = vm
+        .eval(
+            r#"
+        const keys = document.styleSheets[0].cssRules[0].cssRules[0].cssRules[0];
+        [target.getAnimations()[0].animationName, keys.findRule("from").style.left,
+         keys.findRule("to").style.left].join("|")
+    "#,
+        )
+        .unwrap();
+    assert_eq!(values, "move|0px|20px");
+}
+
+#[test]
+fn cssom_keyframes_recover_declarations_independently_at_each_offset() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+          @keyframes fade {
+            from { background-color: rgb(0 128 0 / 50%); width: calc(7px * up); }
+            to { background-color: rgb(0 128 0 / 50%); width: calc(10px + 1vmin + 10%); }
+          }
+        </style><div id=target style="animation: fade 10s paused"></div>"#,
+    );
+    let values = vm
+        .eval(
+            r#"
+        const keys = document.styleSheets[0].cssRules[0];
+        const start = keys.findRule("0%").style, end = keys.findRule("100%").style;
+        [target.getAnimations()[0].animationName, start.backgroundColor, end.backgroundColor,
+         start.width, end.width].join("|")
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        values,
+        "fade|rgba(0, 128, 0, 0.5)|rgba(0, 128, 0, 0.5)||calc(10% + 10px + 1vmin)"
+    );
 }

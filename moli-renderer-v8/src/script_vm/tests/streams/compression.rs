@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn borrowed_compression_endpoints_share_locks_and_keep_distinct_brands() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const encoder = new CompressionStream('gzip');
+        const decoder = new DecompressionStream('gzip');
+        for (const [raw, other] of [[encoder, decoder], [decoder, encoder]]) {
+            const proto = Object.getPrototypeOf(raw);
+            const readable = Reflect.get(proto, 'readable', raw);
+            const writable = Reflect.get(proto, 'writable', raw);
+            if (readable !== raw.readable || writable !== raw.writable) return 'endpoints';
+            const reader = readable.getReader();
+            const writer = writable.getWriter();
+            if (!raw.readable.locked || !raw.writable.locked) return 'locks';
+            reader.releaseLock();
+            writer.releaseLock();
+            if (raw.readable.locked || raw.writable.locked) return 'release';
+            const get = Object.getOwnPropertyDescriptor(proto, 'readable').get;
+            try { get.call(other); return 'brand'; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+        }
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn compression_streams_have_branded_endpoints_and_validate_formats() {
     let mut vm = stream_test_vm();
     let result = vm.eval(r#"
@@ -32,6 +62,37 @@ JSON.stringify([CompressionStream, DecompressionStream].map(C => {
         serde_json::from_str::<serde_json::Value>(&result).unwrap(),
         serde_json::json!([expected, expected])
     );
+}
+
+#[test]
+fn compression_endpoints_do_not_make_their_owner_transferable() {
+    let mut vm = new_storage_html_test_vm("https://compression-transfer.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        for (const C of [CompressionStream, DecompressionStream]) {
+            const stream = new C('gzip');
+            const {readable, writable} = stream;
+            Object.setPrototypeOf(stream, TransformStream.prototype);
+            try {
+                structuredClone(stream, {transfer: [stream]});
+                return 'transferred';
+            } catch (e) {
+                if (e.name !== 'DataCloneError') throw e;
+            }
+            if (readable.locked || writable.locked) return 'locked';
+            for (const [key, value] of Object.entries({readable, writable})) {
+                const get = Object.getOwnPropertyDescriptor(C.prototype, key).get;
+                if (get.call(stream) !== value) return 'changed endpoint';
+                try { stream[key]; return 'transform getter'; }
+                catch (e) { if (!(e instanceof TypeError)) throw e; }
+            }
+        }
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -1,4 +1,9 @@
+//! Native WebGL for Moli hosts. One rendering thread owns the ANGLE display
+//! and all EGL contexts in the process. Set `MOLI_WEBGL_BACKEND` before
+//! startup. On Linux, `vrooom` also needs `VK_DRIVER_FILES` set to its ICD.
+
 use moli_angle::gl;
+use std::sync::atomic::{AtomicBool, Ordering};
 include!(concat!(env!("OUT_DIR"), "/constants.rs"));
 
 /// Binding points used to keep JavaScript objects reachable in the renderer.
@@ -16,13 +21,25 @@ pub mod binding {
 }
 
 mod api;
+mod client;
 mod device;
 mod egl;
 mod parameters;
-mod transport;
 pub use api::{Kind, METHODS, Method, Op, Param};
-use serde::{Deserialize, Serialize};
-pub use transport::{Client, host_configured, initialize_executable, initialize_external_helper};
+pub use client::Client;
+
+// Cargo can unify the renderer features of the default CLI and desktop Molio.
+// Only applications requesting native WebGL should change the JS bindings.
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Opt into native bindings before creating any JavaScript realms.
+pub fn enable() {
+    ENABLED.store(true, Ordering::Relaxed);
+}
+
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
 
 pub const MAX_TRANSFER: usize = 64 * 1024 * 1024;
 pub const INVALID_ENUM: u32 = 0x500;
@@ -30,7 +47,7 @@ pub const INVALID_VALUE: u32 = 0x501;
 pub const INVALID_OPERATION: u32 = 0x502;
 pub const OUT_OF_MEMORY: u32 = 0x505;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug)]
 pub struct Config {
     pub version: u8,
     pub width: u32,
@@ -50,7 +67,7 @@ impl Config {
     }
 }
 
-#[derive(Default, Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Default, PartialEq, Debug)]
 pub enum Source {
     #[default]
     Null,
@@ -65,12 +82,11 @@ pub enum Source {
 
 /// Numeric arguments have already undergone Web IDL conversion. Array and
 /// shader inputs are captured before leaving the calling JS turn.
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Debug)]
 pub struct Call {
     pub op: Op,
     pub args: [f64; 12],
     pub source: Source,
-    #[serde(with = "serde_bytes")]
     pub bytes: Vec<u8>,
     pub strings: Vec<String>,
 }
@@ -87,7 +103,7 @@ impl Call {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug)]
 pub enum Value {
     Void,
     Null,
@@ -103,8 +119,7 @@ pub enum Value {
     Uints(Vec<u32>),
     Floats(Vec<f32>),
     Bools(Vec<bool>),
-    Bytes(#[serde(with = "serde_bytes")] Vec<u8>),
-    Created(Config),
+    Bytes(Vec<u8>),
 }
 
 impl From<u32> for Value {

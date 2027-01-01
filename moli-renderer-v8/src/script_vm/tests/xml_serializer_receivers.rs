@@ -174,6 +174,66 @@ fn xml_serialization_tracks_effective_prefix_bindings() {
 }
 
 #[test]
+fn xml_serializer_preserves_attribute_whitespace_through_import() {
+    let mut vm = new_parsed_test_vm(
+        "https://xml-serializer-preserves-attribute-whitespace.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = document.implementation.createDocument('urn:doc', 'record');
+  const value = 'a\tb\nc\rd"<&>😀';
+  source.documentElement.setAttribute('payload', value);
+  const target = document.implementation.createDocument(null, 'target');
+  const copy = target.importNode(source.documentElement, true);
+  const text = new XMLSerializer().serializeToString(copy);
+  const restored = new DOMParser().parseFromString(text, 'application/xml').documentElement;
+  return [copy !== source.documentElement, copy.ownerDocument === target,
+          restored.namespaceURI, restored.getAttribute('payload') === value].join('|');
+})()
+"#,
+        )
+        .expect("round-trip attribute whitespace after importing a subtree");
+    assert_eq!(result, "true|true|urn:doc|true");
+}
+
+#[test]
+fn xml_serialization_preserves_conflicting_attribute_namespaces_on_round_trip() {
+    let mut vm = new_parsed_test_vm(
+        "https://xml-serialization-preserves-conflicting-attribute-namespaces.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const doc = document.implementation.createDocument(null, "root");
+                const root = doc.documentElement;
+                const value = "a\tb\nc&d";
+                root.setAttributeNS("urn:a", "p:a", value);
+                root.setAttributeNS("urn:b", "p:b", value);
+                const attr = root.getAttributeNodeNS("urn:b", "b");
+                const xml = new child.XMLSerializer().serializeToString(root);
+                const copy = new DOMParser().parseFromString(xml, "application/xml").documentElement;
+                check(copy.localName === "root" && copy.getAttributeNS("urn:a", "a") === value, "first binding");
+                check(copy.getAttributeNS("urn:b", "b") === value, "second binding");
+                check(copy.getAttributeNodeNS("urn:a", "a").prefix !== copy.getAttributeNodeNS("urn:b", "b").prefix,
+                      "distinct serialized bindings");
+                check(root.getAttributeNodeNS("urn:b", "b") === attr && attr.prefix === "p", "source intact");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn xml_serialization_uses_one_attribute_prefix_allocator() {
     let mut vm = new_storage_html_test_vm("https://xml-attribute-prefixes.test/");
     assert_eq!(
@@ -347,4 +407,25 @@ fn xml_serialization_avoids_conflicting_ordinary_prefix_declarations() {
         )
         .expect("XML prefix reservation probe should evaluate");
     assert_eq!(result, "urn:ordinary|urn:element|urn:ordinary|1");
+}
+
+#[test]
+fn xml_serialization_preserves_a_declared_prefix_used_by_descendants() {
+    let mut vm = new_storage_html_test_vm("https://xml-ordinary-prefix.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+                const xmlns = "http://www.w3.org/2000/xmlns/";
+                const node = document.createElementNS("urn:element", "p:item");
+                node.setAttributeNS(xmlns, "xmlns:p", "urn:child");
+                node.append(document.createElementNS("urn:child", "p:child"));
+                const xml = new XMLSerializer().serializeToString(node);
+                const parsed = new DOMParser().parseFromString(xml, "application/xml");
+                const root = parsed.documentElement;
+                return [node.getAttributeNS(xmlns, "p"), root.namespaceURI,
+                    root.firstElementChild?.namespaceURI, (xml.match(/xmlns:p=/g) || []).length].join("|");
+              })()"#,
+        )
+        .expect("XML prefix reservation probe should evaluate");
+    assert_eq!(result, "urn:child|urn:element|urn:child|1");
 }

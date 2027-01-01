@@ -2234,3 +2234,31 @@ fn intersection_observer_margins_follow_css_token_syntax() {
         .expect("IntersectionObserver margins should use CSS token syntax");
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn borrowed_stream_controllers_enqueue_and_close_the_original_queues() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        let chunks, byteControl, transformControl;
+        const chunkStream = new ReadableStream({start(c){chunks = c}}, {highWaterMark:2});
+        const byteStream = new ReadableStream({type:'bytes',start(c){byteControl = c}}, {highWaterMark:5});
+        const transform = new TransformStream({start(c){transformControl=c}}, undefined, {highWaterMark:2});
+        const chunksProto = Object.getPrototypeOf(chunks);
+        const byteControlProto = Object.getPrototypeOf(byteControl);
+        const transformControlProto = Object.getPrototypeOf(transformControl);
+        if (Reflect.get(chunksProto, 'desiredSize', chunks) !== 2 || Reflect.get(byteControlProto, 'desiredSize', byteControl) !== 5) return 'initial';
+        chunksProto.enqueue.call(chunks, 'a');
+        byteControlProto.enqueue.call(byteControl, Uint8Array.of(7,8));
+        if (chunks.desiredSize !== 1 || byteControl.desiredSize !== 3) return 'queued';
+        if (Reflect.get(byteControlProto, 'byobRequest', byteControl) !== null) return 'request';
+        const before = transformControl.desiredSize;
+        transformControlProto.enqueue.call(transformControl, 'chunk');
+        if (transformControl.desiredSize !== before - 1) return 'transform';
+        chunksProto.close.call(chunks);
+        try { chunks.enqueue('b'); return 'closed'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        byteControlProto.error.call(byteControl, 'stop');
+        if (byteControl.desiredSize !== null) return 'error';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}

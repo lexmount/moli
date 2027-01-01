@@ -9,7 +9,6 @@ fn credential_members_preserve_native_receiver_inheritance_and_error_realms() {
     vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
         let global = scope.get_current_context().global(scope);
         let objects = v8::Object::new(scope);
-        let proxies = v8::Object::new(scope);
         for interface in [
             "Credential",
             "PublicKeyCredential",
@@ -19,33 +18,21 @@ fn credential_members_preserve_native_receiver_inheritance_and_error_realms() {
         ] {
             let prototype =
                 crate::context_bootstrap::ensure_intrinsic_interface_prototype(scope, interface)?;
-            let object = v8::Object::new(scope);
+            let object = moli_webapi_declare::web_api_object(scope);
             assert_eq!(object.set_prototype(scope, prototype.into()), Some(true));
             // Native identity fixtures only, not produced credentials or authentication results.
             moli_webapi_declare::initialize_web_api_object(scope, object, interface).unwrap();
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, object, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
             let key = crate::util::v8str(scope, interface);
             assert_eq!(
                 objects.create_data_property(scope, key.into(), object.into()),
                 Some(true)
             );
-            assert_eq!(
-                proxies.create_data_property(scope, key.into(), proxy.into()),
-                Some(true)
-            );
         }
-        for (name, object) in [
-            ("nativeCredentials", objects),
-            ("nativeCredentialProxies", proxies),
-        ] {
-            let key = crate::util::v8str(scope, name);
-            assert_eq!(
-                global.create_data_property(scope, key.into(), object.into()),
-                Some(true)
-            );
-        }
+        let key = crate::util::v8str(scope, "nativeCredentials");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), objects.into()),
+            Some(true)
+        );
         Ok(())
     })
     .unwrap();
@@ -60,11 +47,11 @@ fn credential_members_preserve_native_receiver_inheritance_and_error_realms() {
       ];
       for(const [name,attributes,methods] of members) {
         const callbacks=[...attributes.map(key=>Object.getOwnPropertyDescriptor(foreign[name].prototype,key)?.get),...methods.map(key=>foreign[name].prototype[key])];
-        const native=nativeCredentials[name],proxy=nativeCredentialProxies[name];
+        const native=nativeCredentials[name];
         Object.setPrototypeOf(native,null);
         globalThis[name]=function AuthorConstructor(){throw Error('author constructor');};
         const derived=name==='Credential'?['PublicKeyCredential']:name==='AuthenticatorResponse'?['AuthenticatorAttestationResponse','AuthenticatorAssertionResponse']:[];
-        const valid=[native,proxy,...derived.flatMap(key=>[nativeCredentials[key],nativeCredentialProxies[key]])];
+        const valid=[native,...derived.map(key=>nativeCredentials[key])];
         for(const callback of callbacks) {
           if(typeof callback!=='function') throw Error('Missing native member');
           for(const value of valid) {

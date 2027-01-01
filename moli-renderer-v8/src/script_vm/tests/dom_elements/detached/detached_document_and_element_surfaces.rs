@@ -155,6 +155,39 @@ fn template_contents_serialize_noscript_with_the_inert_node_document() {
 }
 
 #[test]
+fn html_import_preserves_raw_and_escaped_text_in_the_same_fragment() {
+    let mut vm = new_parsed_test_vm(
+        "https://html-import-preserves-raw-and.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument('');
+  const container = doc.createElement('div');
+  for (const tag of ['script', 'style', 'textarea', 'span']) {
+    const node = doc.createElement(tag);
+    node.textContent = '\u{1f31f}<&>';
+    container.append(node);
+  }
+  const raw = '\u{1f31f}<&>';
+  const escaped = '\u{1f31f}&lt;&amp;&gt;';
+  const expected = '<script>' + raw + '</script><style>' + raw + '</style>' +
+    '<textarea>' + escaped + '</textarea><span>' + escaped + '</span>';
+  for (const tree of [container, document.importNode(container, true)]) {
+    if (tree.innerHTML !== expected) return 'innerHTML: ' + tree.innerHTML;
+    if (tree.getHTML() !== expected) return 'getHTML: ' + tree.getHTML();
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("preserve HTML text escaping contexts through import");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_document_write_preserves_existing_noscript_text() {
     let mut vm = new_storage_test_vm("https://detached-write-noscript-serialization.test/");
 
@@ -187,6 +220,22 @@ fn detached_document_write_preserves_existing_noscript_text() {
             "true|&lt;em&gt;fallback&amp;&lt;/em&gt;|true|span"
         )
     );
+}
+
+#[test]
+fn document_stream_methods_follow_receivers_across_frame_retirement() {
+    let mut vm = new_storage_test_vm("https://document-stream-receivers.test/page.html");
+    vm.eval(
+        "document.appendChild(document.createElement('html')).appendChild(document.createElement('body'));",
+    )
+    .expect("the shared browser fixture needs an initial page body");
+    let fixture = include_str!("../../../../../tests/fixtures/document-stream-receivers.js");
+    let result = vm
+        .eval(&format!("JSON.stringify({fixture})"))
+        .expect("document stream receiver regression probe");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["checks"], 171);
 }
 
 #[test]
@@ -249,6 +298,42 @@ fn obsolete_document_and_window_event_methods_are_branded_noops() {
     assert_eq!(
         result,
         "function:clear:0:true:true:true|undefined|undefined|undefined|TypeError|function:captureEvents:0:true:true:true|undefined|undefined|undefined|TypeError|function:releaseEvents:0:true:true:true|undefined|undefined|undefined|TypeError|function:captureEvents:0:true:true:true|undefined|TypeError|TypeError|TypeError|function:releaseEvents:0:true:true:true|undefined|TypeError|TypeError|TypeError|true|true"
+    );
+}
+
+#[test]
+fn adjacent_element_checks_position_before_node_and_tree() {
+    let mut vm = new_parsed_test_vm(
+        "https://adjacent-element-checks-position-before-node.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const insert = child.Element.prototype.insertAdjacentElement;
+                const doc = document.implementation.createHTMLDocument("");
+                const parent = doc.createElement("div");
+                const target = parent.appendChild(doc.createElement("span"));
+                const sentinel = {};
+                const position = {toString() { throw sentinel; }};
+                check(caught(() => insert.call(target, position, null)) === sentinel, "position converted first");
+                for (const [where, key] of [["beforebegin", "previousSibling"], ["afterbegin", "firstChild"],
+                                            ["beforeend", "lastChild"], ["afterend", "nextSibling"]]) {
+                    const node = doc.createElement("b");
+                    check(insert.call(target, where, node) === node && target[key] === node, where);
+                    node.remove();
+                }
+                check(parent.childNodes.length === 1 && !target.firstChild, "no extra insertion");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
     );
 }
 
@@ -746,7 +831,12 @@ fn detached_specialized_method_brand_checks_accept_standard_prototype_methods() 
   const afterStepUp = input.value;
   HTMLInputElement.prototype.stepDown.call(input, 2);
   const afterStepDown = input.value;
-  HTMLInputElement.prototype.showPicker.call(input);
+  let pickerError;
+  try {
+    HTMLInputElement.prototype.showPicker.call(input);
+  } catch (error) {
+    pickerError = error.name;
+  }
 
   HTMLInputElement.prototype.setCustomValidity.call(input, "bad");
   const invalidCustom = HTMLInputElement.prototype.checkValidity.call(input) === false;
@@ -769,6 +859,7 @@ fn detached_specialized_method_brand_checks_accept_standard_prototype_methods() 
   return JSON.stringify({
     afterStepUp,
     afterStepDown,
+    pickerError,
     invalidCustom,
     invalidForm,
     validControl,
@@ -795,7 +886,7 @@ fn detached_specialized_method_brand_checks_accept_standard_prototype_methods() 
 
     assert_eq!(
         result,
-        r#"{"afterStepUp":"3","afterStepDown":"1","invalidCustom":true,"invalidForm":true,"validControl":true,"validForm":true,"submitEvents":"true","textareaValue":"abXYf","textareaSelection":"0,5","pausedAfterPlay":false,"pausedAfterPause":true,"mediaEvents":"play,pause,emptied","inputOwn":false,"textareaOwn":false,"formOwn":false,"mediaOwn":false}"#
+        r#"{"afterStepUp":"3","afterStepDown":"1","pickerError":"NotAllowedError","invalidCustom":true,"invalidForm":true,"validControl":true,"validForm":true,"submitEvents":"true","textareaValue":"abXYf","textareaSelection":"0,5","pausedAfterPlay":false,"pausedAfterPause":true,"mediaEvents":"play,pause,emptied","inputOwn":false,"textareaOwn":false,"formOwn":false,"mediaOwn":false}"#
     );
 }
 
@@ -1369,6 +1460,34 @@ fn resource_policy_getters_ignore_namespaced_lookalikes() {
 }
 
 #[test]
+fn referrer_policy_keywords_follow_unqualified_attributes_on_detached_elements() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const doc = document.implementation.createHTMLDocument('');
+        for (const tag of ['a','area','img','iframe','link','script']) {
+            const node = doc.createElement(tag);
+            node.setAttributeNS('urn:test', 'referrerpolicy', 'origin');
+            if (node.referrerPolicy !== '') return tag + ': foreign';
+            node.setAttributeNS(null, 'referrerpolicy', 'NO-REFERRER');
+            if (node.referrerPolicy !== 'no-referrer') return tag + ': case';
+            node.setAttributeNS(null, 'referrerpolicy', 'invalid');
+            if (node.referrerPolicy !== '') return tag + ': invalid';
+            node.removeAttributeNS(null, 'referrerpolicy');
+            if (node.referrerPolicy !== '') return tag + ': removed';
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn referrer_policy_accessors_use_owner_prototypes() {
     let mut vm = new_storage_test_vm("https://referrer-policy-prototypes.test/");
 
@@ -1869,6 +1988,18 @@ fn offline_html_documents_parse_and_serialize_noscript_with_scripting_disabled()
 }
 
 #[test]
+fn document_clones_preserve_internal_metadata_and_base_urls() {
+    let mut vm = new_storage_test_vm("https://document-clone-metadata.test/path/page.html");
+    let fixture = include_str!("../../../../../tests/fixtures/document-clone-metadata.js");
+    let result = vm
+        .eval(&format!("JSON.stringify(({fixture})())"))
+        .expect("Document clone metadata probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["checks"], 377);
+}
+
+#[test]
 fn detached_document_clones_keep_native_metadata_without_a_synthetic_shell() {
     let mut vm = new_storage_test_vm("https://document-clone-metadata.test/path/page.html");
     let result = vm
@@ -1902,6 +2033,49 @@ fn detached_document_clones_keep_native_metadata_without_a_synthetic_shell() {
 }
 
 #[test]
+fn windowless_document_writes_retain_nodes_and_the_tree_builder_insertion_point() {
+    let mut vm = new_storage_test_vm("https://windowless-document-stream.test/page.html");
+    vm.eval(
+        "document.appendChild(document.createElement('html')).appendChild(document.createElement('body'));",
+    )
+    .expect("the shared browser fixture needs an initial page body");
+    let fixture = include_str!("../../../../../tests/fixtures/windowless-document-stream.js");
+    let result = vm
+        .eval(&format!("JSON.stringify({fixture})"))
+        .expect("windowless document stream regression probe");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["checks"], 180);
+}
+
+#[test]
+fn windowless_document_writes_keep_independent_open_element_stacks() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://windowless-streams.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const a = document.implementation.createHTMLDocument('');
+  const b = document.implementation.createHTMLDocument('');
+  a.write('<div id="a">');
+  b.write('<div id="b">');
+  const rootA = a.getElementById('a');
+  const rootB = b.getElementById('b');
+  a.write('<b>A</b>');
+  b.write('<i>B</i>');
+  a.close();
+  b.close();
+  return rootA?.firstChild?.textContent === 'A' && rootB?.firstChild?.textContent === 'B' &&
+    a.getElementById('a') === rootA && b.getElementById('b') === rootB &&
+    rootA.ownerDocument === a && rootB.ownerDocument === b;
+})()
+"#,
+        )
+        .expect("windowless document writes keep independent open element stacks");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn rendered_text_replacements_keep_utf16_and_apply_legacy_null_conversion() {
     let mut vm = new_storage_html_test_vm("https://rendered-text-domstring.test/");
     let result = vm.eval(r##"
@@ -1932,4 +2106,33 @@ fn rendered_text_replacements_keep_utf16_and_apply_legacy_null_conversion() {
         })()
     "##).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn domparser_preserves_the_requested_xml_content_type() {
+    let mut vm = new_storage_test_vm("https://domparser-xml-content-type.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parser = new DOMParser();
+  return JSON.stringify([
+    "text/xml",
+    "application/xml",
+    "application/xhtml+xml",
+    "image/svg+xml"
+  ].map(contentType => {
+    const valid = parser.parseFromString("<root/>", contentType);
+    return [valid.contentType, parser.parseFromString('<span x:test="testing">1</span>', contentType).contentType];
+  }));
+})()
+"#,
+        )
+        .expect("DOMParser XML content type probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"[["text/xml","text/xml"],["application/xml","application/xml"],["application/xhtml+xml","application/xhtml+xml"],["image/svg+xml","image/svg+xml"]]"#
+    );
 }

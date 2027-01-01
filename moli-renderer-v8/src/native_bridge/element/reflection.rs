@@ -6,7 +6,7 @@ pub(super) use crate::webidl::dom_string_property_value as property_dom_string_v
 
 use super::super::node::{node_is_element, node_runtime_and_handle_from_object_or_detached};
 use super::{
-    remove_live_element_attribute_ns_appending_to_current_reaction_queue,
+    WebApiTemplateValue, remove_live_element_attribute_ns_appending_to_current_reaction_queue,
     set_live_element_attribute_ns_appending_to_current_reaction_queue,
 };
 
@@ -21,7 +21,7 @@ macro_rules! impl_reflection_callback_data {
             }
         }
 
-        impl<'s> moli_webapi_declare::WebApiTemplateValue<'s> for $ty {
+        impl<'s> WebApiTemplateValue<'s> for $ty {
             fn to_v8_template_value(
                 &self,
                 scope: &mut v8::PinScope<'s, '_, ()>,
@@ -65,6 +65,7 @@ pub(super) enum ElementReflectionInterface {
     HtmlTableRowElement,
     HtmlTableSectionElement,
     HtmlTextAreaElement,
+    MathMlAnchorElement,
     Count,
 }
 
@@ -100,6 +101,7 @@ impl ElementReflectionInterface {
         Self::HtmlTableRowElement,
         Self::HtmlTableSectionElement,
         Self::HtmlTextAreaElement,
+        Self::MathMlAnchorElement,
     ];
 
     pub(super) const fn name(self) -> &'static str {
@@ -134,6 +136,7 @@ impl ElementReflectionInterface {
             Self::HtmlTableRowElement => "HTMLTableRowElement",
             Self::HtmlTableSectionElement => "HTMLTableSectionElement",
             Self::HtmlTextAreaElement => "HTMLTextAreaElement",
+            Self::MathMlAnchorElement => "MathMLAnchorElement",
             Self::Count => panic!("ElementReflectionInterface::Count is not an interface"),
         }
     }
@@ -166,10 +169,12 @@ pub(super) enum DomStringReflection {
     AnchorCharset,
     AnchorCoords,
     AnchorDownload,
+    AnchorHrefTranslate,
     AnchorHreflang,
     AnchorReferrerPolicy,
     AnchorRev,
     AnchorShape,
+    AnchorWindowFeatures,
     AreaAlt,
     AreaCoords,
     AreaDownload,
@@ -177,8 +182,10 @@ pub(super) enum DomStringReflection {
     AreaReferrerPolicy,
     AreaShape,
     AreaType,
+    AreaWindowFeatures,
     BrClear,
     DataValue,
+    ElementTiming,
     EmbedHeight,
     EmbedType,
     EmbedWidth,
@@ -212,6 +219,7 @@ pub(super) enum DomStringReflection {
     LinkCharset,
     LinkFetchPriority,
     LinkHreflang,
+    LinkImageSizes,
     LinkIntegrity,
     LinkMedia,
     LinkReferrerPolicy,
@@ -219,6 +227,8 @@ pub(super) enum DomStringReflection {
     LinkType,
     LiType,
     MarqueeBgColor,
+    MarqueeBehavior,
+    MarqueeDirection,
     MarqueeHeight,
     MarqueeWidth,
     MetaContent,
@@ -275,9 +285,14 @@ pub(super) enum DomStringReflection {
     OlType,
 
     UlType,
+    SvgImageDecoding,
     SvgStyleMedia,
     SvgStyleTitle,
     SvgStyleType,
+    MathMlAnchorTarget,
+    MathMlAnchorRel,
+    MathMlAnchorHreflang,
+    MathMlAnchorType,
     SvgAnchorDownload,
     SvgAnchorRel,
     SvgAnchorHreflang,
@@ -289,6 +304,7 @@ pub(super) enum DomStringReflection {
     InputFormTarget,
 
     FormTarget,
+    FormWindowFeatures,
 
     SvgMarkerOrient,
     Count,
@@ -347,6 +363,14 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
             DomStringReflectionDescriptor::new("HTMLAnchorElement", "download", "download"),
         ),
         (
+            DomStringReflection::AnchorHrefTranslate,
+            DomStringReflectionDescriptor::new(
+                "HTMLAnchorElement",
+                "hreftranslate",
+                "hrefTranslate",
+            ),
+        ),
+        (
             DomStringReflection::AnchorHreflang,
             DomStringReflectionDescriptor::new("HTMLAnchorElement", "hreflang", "hreflang"),
         ),
@@ -365,6 +389,14 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::AnchorShape,
             DomStringReflectionDescriptor::new("HTMLAnchorElement", "shape", "shape"),
+        ),
+        (
+            DomStringReflection::AnchorWindowFeatures,
+            DomStringReflectionDescriptor::new(
+                "HTMLAnchorElement",
+                "windowfeatures",
+                "windowFeatures",
+            ),
         ),
         (
             DomStringReflection::AreaAlt,
@@ -409,6 +441,14 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
             ),
         ),
         (
+            DomStringReflection::AreaWindowFeatures,
+            DomStringReflectionDescriptor::new(
+                "HTMLAreaElement",
+                "windowfeatures",
+                "windowFeatures",
+            ),
+        ),
+        (
             DomStringReflection::BrClear,
             DomStringReflectionDescriptor::new_html_element(
                 "HTMLBRElement",
@@ -420,6 +460,10 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::DataValue,
             DomStringReflectionDescriptor::new("HTMLDataElement", "value", "value"),
+        ),
+        (
+            DomStringReflection::ElementTiming,
+            DomStringReflectionDescriptor::new("Element", "elementtiming", "elementTiming"),
         ),
         (
             DomStringReflection::EmbedHeight,
@@ -596,6 +640,10 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
             DomStringReflectionDescriptor::new("HTMLLinkElement", "hreflang", "hreflang"),
         ),
         (
+            DomStringReflection::LinkImageSizes,
+            DomStringReflectionDescriptor::new("HTMLLinkElement", "imagesizes", "imageSizes"),
+        ),
+        (
             DomStringReflection::LinkIntegrity,
             DomStringReflectionDescriptor::new_html_element(
                 "HTMLLinkElement",
@@ -641,6 +689,14 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::MarqueeBgColor,
             DomStringReflectionDescriptor::new("HTMLMarqueeElement", "bgcolor", "bgColor"),
+        ),
+        (
+            DomStringReflection::MarqueeBehavior,
+            DomStringReflectionDescriptor::new("HTMLMarqueeElement", "behavior", "behavior"),
+        ),
+        (
+            DomStringReflection::MarqueeDirection,
+            DomStringReflectionDescriptor::new("HTMLMarqueeElement", "direction", "direction"),
         ),
         (
             DomStringReflection::MarqueeHeight,
@@ -912,6 +968,10 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
             DomStringReflectionDescriptor::new("HTMLUListElement", "type", "type"),
         ),
         (
+            DomStringReflection::SvgImageDecoding,
+            DomStringReflectionDescriptor::new("SVGImageElement", "decoding", "decoding"),
+        ),
+        (
             DomStringReflection::SvgStyleMedia,
             DomStringReflectionDescriptor::new("SVGStyleElement", "media", "media"),
         ),
@@ -922,6 +982,22 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::SvgStyleType,
             DomStringReflectionDescriptor::new("SVGStyleElement", "type", "type"),
+        ),
+        (
+            DomStringReflection::MathMlAnchorTarget,
+            DomStringReflectionDescriptor::new("MathMLAnchorElement", "target", "target"),
+        ),
+        (
+            DomStringReflection::MathMlAnchorRel,
+            DomStringReflectionDescriptor::new("MathMLAnchorElement", "rel", "rel"),
+        ),
+        (
+            DomStringReflection::MathMlAnchorHreflang,
+            DomStringReflectionDescriptor::new("MathMLAnchorElement", "hreflang", "hreflang"),
+        ),
+        (
+            DomStringReflection::MathMlAnchorType,
+            DomStringReflectionDescriptor::new("MathMLAnchorElement", "type", "type"),
         ),
         (
             DomStringReflection::SvgAnchorDownload,
@@ -977,6 +1053,14 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
                 "form",
                 "target",
                 "target",
+            ),
+        ),
+        (
+            DomStringReflection::FormWindowFeatures,
+            DomStringReflectionDescriptor::new(
+                "HTMLFormElement",
+                "windowfeatures",
+                "windowFeatures",
             ),
         ),
         (
@@ -1223,8 +1307,12 @@ impl_reflection_callback_data!(NullToEmptyDomStringReflection);
 #[derive(Clone, Copy)]
 #[repr(u32)]
 pub(super) enum UnsignedLongReflection {
+    EmbedHspace,
+    EmbedVspace,
     ImageHspace,
     ImageVspace,
+    InputHspace,
+    InputVspace,
     MarqueeHspace,
     MarqueeVspace,
     ObjectHspace,
@@ -1237,12 +1325,28 @@ const UNSIGNED_LONG_REFLECTION_DESCRIPTORS: &[(
     ReflectedAttributeDescriptor,
 )] = &[
     (
+        UnsignedLongReflection::EmbedHspace,
+        ReflectedAttributeDescriptor::new("HTMLEmbedElement", "hspace", "hspace"),
+    ),
+    (
+        UnsignedLongReflection::EmbedVspace,
+        ReflectedAttributeDescriptor::new("HTMLEmbedElement", "vspace", "vspace"),
+    ),
+    (
         UnsignedLongReflection::ImageHspace,
         ReflectedAttributeDescriptor::new("HTMLImageElement", "hspace", "hspace"),
     ),
     (
         UnsignedLongReflection::ImageVspace,
         ReflectedAttributeDescriptor::new("HTMLImageElement", "vspace", "vspace"),
+    ),
+    (
+        UnsignedLongReflection::InputHspace,
+        ReflectedAttributeDescriptor::new("HTMLInputElement", "hspace", "hspace"),
+    ),
+    (
+        UnsignedLongReflection::InputVspace,
+        ReflectedAttributeDescriptor::new("HTMLInputElement", "vspace", "vspace"),
     ),
     (
         UnsignedLongReflection::MarqueeHspace,
@@ -1625,12 +1729,9 @@ pub(super) fn parse_non_negative_dimension(
     handle: DomHandle,
     name: &str,
 ) -> Option<u32> {
-    runtime
-        .dom_host()
-        .dom()
-        .element(handle)?
-        .attribute(name)?
-        .trim()
-        .parse()
-        .ok()
+    let raw = runtime.dom_host().dom().element(handle)?.attribute(name)?;
+    let raw = raw.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
+    let digits = raw.strip_prefix('+').unwrap_or(raw);
+    let end = digits.bytes().take_while(u8::is_ascii_digit).count();
+    digits[..end].parse().ok()
 }

@@ -933,16 +933,21 @@ fn commit_byte_read_start<'s>(
         read_state,
         read_plan,
     } = start;
-    let mut descriptor = super::utils::require_internal_stream_value(
-        new_descriptor(
-            scope,
-            transferred,
-            read_state.minimum_fill(),
-            PullIntoReaderType::Byob,
-        ),
+    let Ok(mut descriptor) = super::utils::require_internal_stream_value(
+        scope,
         "pull-into descriptor allocation",
         "byte-stream read request",
-    );
+        |scope| {
+            new_descriptor(
+                scope,
+                transferred,
+                read_state.minimum_fill(),
+                PullIntoReaderType::Byob,
+            )
+        },
+    ) else {
+        return false;
+    };
     match read_plan {
         ByteReadIntoPlan::ResolveDone => {
             let _ = resolve_descriptor(scope, descriptor, request, true);
@@ -1564,11 +1569,15 @@ fn respond_in_closed_state<'s>(
 
 pub(in crate::streams) fn readable_stream_byob_request_view_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(view) = stream_slot_value(scope, args.this(), READABLE_STREAM_BYOB_REQUEST_VIEW_SLOT)
-    else {
+    let Some(view) = stream_slot_value(
+        scope,
+        instance.target(),
+        READABLE_STREAM_BYOB_REQUEST_VIEW_SLOT,
+    ) else {
         throw_type_error(
             scope,
             "ReadableStreamBYOBRequest.view called on incompatible receiver",
@@ -1580,12 +1589,13 @@ pub(in crate::streams) fn readable_stream_byob_request_view_getter<'s>(
 
 pub(in crate::streams) fn readable_stream_byob_request_respond_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(controller) = stream_slot_object(
         scope,
-        args.this(),
+        instance.target(),
         READABLE_STREAM_BYOB_REQUEST_CONTROLLER_SLOT,
     ) else {
         throw_type_error(scope, "This ReadableStreamBYOBRequest has been invalidated");
@@ -1599,7 +1609,7 @@ pub(in crate::streams) fn readable_stream_byob_request_respond_callback<'s>(
         throw_type_error(scope, "This ReadableStreamBYOBRequest has been invalidated");
         return;
     };
-    if !byob_request_is_current(scope, stream, args.this()) {
+    if !byob_request_is_current(scope, stream, instance.target()) {
         throw_type_error(scope, "This ReadableStreamBYOBRequest has been invalidated");
         return;
     }
@@ -1629,12 +1639,13 @@ pub(in crate::streams) fn readable_stream_byob_request_respond_callback<'s>(
 
 pub(in crate::streams) fn readable_stream_byob_request_respond_with_new_view_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(controller) = stream_slot_object(
         scope,
-        args.this(),
+        instance.target(),
         READABLE_STREAM_BYOB_REQUEST_CONTROLLER_SLOT,
     ) else {
         throw_type_error(scope, "This ReadableStreamBYOBRequest has been invalidated");
@@ -1644,7 +1655,7 @@ pub(in crate::streams) fn readable_stream_byob_request_respond_with_new_view_cal
         throw_type_error(scope, "This ReadableStreamBYOBRequest has been invalidated");
         return;
     };
-    if !byob_request_is_current(scope, stream, args.this()) {
+    if !byob_request_is_current(scope, stream, instance.target()) {
         throw_type_error(scope, "This ReadableStreamBYOBRequest has been invalidated");
         return;
     }

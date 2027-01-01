@@ -716,6 +716,49 @@ fn node_core_accessors_live_on_node_prototype() {
 }
 
 #[test]
+fn attribute_node_arguments_reject_non_native_values_before_mutation() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://attribute-attr.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const rows = [];
+  const check = (name, body) => {
+    traps = 0;
+    try { if (!body()) throw Error(name); }
+    catch(error) { rows.push({name, error: String(error)}); }
+  };
+  const other = document.querySelector('#child').contentWindow;
+  const realms = [globalThis, other];
+  const element = doc => doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  let traps = 0;
+  const handler = {get() {traps++; throw Error('author get');}, getPrototypeOf() {traps++; throw Error('author prototype');}};
+  for (const [ci, callee] of realms.entries()) for (const [oi, owner] of realms.entries())
+  for (const flavor of ['live', 'html', 'xml']) {
+    const doc = flavor === 'live' ? owner.document : flavor === 'html' ?
+      owner.document.implementation.createHTMLDocument('attributes') : owner.document.implementation.createDocument(null, 'root');
+    const prefix = `${ci}/${oi}/${flavor}`;
+    const root = element(doc);
+    const proto = callee.Element.prototype;
+    const typeError = body => {try {body(); return false;} catch(error) {return Object.getPrototypeOf(error) === callee.TypeError.prototype;}};
+    const attr = doc.createAttribute('data-x');
+    const revokedAttr = Proxy.revocable(attr, handler); revokedAttr.revoke();
+    const badAttrs = [undefined, null, 0, false, '', Symbol(), {}, root, doc.createTextNode(''),
+      Object.create(callee.Attr.prototype), Object.create(attr), new Proxy(attr, handler), revokedAttr.proxy];
+    for (const name of ['setAttributeNode', 'setAttributeNodeNS', 'removeAttributeNode'])
+      for (const [ai, value] of badAttrs.entries()) check(`${prefix}/${name}/argument/${ai}`, () =>
+      typeError(() => proto[name].call(root, value)) && root.attributes.length === 0 && traps === 0);
+  }
+  return JSON.stringify(rows);
+})()
+"#,
+        )
+        .expect("attribute node arguments reject non native values before mutation");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn dom_mixin_members_live_on_standard_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
@@ -1074,6 +1117,7 @@ fn htmlelement_standard_accessors_live_on_owner_prototypes() {
                 "dir",
                 "hidden",
                 "inert",
+                "focusGroupRow",
                 "accessKey",
                 "draggable",
                 "spellcheck",
@@ -1183,6 +1227,19 @@ fn htmlelement_standard_accessors_live_on_owner_prototypes() {
                 math.focusGroup === "tablist inline" && math.focusGroupStart === true,
                 "MathML focusgroup behavior"
               );
+              assert(div.focusGroupRow === false, "row membership defaults to false");
+              div.focusGroupRow = true;
+              assert(div.getAttribute("focusgrouprow") === "", "row membership sets a boolean attribute");
+              div.setAttribute("focusgrouprow", "false");
+              assert(div.focusGroupRow === true, "row membership reflects attribute presence");
+              div.focusGroupRow = false;
+              assert(!div.hasAttribute("focusgrouprow"), "clearing membership removes the attribute");
+              const row = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "focusGroupRow");
+              for (const element of [svg, math]) {
+                assert(!("focusGroupRow" in element), "row membership is HTML-only");
+                assert(throwsTypeError(() => row.get.call(element)), "focusGroupRow getter brand");
+                assert(throwsTypeError(() => row.set.call(element, true)), "focusGroupRow setter brand");
+              }
               return "ok";
             })()
             "#,
@@ -1567,6 +1624,42 @@ fn select_show_picker_validates_the_receiver_and_effective_disabled_state() {
 }
 
 #[test]
+fn select_show_picker_checks_receiver_and_disabled_state_before_activation() {
+    let mut vm = new_storage_html_test_vm("https://select-show-picker.test/");
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const picker = document.createElement('select');
+  document.body.append(picker);
+  const pickerError = callback => {
+    try { callback(); return 'ok'; } catch (error) { return error.name; }
+  };
+  const disabled = document.createElement('select');
+  disabled.disabled = true;
+  document.body.append(disabled);
+  const fieldset = document.createElement('fieldset');
+  fieldset.disabled = true;
+  const fieldsetSelect = document.createElement('select');
+  fieldset.append(fieldsetSelect);
+  document.body.append(fieldset);
+  return JSON.stringify({
+    metadata: HTMLSelectElement.prototype.showPicker.length === 0,
+    disabled: pickerError(() => disabled.showPicker()),
+    disabledFieldset: pickerError(() => fieldsetSelect.showPicker()),
+    noActivation: pickerError(() => picker.showPicker()),
+    wrongElement: pickerError(() => HTMLSelectElement.prototype.showPicker.call(document.body)),
+    authorProxy: pickerError(() => HTMLSelectElement.prototype.showPicker.call(new Proxy(picker, {})))
+  });
+})()
+"#,
+        )
+        .unwrap(),
+        r#"{"metadata":true,"disabled":"InvalidStateError","disabledFieldset":"InvalidStateError","noActivation":"NotAllowedError","wrongElement":"TypeError","authorProxy":"TypeError"}"#
+    );
+}
+
+#[test]
 fn select_show_picker_consumes_activation_only_after_rendering_checks() {
     let mut vm = new_storage_html_test_vm("https://select-picker-activation.test/");
     vm.eval(
@@ -1585,14 +1678,28 @@ fn select_show_picker_consumes_activation_only_after_rendering_checks() {
     let result = vm
         .eval(
             r#"
+        const container = document.createElement('div');
+        picker.replaceWith(container);
+        container.append(picker);
+        const activation = navigator.userActivation;
         picker.style.display = 'none';
         const hidden = show();
+        const afterDisplay = activation.isActive;
         picker.style.display = '';
-        [hidden, show(), show()].join();
+        container.style.contentVisibility = 'hidden';
+        const skipped = show();
+        const afterVisibility = activation.isActive;
+        container.style.contentVisibility = 'visible';
+        const shown = show();
+        [hidden, afterDisplay, skipped, afterVisibility, shown, activation.isActive,
+         activation.hasBeenActive, show()].join();
     "#,
         )
         .unwrap();
-    assert_eq!(result, "NotSupportedError,ok,NotAllowedError");
+    assert_eq!(
+        result,
+        "NotSupportedError,true,NotSupportedError,true,ok,false,true,NotAllowedError"
+    );
 }
 
 #[test]
@@ -1627,4 +1734,50 @@ fn translate_inherits_invalid_tokens_and_tracks_reparenting() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn input_show_picker_checks_mutability_before_consuming_activation() {
+    let mut vm = new_storage_html_test_vm("https://input-show-picker.test/");
+    let inactive = vm
+        .eval(
+            r#"
+        const fieldset = document.createElement('fieldset');
+        const input = document.createElement('input');
+        fieldset.append(input);
+        document.body.append(fieldset);
+        const show = () => {
+            try { input.showPicker(); return 'ok'; } catch (error) { return error.name; }
+        };
+        input.type = 'date';
+        input.readOnly = true;
+        const readonly = show();
+        input.readOnly = false;
+        fieldset.disabled = true;
+        const disabled = show();
+        fieldset.disabled = false;
+        [readonly, disabled, show()].join();
+        "#,
+        )
+        .unwrap();
+    assert_eq!(
+        inactive,
+        "InvalidStateError,InvalidStateError,NotAllowedError"
+    );
+
+    vm._context_host
+        .borrow_mut()
+        .notify_user_activation(crate::native_bridge::OwnerDispatchScope::Top);
+    let active = vm
+        .eval(
+            r#"
+        input.readOnly = true;
+        const rejected = show();
+        const retained = navigator.userActivation.isActive;
+        input.type = 'checkbox';
+        [rejected, retained, show(), navigator.userActivation.isActive, show()].join();
+        "#,
+        )
+        .unwrap();
+    assert_eq!(active, "InvalidStateError,true,ok,false,NotAllowedError");
 }

@@ -18,53 +18,53 @@ pub(in crate::native_bridge::document) use methods::{
     named_node_map_set_named_item_ns_method_callback,
 };
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::NamedNodeMap, enumerable)]
+#[webapi(interface = web_api_interfaces::NamedNodeMap, enumerable, signature)]
 struct NamedNodeMapPrototypeDeclaration {
-    #[webapi(accessor_property, getter = named_node_map_length_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = named_node_map_length_getter_callback)]
     length: (),
 
-    #[webapi(method, length = 1, callback = named_node_map_item_method_callback)]
+    #[webapi(method, length = 1, resolved_callback = named_node_map_item_method_callback)]
     item: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = named_node_map_get_named_item_method_callback
+        resolved_callback = named_node_map_get_named_item_method_callback
     )]
     get_named_item: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = named_node_map_set_named_item_method_callback
+        resolved_callback = named_node_map_set_named_item_method_callback
     )]
     set_named_item: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = named_node_map_remove_named_item_method_callback
+        resolved_callback = named_node_map_remove_named_item_method_callback
     )]
     remove_named_item: (),
 
     #[webapi(
         method = "getNamedItemNS",
         length = 2,
-        callback = named_node_map_get_named_item_ns_method_callback
+        resolved_callback = named_node_map_get_named_item_ns_method_callback
     )]
     get_named_item_ns: (),
 
     #[webapi(
         method = "setNamedItemNS",
         length = 1,
-        callback = named_node_map_set_named_item_ns_method_callback
+        resolved_callback = named_node_map_set_named_item_ns_method_callback
     )]
     set_named_item_ns: (),
 
     #[webapi(
         method = "removeNamedItemNS",
         length = 2,
-        callback = named_node_map_remove_named_item_ns_method_callback
+        resolved_callback = named_node_map_remove_named_item_ns_method_callback
     )]
     remove_named_item_ns: (),
 
@@ -80,19 +80,15 @@ pub(crate) fn install_named_node_map_template_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
-    if interface_name == "NamedNodeMap" {
-        NamedNodeMapPrototypeDeclaration::initialize_prototype_template(
-            scope,
-            template.prototype_template(scope),
-        );
+    if interface_name != "NamedNodeMap" {
+        return;
     }
-}
-
-pub(in crate::native_bridge) fn build_named_node_map_wrapper_template<'s, 'i>(
-    scope: &mut v8::PinScope<'s, 'i, ()>,
-) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    let _ = template.set_internal_field_count(1);
+    NamedNodeMapPrototypeDeclaration::initialize_prototype_template(
+        scope,
+        template.prototype_template(scope),
+    );
+    let template = template.instance_template(scope);
+    assert!(template.set_internal_field_count(2));
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(handlers::named_node_map_indexed_getter)
@@ -113,5 +109,4 @@ pub(in crate::native_bridge) fn build_named_node_map_wrapper_template<'s, 'i>(
             .definer(handlers::named_node_map_named_definer)
             .descriptor(handlers::named_node_map_named_descriptor),
     );
-    template
 }

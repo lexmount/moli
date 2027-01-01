@@ -682,6 +682,28 @@ async fn http_failure_modes_use_final_status_after_http_and_script_redirects() -
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_failure_modes_use_the_destination_of_eval_navigation() -> Result<()> {
+    let server = HttpFailureFixture::spawn().await?;
+    let script = "location.href = '/status/500'; 'original value'";
+    for flag in ["--fail", "--fail-with-body"] {
+        for dump in [&[][..], &["--dump", "json"]] {
+            let args = [&[flag, "--eval", script][..], dump].concat();
+            let output = server.run("/status/200", &args)?;
+            server.assert_http_failure(&output, 500, "/status/500");
+            if flag == "--fail" {
+                assert!(output.stdout.is_empty());
+            } else if dump.is_empty() {
+                assert_eq!(output.stdout, b"original value\n");
+            } else {
+                let result: Value = serde_json::from_slice(&output.stdout)?;
+                assert_eq!(result["status"], 500);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_failure_modes_report_status_when_page_readiness_times_out() -> Result<()> {
     let server = HttpFailureFixture::spawn().await?;
     for status in [403, 503] {

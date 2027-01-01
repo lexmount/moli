@@ -134,15 +134,23 @@ fn static_nodelist_length_preserves_brand_live_queries_and_author_overrides() {
     for (let i = 0; i < 1000; ++i) sum += nodes.length;
     return sum;
   };
-  for (const size of [0, 100, 1100]) {
+  for (const size of [0, 1, 100, 1000, 1001, 1100]) {
     const root = document.createElement('div');
     root.innerHTML = '<span></span>'.repeat(size);
     document.body.append(root);
     const nodes = root.querySelectorAll('span');
     const live = root.childNodes;
+    const first = root.firstChild;
+    const last = root.lastChild;
+    const item = NodeList.prototype.item;
     check(!Object.hasOwn(nodes, 'length') && readLength(nodes) === size * 1000, 'static length');
     root.replaceChildren();
     check(getLength.call(nodes) === size && getLength.call(live) === 0, 'snapshot and live length');
+    check(nodes.item(0) === first && live.item(0) === null, 'snapshot and live item');
+    if (size) {
+      check(nodes[size - 1] === last && nodes.item(size - 1) === last, 'last retained node');
+      check(Array.from(nodes).at(-1) === last, 'iterated retained node');
+    }
     check(rejects({}) && rejects(Object.create(nodes)), 'forged receiver');
     let traps = 0;
     check(rejects(new Proxy(nodes, {get() { ++traps; }})) && traps === 0, 'author proxy');
@@ -152,8 +160,23 @@ fn static_nodelist_length_preserves_brand_live_queries_and_author_overrides() {
     delete nodes.length;
     Object.setPrototypeOf(nodes, {get length() { return 7; }});
     check(readLength(nodes) === 7000 && getLength.call(nodes) === size, 'prototype override');
+    check(item.call(nodes, 0) === first, 'borrowed item after prototype override');
     root.remove();
   }
+  const detached = document.implementation.createHTMLDocument('');
+  const snapshot = detached.querySelectorAll('body');
+  check(getLength.call(snapshot) === 1 && snapshot.item(0) === detached.body, 'detached snapshot');
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const child = frame.contentWindow;
+  const childLength = Object.getOwnPropertyDescriptor(child.NodeList.prototype, 'length').get;
+  const childNodes = child.document.querySelectorAll('html');
+  const childRoot = child.document.documentElement;
+  check(getLength.call(childNodes) === 1, 'borrowed parent getter');
+  check(childLength.call(document.querySelectorAll('iframe')) === 1, 'borrowed child getter');
+  Object.setPrototypeOf(childNodes, null);
+  check(NodeList.prototype.item.call(childNodes, 0) === childRoot, 'borrowed item across realms');
+  check(rejects(childRoot.children), 'child HTMLCollection');
+  frame.remove();
   const nodes = document.querySelectorAll('span');
   Object.defineProperty(NodeList.prototype, 'length', {get() { return 23; }, configurable: true});
   check(readLength(nodes) === 23000 && getLength.call(nodes) === 0, 'interface prototype override');

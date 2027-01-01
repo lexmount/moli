@@ -387,7 +387,7 @@ struct RendererTopLevelNavigationRequest {
     web_mcp_invocation: Option<moli_page_types::RendererWebMcpNavigation>,
     url: String,
     request_method: String,
-    request_body: Option<bytes::Bytes>,
+    request_body: Option<moli_fetch::RequestBody>,
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: moli_fetch::BrowserNavigationRequestKind,
     history_mutation: moli_page_types::NavigationHistoryMutation,
@@ -418,7 +418,7 @@ impl RendererDocumentSourcedTopLevelLocationNavigation {
         source_document: RendererDocumentLifecycleIdentity,
         url: String,
         request_method: String,
-        request_body: Option<bytes::Bytes>,
+        request_body: Option<moli_fetch::RequestBody>,
         request_headers: Vec<(String, String)>,
         browser_navigation_kind: moli_fetch::BrowserNavigationRequestKind,
         runtime_command_cause: Option<RendererRuntimeCommandCausalIdentity>,
@@ -494,7 +494,7 @@ impl RendererDocumentSourcedTopLevelLocationNavigation {
         &self.request.request_method
     }
 
-    pub fn request_body(&self) -> Option<&bytes::Bytes> {
+    pub fn request_body(&self) -> Option<&moli_fetch::RequestBody> {
         self.request.request_body.as_ref()
     }
 
@@ -869,12 +869,13 @@ pub struct RendererServiceWorkerExceptionMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RendererServiceWorkerFetchDiagnostic {
+    pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub internal_id: u64,
     pub document_url: String,
     pub request_url: String,
     pub method: String,
     pub request_headers: Vec<(String, String)>,
-    pub request_body: Option<String>,
+    pub request_body: Option<moli_fetch::RequestBody>,
     pub destination: String,
     pub result: RendererServiceWorkerFetchDiagnosticResult,
 }
@@ -5336,6 +5337,7 @@ pub struct RendererHtmlSerializeOptions {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RendererMarkdownOptions {
     pub strip: RendererContentStripOptions,
+    pub with_frames: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

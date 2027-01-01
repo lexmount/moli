@@ -40,7 +40,8 @@ jobs:
   linux:
     name: molio Linux
     runs-on: ubuntu-latest
-    container: public.ecr.aws/docker/library/rust:1.100.0-bookworm
+    # Keep bindgen on the same Debian headers and libclang as the Linux builds.
+    container: mirror.gcr.io/library/rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
     timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -51,8 +52,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust components
-        run: rustup component add rustfmt clippy
+      - name: Install pinned Rust toolchain with rustfmt and Clippy
+        run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal --component rustfmt,clippy --no-self-update
 
       - name: Check formatting
         run: cargo fmt -p molio -p molio-ios -p molio-ohos --check
@@ -77,3 +78,10 @@ jobs:
 
       - name: Run desktop tests
         run: cargo nextest run --locked -p molio -p moli-core --bins --test viewport --profile ci
+
+      - name: Test OffscreenCanvas transfers and MediaSource playback
+        run: >-
+          cargo nextest run --locked -p moli-renderer-v8 --lib --profile ci
+          --features webgpu,media-ext
+          -E 'test(offscreen_canvas_transfer) | test(transferred_canvas) |
+          test(media_source) | test(source_buffer)'

@@ -996,3 +996,51 @@ async fn spawn_open_stream_child_document_server() -> (
         server,
     )
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_before_phase_one_restore_retires_navigation_and_preserves_owner() {
+    let mut source =
+        OpenStreamingPage::create("https://restore.test", "<!doctype html><body>").await;
+    let runtime = source._runtime_owner.handle();
+    let loader = source._loader_owner.handle();
+    let mut peer = create_test_html_page(
+        &runtime,
+        &loader,
+        url::Url::parse("https://peer.test/").unwrap(),
+        "<!doctype html>",
+    )
+    .await;
+    let (entered, release) = runtime
+        .renderer_owner_handle()
+        .install_phase_one_restore_gate_for_testing();
+    source
+        .body_tx
+        .send(b"<p>more input</p>".to_vec())
+        .await
+        .unwrap();
+    tokio::task::spawn_blocking(move || entered.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // The parser has a continuation, but its Page is still checked out.
+    let mut close = Box::pin(source.page.close_async());
+    assert!(futures_util::poll!(&mut close).is_pending());
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), close)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), source.body_tx.closed())
+        .await
+        .unwrap();
+    let (reply, _) = peer
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "6 * 7".to_owned(),
+            await_promise: false,
+        })
+        .await
+        .expect("the renderer owner must survive the canceled navigation");
+    assert_eq!(renderer_json_value(reply), Some(serde_json::json!(42)));
+    peer.close_async().await.unwrap();
+}

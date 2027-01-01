@@ -594,6 +594,10 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         SpecializedTemplateInstaller::HtmlSelectElement,
         InstanceCleanup::None,
     ),
+    descriptor(
+        web_api_interfaces::HTMLSelectedContentElement::DESCRIPTOR,
+        HTML_ELEMENT_GROUPS,
+    ),
     specialized_descriptor(
         web_api_interfaces::HTMLOptionElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
@@ -661,6 +665,10 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
     ),
     descriptor(
         web_api_interfaces::HTMLMarqueeElement::DESCRIPTOR,
+        HTML_ELEMENT_GROUPS,
+    ),
+    descriptor(
+        web_api_interfaces::HTMLMenuBarElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
     ),
     descriptor(
@@ -732,6 +740,10 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         HTML_ELEMENT_GROUPS,
     ),
     descriptor(
+        web_api_interfaces::HTMLSubMenuElement::DESCRIPTOR,
+        HTML_ELEMENT_GROUPS,
+    ),
+    descriptor(
         web_api_interfaces::HTMLTableCaptionElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
     ),
@@ -765,6 +777,10 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::MathMLElement::DESCRIPTOR,
         ELEMENT_GROUPS,
     ),
+    descriptor(
+        web_api_interfaces::MathMLAnchorElement::DESCRIPTOR,
+        ELEMENT_GROUPS,
+    ),
     descriptor(web_api_interfaces::Text::DESCRIPTOR, CHARACTER_DATA_GROUPS),
     descriptor(
         web_api_interfaces::Comment::DESCRIPTOR,
@@ -780,7 +796,7 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
     ),
 ];
 
-pub(crate) fn node_bridge_descriptors() -> &'static [BridgeDescriptor] {
+pub(crate) const fn node_bridge_descriptors() -> &'static [BridgeDescriptor] {
     NODE_BRIDGE_DESCRIPTORS
 }
 

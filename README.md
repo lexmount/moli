@@ -150,19 +150,21 @@ moli fetch --layout --dump screenshot_full https://example.com > full-page.png
 moli fetch --layout --dump pdf https://example.com > page.pdf
 ```
 
-To export a page after an explicit interaction, combine `--eval` (or
-`--eval-file`) with `--dump`. The expression runs after page readiness;
-promises are awaited, and any pending navigation is followed before export.
-Its return value is discarded without serialization. An exception fails the
-command without emitting a dump.
+Use `--eval` or `--eval-file` to run a script once after the page is ready.
+Moli awaits the returned promise and follows any pending navigation before
+writing output. **Form submissions, including POST requests, can reach the
+server even when you omit `--dump`.**
+
+Without `--dump`, Moli prints the expression's value captured on the original
+page. Add `--dump` to skip serializing that value and export the resulting
+page, including the destination of a link click or form submission.
 
 ```bash
 moli fetch --eval 'document.querySelector("button.show-details").click()' \
   --dump markdown https://example.com
 ```
 
-Only the supplied expression performs interactions. Without `--dump`,
-`--eval` retains its expression-value output behavior.
+An exception or a rejected promise fails the command without emitting output.
 
 Run `fetch --help` for the complete option list, including output formats,
 page-load/response waits, profiles, proxy settings, resource policies, and
@@ -319,7 +321,7 @@ nextest regression suite.
 
 | Theme | Tests | Moli |
 | --- | --- | --- |
-| [Web crawl and fetch](#web-crawl-and-fetch) | Mixed public-web crawl, 192 URLs; Web Fetch, 430 live-site tasks and 545 saved pages | 103 useful pages (53.6%); 89.8% pass rate and 39.27% extraction score, first of five browsers |
+| [Web crawl and fetch](#web-crawl-and-fetch) | Mixed public-web crawl, 192 URLs; [Web Fetch](#web-fetch), 532 live-site tasks and 545 saved pages | 103 useful pages (53.6%); 75.8% task success on live sites and a 55.53 extraction score on saved pages |
 | [Browser automation](#browser-automation) | Lexbench-Headless-Browser, 1,308 comparable tasks | 81.9% success; Chrome 99.8% |
 | [Resource use](#resource-use) | 557 tasks all four local engines completed; one sample agent episode | 15% of Chrome's CPU time and 13% of its peak memory |
 | [Web standards](#web-standards) | Selected WPT tests | 1.612 million tests passed |
@@ -342,36 +344,34 @@ shell-only application does not count.
 
 #### Web Fetch
 
-Moli is compared with four other browsers on live sites and on saved pages.
-Click a title to switch; each row shows Moli (green) against the range of the
-other four. [Full report](https://browser.lexmount.com/blog/webfetch-benchmark)
-· reproduce with [Webstone](https://github.com/lexmount/webstone)
-([guide](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/README.md)).
+Select a benchmark to compare Moli 1.1.31 (green) with four other browsers.
+The gray bar spans the other browsers' scores.
 
 <details name="web-fetch-chart" open>
-<summary><strong>Live sites · LexBench-Web-Fetch, 430 tasks</strong></summary>
+<summary><strong>Live sites · LexBench-Web-Fetch, 532 tasks</strong></summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/webfetch-live-dark.svg">
-  <img alt="Pass rate on 430 live-site tasks. Overall: Moli 386/430 (89.8%), Chromium 234, Lightpanda 228, Obscura 223, Kitesurf 192. Anti-bot: Moli 88/100, best other 37. Popular: Moli 91, best other 58. Dynamic: Moli 90, best other 58. Static: Moli 97, Chromium 99. Documents and media: Moli 20/30, best other 17." src="assets/webfetch-live-light.svg" width="100%">
+  <img alt="Moli passed 403/532 live tasks (75.8%), Chromium 313, Lightpanda 309, Obscura 302 and Kitesurf 231. Moli passed 72/100 access-restricted websites, 53/100 popular sites and 17/30 document and media tasks." src="assets/webfetch-live-light.svg" width="100%">
 </picture>
 
-A pass needs both site access and correct content
-([dataset, v1.0.0 edition](https://huggingface.co/datasets/Lexmount/LexBench-Web-Fetch/tree/v1.0.0)).
+A pass requires both site access and correct content.
+
+[Webstone leaderboard](https://webstone.lexmount.io/?benchmark=lexbench-webfetch&version=v5.0.0) · [Reproduce](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/HEADLESS.md) · [Dataset](https://huggingface.co/datasets/Lexmount/LexBench-Web-Fetch/tree/v5.0.0)
 
 <details>
 <summary>Exact numbers</summary>
 
-| Method | Overall | Static /100 | Anti-bot /100 | Popular /100 | Dynamic /100 | Documents and media /30 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | **386/430 · 89.8%** | 97 | **88** | **91** | **90** | **20** |
-| Chromium | 234/430 · 54.4% | **99** | 5 | 58 | 58 | 14 |
-| Lightpanda | 228/430 · 53.0% | 92 | 37 | 38 | 44 | 17 |
-| Obscura | 223/430 · 51.9% | 94 | 16 | 53 | 43 | 17 |
-| Kitesurf | 192/430 · 44.7% | 90 | 10 | 40 | 41 | 11 |
+| Method | Overall | Static /102 | Dynamic /100 | Popular /100 | Access-restricted /100 | Articles /100 | Documents and media /30 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moli | **403/532 · 75.8%** | **91** | **80** | 53 | **72** | **90** | **17** |
+| Chromium | 313/532 · 58.8% | 89 | 71 | **57** | 15 | 69 | 12 |
+| Lightpanda | 309/532 · 58.1% | 83 | 57 | 55 | 24 | 77 | 13 |
+| Obscura | 302/532 · 56.8% | 87 | 44 | 56 | 16 | 84 | 15 |
+| Kitesurf | 231/532 · 43.4% | 71 | 30 | 22 | 18 | 77 | 13 |
 
-Cells show tasks passed. The last column combines document content, direct
-media, and media embedded in web pages.
+The last column combines 10 documents, 17 tasks with embedded webpage media and 3 direct media files.
+Browsers ran at different times, and Obscura used a different scorer version.
 
 </details>
 
@@ -382,22 +382,25 @@ media, and media embedded in web pages.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/webmainbench-dark.svg">
-  <img alt="Extraction quality on 545 saved pages. Overall: Moli 39.27%, Lightpanda 35.00%, Kitesurf 33.43%, Obscura 31.03%, Chromium 27.02%. Code: Moli 91.06%, best other 84.71%. Moli trails the best other method on text, formula, table content and table structure." src="assets/webmainbench-light.svg" width="100%">
+  <img alt="Overall extraction scores on 545 saved pages. Moli 55.53, Chromium 49.86, Lightpanda 47.27, Kitesurf 46.19 and Obscura 39.04. Moli led on code and table structure, Obscura on full text and formulas, and Chromium on table content." src="assets/webmainbench-light.svg" width="100%">
 </picture>
 
-Main-content extraction scored against human annotations, without live access
-([dataset](https://github.com/lexmount/WebMainBench/tree/lex-main)).
+WebMainBench compares Markdown extracted from saved HTML with human annotations.
+
+[Webstone leaderboard](https://webstone.lexmount.io/?benchmark=webmainbench&version=v3.3.0) · [Reproduce](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/WEBMAINBENCH.md) · [Dataset](https://huggingface.co/datasets/Lexmount/LexBench-WebMainBench/tree/7b1c20438cf9c2fb9d17dc81fbaa86fb9c4fec25)
 
 <details>
 <summary>Exact numbers</summary>
 
-| Method | Body produced | Overall | Text | Code | Formula | Table content | Table structure |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | 545/545 | **39.27%** | 40.73% | **91.06%** | 28.20% | 22.62% | 13.75% |
-| Lightpanda | 545/545 | 35.00% | 41.52% | 84.71% | 12.97% | 21.81% | **14.00%** |
-| Obscura | 543/545 | 31.03% | **41.88%** | 81.82% | **31.39%** | 0.03% | 0.00% |
-| Chromium | 545/545 | 27.02% | 39.40% | 35.86% | 21.12% | **25.01%** | 13.73% |
-| Kitesurf | 524/545 | 33.43% | 36.99% | 80.70% | 19.32% | 18.25% | 11.87% |
+| Method | Overall | Code | Full text | Formulas | Table content | Table structure |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moli | **55.53** | **91.76** | 41.66 | 63.41 | 49.37 | **31.43** |
+| Chromium | 49.86 | 78.66 | 38.77 | 46.32 | **55.26** | 30.32 |
+| Lightpanda | 47.27 | 87.73 | 41.54 | 28.87 | 47.43 | 30.78 |
+| Kitesurf | 46.19 | 76.26 | 37.09 | 46.56 | 46.39 | 24.62 |
+| Obscura | 39.04 | 81.82 | **41.89** | **71.40** | 0.07 | 0.01 |
+
+Overall is the mean of five scores. Full text covers 545 pages, code 110, formulas 113 and both table metrics 81 each.
 
 </details>
 

@@ -32,7 +32,7 @@ const TOUCH_EVENT_CHANGED_TOUCHES_SLOT: &str = "__lmTouchEventChangedTouches";
 struct TouchObjectDeclaration {}
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Touch)]
+#[webapi(interface = web_api_interfaces::Touch, signature)]
 struct TouchPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = touch_getter, data = callback_data_index_value(scope, 0), enumerable)]
     identifier: (),
@@ -78,7 +78,7 @@ struct TouchEventObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TouchEvent)]
+#[webapi(interface = web_api_interfaces::TouchEvent, signature)]
 struct TouchEventPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = touch_event_getter, data = callback_data_index_value(scope, 0), enumerable)]
     touches: (),

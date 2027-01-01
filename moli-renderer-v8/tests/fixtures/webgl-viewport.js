@@ -23,6 +23,13 @@
       check(typeof gl.viewport === 'function' && gl.viewport.length === 4, 'viewport interface');
       equal([gl.VIEWPORT, gl.NO_ERROR, gl.INVALID_VALUE], [2978, 0, 1281], 'constants');
       const view = () => Array.from(gl.getParameter(gl.VIEWPORT));
+      const bufferSize = () => [gl.drawingBufferWidth, gl.drawingBufferHeight];
+      equal(bufferSize(), [320, 180], 'initial drawing buffer dimensions');
+      for (const name of ['drawingBufferWidth', 'drawingBufferHeight']) {
+        const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(gl), name);
+        check(d.enumerable && d.configurable && !d.set && !Reflect.set(gl, name, 1), name);
+        check(throwsTypeError(() => d.get.call({})), name + ' receiver');
+      }
       equal(view(), [0, 0, 320, 180], 'initial canvas dimensions');
       check(gl.getParameter(gl.VIEWPORT) instanceof Int32Array, 'query type');
       check(gl.viewport(-5, 8, 90, 70) === undefined, 'return value');
@@ -34,6 +41,13 @@
       canvas.height = 400;
       check(canvas.getContext(kind) === gl, 'reacquisition preserves identity');
       equal(view(), [-5, 8, 90, 70], 'resize preserves viewport');
+      equal(bufferSize(), [500, 400], 'resize updates the drawing buffer');
+      canvas.width = 0;
+      equal(bufferSize(), [1, 400], 'empty buffer width');
+      canvas.height = 0;
+      equal(bufferSize(), [1, 1], 'empty buffer height');
+      canvas.width = 500;
+      canvas.height = 400;
       for (const other of ['2d', 'webgl', 'webgl2'].filter(value => value !== kind)) {
         check(canvas.getContext(other) === null, 'cannot switch context mode');
       }

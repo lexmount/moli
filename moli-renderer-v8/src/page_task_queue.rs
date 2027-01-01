@@ -456,8 +456,7 @@ pub(crate) use self::stylesheet_task::RendererPageStylesheetTaskTestResidence;
 pub(crate) use self::stylesheet_task::{
     PageConnectedStyleEventTargetEffect, PageConnectedStyleEventTurnAction,
     PageConnectedStyleEventTurnOutcome, PageConnectedStyleLoadDelayEffect,
-    PageStylesheetNetworkingTargetEffect, PageStylesheetNetworkingTurnAction,
-    PageStylesheetNetworkingTurnOutcome, RendererPageConnectedStyleEventTask,
+    PageStylesheetNetworkingTargetEffect, RendererPageConnectedStyleEventTask,
     RendererPageStylesheetCompletion, RendererPageStylesheetNetworkingTask,
     RendererPageStylesheetTaskOwner, RendererPageStylesheetTaskProducer,
     RendererPageStylesheetTaskSender,

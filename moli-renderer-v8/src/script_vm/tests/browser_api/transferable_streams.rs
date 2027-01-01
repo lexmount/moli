@@ -6,6 +6,389 @@ mod split30_stream_port_chunk_serialization;
 
 use super::*;
 
+#[test]
+fn writable_stream_initialization_preserves_author_exceptions() {
+    let mut vm = new_storage_test_vm("https://writable-controller.test/");
+    let result = vm.eval(r#"
+        (() => {
+          const original = Object.getOwnPropertyDescriptor(globalThis, "AbortController");
+          const sentinel = {};
+          const results = [];
+          try {
+            for (const descriptor of [
+              { get() { throw sentinel; } },
+              { value: class { constructor() { throw sentinel; } } },
+              { value: class { get signal() { throw sentinel; } } },
+              { value: class { get signal() { throw undefined; } } },
+              { value: null },
+              { value: class {} }
+            ]) {
+              Object.defineProperty(globalThis, "AbortController", { ...descriptor, configurable: true });
+              try {
+                new WritableStream({ start() { results.push("started"); } });
+                results.push("returned");
+              } catch (error) {
+                results.push(error === sentinel ? "sentinel" : error === undefined ? "undefined" : error.name);
+              }
+            }
+          } finally {
+            Object.defineProperty(globalThis, "AbortController", original);
+          }
+          results.push(new WritableStream().locked);
+          return results.join(",");
+        })()
+    "#).unwrap();
+    assert_eq!(
+        result,
+        "sentinel,sentinel,sentinel,undefined,TypeError,TypeError,false"
+    );
+}
+
+#[test]
+fn interrupted_stream_materialization_discards_the_entire_batch() {
+    use crate::structured_clone::{
+        WireTransfer, WireTransfers, deserialize_from_wire, deserialize_message_event_from_wire,
+        serialize_for_wire_for_runtime_with_transfers,
+    };
+
+    fn stop_during_controller_setup(
+        scope: &mut v8::PinScope<'_, '_>,
+        _args: v8::FunctionCallbackArguments<'_>,
+        _rv: v8::ReturnValue<'_, v8::Value>,
+    ) {
+        moli_v8_util::js::install_termination_check(scope.get_current_context(), |_| true);
+    }
+
+    for message_event in [false, true] {
+        for (kind, mid_batch) in [
+            ("ReadableStream", false),
+            ("WritableStream", false),
+            ("TransformStream", false),
+            ("WritableStream", true),
+            ("TransformStream", true),
+        ] {
+            let mut vm = new_storage_test_vm("https://interrupted-transfer.test/");
+            let registry = vm._context_host.borrow().message_port_registry();
+            let before = registry.endpoint_count();
+            vm.eval(&format!(
+                "globalThis.batch = [new ReadableStream(), new {kind}()]; 'ready'"
+            ))
+            .unwrap();
+            vm.with_default_context_scope_for_test(|scope, _| {
+                let context = scope.get_current_context();
+                let value = context
+                    .global(scope)
+                    .get(scope, crate::util::v8str(scope, "batch").into())
+                    .unwrap();
+                let batch = v8::Local::<v8::Array>::try_from(value).unwrap();
+                let readable =
+                    v8::Local::<v8::Object>::try_from(batch.get_index(scope, 0).unwrap()).unwrap();
+                let endpoint =
+                    v8::Local::<v8::Object>::try_from(batch.get_index(scope, 1).unwrap()).unwrap();
+                let transfer = match kind {
+                    "ReadableStream" => WireTransfer::ReadableStream(endpoint),
+                    "WritableStream" => WireTransfer::WritableStream(endpoint),
+                    _ => WireTransfer::TransformStream(endpoint),
+                };
+                let transfers = WireTransfers {
+                    entries: &[WireTransfer::ReadableStream(readable), transfer],
+                };
+                let payload =
+                    serialize_for_wire_for_runtime_with_transfers(scope, value, &transfers)
+                        .unwrap();
+                assert!(registry.endpoint_count() > before);
+                // The owner still wants this turn stopped, even when an inner
+                // V8 handler has already cleared the terminating bit.
+                if mid_batch {
+                    // The readable endpoint must already be installed before
+                    // the next endpoint's controller stops the owner.
+                    let stop = v8::Function::new(scope, stop_during_controller_setup).unwrap();
+                    let key = crate::util::v8str(scope, "AbortController");
+                    assert_eq!(
+                        context.global(scope).set(scope, key.into(), stop.into()),
+                        Some(true)
+                    );
+                } else {
+                    moli_v8_util::js::install_termination_check(context, |_| true);
+                }
+                v8::tc_scope!(let scope, scope);
+                if message_event {
+                    assert!(matches!(
+                        deserialize_message_event_from_wire(scope, &payload),
+                        Err(moli_v8_util::js::JsFailure::Terminated)
+                    ));
+                } else {
+                    assert!(matches!(
+                        deserialize_from_wire(scope, &payload),
+                        Err(moli_v8_util::js::JsFailure::Terminated)
+                    ));
+                }
+                assert!(moli_v8_util::js::is_stopping(scope));
+                assert!(!scope.has_caught());
+                moli_v8_util::js::install_termination_check(context, |_| false);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(registry.endpoint_count(), before, "{kind}");
+            assert_eq!(vm.eval("String(6 * 7)").unwrap(), "42");
+        }
+    }
+}
+
+async fn assert_transferred_wasm_stream_chunks(kind: &str) {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://stream-wasm-chunks.test/",
+        &loader,
+    );
+    let registry = vm._context_host.borrow().message_port_registry();
+    vm.eval(&format!("globalThis.transferKind = {kind:?};"))
+        .expect("stream kind");
+    vm.eval(
+        r#"
+globalThis.wasmTransferResult = null;
+globalThis.wasmSinkClosed = false;
+globalThis.wasmSinkValues = [];
+globalThis.wasmSinkFirstModule = null;
+globalThis.wasmSinkDistinctModules = false;
+const wasmBytes = [
+  0,97,115,109,1,0,0,0,
+  1,5,1,96,0,1,127,
+  3,2,1,0,
+  7,10,1,6,97,110,115,119,101,114,0,0,
+  10,6,1,4,0,65,42,11
+];
+const frame = document.createElement('iframe');
+addEventListener('message', event => {
+  if (event.source !== frame.contentWindow) return;
+  if (event.data.kind === 'ready') {
+    let stream;
+    if (transferKind === 'readable') {
+      const module = new WebAssembly.Module(new Uint8Array(wasmBytes));
+      stream = new ReadableStream({start(controller) {
+        controller.enqueue(module);
+        controller.enqueue(37);
+        controller.enqueue(module);
+        controller.close();
+      }});
+    } else {
+      stream = new WritableStream({
+        write(value) {
+          if (typeof value === 'number') {
+            wasmSinkValues.push(value);
+          } else {
+            if (wasmSinkFirstModule === null) wasmSinkFirstModule = value;
+            else wasmSinkDistinctModules = value !== wasmSinkFirstModule;
+            wasmSinkValues.push([
+              value instanceof WebAssembly.Module,
+              value instanceof frame.contentWindow.WebAssembly.Module,
+              new WebAssembly.Instance(value).exports.answer()
+            ]);
+          }
+        },
+        close() {wasmSinkClosed = true;}
+      });
+    }
+    frame.contentWindow.postMessage({kind: transferKind, stream}, '*', [stream]);
+  } else if (event.data.kind === 'result') {
+    wasmTransferResult = event.data.result;
+  }
+});
+frame.srcdoc = `<!doctype html><script>
+  onmessage = async event => {
+    const report = result => parent.postMessage({kind: 'result', result}, '*');
+    try {
+      if (event.data.kind === 'readable') {
+        const reader = event.data.stream.getReader();
+        const first = await reader.read();
+        const middle = await reader.read();
+        const last = await reader.read();
+        const end = await reader.read();
+        report({
+          status: 'closed',
+          values: [
+            [first.value instanceof WebAssembly.Module,
+             new WebAssembly.Instance(first.value).exports.answer()],
+            middle.value,
+            [last.value instanceof WebAssembly.Module,
+             new WebAssembly.Instance(last.value).exports.answer()]
+          ],
+          distinct: first.value !== last.value,
+          done: end.done
+        });
+      } else {
+        const module = new WebAssembly.Module(new Uint8Array(${JSON.stringify(wasmBytes)}));
+        const writer = event.data.stream.getWriter();
+        await writer.write(module);
+        await writer.write(37);
+        await writer.write(module);
+        await writer.close();
+        report({status: 'closed'});
+      }
+    } catch (error) {
+      report({status: error.name});
+    }
+  };
+  parent.postMessage({kind: 'ready'}, '*');
+<\/script>`;
+(document.body || document.documentElement || document).appendChild(frame);
+"#,
+    )
+    .expect("transfer a native stream to another realm");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(wasmTransferResult !== null && (wasmTransferResult.status !== 'closed' || transferKind === 'readable' || wasmSinkClosed))",
+        "true",
+        "Wasm stream chunks and close must settle",
+    )
+    .await;
+    let (expression, expected) = if kind == "readable" {
+        (
+            "JSON.stringify(wasmTransferResult)",
+            r#"{"status":"closed","values":[[true,42],37,[true,42]],"distinct":true,"done":true}"#,
+        )
+    } else {
+        (
+            "JSON.stringify([wasmTransferResult, wasmSinkValues, wasmSinkDistinctModules, wasmSinkClosed])",
+            r#"[{"status":"closed"},[[false,true,42],37,[false,true,42]],true,true]"#,
+        )
+    };
+    assert_eq!(vm.eval(expression).unwrap(), expected, "{kind}");
+    for _ in 0..32 {
+        if registry.endpoint_count() == 0
+            && vm
+                ._context_host
+                .borrow()
+                .message_port_execution_context_owners_for_test()
+                .is_empty()
+        {
+            break;
+        }
+        vm.run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .expect("release completed stream transfer endpoints");
+    }
+    assert_eq!(registry.endpoint_count(), 0, "{kind}: native endpoint leak");
+    assert!(
+        vm._context_host
+            .borrow()
+            .message_port_execution_context_owners_for_test()
+            .is_empty(),
+        "{kind}: native wrapper leak"
+    );
+}
+
+#[tokio::test]
+async fn transferred_readable_stream_preserves_wasm_chunks_and_close() {
+    assert_transferred_wasm_stream_chunks("readable").await;
+}
+
+#[tokio::test]
+async fn transferred_writable_stream_preserves_wasm_chunks_and_close() {
+    assert_transferred_wasm_stream_chunks("writable").await;
+}
+
+async fn assert_transferred_stream_deserialization_feedback(kind: &str) {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://stream-deserialization-feedback.test/",
+        &loader,
+    );
+    let registry = vm._context_host.borrow().message_port_registry();
+    vm.eval(&format!("globalThis.transferKind = {kind:?}"))
+        .expect("transfer kind");
+    vm.eval(
+        r#"
+globalThis.transferSourceStops = 0;
+globalThis.transferSourceError = null;
+globalThis.transferReceiverError = null;
+globalThis.transferSinkWrites = 0;
+const frame = document.createElement('iframe');
+frame.setAttribute('sandbox', 'allow-scripts');
+addEventListener('message', event => {
+  if (event.source !== frame.contentWindow) return;
+  if (event.data.kind === 'ready') {
+    const stop = error => {
+      transferSourceStops++;
+      transferSourceError = {name: error.name, realm: error instanceof DOMException};
+    };
+    const stream = transferKind === 'readable'
+      ? new ReadableStream({
+          start(controller) {
+            controller.enqueue(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0])));
+          },
+          cancel: stop
+        })
+      : new WritableStream({write() {transferSinkWrites++;}, abort: stop});
+    frame.contentWindow.postMessage({kind: transferKind, stream}, '*', [stream]);
+  } else if (event.data.kind === 'result') {
+    transferReceiverError = event.data.error;
+  }
+});
+frame.srcdoc = `<!doctype html><script>
+  onmessage = event => {
+    const report = error => parent.postMessage({kind: 'result', error: {
+      name: error.name, realm: error instanceof DOMException
+    }}, '*');
+    if (event.data.kind === 'readable') {
+      event.data.stream.getReader().read().then(
+        () => report({name: 'unexpected read fulfillment'}), report
+      );
+    } else {
+      const writer = event.data.stream.getWriter();
+      writer.closed.then(() => report({name: 'unexpected writer close'}), report);
+      writer.write(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]))).catch(() => {});
+    }
+  };
+  parent.postMessage({kind: 'ready'}, '*');
+<\/script>`;
+(document.body || document.documentElement || document).appendChild(frame);
+"#,
+    )
+    .expect("queue a sandboxed cross-origin stream recipient");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "JSON.stringify([transferSourceStops, transferSourceError, transferReceiverError, transferSinkWrites])",
+        r#"[1,{"name":"DataCloneError","realm":true},{"name":"DataCloneError","realm":true},0]"#,
+        "stream deserialization failure must settle both native realms",
+    )
+    .await;
+    for _ in 0..32 {
+        if registry.endpoint_count() == 0
+            && vm
+                ._context_host
+                .borrow()
+                .message_port_execution_context_owners_for_test()
+                .is_empty()
+        {
+            break;
+        }
+        vm.run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .expect("release failed stream transfer endpoints");
+    }
+    assert_eq!(registry.endpoint_count(), 0, "{kind}: native endpoint leak");
+    assert!(
+        vm._context_host
+            .borrow()
+            .message_port_execution_context_owners_for_test()
+            .is_empty(),
+        "{kind}: native wrapper leak"
+    );
+}
+
+#[tokio::test]
+async fn transferred_readable_stream_deserialization_failure_cancels_the_source() {
+    assert_transferred_stream_deserialization_feedback("readable").await;
+}
+
+#[tokio::test]
+async fn transferred_writable_stream_deserialization_failure_rejects_the_remote_writer() {
+    assert_transferred_stream_deserialization_feedback("writable").await;
+}
+
 #[tokio::test]
 async fn canceled_port_messages_release_nested_transfers_and_private_stream_wrappers() {
     for mode in ["callback", "before-start", "serialize", "nested"] {

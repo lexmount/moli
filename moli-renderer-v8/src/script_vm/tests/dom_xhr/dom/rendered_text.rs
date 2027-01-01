@@ -346,6 +346,67 @@ globalThis.__readFixture = () => {
 }
 
 #[test]
+fn inner_text_collects_option_children_without_changing_the_option_label() {
+    let mut vm = new_rendered_test_vm(
+        "https://inner-text-option.test/",
+        "<!doctype html><select><option>123</option></select>",
+    );
+    let result = vm
+        .eval(
+            r#"
+JSON.stringify((() => {
+  const select = document.querySelector('select');
+  const option = select.firstChild;
+  const block = document.createElement('div');
+  block.textContent = 'abc';
+  option.appendChild(block);
+  const result = [select.innerText, option.innerText, option.outerText, option.text, option.value];
+  block.style.display = 'inline';
+  result.push(select.innerText);
+  block.hidden = true;
+  block.style.removeProperty('display');
+  result.push(select.innerText, option.textContent);
+  block.hidden = false;
+  block.innerHTML = 'a<br><span style="text-transform:uppercase">bc</span>';
+  result.push(select.innerText, option.text);
+  return result;
+})())
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"["123\nabc","123\nabc","123\nabc","123abc","123abc","123abc","123","123abc","123\na\nBC","123abc"]"#
+    );
+}
+
+#[test]
+fn inner_text_filters_select_wrappers_but_visits_nested_options_in_order() {
+    let mut vm = new_rendered_test_vm(
+        "https://inner-text-option.test/",
+        "<!doctype html><select multiple></select>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const select = document.querySelector('select');
+  const group = document.createElement('optgroup');
+  const wrapper = document.createElement('div');
+  const option = document.createElement('option');
+  option.innerHTML = '<span style="text-transform:uppercase">i</span><div>two</div>';
+  wrapper.append('ignored', option);
+  group.append('ignored', wrapper);
+  select.append('ignored', new Option('one'), group, new Option('three'));
+  return select.innerText;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "one\nI\ntwo\nthree");
+}
+
+#[test]
 fn inner_text_projects_closed_details_rendered_subtree() {
     let mut vm = new_rendered_test_vm(
         "https://inner-text-details.test/",

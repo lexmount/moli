@@ -86,3 +86,46 @@ async fn idb_sqlite_factory_reopens_the_largest_webidl_version_from_disk() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn borrowed_databases_share_schema_transactions_and_close_state() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    run(
+        &mut page,
+        &loader,
+        r#"
+        globalThis.db = await open('connection', 2, db => db.createObjectStore('rows'));
+        return true;
+    "#,
+    )
+    .await;
+    page.eval(
+        r#"
+        const proto = Object.getPrototypeOf(db);
+    "#,
+    )
+    .unwrap();
+    let result = run(
+        &mut page,
+        &loader,
+        r#"
+        if (Reflect.get(proto, 'name', db) !== 'connection' || Reflect.get(proto, 'version', db) !== 2 ||
+            !Reflect.get(proto, 'objectStoreNames', db).contains('rows')) return 'schema';
+        const write = proto.transaction.call(db, 'rows', 'readwrite');
+        write.objectStore('rows').put('one', 1);
+        await complete(write);
+        const read = db.transaction('rows');
+        if (await result(read.objectStore('rows').get(1)) !== 'one') return 'read';
+        await complete(read);
+        proto.close.call(db);
+        try { db.transaction('rows'); return 'closed'; }
+        catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        db.close();
+        return true;
+    "#,
+    )
+    .await;
+    assert_eq!(result, "true");
+}

@@ -341,9 +341,14 @@ impl PendingWindowFetchContinuation {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ImageRequestKey {
+    fetch: ImageFetchKey,
+    density_bits: u64,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) struct ImageFetchKey {
     url: String,
     cors_mode: ImageRequestCorsMode,
-    density_bits: u64,
 }
 
 impl ImageRequestKey {
@@ -354,14 +359,21 @@ impl ImageRequestKey {
         // become zero instead of incorrectly falling back to 1x.
         debug_assert!(!density.is_nan() && density >= 0.0);
         Self {
-            url,
-            cors_mode,
+            fetch: ImageFetchKey { url, cors_mode },
             density_bits: density.to_bits(),
         }
     }
 
     pub(super) fn url(&self) -> &str {
-        &self.url
+        &self.fetch.url
+    }
+
+    pub(super) fn fetch_key(&self) -> &ImageFetchKey {
+        &self.fetch
+    }
+
+    pub(super) fn matches_at_density(&self, selected: &Self, density: f64) -> bool {
+        self.fetch == selected.fetch && density == selected.density()
     }
 
     pub(super) fn density(&self) -> f64 {
@@ -619,7 +631,7 @@ pub(super) struct PendingSubresourceResponseState {
     pub(super) request_url: Url,
     pub(super) request_method: String,
     pub(super) request_headers: moli_fetch::RequestHeaders,
-    pub(super) request_body: Option<String>,
+    pub(super) request_body: Option<moli_fetch::RequestBody>,
     pub(super) response: NavigationResponse,
     #[cfg(any(test, feature = "devtools"))]
     pub(super) details: PendingSubresourceResponseDetails,
@@ -636,7 +648,7 @@ pub(super) struct PendingSubresourceAuthResponse {
     pub(super) request_url: Url,
     pub(super) request_method: String,
     pub(super) request_headers: moli_fetch::RequestHeaders,
-    pub(super) request_body: Option<String>,
+    pub(super) request_body: Option<moli_fetch::RequestBody>,
     pub(super) intercept_response: bool,
     pub(super) initial_network_request_headers: Option<Vec<(String, String)>>,
     pub(super) response: NavigationResponse,
@@ -659,7 +671,7 @@ pub(super) struct RunningSubresourceFetchState {
     pub(super) request_url: Url,
     pub(super) request_method: String,
     pub(super) request_headers: moli_fetch::RequestHeaders,
-    pub(super) request_body: Option<String>,
+    pub(super) request_body: Option<moli_fetch::RequestBody>,
     pub(super) intercept_response: bool,
     pub(super) handle_auth_requests: bool,
     pub(super) initial_auth_network_request_headers: Option<Vec<(String, String)>>,
@@ -671,7 +683,7 @@ pub(super) struct AsyncSubresourceFetchCompletion {
     pub(super) request_url: Url,
     pub(super) request_method: String,
     pub(super) request_headers: moli_fetch::RequestHeaders,
-    pub(super) request_body: Option<String>,
+    pub(super) request_body: Option<moli_fetch::RequestBody>,
     pub(super) response_status_text: Option<String>,
     /// Successful SW responses are already validated; network fallback keeps this false.
     pub(super) skip_fetch_security_validation: bool,
@@ -891,7 +903,7 @@ pub(super) struct AsyncSubresourceStreamingStarted {
     pub(super) request_url: Url,
     pub(super) request_method: String,
     pub(super) request_headers: moli_fetch::RequestHeaders,
-    pub(super) request_body: Option<String>,
+    pub(super) request_body: Option<moli_fetch::RequestBody>,
     pub(super) body_source_id: NetworkBodySourceId,
     pub(super) head: moli_fetch::ResponseHead,
     pub(super) network_request_headers: Option<Vec<(String, String)>>,
@@ -941,7 +953,6 @@ pub(crate) enum AsyncSubresourceFetchEventTarget {
 
 #[derive(Debug)]
 pub(super) enum AsyncSubresourceFetchEvent {
-    InterceptionOutputReady(crate::network::interception_output::InterceptionOutputWake),
     InterceptedXhrCompleted(Box<crate::network_host::controlled_resource::ResourceLoadResult>),
     InterceptedXhrStreamingStarted {
         info: Box<PendingSubresourceFetchInfo>,
@@ -976,7 +987,7 @@ impl AsyncSubresourceFetchEvent {
                     internal_id: *internal_id,
                 }
             }
-            Self::InterceptionOutputReady(_) | Self::ObservedNetworkRecord(_) => {
+            Self::ObservedNetworkRecord(_) => {
                 AsyncSubresourceFetchEventTarget::ObservedNetworkRecord
             }
             Self::InterceptedXhrStreamingStarted { started, .. } => {
@@ -1322,7 +1333,7 @@ pub(super) struct StreamingSubresourceFetchState {
     pub(super) request_url: Url,
     pub(super) request_method: String,
     pub(super) request_headers: moli_fetch::RequestHeaders,
-    pub(super) request_body: Option<String>,
+    pub(super) request_body: Option<moli_fetch::RequestBody>,
     pub(super) body_source_id: NetworkBodySourceId,
     pub(super) head: moli_fetch::ResponseHead,
     pub(super) network_request_headers: Option<Vec<(String, String)>>,

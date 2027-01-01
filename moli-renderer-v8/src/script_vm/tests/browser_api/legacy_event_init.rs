@@ -13,30 +13,80 @@ fn legacy_event_initializers_preserve_creation_state_and_convert_before_dispatch
 }
 
 #[test]
+fn composition_reinitialization_converts_data_but_cannot_mutate_a_dispatching_event() {
+    let mut vm = new_parsed_test_vm(
+        "https://composition-dispatch-guard.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const event = new CompositionEvent('before', { data: 'old', bubbles: true });
+  const target = new EventTarget();
+  const log = [];
+  target.addEventListener('before', () => {
+    event.initCompositionEvent('after', false, false, null, {
+      toString() { log.push('convert'); return 'new'; },
+    });
+    log.push(event.type, event.data, event.bubbles);
+  });
+  target.dispatchEvent(event);
+  event.initCompositionEvent('after', false, false, null, 'new');
+  log.push(event.type, event.data, event.bubbles);
+  return log.join();
+})()
+"#,
+        )
+        .expect("check composition data conversion during active dispatch");
+    assert_eq!(result, "convert,before,old,true,after,new,false");
+}
+
+#[test]
+fn composition_event_converts_inherited_members_before_data() {
+    let mut vm = new_parsed_test_vm(
+        "https://composition-event-converts-inherited-members.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const log = [];
+  const init = {
+    get data() {
+      log.push('data');
+      return {toString() { log.push('string'); return '候補'; }};
+    },
+    get view() { log.push('view'); return window; },
+    get detail() { log.push('detail'); return 2; },
+    get bubbles() { log.push('bubbles'); return true; }
+  };
+  const e = new CompositionEvent('compositionupdate', init);
+  return [...log, e.bubbles, e.detail, e.view === window, e.data].join('|');
+})()
+"#,
+        )
+        .expect("trace CompositionEvent dictionary conversion across inheritance");
+    assert_eq!(result, "bubbles|detail|view|data|string|true|2|true|候補");
+}
+
+#[test]
 fn legacy_mouse_initializer_converts_nullable_interfaces_and_short_before_mutation() {
     let mut vm = new_parsed_test_vm(
         "https://legacy-mouse-init.test/",
         "<!doctype html><iframe id=child></iframe>",
     );
-    vm.eval(
-        "globalThis.legacyMouseNativeRelatedTarget = document.implementation.createHTMLDocument('').createElement('select')",
-    )
-    .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
-        let global = scope.get_current_context().global(scope);
-        let key = v8::String::new(scope, "legacyMouseNativeRelatedTarget").unwrap();
-        let value = global.get(scope, key.into()).unwrap();
-        assert!(value.is_proxy(), "fixture must exercise a native Proxy");
-        let object = v8::Local::<v8::Object>::try_from(value).unwrap();
-        assert!(crate::web_api_interfaces::EventTarget::is_instance(
-            scope, object
-        ));
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
-            "(() => { const event = new MouseEvent('before'); event.initMouseEvent('after', false, false, null, 0, 0, 0, 0, 0, false, false, false, false, 0, legacyMouseNativeRelatedTarget); return event.relatedTarget === legacyMouseNativeRelatedTarget; })()",
+            r#"(() => {
+                const target = document.implementation.createHTMLDocument('').createElement('select');
+                Object.setPrototypeOf(target, null);
+                const event = new MouseEvent('before');
+                event.initMouseEvent('after', false, false, null, 0, 0, 0, 0, 0,
+                    false, false, false, false, 0, target);
+                return event.relatedTarget === target;
+            })()"#,
         )
         .unwrap(),
         "true",

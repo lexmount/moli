@@ -123,14 +123,14 @@ pub fn navigator_ua_data_get_high_entropy_values_callback<'s>(
     let requested = match navigator_ua_data_high_entropy_keys(scope, &args) {
         Ok(requested) => requested,
         Err(exception) => {
-            let _ = resolver.reject(scope, exception);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
             rv.set(resolver.get_promise(scope).into());
             return;
         }
     };
     let identity = navigator_ua_data_identity(scope, args.this());
     let values = build_navigator_ua_data_snapshot(scope, &identity, Some(&requested));
-    let _ = resolver.resolve(scope, values.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, values.into());
     rv.set(resolver.get_promise(scope).into());
 }
 
@@ -236,7 +236,7 @@ fn build_ua_brand_records(
 
 const NAVIGATOR_UA_DATA_USER_AGENT_SLOT: &str = "__moliNavigatorUADataUserAgent";
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::NavigatorUAData, enumerable)]
+#[webapi(interface = web_api_interfaces::NavigatorUAData, enumerable, signature)]
 struct NavigatorUaDataPrototypeMethodsDeclaration {
     #[webapi(method, name = "toJSON", length = 0, callback = navigator_ua_data_to_json_callback)]
     to_json: (),

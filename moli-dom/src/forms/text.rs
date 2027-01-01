@@ -36,22 +36,11 @@ pub fn normalize_custom_validation_message(message: &str) -> String {
 
 pub fn normalize_form_submission_newlines(value: &str) -> String {
     let mut normalized = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\r' => {
-                normalized.push('\r');
-                normalized.push('\n');
-                if chars.peek() == Some(&'\n') {
-                    let _ = chars.next();
-                }
-            }
-            '\n' => {
-                normalized.push('\r');
-                normalized.push('\n');
-            }
-            _ => normalized.push(ch),
+    for ch in normalized_line_breaks(value.chars(), '\r', '\n') {
+        if ch == '\n' {
+            normalized.push('\r');
         }
+        normalized.push(ch);
     }
     normalized
 }
@@ -66,12 +55,7 @@ pub fn parse_non_negative_integer_prefix(value: &str) -> i32 {
 }
 
 pub fn parse_positive_integer_prefix(value: &str) -> Option<u32> {
-    let value = value.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
-    let value = value.strip_prefix('+').unwrap_or(value);
-    let end = value.bytes().take_while(u8::is_ascii_digit).count();
-    value[..end]
-        .parse::<i32>()
-        .ok()
+    parse_html_integer_prefix(value)
         .filter(|value| *value > 0)
         .map(|value| value as u32)
 }
@@ -86,7 +70,6 @@ pub fn apply_textarea_wrapping_transformation(
     }
     let character_width = cols_attribute
         .and_then(parse_positive_integer_prefix)
-        .filter(|width| *width <= i32::MAX as u32)
         .unwrap_or(20);
     hard_wrap_textarea_value(&value, character_width)
 }

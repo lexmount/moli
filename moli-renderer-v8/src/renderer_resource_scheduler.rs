@@ -116,11 +116,21 @@ impl MainModuleFetchSchedule {
 #[derive(Clone)]
 pub(crate) struct RendererResourceScheduler {
     completion_tx: RendererResourceCompletionSender,
+    browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
+    main_client_id: crate::service_worker_runtime::ServiceWorkerClientId,
 }
 
 impl RendererResourceScheduler {
-    pub(crate) fn new(completion_tx: RendererResourceCompletionSender) -> Self {
-        Self { completion_tx }
+    pub(crate) fn new(
+        completion_tx: RendererResourceCompletionSender,
+        browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
+        main_client_id: crate::service_worker_runtime::ServiceWorkerClientId,
+    ) -> Self {
+        Self {
+            completion_tx,
+            browser_context_runtime,
+            main_client_id,
+        }
     }
 
     pub(crate) fn schedule_main_parser_module_graph_fetch(
@@ -218,7 +228,13 @@ impl RendererResourceScheduler {
                     callback_attribution,
                 );
             };
-        if let Err(error) = request.fetch_source_for_document(&loader, send_completion) {
+        // A preload, import or script element may own the shared fetch.
+        // All main-document owners must use the same Service Worker client.
+        let service_worker = loader
+            .service_worker_context(self.browser_context_runtime.clone(), self.main_client_id);
+        if let Err(error) =
+            request.fetch_source_for_document(&loader, Some(service_worker), send_completion)
+        {
             let error = error.to_string();
             trace_module_graph_fetch_schedule_error(
                 schedule.load_id(),
@@ -265,7 +281,7 @@ impl RendererResourceScheduler {
                     ChildDynamicImportFetchCompletion::new(target, load_id, result),
                 );
             };
-        if let Err(error) = request.fetch_source_for_document(&loader, send_completion) {
+        if let Err(error) = request.fetch_source_for_document(&loader, None, send_completion) {
             let error = error.to_string();
             trace_module_graph_fetch_schedule_error(
                 load_id,
@@ -309,7 +325,7 @@ impl RendererResourceScheduler {
                     ChildModulepreloadFetchCompletion::new(target, load_id, result),
                 );
             };
-        if let Err(error) = request.fetch_source_for_document(&loader, send_completion) {
+        if let Err(error) = request.fetch_source_for_document(&loader, None, send_completion) {
             let error = error.to_string();
             trace_module_graph_fetch_schedule_error(
                 load_id,

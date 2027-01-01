@@ -43,7 +43,7 @@ pub(in crate::native_bridge::document) fn live_attr_cache_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let backing = crate::native_bridge::node::node_backing_object(scope, element)?;
+    let backing = crate::native_bridge::node::node_backing_object(element)?;
     ensure_object_cache(scope, backing, ATTR_OBJECT_CACHE_SLOT)
 }
 
@@ -51,7 +51,7 @@ fn existing_attr_cache<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let backing = crate::native_bridge::node::node_backing_object(scope, element)?;
+    let backing = crate::native_bridge::node::node_backing_object(element)?;
     v8::Local::<v8::Object>::try_from(get_private_value(scope, backing, ATTR_OBJECT_CACHE_SLOT)?)
         .ok()
 }

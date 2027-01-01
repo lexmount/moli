@@ -124,6 +124,15 @@ fn detached_document_receiver_kind(
     if node_runtime_and_handle_from_args(scope, args).is_ok() {
         return None;
     }
+    detached_kind_after_live_miss(scope, args)
+}
+
+// Factories with no argument conversion between dispatch and use can keep
+// the live handle. Only classify a detached document after that lookup fails.
+fn detached_kind_after_live_miss(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: &v8::FunctionCallbackArguments<'_>,
+) -> Option<DetachedDocumentReceiverKind> {
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args_or_detached(scope, args)
     else {
         return None;

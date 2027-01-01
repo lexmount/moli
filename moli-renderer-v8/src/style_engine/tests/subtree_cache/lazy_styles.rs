@@ -1,4 +1,5 @@
 use super::*;
+use style::selector_parser::PseudoElement;
 
 #[test]
 fn computed_style_is_published_on_canonical_element_data_and_reused() {
@@ -457,7 +458,10 @@ fn primary_snapshot_carries_applicable_eager_pseudos_without_forcing_absent_ones
     let world = engine.world_for_document(document);
     let writes = world.pseudo_style_cache.write_generation();
     crate::style_engine::take_style_resolution_context_count_for_test();
-    for (pseudo, content) in [("before", "\"before\""), ("after", "\"after\"")] {
+    for (pseudo, content) in [
+        (PseudoElement::Before, "\"before\""),
+        (PseudoElement::After, "\"after\""),
+    ] {
         assert_eq!(
             engine
                 .computed_style_property_value(
@@ -465,7 +469,7 @@ fn primary_snapshot_carries_applicable_eager_pseudos_without_forcing_absent_ones
                     &document_url,
                     generated,
                     "content",
-                    Some(pseudo),
+                    Some(&pseudo),
                     &inputs,
                     None,
                 )
@@ -525,7 +529,7 @@ fn scoped_invalidation_marks_canonical_style_dirty_and_preserves_clean_elements(
                 &document_url,
                 target,
                 "color",
-                Some("marker"),
+                Some(&PseudoElement::Marker),
                 &inputs,
                 None,
             )
@@ -1108,7 +1112,7 @@ fn lazy_pseudo_inherited_change_is_evicted_when_owner_is_observed() {
                 &document_url,
                 list_item,
                 "color",
-                Some("marker"),
+                Some(&PseudoElement::Marker),
                 &inputs,
                 None,
             )
@@ -1180,7 +1184,7 @@ fn lazy_pseudo_inherited_change_is_evicted_when_owner_is_observed() {
             &document_url,
             list_item,
             "color",
-            Some("marker"),
+            Some(&PseudoElement::Marker),
             &inputs,
             None,
         ),
@@ -1198,7 +1202,7 @@ fn lazy_pseudo_inherited_change_is_evicted_when_owner_is_observed() {
                 &host,
                 &document_url,
                 list_item,
-                "marker",
+                &PseudoElement::Marker,
                 StyleSourceDocumentContext::for_root_document(document),
                 document,
             )
@@ -1242,7 +1246,7 @@ fn lazy_pseudo_custom_property_change_is_evicted_when_owner_is_observed() {
                 &document_url,
                 list_item,
                 "color",
-                Some("marker"),
+                Some(&PseudoElement::Marker),
                 &inputs,
                 None,
             )
@@ -1314,7 +1318,7 @@ fn lazy_pseudo_custom_property_change_is_evicted_when_owner_is_observed() {
             &document_url,
             list_item,
             "color",
-            Some("marker"),
+            Some(&PseudoElement::Marker),
             &inputs,
             None,
         ),

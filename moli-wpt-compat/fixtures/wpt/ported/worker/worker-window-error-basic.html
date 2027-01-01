@@ -15,9 +15,11 @@ function wait(ms) {
 }
 
 function wait_for(promise, description) {
+  // Include Worker startup under load, as in worker-error-basic.html.
+  // All five waits together stay within the 30 s manifest timeout.
   return Promise.race([
     promise,
-    wait(300).then(function () {
+    wait(2000).then(function () {
       throw new Error("timed out waiting for " + description);
     }),
   ]);

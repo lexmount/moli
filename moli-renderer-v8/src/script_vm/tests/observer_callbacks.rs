@@ -75,34 +75,8 @@ async fn mutation_record_delivery_uses_callback_realm_and_retains_snapshot_value
 }
 
 #[test]
-fn mutation_record_getters_read_registered_native_proxy_payloads() {
-    fn register_proxy<'s>(
-        scope: &mut v8::PinScope<'s, '_>,
-        args: v8::FunctionCallbackArguments<'s>,
-        mut rv: v8::ReturnValue<'s>,
-    ) {
-        let target = v8::Local::<v8::Object>::try_from(args.get(0)).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert!(crate::web_api_interfaces::MutationRecord::is_instance(
-            scope,
-            proxy.into()
-        ));
-        rv.set(proxy.into());
-    }
-    let mut vm = new_storage_html_test_vm("https://mutation-record-native-proxy.test/");
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let function = v8::Function::new(scope, register_proxy).unwrap();
-        let key = crate::util::v8str(scope, "registerNativeRecordProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), function.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
+fn mutation_record_getters_read_payloads_without_a_prototype() {
+    let mut vm = new_storage_html_test_vm("https://mutation-record-borrowed.test/");
     assert_eq!(vm.eval(r#"(() => {
         document.body.innerHTML='<iframe id=child></iframe>';
         const child=document.getElementById('child').contentWindow;
@@ -112,16 +86,18 @@ fn mutation_record_getters_read_registered_native_proxy_payloads() {
         observer.observe(target,{attributeOldValue:true});
         target.setAttribute('keep','after');
         const record=observer.takeRecords()[0]; observer.disconnect();
-        const proxy=registerNativeRecordProxy(record);
-        const revoked=Proxy.revocable(proxy,{}); revoked.revoke();
+        const keys = ['type','target','addedNodes','removedNodes','previousSibling',
+            'nextSibling','attributeName','attributeNamespace','oldValue'];
+        const expected = new Map(keys.map(key => [key, record[key]]));
+        Object.setPrototypeOf(record, null);
+        const revoked=Proxy.revocable(record,{}); revoked.revoke();
         let traps=0;
-        const author=new Proxy(proxy,{get(){traps++;throw 42;},getPrototypeOf(){traps++;throw 43;}});
+        const author=new Proxy(record,{get(){traps++;throw 42;},getPrototypeOf(){traps++;throw 43;}});
         for(const callee of [globalThis,child]) {
-            for(const key of ['type','target','addedNodes','removedNodes','previousSibling',
-                'nextSibling','attributeName','attributeNamespace','oldValue']) {
+            for(const key of keys) {
                 const get=Object.getOwnPropertyDescriptor(callee.MutationRecord.prototype,key).get;
-                if(get.call(proxy)!==record[key])throw Error('native payload '+key);
-                for(const invalid of [author,revoked.proxy,Object.create(proxy)]) {
+                if(get.call(record)!==expected.get(key))throw Error('native payload '+key);
+                for(const invalid of [author,revoked.proxy,Object.create(record)]) {
                     let error;try{get.call(invalid);}catch(caught){error=caught;}
                     if(!(error instanceof callee.TypeError))throw Error('author receiver '+key);
                 }
@@ -175,6 +151,78 @@ fn mutation_observer_init_converts_iterables_and_preserves_dictionary_order_and_
 #[test]
 fn mutation_observer_filters_match_exact_names_namespaces_and_utf16_identity() {
     run_mutation_observer_init_checks("filters", 52);
+}
+
+#[test]
+fn attribute_records_keep_old_values_across_removal_and_recreation() {
+    let mut vm = new_parsed_test_vm(
+        "https://attribute-records-keep-old-values-across.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const owner = document.createElement("div"), ns = "urn:snapshot";
+                owner.setAttributeNS(ns, "p:data", "before");
+                const observer = new MutationObserver(() => {});
+                observer.observe(owner, {attributeOldValue: true});
+                owner.setAttributeNS(ns, "p:data", "first");
+                owner.getAttributeNodeNS(ns, "data").value = "second";
+                const earlier = observer.takeRecords();
+                owner.removeAttributeNS(ns, "data");
+                owner.setAttributeNS(ns, "q:data", "new");
+                const later = observer.takeRecords();
+                check(earlier.length === 2 && later.length === 2, "two batches");
+                check(earlier[0].oldValue === "before" && earlier[1].oldValue === "first", "retained values");
+                check(later[0].oldValue === "second" && later[1].oldValue === null, "remove then add");
+                for (const record of [...earlier, ...later]) {
+                    check(record.target === owner && record.attributeName === "data" &&
+                          record.attributeNamespace === ns, "attribute identity");
+                }
+                observer.disconnect();
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+fn set_attribute_ns_preserves_value_exceptions_before_name_validation() {
+    let mut vm = new_parsed_test_vm(
+        "https://attribute-value-before-validation.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.createElement('div');
+  const order = [];
+  const token = {};
+  try {
+    el.setAttributeNS(
+      { toString() { order.push('ns'); return ''; } },
+      { toString() { order.push('name'); return 'x:bad name'; } },
+      { toString() {
+        order.push('value');
+        el.setAttribute('keep', 'yes');
+        throw token;
+      } }
+    );
+  } catch (error) {
+    order.push(error === token);
+  }
+  return [order.join(), el.attributes.length, el.getAttribute('keep')].join('|');
+})()
+"#,
+        )
+        .expect("propagate attribute value errors before namespace validation");
+    assert_eq!(result, "ns,name,value,true|1|yes");
 }
 
 #[test]
@@ -252,47 +300,25 @@ fn same_value_namespace_and_dataset_sets_deliver_one_attribute_record() {
 }
 
 #[test]
-fn mutation_observer_observe_accepts_registered_native_proxy_targets_and_receivers() {
-    fn register_proxy<'s>(
-        scope: &mut v8::PinScope<'s, '_>,
-        args: v8::FunctionCallbackArguments<'s>,
-        mut rv: v8::ReturnValue<'s>,
-    ) {
-        let target = v8::Local::<v8::Object>::try_from(args.get(0)).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        rv.set(proxy.into());
-    }
-    let mut vm = new_storage_html_test_vm("https://mutation-observer-native-proxy.test/");
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let function = v8::Function::new(scope, register_proxy).unwrap();
-        let key = crate::util::v8str(scope, "registerNativeProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), function.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
+fn mutation_observer_observe_validates_targets_and_receivers_without_prototypes() {
+    let mut vm = new_storage_html_test_vm("https://mutation-observer-borrowed.test/");
     assert_eq!(vm.eval(r#"(() => {
         const observer = new MutationObserver(() => {});
         const target = document.createElement('div');
-        const observerProxy = registerNativeProxy(observer);
-        const targetProxy = registerNativeProxy(target);
-        MutationObserver.prototype.observe.call(observerProxy, targetProxy, {
+        Object.setPrototypeOf(observer, null);
+        Object.setPrototypeOf(target, null);
+        MutationObserver.prototype.observe.call(observer, target, {
             attributeFilter: new Set(['keep'])
         });
-        target.setAttribute('drop', 'x'); target.setAttribute('keep', 'y');
-        const records = MutationObserver.prototype.takeRecords.call(observerProxy);
+        Element.prototype.setAttribute.call(target, 'drop', 'x');
+        Element.prototype.setAttribute.call(target, 'keep', 'y');
+        const records = MutationObserver.prototype.takeRecords.call(observer);
         if (records.length !== 1 || records[0].target !== target || records[0].attributeName !== 'keep')
-            throw Error('registered native identity');
+            throw Error('observed target identity');
         let gets = 0, traps = 0;
         for (const [receiver, node] of [
-            [new Proxy(observerProxy, {get(){traps++;}}), targetProxy],
-            [observerProxy, new Proxy(targetProxy, {get(){traps++;}})]
+            [new Proxy(observer, {get(){traps++;}}), target],
+            [observer, new Proxy(target, {get(){traps++;}})]
         ]) {
             let error;
             try {MutationObserver.prototype.observe.call(receiver, node, {
@@ -300,7 +326,7 @@ fn mutation_observer_observe_accepts_registered_native_proxy_targets_and_receive
             });} catch(caught) {error = caught;}
             if (!(error instanceof TypeError)) throw Error('author Proxy was accepted');
         }
-        MutationObserver.prototype.disconnect.call(observerProxy);
+        MutationObserver.prototype.disconnect.call(observer);
         return gets === 0 && traps === 0;
     })()"#).unwrap(), "true");
 }
@@ -323,6 +349,24 @@ fn observer_callback_test_vm(url: &str) -> StandaloneScriptVmHarness {
     .expect("observer callback child-realm setup should evaluate");
     materialize_single_child_default_realm_for_test(&mut vm, "observer callback child-realm setup");
     vm
+}
+
+#[test]
+fn resize_observer_microtasks_use_the_receivers_realm_when_observe_is_borrowed() {
+    let mut vm = observer_callback_test_vm("https://resize-borrowed-observe.test/");
+    vm.eval(
+        r#"
+        const child = __observerCallbackFrame.contentWindow;
+        const log = [];
+        const first = new ResizeObserver(() => log.push('parent'));
+        const second = new child.ResizeObserver(() => log.push('child'));
+        ResizeObserver.prototype.observe.call(second, document.body);
+        Promise.resolve().then(() => log.push('gap'));
+        first.observe(document.body);
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("log.join('|')").unwrap(), "child|gap|parent");
 }
 
 #[test]
@@ -460,6 +504,77 @@ fn document_preinsert_validation_precedes_mutation_and_adoption() {
             .expect("Document pre-insert validation should precede mutation and adoption"),
         "true"
     );
+}
+
+#[test]
+fn append_existing_child_preserves_removal_effects_and_custom_element_reactions() {
+    let mut vm = new_parsed_test_vm(
+        "https://append-existing-child.test/",
+        "<!doctype html><body><div id=container></div></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const parent = document.getElementById('container');
+                const events = [];
+                customElements.define('digit-box', class extends HTMLElement {
+                    connectedCallback() { events.push('connected'); }
+                    disconnectedCallback() { events.push('disconnected'); }
+                });
+                const wrapper = document.createElement('span');
+                const box = wrapper.appendChild(document.createElement('digit-box'));
+                const input = box.appendChild(document.createElement('input'));
+                parent.append(wrapper);
+                input.focus();
+                input.onblur = () => events.push('blur');
+                const range = document.createRange();
+                range.selectNodeContents(box);
+                events.length = 0;
+                parent.append(wrapper);
+                events.push(document.activeElement === document.body,
+                            range.collapsed && range.startContainer === parent,
+                            parent.firstChild === wrapper);
+                return events.join('|');
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "blur|disconnected|connected|true|true|true");
+}
+
+#[test]
+fn queued_mutation_records_preserve_siblings_through_cross_document_moves() {
+    let mut vm = new_parsed_test_vm(
+        "https://mutation-sibling-identity.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = document.createElement('section');
+  const [left, old, right, next] = ['a', 'b', 'i', 'u'].map(tag => document.createElement(tag));
+  source.append(left, old, right);
+  const observer = new MutationObserver(() => {});
+  observer.observe(source, {childList: true});
+  source.replaceChild(next, old);
+  const record = observer.takeRecords()[0];
+  const destination = document.implementation.createHTMLDocument('');
+  destination.adoptNode(source);
+  left.remove();
+  right.remove();
+  return [
+    record.target === source, record.previousSibling === left, record.nextSibling === right,
+    record.removedNodes.length, record.removedNodes[0] === old,
+    record.addedNodes.length, record.addedNodes[0] === next,
+    old.ownerDocument === document, next.ownerDocument === destination
+  ].join('|');
+})()
+"#,
+        )
+        .expect("retain MutationRecord sibling identities after adoption");
+    assert_eq!(result, "true|true|true|1|true|1|true|true|true");
 }
 
 #[test]
@@ -691,6 +806,34 @@ async fn intersection_entries_project_targets_into_the_isolated_callback_world()
 }
 
 #[test]
+fn serialized_default_namespace_resets_are_local_to_the_nested_branch() {
+    let mut vm = new_parsed_test_vm(
+        "https://xml-default-namespace-reset.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createDocument('urn:root', 'root');
+  const root = doc.documentElement;
+  const clear = root.appendChild(doc.createElementNS(null, 'clear'));
+  clear.appendChild(doc.createElementNS('urn:root', 'inner'));
+  root.appendChild(doc.createElementNS('urn:root', 'last'));
+  const xml = new XMLSerializer().serializeToString(doc);
+  const copy = new DOMParser().parseFromString(xml, 'application/xml').documentElement;
+  return [
+    copy.namespaceURI, copy.firstChild.namespaceURI === null,
+    copy.firstChild.firstChild.namespaceURI, copy.lastChild.localName, copy.lastChild.namespaceURI,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("round-trip nested default namespace resets across siblings");
+    assert_eq!(result, "urn:root|true|urn:root|last|urn:root");
+}
+
+#[test]
 fn observer_callback_exceptions_are_reported_to_the_callback_relevant_window() {
     let mut vm = observer_callback_test_vm("https://observer-callback-exception-realm.test/");
 
@@ -842,6 +985,10 @@ fn js_owned_observer_callback_cycles_remain_v8_collectable() {
   for (let index = 0; index < 128; index++) {
     let resizeObserver;
     resizeObserver = new ResizeObserver(() => resizeObserver.disconnect());
+    const target = document.createElement('div');
+    resizeObserver.observe(target);
+    if (index % 2) resizeObserver.unobserve(target);
+    else resizeObserver.disconnect();
 
     let performanceObserver;
     performanceObserver = new PerformanceObserver(
@@ -911,6 +1058,16 @@ fn performance_observer_disconnect_retires_and_reobserve_restores_delivery() {
     assert_eq!(delivered, r#"["delivered-after-reobserve"]"#);
 }
 
+#[test]
+fn replacement_preserves_live_ranges_iterators_and_observer_snapshots() {
+    let mut vm = observer_callback_test_vm("https://node-replacement.test/");
+    assert_eq!(
+        vm.eval(include_str!("node_replacement_live_state.js"))
+            .expect("Replacement should update live views and retain static records"),
+        "true"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn mutation_record_node_lists_are_native_readonly_snapshots() {
     let mut vm = observer_callback_test_vm("https://mutation-record-node-lists.test/");
@@ -923,6 +1080,16 @@ async fn mutation_record_node_lists_are_native_readonly_snapshots() {
     assert_eq!(
         vm.eval("String(globalThis.__mutationRecordNodeListResult)")
             .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn replacement_validates_native_nodes_before_mutation_and_adoption() {
+    let mut vm = observer_callback_test_vm("https://node-replacement.test/");
+    assert_eq!(
+        vm.eval(include_str!("node_replacement_validation.js"))
+            .expect("Node validation must precede adoption and mutation"),
         "true"
     );
 }
@@ -1000,6 +1167,16 @@ fn xml_serializer_ordinary_xmlns_preserves_native_attribute_namespace_identity()
 }
 
 #[test]
+fn child_node_fragment_insertion_preserves_record_boundaries() {
+    let mut vm = observer_callback_test_vm("https://child-node-conversion.test/");
+    assert_eq!(
+        vm.eval(include_str!("child_node_fragment_insertion.js"))
+            .expect("ChildNode insertion should preserve fragment and destination records"),
+        "true"
+    );
+}
+
+#[test]
 fn inner_html_batches_mixed_children_with_ranges_iterators_and_mutation_records() {
     let mut vm = new_parsed_test_vm(
         "https://replace-all.test/",
@@ -1056,4 +1233,106 @@ fn inner_html_disconnected_reactions_see_the_final_replacement_in_tree_order() {
     "#,
     )
     .unwrap();
+}
+
+#[test]
+fn borrowed_intersection_observer_reads_options_and_updates_original_targets() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const root = document.body.appendChild(document.createElement('main'));
+        const item = root.appendChild(document.createElement('div'));
+        const observer = new IntersectionObserver(() => {}, {
+            root, threshold: [0.75, 0.25], rootMargin: '2px'
+        });
+        const proto = Object.getPrototypeOf(observer);
+        if (Reflect.get(proto, 'root', observer) !== root || Reflect.get(proto, 'rootMargin', observer) !== observer.rootMargin ||
+            Reflect.get(proto, 'thresholds', observer).join() !== '0.25,0.75') return 'options';
+        proto.observe.call(observer, item);
+        observer.unobserve(item);
+        observer.observe(item);
+        proto.unobserve.call(observer, item);
+        proto.observe.call(observer, item);
+        proto.disconnect.call(observer);
+        if (proto.takeRecords.call(observer).length !== 0 || observer.takeRecords().length !== 0)
+            return 'records';
+        try {
+            IntersectionObserver.prototype.observe.call({}, item);
+            return 'incompatible receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+        }
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn borrowed_take_records_returns_owner_arrays_and_drains_the_mutation_queue() {
+    let mut vm = new_parsed_test_vm(
+        "https://observers-take-records-realm.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const div = w.document.createElement('div');
+  const observer = new w.MutationObserver(() => {});
+  observer.observe(div, {attributes:true});
+  div.setAttribute('data-state','one');
+  const take = MutationObserver.prototype.takeRecords;
+  const first = take.call(observer);
+  if (!(first instanceof w.Array) || first.length !== 1 || first[0].target !== div) return 'queued';
+  if (first[0].attributeName !== 'data-state' || observer.takeRecords().length) return 'drain';
+  const second = take.call(observer);
+  if (second.length || !(second instanceof w.Array)) return 'empty';
+  const intersection = new w.IntersectionObserver(() => {});
+  const none = IntersectionObserver.prototype.takeRecords.call(intersection);
+  return none instanceof w.Array && !none.length ? 'ok' : 'intersection';
+})()
+"##,
+        )
+        .expect("drain queued records in the observer realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn borrowed_mutation_observer_drains_and_disconnects_only_its_own_queue() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const observer = new MutationObserver(() => {});
+        const peer = new MutationObserver(() => {});
+        const target = document.createElement('section');
+        const proto = Object.getPrototypeOf(observer);
+        proto.observe.call(observer, target, {attributes:true, attributeOldValue:true});
+        peer.observe(target, {attributes:true});
+        target.id = 'one';
+        const first = observer.takeRecords();
+        if (first.length !== 1 || first[0].target !== target || first[0].attributeName !== 'id') return 'register';
+        target.id = 'two';
+        const second = proto.takeRecords.call(observer);
+        if (second.length !== 1 || second[0].oldValue !== 'one' || observer.takeRecords().length) return 'queue';
+        target.id = 'three';
+        proto.disconnect.call(observer);
+        target.id = 'four';
+        if (observer.takeRecords().length || peer.takeRecords().length !== 4) return 'disconnect';
+        peer.disconnect();
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn attribute_setters_convert_arguments_before_validation_and_mutation() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://attribute-argument-order.test/");
+    vm.eval(include_str!("attribute_argument_order.js"))
+        .unwrap();
+    assert_eq!(vm.eval("__uiEventResults.checks.length").unwrap(), "472");
+    assert_eq!(
+        vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 10))")
+            .unwrap(),
+        "[]"
+    );
 }

@@ -118,6 +118,41 @@ fn same_document_navigation_precommit_redirect_updates_destination() {
 }
 
 #[test]
+fn window_stop_on_a_retired_window_preserves_replacement_requests() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://window-stop-retired-receiver.test/",
+        "<!doctype html><body>parent",
+        &loader,
+    );
+    vm.eval(
+        r#"
+const oldFrame = document.body.appendChild(document.createElement('iframe'));
+const retired = oldFrame.contentWindow;
+oldFrame.remove();
+const current = document.body.appendChild(document.createElement('iframe')).contentWindow;
+current.fetch('/pending-fetch');
+const xhr = new current.XMLHttpRequest();
+xhr.open('GET', '/pending-xhr'); xhr.send();
+"#,
+    )
+    .unwrap();
+    let (fetches, xhrs) = {
+        let host = vm._context_host.borrow();
+        (
+            host.active_window_fetch_contexts_for_test(),
+            host.pending_window_xhr_execution_contexts_for_test(),
+        )
+    };
+    assert_eq!(fetches.len(), 1);
+    assert_eq!(xhrs.len(), 1);
+    vm.eval("window.stop.call(retired)").unwrap();
+    let host = vm._context_host.borrow();
+    assert_eq!(host.active_window_fetch_contexts_for_test(), fetches);
+    assert_eq!(host.pending_window_xhr_execution_contexts_for_test(), xhrs);
+}
+
+#[test]
 fn precommit_redirect_resolves_and_commits_the_native_destination_url() {
     let mut vm = new_storage_test_vm("https://example.com/base");
 
@@ -969,4 +1004,66 @@ events, settled})"#,
             );
         }
     }
+}
+
+#[tokio::test]
+async fn window_stop_preserves_child_cross_document_history_traversal() {
+    let server = StaticHttpServer::spawn(3).await;
+    let parent_url = server.url_for_host("window-stop-traversal.test", "/page.html");
+    let loader = static_http_loader([server.resolve_entry("window-stop-traversal.test")]);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(parent_url.as_str(), &loader);
+    vm.eval(
+        r#"
+globalThis.__stopFrame = document.createElement('iframe');
+globalThis.__stopLoads = 0;
+__stopFrame.onload = () => ++__stopLoads;
+__stopFrame.src = '/one.html';
+(document.body || document.documentElement || document).appendChild(__stopFrame);
+"#,
+    )
+    .expect("traversal child setup should evaluate");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(__stopLoads)",
+        "1",
+        "first child document should load",
+    )
+    .await;
+    vm.eval("__stopFrame.contentWindow.location.assign('/two.html')")
+        .expect("second child navigation should schedule");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(__stopLoads)",
+        "2",
+        "second child document should load",
+    )
+    .await;
+    vm.eval("__stopFrame.contentWindow.history.back()")
+        .expect("child history traversal should schedule");
+    assert!(
+        vm.run_one_history_traversal_executor_turn(&loader)
+            .await
+            .expect("the history task should prepare the cross-document traversal")
+    );
+    vm.eval("__stopFrame.contentWindow.stop()")
+        .expect("stop during traversal should evaluate");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(__stopLoads)",
+        "3",
+        "window.stop must not cancel a session history traversal",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("__stopFrame.contentWindow.location.pathname")
+            .expect("traversed URL should evaluate"),
+        "/one.html"
+    );
+    assert_eq!(
+        server.finish_targets().await,
+        ["/one.html", "/two.html", "/one.html"]
+    );
 }

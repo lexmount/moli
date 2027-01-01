@@ -13,7 +13,7 @@ struct CaptureSlots<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ImageCapture, enumerable)]
+#[webapi(interface = web_api_interfaces::ImageCapture, signature, enumerable)]
 pub(super) struct ImageCapturePrototype {
     #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, TRACK))]
     track: (),
@@ -77,8 +77,7 @@ fn live_track<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     capture: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = target(scope, capture);
-    let track = get_private_object(scope, object, TRACK).expect("ImageCapture track");
+    let track = get_private_object(scope, capture, TRACK).expect("ImageCapture track");
     if !track_live(scope, track) {
         webidl::throw_dom_exception(scope, "InvalidStateError", "The capture track is not live.");
         return None;
@@ -92,7 +91,7 @@ fn resolve<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if let Some(resolver) = v8::PromiseResolver::new(scope) {
-        let _ = resolver.resolve(scope, value.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, value.into());
         rv.set(resolver.get_promise(scope).into());
     }
 }
@@ -123,7 +122,9 @@ fn grab_frame<'s>(
     else {
         return;
     };
-    let Some(delivery) = resolver.get_promise(scope).then(scope, callback) else {
+    let Ok(delivery) =
+        moli_v8_util::js::pending::then(scope, resolver.get_promise(scope), callback)
+    else {
         return;
     };
     let resolver_object = v8::Local::<v8::Object>::from(resolver);
@@ -163,6 +164,7 @@ fn bind_frame<'s>(
                 frame.width,
                 frame.height,
                 frame.buffer,
+                true,
             )
         });
     if let Some(bitmap) = bitmap {
@@ -196,7 +198,7 @@ pub(super) fn frame_ready<'s>(
     release_pending(scope, resolver);
     // Resolve with a primitive so drawing cannot synchronously invoke an
     // author's then getter. The promise reaction creates the bitmap.
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
 }
 
 pub(super) fn reject_frame<'s>(
@@ -211,7 +213,7 @@ pub(super) fn reject_frame<'s>(
     let scope = &mut v8::ContextScope::new(scope, context);
     let error = moli_webapi::dom_exception::new_dom_exception_value(scope, message, name);
     release_pending(scope, resolver);
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn get_photo_capabilities<'s>(

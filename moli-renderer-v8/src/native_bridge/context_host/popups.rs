@@ -2,7 +2,10 @@ use crate::SharedWebStorageStore;
 mod renderer_owned;
 
 use super::{NavigationHistoryEntrySeed, PageScriptHost};
-use crate::content_security_policy::ContentSecurityPolicy;
+use crate::content_security_policy::{
+    ContentSecurityPolicy, ContentSecurityPolicyScriptElementRequest,
+};
+use crate::document_response_decoder::decode_document_response;
 use crate::{
     content_security_policy::content_security_policy_forces_opaque_origin,
     context_bootstrap::{
@@ -12,11 +15,10 @@ use crate::{
         install_navigation_bootstrap_entry_for_holder, install_simple_window_event_handlers,
         install_storage_aliases_for_window,
         install_window_location_history_navigation_runtime_state, scoped_indexed_db_factory,
-        sync_document_location_runtime_state_from_window,
+        should_dispatch_hash_change, sync_document_location_runtime_state_from_window,
         sync_window_location_history_navigation_runtime_surface,
         sync_window_location_runtime_state, web_storage_area_key_for_storage_key,
     },
-    document_runtime::create_content_security_policy_violation_event,
     document_runtime::{DocumentPolicyContainer, DocumentSandboxPolicy, DomHandle},
     host::HostTimerOwner,
     native_bridge::{
@@ -44,11 +46,10 @@ use crate::{
     },
 };
 use anyhow::Result;
-use moli_encoding::decode_html_document_with_fallback;
 use moli_fetch::{NetworkFetchResult, Request};
 use moli_storage_key::{MoliStorageKey, StoragePartitionRelation, site_for_url};
 use moli_url::origin_ascii_serialization;
-use moli_webapi::events::fallback::{PlainEventDeclaration, PlainPopStateEventDeclaration};
+use moli_webapi::events::fallback::{PlainPopStateEventDeclaration, new_plain_event};
 use moli_webapi_declare::{ObjectLiteralDeclaration, WebApiObject};
 use std::collections::{HashMap, HashSet};
 use url::Url;
@@ -468,20 +469,13 @@ impl LightweightPopupDocumentState {
     ) -> Self {
         self.base_url = base_url;
         self.document_domain_override = None;
-        self.policy_container.referrer_policy = response.referrer_policy;
-        self.policy_container.cross_origin_embedder_policy = response.cross_origin_embedder_policy;
-        self.policy_container.document_isolation_policy = response.document_isolation_policy;
-        self.policy_container.cross_origin_isolated = response.cross_origin_isolated;
-        self.policy_container.document_content_security_policies =
-            response.document_content_security_policies;
-        self.policy_container.response_content_security_policies =
-            response.response_content_security_policies;
-        self.policy_container
-            .response_content_security_report_only_policies =
-            response.response_content_security_report_only_policies;
-        self.policy_container.content_security_reporting_endpoints =
-            response.content_security_reporting_endpoints;
-        self.policy_container.sandbox = response.sandbox;
+        self.policy_container = DocumentPolicyContainer {
+            document_referrer: self.policy_container.document_referrer,
+            credentialless: self.policy_container.credentialless,
+            credentialless_storage_nonce: self.policy_container.credentialless_storage_nonce,
+            permissions_policy: self.policy_container.permissions_policy,
+            ..response
+        };
         self
     }
 }
@@ -693,7 +687,7 @@ impl PageScriptHost {
         opener: Option<v8::Local<'s, v8::Object>>,
         opener_child_handle: Option<DomHandle>,
         target_name: &str,
-        href: &str,
+        href: Option<&str>,
         creator_base_url: Url,
         creator_policy_container: DocumentPolicyContainer,
         update_existing_opener: bool,
@@ -711,17 +705,29 @@ impl PageScriptHost {
                     })
         {
             let window = self.lightweight_popup_window(scope, popup_id)?;
-            if update_existing_opener && let Some(opener) = opener {
+            // Empty URL reuse can rebind a live opener. A null opener records
+            // an explicit disowning, which survives reuse without navigation.
+            if update_existing_opener
+                && let Some(opener) = opener
+                && (href.is_some()
+                    || get_private_value(scope, window, LIGHTWEIGHT_POPUP_OPENER_SLOT)
+                        .is_none_or(|current| !current.is_null()))
+            {
                 set_private_value(scope, window, LIGHTWEIGHT_POPUP_OPENER_SLOT, opener.into());
+                let endpoint =
+                    lightweight_popup_initiator_endpoint(scope, Some(opener), opener_child_handle);
+                if let Some(record) = self.lightweight_popup_record_mut(popup_id) {
+                    record.opener = endpoint;
+                }
             }
-            if href.is_empty() {
+            let Some(href) = href else {
                 return Some(OpenedLightweightPopup {
                     window,
                     popup_id,
                     created_new_browsing_context: false,
                     document_response: None,
                 });
-            }
+            };
             let (document_response, receiver) = self.auxiliary_document_response_channel(href);
             if let Some(window) = self.reopen_lightweight_popup_window(
                 scope,
@@ -741,7 +747,7 @@ impl PageScriptHost {
                 });
             }
         }
-        let href = if href.is_empty() { "about:blank" } else { href };
+        let href = href.unwrap_or("about:blank");
         let (document_response, receiver) = self.auxiliary_document_response_channel(href);
         let (window, popup_id) = self.create_lightweight_popup_window(
             scope,
@@ -820,7 +826,14 @@ impl PageScriptHost {
             .ok()?;
         // A lightweight popup shares the opener's V8 realm and exposes the
         // constructors used by its native callbacks and style declarations.
-        for name in ["DOMException", "CSSStyleDeclaration", "CSSStyleProperties"] {
+        for name in [
+            "DOMException",
+            "Event",
+            "CustomEvent",
+            "SecurityPolicyViolationEvent",
+            "CSSStyleDeclaration",
+            "CSSStyleProperties",
+        ] {
             if let Some(constructor) = global_constructor_object(scope, name) {
                 define_non_enumerable_static_property(scope, window, name, constructor.into());
             }
@@ -1393,20 +1406,6 @@ impl PageScriptHost {
         self.lightweight_popup_base_url(scope, popup_id)
     }
 
-    pub(crate) fn active_lightweight_popup_content_security_policies(
-        &self,
-        scope: &mut v8::PinScope<'_, '_>,
-    ) -> Option<&[ContentSecurityPolicy]> {
-        let popup_id = active_lightweight_popup_id(scope)?;
-        Some(
-            self.lightweight_popup_document_record(popup_id)?
-                .state
-                .policy_container
-                .document_content_security_policies
-                .as_slice(),
-        )
-    }
-
     pub(crate) fn active_lightweight_popup_policy_container(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -1668,7 +1667,9 @@ impl PageScriptHost {
                 crate::context_bootstrap::LocationNavigationKind::Reload
             );
         if allows_fragment_navigation
-            && urls_refer_to_same_document_except_fragment(current_url.as_ref(), &target_url)
+            && current_url
+                .as_ref()
+                .is_some_and(|current| moli_url::equal_ignoring_fragment(current, &target_url))
         {
             let previous_url = current_url.clone();
             let base_url = self
@@ -2352,10 +2353,7 @@ impl PageScriptHost {
             .values()
             .find_map(|pending| {
                 (pending.target.task().popup_id() == popup_id
-                    && urls_refer_to_same_document_except_fragment(
-                        Some(&pending.previous_url),
-                        target_url,
-                    ))
+                    && moli_url::equal_ignoring_fragment(&pending.previous_url, target_url))
                 .then(|| pending.previous_url.clone())
             })
     }
@@ -2461,7 +2459,13 @@ impl PageScriptHost {
         let target = LightweightPopupDocumentFetchTarget::new(load_id, task);
         let target_url = request.url.clone();
         let local_snapshot = (request.method == "GET")
-            .then(|| self.materialize_local_child_snapshot_for_url(&target_url))
+            .then(|| {
+                self.materialize_local_child_snapshot_for_url(
+                    &target_url,
+                    None,
+                    crate::network_host::LocalUrlAccess::TopLevelNavigation,
+                )
+            })
             .flatten();
         let (resource_loader, request_origin) = if local_snapshot.is_none() {
             let source_owner = self.current_lightweight_popup_document_owner(popup_id)?;
@@ -2493,17 +2497,9 @@ impl PageScriptHost {
             },
         );
         if let Some(snapshot) = local_snapshot {
-            let mut policy_container = snapshot.policy_container.clone();
-            if policy_container
-                .document_content_security_policies
-                .is_empty()
-            {
-                policy_container.document_content_security_policies =
-                    policy_container.response_content_security_policies.clone();
-            }
             let loaded = LoadedChildDocument {
                 final_url: snapshot.url,
-                policy_container,
+                policy_container: snapshot.policy_container,
                 content_type: snapshot.content_type,
                 character_set: snapshot.character_set,
                 markup: snapshot.markup,
@@ -2529,7 +2525,6 @@ impl PageScriptHost {
         let resource_loader =
             resource_loader.expect("remote popup navigation requires its captured loader");
         let completion_tx = self.resource_completion_tx.clone();
-        let opener_character_set = self.document_character_set().to_owned();
         let task_resource_loader = resource_loader.clone();
         let browser_context_runtime = self.browser_context_runtime.clone();
         resource_loader.spawn_resource_task(async move {
@@ -2550,8 +2545,7 @@ impl PageScriptHost {
                             task_resource_loader.clone(),
                             request
                                 .with_request_origin(request_origin)
-                                .with_request_mode(moli_fetch::RequestMode::Navigate)
-                                .with_top_level_navigation_cookie_context(),
+                                .into_top_level_navigation(),
                         )
                         .fetch_main_resource(&browser_context_runtime)
                         .await?;
@@ -2576,18 +2570,13 @@ impl PageScriptHost {
                 )?;
                 let content_type =
                     super::child_documents::child_document_content_type_from_headers(&head.headers);
-                let fallback = if content_type
-                    .as_deref()
-                    .is_some_and(moli_web_mime::is_xml_document_mime)
-                {
-                    "UTF-8".to_owned()
-                } else {
-                    opener_character_set.clone()
-                };
-                let (markup, character_set) = decode_html_document_with_fallback(
+                // A top-level popup has no container Document encoding to inherit.
+                let (markup, character_set) = decode_document_response(
                     response.body_bytes(),
                     &head.headers,
-                    Some(&fallback),
+                    content_type.as_deref(),
+                    &head.final_url,
+                    None,
                 );
                 let policy_container = DocumentPolicyContainer::from_navigation_response_headers(
                     &head.headers,
@@ -3019,112 +3008,52 @@ impl PageScriptHost {
         event_type: &str,
         event: v8::Local<'s, v8::Object>,
     ) -> bool {
-        let Some(window) = self.lightweight_popup_window(scope, popup_id) else {
-            return true;
-        };
-        let Some(context) = window.get_creation_context(scope) else {
-            return true;
-        };
-        let context = v8::Global::new(scope, context);
-        let window = v8::Global::new(scope, window);
-        let event = v8::Global::new(scope, event);
-        let context = v8::Local::new(scope, &context);
+        self.with_popup_window_event(scope, popup_id, event, |scope, window, event| {
+            dispatch_simple_event_target_event(scope, window, event_type, event)
+        })
+        .unwrap_or(true)
+    }
+
+    pub(crate) fn invoke_popup_window_event_phase<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        owner: crate::native_bridge::LightweightPopupDocumentOwner,
+        event_type: &str,
+        event: v8::Local<'s, v8::Object>,
+        capture: bool,
+    ) {
+        self.with_popup_window_event(scope, owner.popup_id(), event, |scope, window, event| {
+            crate::context_bootstrap::invoke_simple_event_target_phase(
+                scope, window, event_type, event, capture,
+            );
+        });
+    }
+
+    fn with_popup_window_event<'s, R>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        popup_id: u64,
+        event: v8::Local<'s, v8::Object>,
+        dispatch: impl for<'p> FnOnce(
+            &mut v8::PinScope<'p, '_>,
+            v8::Local<'p, v8::Object>,
+            v8::Local<'p, v8::Object>,
+        ) -> R,
+    ) -> Option<R> {
+        let window = self.lightweight_popup_window(scope, popup_id)?;
+        let context = window.get_creation_context(scope)?;
         let popup_scope = &mut v8::ContextScope::new(scope, context);
-        let window = v8::Local::new(popup_scope, &window);
-        let event = v8::Local::new(popup_scope, &event);
         if !self.register_lightweight_popup_execution_context(popup_scope, popup_id) {
-            return true;
+            return None;
         }
         let previous = enter_lightweight_popup_event_dispatch(popup_scope, popup_id);
         let previous_message_source = self.enter_window_message_source_scope(
             super::PendingWindowMessageEndpoint::LightweightPopup(popup_id),
         );
-        let allows_default =
-            dispatch_simple_event_target_event(popup_scope, window, event_type, event);
+        let result = dispatch(popup_scope, window, event);
         self.restore_window_message_source_scope(previous_message_source);
         restore_lightweight_popup_event_dispatch(popup_scope, previous);
-        allows_default
-    }
-
-    pub(crate) fn dispatch_lightweight_popup_content_security_policy_violation_event_best_effort<
-        's,
-    >(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        popup_id: u64,
-        violation: &crate::document_runtime::DocumentContentSecurityPolicyViolation,
-    ) {
-        self.dispatch_lightweight_popup_content_security_policy_violation_event_with_reporting(
-            scope, popup_id, violation, true,
-        );
-    }
-
-    pub(crate) fn dispatch_lightweight_popup_content_security_policy_violation_event_without_report_best_effort<
-        's,
-    >(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        popup_id: u64,
-        violation: &crate::document_runtime::DocumentContentSecurityPolicyViolation,
-    ) {
-        self.dispatch_lightweight_popup_content_security_policy_violation_event_with_reporting(
-            scope, popup_id, violation, false,
-        );
-    }
-
-    fn dispatch_lightweight_popup_content_security_policy_violation_event_with_reporting<'s>(
-        &mut self,
-        scope: &mut v8::PinScope<'s, '_>,
-        popup_id: u64,
-        violation: &crate::document_runtime::DocumentContentSecurityPolicyViolation,
-        send_report: bool,
-    ) {
-        let Some(window) = self.lightweight_popup_window(scope, popup_id) else {
-            return;
-        };
-        if send_report {
-            let fields =
-                crate::content_security_policy::ContentSecurityPolicyViolationEventFields::from(
-                    violation,
-                );
-            let Some(document_owner) = self.current_lightweight_popup_document_owner(popup_id)
-            else {
-                tracing::debug!(popup_id, "discarded CSP report for retired popup document");
-                return;
-            };
-            crate::network_host::send_content_security_policy_reports_for_lightweight_popup(
-                scope,
-                self,
-                popup_id,
-                document_owner,
-                &fields,
-                &violation.report_uri_endpoints,
-                &violation.report_to_endpoints,
-            );
-        }
-        match create_content_security_policy_violation_event(
-            scope,
-            window.into(),
-            window.into(),
-            violation,
-        ) {
-            Ok(event) => {
-                self.dispatch_lightweight_popup_window_event(
-                    scope,
-                    popup_id,
-                    "securitypolicyviolation",
-                    event,
-                );
-            }
-            Err(error) => {
-                tracing::error!(
-                    popup_id,
-                    blocked_uri = violation.blocked_uri.as_str(),
-                    message = error.to_string().as_str(),
-                    "lightweight popup securitypolicyviolation dispatch failed"
-                );
-            }
-        }
+        Some(result)
     }
 
     pub(crate) fn dispatch_lightweight_popup_load_event(
@@ -3338,9 +3267,20 @@ impl PageScriptHost {
                     continue;
                 }
                 self.mark_child_document_native_script_already_started(script);
-                if let Some(source) =
-                    self.materialize_local_lightweight_popup_script_source(&script_url)
-                {
+                if script_url.scheme() == "blob" {
+                    let owner = super::WindowDocumentOwner::LightweightPopup(
+                        continuation.task.document_owner(),
+                    );
+                    let Some((source, _)) = self
+                        .document_resource_loader_for_window_owner(owner)
+                        .and_then(|loader| {
+                            loader
+                                .request_client()
+                                .object_url_body_and_type(&script_url)
+                        })
+                    else {
+                        continue;
+                    };
                     source
                 } else {
                     let Some((loader, request)) = self
@@ -3364,44 +3304,40 @@ impl PageScriptHost {
             if source.trim().is_empty() {
                 continue;
             }
-            if script_src.is_none()
-                && let Some(violation) = unsafe { &*self.document_runtime }
-                    .inline_script_csp_report_only_violation_for_document(
-                        &continuation.document_url,
-                        &continuation.response_content_security_report_only_policies,
-                        &continuation.response_content_security_reporting_endpoints,
-                    )
-            {
-                body_activity = PopupDocumentLoadBodyActivity::PageCodeOrEventDispatchAttempted;
-                self.dispatch_lightweight_popup_content_security_policy_violation_event_best_effort(
-                    scope, popup_id, &violation,
-                );
-                if !self.lightweight_popup_committed_navigation_task_is_current(task) {
-                    return LightweightPopupClassicScriptAdvance::Completed(body_activity);
-                }
-            }
-            if script_src.is_none()
-                && let Some(violation) = unsafe { &*self.document_runtime }
-                    .inline_script_csp_violation_for_document(
+            if script_src.is_none() {
+                // A violation listener can move this element or navigate the popup.
+                self.mark_child_document_native_script_already_started(script);
+                let nonce = crate::host::script_element_nonce_for_csp(self.dom_host(), script);
+                let (reports, enforced) = unsafe { &*self.document_runtime }
+                    .inline_script_element_csp_check_for_document(
                         Some(continuation.document_handle),
                         &continuation.document_url,
                         &continuation.response_content_security_policies,
+                        &continuation.response_content_security_report_only_policies,
                         &continuation.response_content_security_reporting_endpoints,
+                        &source,
+                        ContentSecurityPolicyScriptElementRequest::parser_inserted_with_nonce(
+                            nonce,
+                        ),
                     )
-            {
-                tracing::debug!(
-                    popup_id,
-                    url = %continuation.document_url,
-                    blocked_uri = violation.blocked_uri.as_str(),
-                    policy = violation.original_policy.as_str(),
-                    "lightweight popup inline script blocked by CSP"
-                );
-                continue;
+                    .into_violations();
+                let blocked = !enforced.is_empty();
+                for violation in reports.into_iter().chain(enforced) {
+                    body_activity = PopupDocumentLoadBodyActivity::PageCodeOrEventDispatchAttempted;
+                    self.dispatch_lightweight_popup_content_security_policy_violation_event_best_effort(
+                        scope, popup_id, &violation,
+                    );
+                    if !self.lightweight_popup_committed_navigation_task_is_current(task) {
+                        return LightweightPopupClassicScriptAdvance::Completed(body_activity);
+                    }
+                }
+                if blocked {
+                    continue;
+                }
             }
             if !self.lightweight_popup_committed_navigation_task_is_current(task) {
                 return LightweightPopupClassicScriptAdvance::Completed(body_activity);
             }
-            self.mark_child_document_native_script_already_started(script);
             body_activity = PopupDocumentLoadBodyActivity::PageCodeOrEventDispatchAttempted;
             self.execute_lightweight_popup_classic_script_source(
                 scope,
@@ -3476,17 +3412,6 @@ impl PageScriptHost {
 
     fn mark_child_document_native_script_already_started(&mut self, script: DomHandle) {
         let _ = self.dom_host_mut().set_script_already_started(script, true);
-    }
-
-    fn materialize_local_lightweight_popup_script_source(&self, url: &Url) -> Option<String> {
-        match url.scheme() {
-            "http" | "https" => None,
-            "blob" => {
-                let (body, _) = crate::blob::object_url_body_and_type(url.as_str())?;
-                Some(body)
-            }
-            _ => None,
-        }
     }
 
     fn prepare_lightweight_popup_classic_script_load(
@@ -3830,7 +3755,7 @@ impl PageScriptHost {
             anyhow::bail!("failed to allocate popup script wrapper source");
         };
         let Some(function) = v8::Script::compile(scope, source, None)
-            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script))
+            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script).ok())
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
         else {
             anyhow::bail!("v8 failed to materialize popup script wrapper");
@@ -3865,7 +3790,7 @@ impl PageScriptHost {
             ],
             "popup classic script",
         )
-        .is_some();
+        .is_ok();
         self.restore_window_message_source_scope(previous_message_source);
 
         if !self.lightweight_popup_document_owner_is_current(script_document_owner) {
@@ -4016,7 +3941,7 @@ impl PageScriptHost {
             anyhow::bail!("failed to allocate popup javascript URL wrapper");
         };
         let Some(function) = v8::Script::compile(scope, wrapper_source, None)
-            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script))
+            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script).ok())
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
         else {
             anyhow::bail!("v8 failed to compile popup javascript URL wrapper");
@@ -4036,7 +3961,7 @@ impl PageScriptHost {
         crate::context_bootstrap::restore_internal_javascript_url_eval(scope, eval_permit);
         self.restore_window_message_source_scope(previous_message_source);
         restore_active_lightweight_popup_scope(scope, previous_popup);
-        let Some(completion) = completion else {
+        let Ok(completion) = completion else {
             anyhow::bail!("v8 failed to execute popup javascript URL");
         };
         if completion.is_string()
@@ -4292,7 +4217,7 @@ impl PageScriptHost {
         if !self.lightweight_popup_committed_navigation_task_is_current(task) {
             return;
         }
-        if lightweight_popup_should_dispatch_hash_change(old_url, new_url) {
+        if should_dispatch_hash_change(old_url, new_url) {
             self.queue_lightweight_popup_hash_change_event(
                 popup_id,
                 old_url.to_owned(),
@@ -4867,31 +4792,6 @@ fn about_blank_url() -> Url {
     Url::parse("about:blank").expect("about:blank should parse")
 }
 
-fn urls_refer_to_same_document_except_fragment(current: Option<&Url>, target: &Url) -> bool {
-    let Some(current) = current else {
-        return false;
-    };
-    let mut current_without_fragment = current.clone();
-    current_without_fragment.set_fragment(None);
-    let mut target_without_fragment = target.clone();
-    target_without_fragment.set_fragment(None);
-    current_without_fragment == target_without_fragment
-}
-
-fn lightweight_popup_should_dispatch_hash_change(old_url: &str, new_url: &str) -> bool {
-    if old_url == new_url {
-        return false;
-    }
-    let Ok(old) = Url::parse(old_url) else {
-        return false;
-    };
-    let Ok(new) = Url::parse(new_url) else {
-        return false;
-    };
-    urls_refer_to_same_document_except_fragment(Some(&old), &new)
-        && old.fragment() != new.fragment()
-}
-
 fn sync_lightweight_popup_window_location<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
@@ -5170,8 +5070,7 @@ fn popup_document_response_should_ignore_navigation(
     status: u16,
     headers: &[(String, Vec<u8>)],
 ) -> bool {
-    matches!(status, 204 | 205)
-        || moli_web_mime::response_headers_indicate_attachment_download(headers)
+    matches!(status, 204 | 205) || moli_web_mime::response_headers_indicate_raw_document(headers)
 }
 
 fn lightweight_popup_event<'s>(
@@ -5179,7 +5078,6 @@ fn lightweight_popup_event<'s>(
     _window: v8::Local<'s, v8::Object>,
     event_type: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    PlainEventDeclaration::new(v8_string(scope, event_type)?)
-        .bind(scope)
-        .ok()
+    let event_type = v8_string(scope, event_type)?;
+    new_plain_event(scope, event_type).ok()
 }

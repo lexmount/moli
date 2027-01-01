@@ -16,6 +16,7 @@ struct IdbDatabaseDeleteObjectStoreArgs {
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_database_delete_object_store_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -23,7 +24,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_delete_object_store
         return;
     };
     let name = moli_indexeddb::IndexedDbName::from_utf16(parsed.name.0);
-    let database = args.this();
+    let database = instance.target();
     let Some(transaction) = version_change_transaction(scope, database) else {
         return;
     };
@@ -34,9 +35,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_delete_object_store
     let Some(client) = indexed_db_request_sql_client(scope, transaction) else {
         return;
     };
-    let metadata = crate::context_bootstrap::indexed_db::indexed_db_database_store_metadata(
-        scope, database, &name,
-    );
+    let metadata = indexed_db_database_store_metadata(scope, database, &name);
     let result = if let Some(metadata) = metadata {
         schedule_schema_operation(
             scope,
@@ -55,7 +54,9 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_delete_object_store
     };
     match result {
         Ok(()) => {
-            if let Err(error) = remove_database_store_metadata(scope, database, &name) {
+            if let Err(error) =
+                remove_indexed_db_database_store_metadata(scope, database, transaction, &name)
+            {
                 schedule_schema_failure(scope, transaction, error);
                 return;
             }

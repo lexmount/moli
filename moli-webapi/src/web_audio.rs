@@ -39,7 +39,7 @@ const OFFLINE_AUDIO_SAMPLE_RATE_SLOT: &str = "__moliOfflineAudioSampleRate";
 const OFFLINE_AUDIO_CHANNEL_COUNT_SLOT: &str = "__moliOfflineAudioChannelCount";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
+#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable, signature)]
 struct BaseAudioContextNodeFactoryDeclaration {
     #[webapi(accessor_property, getter = context::render_quantum_size_getter)]
     render_quantum_size: (),
@@ -114,7 +114,7 @@ fn audio_node_connect_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(destination) = graph::connect(scope, &args) {
+    if let Some(destination) = graph::connect(scope, args.this(), &args) {
         rv.set(destination.into());
     }
 }
@@ -124,10 +124,10 @@ fn audio_node_disconnect_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    graph::disconnect(scope, &args);
+    graph::disconnect(scope, args.this(), &args);
 }
 
-fn audio_context_sample_rate<'s>(
+pub fn audio_context_sample_rate<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> f64 {
@@ -175,12 +175,12 @@ pub fn set_web_audio_number_slot(
 fn audio_destination_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
+    channels: u32,
 ) -> v8::Local<'s, v8::Object> {
     let node = AudioDestinationNodeObjectDeclaration::default()
         .bind(scope)
         .expect("AudioDestinationNode declaration should bind");
-    graph::initialize_node(scope, node, context);
-    graph::set_destination(scope, context, node);
+    graph::initialize_destination(scope, node, context, channels);
     node
 }
 

@@ -43,7 +43,7 @@ struct PerformanceObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::Performance)]
+#[webapi(interface = web_api_interfaces::Performance, require_prototype)]
 struct WorkerPerformanceObjectDeclaration {
     #[webapi(slot = PERFORMANCE_LAST_ENTRY_ID_SLOT)]
     last_entry_id: f64,
@@ -60,45 +60,45 @@ struct PerformanceObserverRuntimeStateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Performance, enumerable)]
+#[webapi(interface = web_api_interfaces::Performance, enumerable, signature)]
 struct PerformancePrototypeMethodsDeclaration {
-    #[webapi(method, length = 0, callback = performance_now_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_now_callback)]
     now: (),
 
-    #[webapi(method, name = "toJSON", length = 0, callback = performance_to_json_callback)]
+    #[webapi(method, name = "toJSON", length = 0, resolved_callback = performance_to_json_callback)]
     to_json: (),
 
-    #[webapi(method, length = 1, callback = performance_mark_callback)]
+    #[webapi(method, length = 1, resolved_callback = performance_mark_callback)]
     mark: (),
 
-    #[webapi(method, length = 0, callback = performance_clear_marks_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_clear_marks_callback)]
     clear_marks: (),
 
-    #[webapi(method, length = 1, callback = performance_measure_callback)]
+    #[webapi(method, length = 1, resolved_callback = performance_measure_callback)]
     measure: (),
 
-    #[webapi(method, length = 0, callback = performance_clear_measures_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_clear_measures_callback)]
     clear_measures: (),
 
-    #[webapi(method, length = 0, callback = performance_get_entries_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_get_entries_callback)]
     get_entries: (),
 
-    #[webapi(method, length = 1, callback = performance_get_entries_by_type_callback)]
+    #[webapi(method, length = 1, resolved_callback = performance_get_entries_by_type_callback)]
     get_entries_by_type: (),
 
-    #[webapi(method, length = 1, callback = performance_get_entries_by_name_callback)]
+    #[webapi(method, length = 1, resolved_callback = performance_get_entries_by_name_callback)]
     get_entries_by_name: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Performance, enumerable)]
+#[webapi(interface = web_api_interfaces::Performance, enumerable, signature)]
 struct PerformancePrototypeCommonAccessorsDeclaration {
-    #[webapi(accessor_property, getter = performance_time_origin_getter)]
+    #[webapi(accessor_property, resolved_getter = performance_time_origin_getter)]
     time_origin: (),
 }
 
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Performance", enumerable, receiver = web_api_interfaces::Performance::is_instance)]
+#[webapi(fragment, prototype = "Performance", enumerable, receiver = [web_api_interfaces::Performance], signature)]
 struct PerformancePrototypeWindowAccessorsDeclaration {
     #[webapi(accessor_property, getter = super::memory::performance_memory_getter)]
     memory: (),
@@ -161,7 +161,6 @@ pub(in crate::context_bootstrap) fn install_worker_performance_runtime_state<'s>
         global,
         WORKER_PERFORMANCE_OBSERVER_SUPPORTED_ENTRY_TYPES,
     )?;
-    super::super::exposed_interfaces::ensure_intrinsic_interface_constructor(scope, "Performance")?;
 
     let realm_clock = HighResolutionClock::new(monotonic_epoch_millis(), cross_origin_isolated);
     clock::bind(scope, global, realm_clock);
@@ -649,14 +648,11 @@ pub(super) fn performance_timing_snapshot<'s>(
 
 fn performance_time_origin_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::Performance::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    let time_origin = performance_clock(scope, args.this()).time_origin_millis();
+    let time_origin = performance_clock(scope, instance.target()).time_origin_millis();
     rv.set(v8::Number::new(scope, time_origin).into());
 }
 
@@ -674,10 +670,6 @@ fn performance_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if !web_api_interfaces::Performance::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     if let Some(subobject) = super::lazy_subobjects::PerformanceSubobject::from_slot(slot) {
         match super::lazy_subobjects::ensure_performance_subobject(scope, args.this(), subobject) {
             Ok(value) => rv.set(value),
@@ -697,13 +689,27 @@ const PERFORMANCE_ATTRIBUTE_SLOTS: &[&str] = &[
     PERFORMANCE_EVENT_COUNTS_SLOT,
 ];
 
-pub(crate) fn increment_performance_event_count(
-    scope: &mut v8::PinScope<'_, '_>,
+pub(crate) fn increment_performance_event_count<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Object>,
     event_type: &str,
 ) {
     let Some(index) = event_counts_tracked_index(event_type) else {
         return;
     };
+    // Event Timing uses the event's relevant global, even for dispatch into a frame.
+    let Some(context) = event.get_creation_context(scope) else {
+        return;
+    };
+    if context == scope.get_current_context() {
+        increment_tracked_event_count(scope, index);
+    } else {
+        let scope = &mut v8::ContextScope::new(scope, context);
+        increment_tracked_event_count(scope, index);
+    }
+}
+
+fn increment_tracked_event_count(scope: &mut v8::PinScope<'_, '_>, index: usize) {
     let Some(performance) = window_performance_value(scope) else {
         super::window_state::increment_pending_event_count(scope, index);
         return;
@@ -805,10 +811,11 @@ fn ensure_pending_performance_event_counts<'s>(
 
 pub(in crate::context_bootstrap) fn performance_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let performance = args.this();
+    let performance = instance.target();
     let mut timing = None;
     let mut navigation = None;
     if is_window_performance(scope, performance) {

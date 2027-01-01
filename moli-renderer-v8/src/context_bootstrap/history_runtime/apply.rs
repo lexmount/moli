@@ -1,6 +1,4 @@
-use super::super::location_runtime::{
-    location_href_slot, sync_location_object, urls_equal_ignoring_fragment,
-};
+use super::super::location_runtime::{location_href_slot, sync_location_object};
 use super::super::navigation_entry::{
     cache_current_history_state, history_entries, history_index, navigation_current_entry,
     navigation_entries_share_document, set_history_index,
@@ -174,7 +172,9 @@ pub(in crate::context_bootstrap) fn dispatch_history_entry_post_commit_events<'s
                 .old_url
                 .as_deref()
                 .and_then(|old_url| url::Url::parse(old_url).ok())
-                .is_some_and(|old_url| urls_equal_ignoring_fragment(&old_url, &applied.parsed_url));
+                .is_some_and(|old_url| {
+                    moli_url::equal_ignoring_fragment(&old_url, &applied.parsed_url)
+                });
         if let Some(child_handle) = child_handle
             && !is_same_document_traversal
         {
@@ -203,12 +203,26 @@ fn restore_traversal_scroll<'s>(
         return;
     }
 
-    if let Some(navigation) = window_navigation_for_holder(scope, applied.owner)
-        && (super::super::navigation_events::navigation_has_active_scroll_event(scope, navigation)
-            || !super::super::navigation_entry::restore_current_navigation_entry_scroll_position(
-                scope,
-                applied.owner,
-            ))
+    let Some(navigation) = window_navigation_for_holder(scope, applied.owner) else {
+        return;
+    };
+    // A live anchor can have moved since the entry was saved. A missing anchor
+    // or the special top destination still uses the entry's saved position.
+    let has_anchor = applied.parsed_url.fragment().is_some()
+        && window_accessors::window_current_document(scope, applied.owner).is_some_and(
+            |(host, document)| {
+                unsafe { &*host }
+                    .dom_host()
+                    .document_target_element(document)
+                    .is_some()
+            },
+        );
+    if super::super::navigation_events::navigation_has_active_scroll_event(scope, navigation)
+        || has_anchor
+        || !super::super::navigation_entry::restore_current_navigation_entry_scroll_position(
+            scope,
+            applied.owner,
+        )
     {
         super::super::navigation_lifecycle::perform_navigation_scroll_if_needed(
             scope,

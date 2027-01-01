@@ -4,6 +4,46 @@ mod discovery;
 mod review_regressions;
 
 #[test]
+fn borrowed_model_context_getter_materializes_in_the_document_realm() {
+    let mut vm = new_storage_html_test_vm("https://tools.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const get = w => Object.getOwnPropertyDescriptor(w.Document.prototype, 'modelContext').get;
+        const local = get(child).call(document);
+        const foreign = get(window).call(child.document);
+        if (local !== document.modelContext || foreign !== child.document.modelContext ||
+            local === foreign) return 'identity';
+        if (Object.getPrototypeOf(local) !== ModelContext.prototype ||
+            Object.getPrototypeOf(foreign) !== child.ModelContext.prototype) return 'realm';
+        let calls = 0;
+        EventTarget.prototype.addEventListener.call(foreign, 'test', () => ++calls);
+        child.EventTarget.prototype.dispatchEvent.call(foreign, new child.Event('test'));
+        globalThis.foreignContext = foreign;
+        return calls === 1 ? 'ok' : 'dispatch';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let key = crate::util::v8str(scope, "foreignContext");
+        let object = scope
+            .get_current_context()
+            .global(scope)
+            .get(scope, key.into())
+            .unwrap();
+        for name in ["ModelContext", "EventTarget"] {
+            let (owner, _) =
+                crate::context_bootstrap::IntrinsicInterface::constructor_template(scope, name)?;
+            assert!(owner.has_instance(object), "{name}");
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn web_mcp_get_tools_completes_after_the_current_microtasks() {
     let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
     vm.eval(
@@ -572,5 +612,32 @@ fn web_mcp_document_open_rejects_started_execution_and_ignores_late_result() {
         vm.eval_after_selected_page_tasks("probe.join('|') + '|' + savedSignal.aborted")
             .unwrap(),
         "UnknownError|true"
+    );
+}
+
+#[test]
+fn web_mcp_timeout_releases_invocation_and_rejects_the_caller_on_a_live_turn() {
+    use crate::v8_execution_watchdog::{V8ExecutionWatchdog, V8ExecutionWatchdogKind};
+    let _timeout = V8ExecutionWatchdog::override_timeout_for_test(
+        V8ExecutionWatchdogKind::TimerCallback,
+        std::time::Duration::from_millis(150),
+    );
+    let mut vm = new_storage_page_task_executor_test_vm("https://tools.test/");
+    vm.eval(
+        r#"
+        globalThis.effects = [];
+        document.modelContext.registerTool({
+            name: 'slow', description: 'Slow',
+            execute() { effects.push('entered'); for (;;) {} }
+        }).then(() => document.modelContext.getTools())
+          .then(([tool]) => document.modelContext.executeTool(tool, {}))
+          .then(() => effects.push('fulfilled'), error => effects.push(error.name));
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("effects.join(',')")
+            .unwrap(),
+        "entered,UnknownError"
     );
 }

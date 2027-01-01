@@ -2134,6 +2134,12 @@ impl DevToolsError {
     }
 }
 
+impl From<anyhow::Error> for DevToolsError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::new(DevToolsErrorKind::Internal, error)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AutomationEvent {
     TargetCreated(TargetLifecycleEvent),
@@ -2650,6 +2656,8 @@ mod network_resource_type_tests {
     }
 }
 
+pub use moli_fetch::RequestBody as NetworkRequestBody;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NetworkRequestEvent {
     pub target_id: DevToolsTargetId,
@@ -2661,7 +2669,7 @@ pub struct NetworkRequestEvent {
     pub document_url: Option<String>,
     pub method: Option<String>,
     pub request_headers: Vec<(String, String)>,
-    pub request_body: Option<String>,
+    pub request_body: Option<NetworkRequestBody>,
     pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub request_initiator_type: Option<String>,
     pub bidi_request_initiator_type: Option<String>,

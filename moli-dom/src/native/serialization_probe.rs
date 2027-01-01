@@ -4,6 +4,7 @@ use std::cell::Cell;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DomAccessCounts {
     pub clones: usize,
+    pub imported_nodes: usize,
     pub mutable_node_accesses: usize,
     pub mutation_api_entries: usize,
 }
@@ -38,6 +39,7 @@ impl Drop for DomAccessScope {
 
 pub(super) enum Access {
     Clone,
+    ImportNode,
     MutableNode,
     Mutation,
 }
@@ -46,6 +48,7 @@ pub(super) fn record(access: Access) {
         if let Some(mut count) = active.get() {
             match access {
                 Access::Clone => count.clones += 1,
+                Access::ImportNode => count.imported_nodes += 1,
                 Access::MutableNode => count.mutable_node_accesses += 1,
                 Access::Mutation => count.mutation_api_entries += 1,
             }

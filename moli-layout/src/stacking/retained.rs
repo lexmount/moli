@@ -142,7 +142,7 @@ impl OrderIndex {
                     let (owner, mut slots) = stack.pop().unwrap();
                     debug_assert_eq!(owner, id);
                     let mut end = i;
-                    while matches!(events[end - 1], BoxOutline(_) | Scrollbar(_)) {
+                    while matches!(events[end - 1], Scrollbar(_)) {
                         end -= 1;
                     }
                     slots.end = end;
@@ -162,7 +162,7 @@ impl OrderIndex {
     }
     /// Top-layer and positive contexts that own a complete storage suffix
     /// can use the same sequence from first publication through removal.
-    /// Base events retain the permanent phases, including trailing outlines.
+    /// Base events retain the permanent phases.
     pub(crate) fn group_contexts<N: Copy + Debug + Eq + Hash>(
         &mut self,
         world: &LayoutWorld<N>,
@@ -237,11 +237,6 @@ impl OrderIndex {
             group.slot = end;
             group.key.1 = predecessor;
         }
-        for [_, _, outline] in self.flows.values_mut() {
-            if *outline > root.end {
-                *outline -= root.end - end;
-            }
-        }
         events.drain(end..root.end);
         root.end = end;
         root.before.truncate(root.before.len() - self.groups.len());
@@ -253,17 +248,17 @@ impl OrderIndex {
 impl OrderEdit {
     pub(crate) fn new<N: Copy + Debug + Eq + Hash>(
         world: &LayoutWorld<N>,
-        root: Option<LayoutBoxId>,
+        roots: impl IntoIterator<Item = LayoutBoxId>,
     ) -> Self {
-        Self::snapshot(world, root).0
+        Self::snapshot(world, roots).0
     }
 
     fn snapshot<N: Copy + Debug + Eq + Hash>(
         world: &LayoutWorld<N>,
-        root: Option<LayoutBoxId>,
+        roots: impl IntoIterator<Item = LayoutBoxId>,
     ) -> (Self, InlineOrder) {
         let mut nodes = Vec::new();
-        if let Some(root) = root {
+        for root in roots {
             collect(world, root, &mut nodes);
         }
         let slots = nodes.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
@@ -308,12 +303,12 @@ impl OrderEdit {
     pub(crate) fn change<N: Copy + Debug + Eq + Hash>(
         &mut self,
         world: &LayoutWorld<N>,
-        root: Option<LayoutBoxId>,
+        roots: &[LayoutBoxId],
         index: &mut OrderIndex,
         events: &[PaintOrderEvent],
         prefix: usize,
     ) -> Option<usize> {
-        let (updated, inline) = Self::snapshot(world, root);
+        let (updated, inline) = Self::snapshot(world, roots.iter().copied());
         if !self.closed || !updated.closed {
             return None;
         }
@@ -345,6 +340,12 @@ impl OrderEdit {
                 None
             };
         }
+        // A changed order needs a single contiguous insertion or removal.
+        // Disjoint roots share the index only while all their orders match.
+        if roots.len() > 1 {
+            return None;
+        }
+        let root = roots.first().copied();
         // A root edit can replace an entire top-layer context, even with
         // another of exactly the same size. Its paint order is independent
         // of both formatting parents. Other edits need a stable ancestor.

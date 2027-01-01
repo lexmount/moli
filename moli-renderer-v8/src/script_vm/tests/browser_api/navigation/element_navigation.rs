@@ -1137,9 +1137,11 @@ async fn javascript_form_actions_execute_without_serializing_the_entry_list() {
                     ++formDataEvents; event.formData.append('event', 'ignored');
                 }};
                 document.body.append(form); form.submit();
+                globalThis.afterSubmit = formResult;
             "#
             ))
             .unwrap();
+            assert_eq!(vm.eval("String(afterSubmit)").unwrap(), "null");
             advance_page_task_executor_until_eval_equals(
                 &mut vm,
                 &loader,
@@ -1160,6 +1162,50 @@ async fn javascript_form_actions_execute_without_serializing_the_entry_list() {
             assert_eq!(
                 vm.eval("frame.contentWindow.location.href").unwrap(),
                 "about:blank"
+            );
+        }
+    }
+}
+
+#[test]
+fn form_submission_inherits_the_base_target_only_for_missing_attributes() {
+    for kind in ["form", "button", "input"] {
+        for (form_target, submitter_target, expected_popups) in [
+            (None, None, 1),
+            (Some(""), None, 0),
+            (Some("_self"), None, 0),
+            (Some("_blank"), Some(""), 0),
+            (Some("_self"), Some("_blank"), 1),
+        ] {
+            if kind == "form" && submitter_target.is_some() {
+                continue;
+            }
+            let mut vm = new_storage_html_test_vm("https://target-presence.test/source");
+            vm.eval(&format!(
+                r#"
+              const base = document.head.appendChild(document.createElement("base"));
+              base.target = "_blank";
+              const form = document.body.appendChild(document.createElement("form"));
+              form.action = "/submitted";
+              const kind = {kind:?}, formTarget = {form_target}, override = {submitter_target};
+              if (formTarget !== null) form.target = formTarget;
+              if (kind === "form") {{
+                form.submit();
+              }} else {{
+                const control = form.appendChild(document.createElement(kind));
+                control.type = "submit";
+                if (override !== null) control.formTarget = override;
+                control.click();
+              }}
+            "#,
+                form_target = serde_json::to_string(&form_target).unwrap(),
+                submitter_target = serde_json::to_string(&submitter_target).unwrap()
+            ))
+            .unwrap();
+            assert_eq!(
+                vm.take_pending_popup_activations().len(),
+                expected_popups,
+                "{kind}, target={form_target:?}, formtarget={submitter_target:?}"
             );
         }
     }
@@ -1359,5 +1405,26 @@ async fn navigation_event_constructors_convert_webidl_dictionaries_before_initia
         );
         assert_eq!(result["checks"], 146, "{target}: {result}");
         assert_eq!(server.finish_targets().await.len(), 1);
+    }
+}
+
+#[test]
+fn element_window_features_reflect_the_content_attribute() {
+    for (tag, features) in [("a", "split"), ("area", "popup"), ("form", "split, popup")] {
+        let mut vm = new_storage_test_vm("https://target-features.test/source");
+        vm.eval(&format!(
+            r#"
+            const html = document.createElement('html');
+            const head = document.createElement('head'), body = document.createElement('body');
+            html.append(head, body); document.append(html);
+            const el = document.createElement({tag:?});
+            if (el.windowFeatures !== '') throw new Error('missing reflection');
+            el.setAttribute('windowfeatures', 'popup');
+            if (el.windowFeatures !== 'popup') throw new Error('stale getter');
+            el.windowFeatures = {features:?};
+            if (el.getAttribute('windowfeatures') !== {features:?}) throw new Error('stale setter');
+            "#,
+        ))
+        .unwrap();
     }
 }

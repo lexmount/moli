@@ -78,7 +78,7 @@ impl ValueEventKind {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaStreamTrackEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaStreamTrackEvent, enumerable, signature)]
 struct MediaStreamTrackEventPrototype {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, MEDIA_TRACK_SLOT))]
     track: (),
@@ -95,7 +95,7 @@ struct MediaStreamTrackEventInit<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AnimationEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::AnimationEvent, enumerable, signature)]
 struct AnimationEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, ANIMATION_SLOT))]
     animation: (),
@@ -108,7 +108,7 @@ struct AnimationEventPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AnimationPlaybackEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::AnimationPlaybackEvent, enumerable, signature)]
 struct AnimationPlaybackEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, CURRENT_TIME_SLOT))]
     current_time: (),
@@ -117,7 +117,7 @@ struct AnimationPlaybackEventPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TransitionEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::TransitionEvent, enumerable, signature)]
 struct TransitionEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, ANIMATION_SLOT))]
     animation: (),
@@ -130,7 +130,7 @@ struct TransitionEventPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::BlobEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::BlobEvent, enumerable, signature)]
 struct BlobEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, BLOB_SLOT))]
     data: (),
@@ -139,21 +139,21 @@ struct BlobEventPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebGLContextEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::WebGLContextEvent, enumerable, signature)]
 struct WebGlContextEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, STATUS_MESSAGE_SLOT))]
     status_message: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ToolActivatedEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::ToolActivatedEvent, enumerable, signature)]
 struct ToolActivatedEventPrototypeDeclaration {
     #[webapi(accessor_property = "toolName", getter = payload_getter, data = v8str(scope, TOOL_NAME_SLOT))]
     tool_name: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ToolCancelEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::ToolCancelEvent, enumerable, signature)]
 struct ToolCancelEventPrototypeDeclaration {
     #[webapi(accessor_property = "toolName", getter = payload_getter, data = v8str(scope, TOOL_NAME_SLOT))]
     tool_name: (),
@@ -290,7 +290,7 @@ struct TransitionEventInit<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::GamepadEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::GamepadEvent, enumerable, signature)]
 struct GamepadEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, GAMEPAD_SLOT))]
     gamepad: (),
@@ -339,7 +339,7 @@ struct BlobEventInit<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PictureInPictureEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::PictureInPictureEvent, enumerable, signature)]
 struct PictureInPictureEventPrototype {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, PICTURE_IN_PICTURE_WINDOW_SLOT))]
     picture_in_picture_window: (),
@@ -356,7 +356,7 @@ struct PictureInPictureEventInit<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PaymentMethodChangeEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::PaymentMethodChangeEvent, enumerable, signature)]
 struct PaymentMethodChangeEventPrototypeDeclaration {
     #[webapi(accessor_property = "methodName", getter = payload_getter, data = v8str(scope, PAYMENT_METHOD_NAME_SLOT))]
     method_name: (),
@@ -378,7 +378,7 @@ struct PaymentMethodChangeEventInit<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PaymentRequestUpdateEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::PaymentRequestUpdateEvent, enumerable, signature)]
 struct PaymentRequestUpdateEventPrototypeDeclaration {
     #[webapi(method, length = 1, callback = payment_update_with_callback)]
     update_with: (),
@@ -425,14 +425,14 @@ fn string_member<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MIDIMessageEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::MIDIMessageEvent, enumerable, signature)]
 struct MidiMessageEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, MIDI_DATA_SLOT))]
     data: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MIDIConnectionEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::MIDIConnectionEvent, enumerable, signature)]
 struct MidiConnectionEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, MIDI_PORT_SLOT))]
     port: (),
@@ -528,8 +528,7 @@ fn payload_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let key = args.data().to_rust_string_lossy(scope);
-    let target = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated value event receiver");
+    let target = args.this();
     if let Some(value) = event_private_value(scope, target, &key) {
         rv.set(value);
     }

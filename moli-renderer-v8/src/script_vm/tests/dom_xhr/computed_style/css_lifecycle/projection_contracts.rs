@@ -96,6 +96,55 @@ fn animation_container_units_agree_for_cssom_geometry_and_commit_styles() {
 }
 
 #[test]
+fn computed_style_map_measures_animated_container_units_on_first_read_and_resize() {
+    use moli_page_types::LayoutPolicy;
+    for first_read in ["map.get('width')", "new Map(map.entries()).get('width')[0]"] {
+        for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+            let mut vm = new_parsed_test_vm(
+                "https://animation-projection.test/typed-container",
+                r#"<!doctype html>
+            <div id="container" style="container-type: inline-size; width: 200px">
+                <div id="target"></div>
+            </div>"#,
+            );
+            vm.set_layout_policy(policy);
+            vm.eval(
+                &r#"
+            const map = target.computedStyleMap();
+            const motion = target.animate({width: ['0cqw', '100cqw']}, 1000);
+            motion.pause();
+            motion.currentTime = 500;
+            const first = FIRST_READ;
+            const initial = getComputedStyle(target).width;
+            container.style.width = '320px';
+            const read = () => {
+                const current = new Map(map.entries()).get('width')[0];
+                if (map.getAll('width')[0].value !== current.value) return 'inconsistent sample';
+                return JSON.stringify([first.value, first.unit, initial,
+                    current.value, current.unit, getComputedStyle(target).width]);
+            };
+            "#
+                .replace("FIRST_READ", first_read),
+            )
+            .unwrap();
+            if policy == LayoutPolicy::Lazy {
+                // Lazy keeps the original container measurements until publication.
+                assert_eq!(
+                    vm.eval("read()").unwrap(),
+                    r#"[100,"px","100px",100,"px","100px"]"#
+                );
+                vm.publish_layout().unwrap();
+            }
+            assert_eq!(
+                vm.eval("read()").unwrap(),
+                r#"[100,"px","100px",160,"px","160px"]"#,
+                "{policy:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn lazy_pseudo_resolves_container_units_from_an_animated_custom_property() {
     assert_eq!(
         sample(
@@ -227,6 +276,69 @@ fn commit_styles_uses_physical_longhands_and_only_publishes_changes() {
             "#,
         ),
         r#"[0,1,["20px",""],"20px","0px"]"#,
+    );
+}
+
+#[test]
+fn commit_styles_preserves_transform_units_and_custom_property_tokens() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+                @property --Distance { syntax: "<length>"; inherits: false; initial-value: 0px; }
+            </style><div id=box style="width:200px"></div>"#,
+            r#"
+            const map = box.attributeStyleMap;
+            map.set('opacity', CSS.percent(50));
+            const animation = box.animate({
+                opacity: [0, 1],
+                transform: ['translateX(25%)', 'translateX(75%)'],
+                '--Distance': ['10px', '30px'],
+                '--Token': ['alpha', 'beta']
+            }, 1000);
+            animation.pause();
+            animation.currentTime = 500;
+            animation.commitStyles();
+            animation.cancel();
+            const translation = map.get('transform')[0].x;
+            JSON.stringify([
+                map.get('opacity').unit, map.get('opacity').value,
+                translation.unit, translation.value,
+                map.get('--Distance') instanceof CSSUnparsedValue,
+                box.style.getPropertyValue('--Distance'),
+                getComputedStyle(box).getPropertyValue('--Distance'),
+                map.get('--Token') instanceof CSSUnparsedValue,
+                box.style.getPropertyValue('--Token').trim()
+            ]);
+            "#,
+        ),
+        r#"["number",0.5,"percent",50,true,"20px","20px",true,"beta"]"#,
+    );
+}
+
+#[test]
+fn commit_styles_removes_effective_zoom_without_resolving_percentages_or_line_height() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><div id=box style="zoom:2"></div>"#,
+            r#"
+            const animation = box.animate({
+                width: ['10px', '30px'],
+                height: ['10%', '30%'],
+                lineHeight: ['1', '2'],
+                transform: ['translateX(10px)', 'translateX(30px)']
+            }, 1000);
+            animation.pause();
+            animation.currentTime = 500;
+            const sampled = getComputedStyle(box).transform;
+            animation.commitStyles();
+            animation.cancel();
+            JSON.stringify([
+                sampled, box.style.width, box.style.height, box.style.lineHeight,
+                box.style.transform, getComputedStyle(box).transform
+            ]);
+            "#,
+        ),
+        r#"["matrix(1, 0, 0, 1, 20, 0)","20px","20%","1.5","translateX(20px)","matrix(1, 0, 0, 1, 20, 0)"]"#,
     );
 }
 
@@ -416,6 +528,76 @@ fn registered_custom_keyframes_interpolate_substituted_variables() {
             "#,
         ),
         r#"["10px","30px","60px"]"#,
+    );
+}
+
+#[test]
+fn registered_keyframes_resolve_substituted_keywords_and_invalid_values_before_interpolation() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --inherited { syntax: "<number>"; inherits: true; initial-value: 6; }
+              @property --local { syntax: "<number>"; inherits: false; initial-value: 4; }
+              body { --inherited: 12; --local: 8; }
+              #box { --inherited: 90; --local: 90; --bad: 4px; }
+            </style><div id=box data-value=16></div>"#,
+            r#"
+            const results = [];
+            for (const start of [
+                'var(--missing)', 'var(--bad)', 'var(--missing, initial)',
+                'var(--missing, inherit)', 'var(--missing, unset)',
+                'var(--missing, inherit 4)', 'var(--missing, calc(4 + 4))',
+                'attr(data-value number, 40)'
+            ]) {
+                const animation = box.animate({
+                    '--inherited': [start, '20'], '--local': [start, '20']
+                }, 1000);
+                animation.pause();
+                animation.currentTime = 500;
+                const style = getComputedStyle(box);
+                results.push([style.getPropertyValue('--inherited'), style.getPropertyValue('--local')]);
+                animation.cancel();
+            }
+            JSON.stringify(results);
+            "#,
+        ),
+        r#"[["16","12"],["16","12"],["13","12"],["16","14"],["16","12"],["16","12"],["14","14"],["18","18"]]"#,
+    );
+}
+
+#[test]
+fn registered_keyframes_keep_attr_taint_when_referenced_by_an_image() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+              @property --label { syntax: "<string>"; inherits: false; initial-value: "clean.png"; }
+              #box { background-image: image-set(var(--label) 1x); }
+            </style><div id=box data-label="label.png"></div>"#,
+            r#"
+            // Only the origin changes when the animation is committed and
+            // when the same string is written back as a literal.
+            box.style.setProperty('--label', '"label.png"');
+            const animation = box.animate({'--label': ['"clean.png"', 'attr(data-label)']}, 1000);
+            animation.pause();
+            const read = () => {
+                const style = getComputedStyle(box);
+                return [style.getPropertyValue('--label'), style.backgroundImage === 'none'];
+            };
+            const samples = [250, 750, 250, 750].map(time => {
+                animation.currentTime = time;
+                return read();
+            });
+            animation.commitStyles();
+            animation.cancel();
+            samples.push(read());
+            box.style.setProperty('--label', '"label.png"');
+            samples.push(read());
+            box.style.setProperty('--label', '"clean.png"');
+            samples.push(read());
+            JSON.stringify(samples);
+            "#,
+        ),
+        r#"[["\"clean.png\"",false],["\"label.png\"",true],["\"clean.png\"",false],["\"label.png\"",true],["\"label.png\"",true],["\"label.png\"",false],["\"clean.png\"",false]]"#,
     );
 }
 

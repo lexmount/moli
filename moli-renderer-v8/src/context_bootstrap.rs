@@ -26,13 +26,14 @@ mod payment_request;
 #[cfg(feature = "devtools")]
 pub(crate) use close_watchers::process_close_watchers;
 mod constructors;
+pub(crate) mod crash_report;
 mod crypto;
 mod css_fontface_runtime;
 #[cfg(test)]
 pub(crate) use css_fontface_runtime::font_request_discovery_count;
 pub(crate) use css_fontface_runtime::{
     bind_stylesheet_font_face, discover_font_requests, finish_font_face_url_load,
-    publish_font_face_load_changes,
+    font_face_matches_descriptor, new_stylesheet_font_face, publish_font_face_load_changes,
 };
 mod css_runtime;
 pub(crate) mod css_stylesheet_runtime;
@@ -57,6 +58,10 @@ use moli_webapi::picture_in_picture;
 mod picture_in_picture_tests;
 #[cfg(test)]
 pub(crate) use picture_in_picture_tests::closed_window_for_test as closed_picture_in_picture_window_for_test;
+mod video_playback_quality;
+pub(crate) use video_playback_quality::{
+    get_video_playback_quality, new_snapshot as new_video_playback_quality,
+};
 pub(crate) mod web_mcp;
 pub(crate) use history_runtime::state::bind_isolated_window_history_owner;
 mod idle_detection;
@@ -65,6 +70,7 @@ pub(crate) use self::idle_detection::{
     apply_idle_override_to_current_context, retire_idle_detectors_in_current_context,
 };
 mod indexed_db;
+mod indexed_list;
 #[cfg(test)]
 pub(crate) use exposed_interfaces::{
     interface_materialization_count as lazy_constructor_materialization_count,
@@ -75,7 +81,6 @@ pub(crate) use exposed_interfaces::{
     realm_interface_is_materialized,
     storage_interface_materialization_count as lazy_storage_constructor_materialization_count,
 };
-pub(crate) use indexed_db::dispatch_indexed_db_event_callback;
 #[cfg(test)]
 pub(crate) use indexed_db::{
     IndexedDbMetadataSharingProbe, IndexedDbTaskKind, create_sql_database_for_test,
@@ -85,6 +90,7 @@ pub(crate) use indexed_db::{
     indexed_db_transaction_commit_submitted_for_test, indexed_db_transaction_resources_for_test,
     serialize_indexed_db_value_for_test, sql_transaction_handle_for_test,
 };
+pub(crate) use indexed_db::{dispatch_indexed_db_event_callback, has_indexed_db_wrapper_state};
 mod location_history_storage;
 mod location_navigation;
 mod location_runtime;
@@ -135,14 +141,14 @@ mod navigation_traversal_execution;
 mod navigation_traversal_plan;
 mod navigation_window;
 pub(crate) use navigation_bootstrap::window_location_for_holder;
-pub(crate) use navigation_window::runtime_window_dispatch_scope;
+pub(crate) use navigation_window::{runtime_window_dispatch_scope, should_dispatch_hash_change};
 mod navigator_runtime;
 mod platform_object_worlds;
 mod session_history;
 mod shared_event_targets;
-pub(crate) use shared_event_targets::resolve_event_target;
 #[cfg(test)]
 pub(crate) use shared_event_targets::{bind_dispatch_target, bind_shared_target};
+pub(crate) use shared_event_targets::{resolve_event_target, shared_target_owner};
 pub(crate) mod world_wrappers;
 #[cfg(test)]
 pub(crate) use navigator_runtime::{
@@ -174,6 +180,7 @@ pub(crate) use range_algorithms::{
     selection_contains_point,
 };
 mod range_live;
+pub(crate) use range_surface::create_value_range_callback;
 mod range_surface;
 mod resize_observer_runtime;
 pub(crate) use resize_observer_runtime::queue_resize_observer_checks;
@@ -199,7 +206,8 @@ pub(crate) mod viewport_edit;
 pub(crate) use self::storage_access::request_storage_access_with_types;
 pub(crate) use self::window_runtime::{
     LegacyStorageQuotaCallbackOutcome, LegacyStorageQuotaCallbackTask,
-    LegacyStorageQuotaCallbackTaskEffect, window_close_callback, window_noop_callback,
+    LegacyStorageQuotaCallbackTaskEffect, WindowOpenArgs, open_window, window_close_callback,
+    window_noop_callback,
 };
 
 pub use moli_storage_service::DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES;
@@ -285,7 +293,7 @@ mod websocket;
 mod window_accessors;
 pub(crate) use window_accessors::{
     window_closed_value, window_frames_value, window_length_value, window_opener_value,
-    window_parent_value, window_self_value, window_top_value,
+    window_parent_value, window_scroll_position, window_self_value, window_top_value,
 };
 mod window_events;
 mod window_lazy_surface;
@@ -337,8 +345,8 @@ use self::constructors::illegal_constructor_callback;
 pub(crate) use self::constructors::{
     WebTransportErrorClonePayload, WebTransportErrorSource, build_dom_exception_object,
     build_quota_exceeded_error_object, build_web_transport_error_from_clone_payload,
-    dom_exception_clone_fields, ensure_dom_implementation_singleton, new_dom_error_value,
-    new_dom_exception_value, new_most_derived_dom_exception_value, new_quota_exceeded_error_value,
+    dom_exception_clone_fields, new_dom_error_value, new_dom_exception_value,
+    new_dom_implementation, new_most_derived_dom_exception_value, new_quota_exceeded_error_value,
     quota_exceeded_error_clone_fields, throw_dom_exception_value,
     web_transport_error_clone_payload_from_object,
 };
@@ -349,10 +357,7 @@ pub(crate) use self::css_stylesheet_runtime::{
     initialize_css_style_sheet_rules_from_text, new_css_style_sheet_object,
     new_style_sheet_list_object, set_css_style_sheet_href, set_css_style_sheet_origin_clean,
     set_css_style_sheet_owner_node, set_style_sheet_list_contents,
-    sync_constructed_css_style_sheet_rules_from_text,
-    sync_css_style_sheet_document_adopted_owner_tracking,
-    sync_css_style_sheet_media_list_from_owner,
-    sync_css_style_sheet_shadow_root_adopted_owner_tracking,
+    sync_constructed_css_style_sheet_rules_from_text, sync_css_style_sheet_adopted_owner_tracking,
 };
 pub(crate) use self::dom_rect::build_dom_rect_object;
 pub(crate) use self::dom_rect_list::build_dom_rect_list_object;
@@ -377,16 +382,13 @@ pub(crate) fn build_encoded_chunk_from_clone_payload<'s>(
 }
 
 pub(crate) use self::events::{
-    EVENT_DISPATCHING_SLOT, EVENT_PASSIVE_SLOT, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT,
-    EVENT_STOP_PROPAGATION_SLOT, EventWorldPolicy, clear_event_composed_path,
-    construct_original_error_event, construct_original_message_event, construct_worker_error_event,
-    error_event_handler_arguments, event_attribute, event_backing, event_bool_attribute,
-    event_callback_values, event_initialized, event_internal_bool_flag, event_is_dispatching,
+    EventWorldPolicy, clear_event_composed_path, construct_original_error_event,
+    construct_original_message_event, construct_worker_error_event, error_event_handler_arguments,
+    event_attribute, event_backing, event_bool_attribute, event_callback_values,
     event_is_mouse_event, event_private_value, initialize_event_object,
     initialize_native_security_policy_violation_event, mark_agent_submit_event, mark_event_trusted,
-    new_event_state, new_event_wrapper, node_event_callback_values, set_event_composed_path,
-    set_event_internal_flag, set_event_private_value, set_event_trusted,
-    submit_event_submitter_value,
+    new_event_state, new_event_wrapper, node_event_callback_values, set_event_private_value,
+    set_event_trusted, submit_event_submitter_value,
 };
 #[cfg(all(test, feature = "devtools"))]
 pub(crate) use self::file_api::drag_data_read_count_for_test;
@@ -414,7 +416,7 @@ pub(crate) use self::file_api::{
     finish_file_reader_read, flush_one_pending_file_reading_task, queue_file_reading_task,
     selected_file_from_object, set_file_relative_path,
 };
-pub(crate) use self::form_data_runtime::form_data_request_body;
+pub(crate) use self::form_data_runtime::{EncodedSubmissionBody, form_data_request_body};
 pub(crate) use self::geometry_clone::{
     GeometryClonePayload, build_geometry_object_from_clone_payload,
     build_geometry_quad_from_cloned_points, geometry_clone_payload_from_instance,
@@ -472,13 +474,14 @@ pub(crate) use self::media_queries::SimpleObjectEventListenerInspectorSnapshot;
 #[cfg(feature = "devtools")]
 pub(crate) use self::media_queries::simple_event_target_inspector_listener_snapshots;
 pub(crate) use self::media_queries::{
-    ResolvedSimpleEventTarget, dispatch_media_query_events, dispatch_simple_event_target_event,
-    dispatch_simple_event_target_event_collecting_errors,
+    ResolvedSimpleEventTarget, SimpleEventListenerRegistry, dispatch_media_query_events,
+    dispatch_simple_event_target_event, dispatch_simple_event_target_event_collecting_errors,
     dispatch_simple_event_target_event_with_ancestors,
     dispatch_simple_event_target_event_with_checkpoint, initialize_simple_event_target,
-    install_simple_event_target_handlers, simple_event_target_handler_getter_callback,
-    simple_event_target_handler_setter_callback, simple_object_event_listeners_snapshot,
-    simple_object_event_set_handler, simple_object_has_event_listeners,
+    install_simple_event_target_handlers, invoke_simple_event_target_phase,
+    simple_event_target_handler_getter_callback, simple_event_target_handler_setter_callback,
+    simple_object_event_listeners_snapshot, simple_object_event_set_handler,
+    simple_object_has_event_listeners,
 };
 pub(crate) use self::message_ports::current_message_port_registry;
 use self::message_ports::schedule_scope_callback;
@@ -577,7 +580,7 @@ pub(crate) use self::stream_adapter::{
     begin_readable_stream_body_consumption, cancel_readable_stream, close_stream,
     enqueue_byte_chunk, error_stream, maybe_pull_stream, prepare_readable_stream_read_with_steps,
     readable_stream_disturbed, readable_stream_error, readable_stream_has_pipe_owner,
-    readable_stream_locked, require_internal_stream_value,
+    readable_stream_locked,
 };
 pub(crate) use self::streams::{
     ReadableStreamClonePayload, TransformStreamClonePayload, WritableStreamClonePayload,
@@ -636,8 +639,8 @@ pub(super) use super::{
 use crate::web_api_interfaces;
 use anyhow::{Result, anyhow};
 pub(crate) use exposed_interfaces::{
-    NodeInterface, ensure_intrinsic_interface_constructor, ensure_intrinsic_interface_prototype,
-    has_intrinsic_interface_registry,
+    IntrinsicInterface, ensure_intrinsic_interface_constructor,
+    ensure_intrinsic_interface_prototype, has_intrinsic_interface_registry,
 };
 pub(crate) use moli_web_storage::web_storage_area_key_for_storage_key;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -694,8 +697,9 @@ pub(crate) fn build_lightweight_popup_window_navigator_object<'s>(
 
 fn find_constructor_spec(name: &str) -> Result<self::specs::ConstructorSpec> {
     constructor_specs()
-        .into_iter()
+        .iter()
         .find(|spec| spec.interface.name() == name)
+        .copied()
         .ok_or_else(|| anyhow!("missing context bootstrap constructor spec `{name}`"))
 }
 
@@ -729,13 +733,7 @@ pub(crate) fn install_worker_lazy_exposed_interfaces<'s>(
     realm_kind: exposed_interfaces::RealmKind,
     secure_context: bool,
 ) -> Result<()> {
-    exposed_interfaces::install_worker_exposed_interfaces(
-        scope,
-        global,
-        realm_kind,
-        secure_context,
-        constructor_specs(),
-    )
+    exposed_interfaces::install_worker_exposed_interfaces(scope, global, realm_kind, secure_context)
 }
 
 /// `[SecureContext] readonly attribute CacheStorage caches` comes from a
@@ -765,7 +763,7 @@ pub(crate) fn prepare_worker_event_target_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     realm_kind: exposed_interfaces::RealmKind,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
-    exposed_interfaces::prepare_worker_event_target_template(scope, realm_kind, constructor_specs())
+    exposed_interfaces::prepare_worker_event_target_template(scope, realm_kind)
 }
 
 pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s>(
@@ -801,8 +799,8 @@ pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s
             exposed_interfaces::install_interface_template_metadata(
                 scope,
                 template,
-                "StorageManager",
-            );
+                spec.interface,
+            )?;
             template
         }
         "AbortSignal" => {
@@ -811,8 +809,8 @@ pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s
             exposed_interfaces::install_interface_template_metadata(
                 scope,
                 template,
-                spec.interface.name(),
-            );
+                spec.interface,
+            )?;
             template
         }
         "AbortController" => {
@@ -821,8 +819,8 @@ pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s
             exposed_interfaces::install_interface_template_metadata(
                 scope,
                 template,
-                spec.interface.name(),
-            );
+                spec.interface,
+            )?;
             template
         }
         "EventSource" => build_constructor_template_with_callback(
@@ -875,13 +873,13 @@ pub(in crate::context_bootstrap) struct GlobalCachesAccessorDeclaration {
 struct WorkerBase64OperationsDeclaration {
     #[webapi(
         method,
-        callback = self::window_runtime::window_btoa_callback,
+        callback = self::window_runtime::global_btoa_callback,
         length = 1
     )]
     btoa: (),
     #[webapi(
         method,
-        callback = self::window_runtime::window_atob_callback,
+        callback = self::window_runtime::global_atob_callback,
         length = 1
     )]
     atob: (),
@@ -899,7 +897,7 @@ pub(crate) fn install_worker_base64_runtime_state<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AbortSignal, enumerable)]
+#[webapi(interface = web_api_interfaces::AbortSignal, enumerable, signature)]
 struct WorkerAbortSignalTemplateDeclaration {
     #[webapi(
         static_method = "abort",
@@ -937,8 +935,8 @@ struct WorkerAbortSignalTemplateDeclaration {
 
     #[webapi(
         accessor_property,
-        resolved_getter = abort_signal_events::onabort_getter,
-        resolved_setter = abort_signal_events::onabort_setter
+        getter = abort_signal_events::onabort_getter,
+        setter = abort_signal_events::onabort_setter
     )]
     onabort: (),
 }
@@ -946,6 +944,7 @@ struct WorkerAbortSignalTemplateDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::AbortController,
+    signature,
     constructor_callback = crate::worker::abort::worker_abort_controller_constructor_callback,
     constructor_length = 0,
     enumerable)]
@@ -1127,14 +1126,6 @@ fn worker_crypto_lazy_getter_callback<'s>(
             &format!("Failed to materialize worker crypto: {error}"),
         ),
     }
-}
-
-pub(crate) fn initialize_worker_file_realm_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
-) -> Result<()> {
-    self::resize_observer_runtime::initialize_resize_observer_runtime_state(scope, global)?;
-    Ok(())
 }
 
 pub(crate) fn install_worker_script_url_runtime_state(

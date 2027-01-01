@@ -14,94 +14,94 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MutationObserver, enumerable)]
+#[webapi(interface = web_api_interfaces::MutationObserver, enumerable, signature)]
 struct MutationObserverTemplateMethodsDeclaration {
-    #[webapi(method, length = 1, callback = observer_runtime::mutation_observer_observe_callback)]
+    #[webapi(method, length = 1, resolved_callback = observer_runtime::mutation_observer_observe_callback)]
     observe: (),
 
     #[webapi(
         method,
         length = 0,
-        callback = observer_runtime::mutation_observer_disconnect_callback
+        resolved_callback = observer_runtime::mutation_observer_disconnect_callback
     )]
     disconnect: (),
 
     #[webapi(
         method,
         length = 0,
-        callback = observer_runtime::mutation_observer_take_records_callback
+        resolved_callback = observer_runtime::mutation_observer_take_records_callback
     )]
     take_records: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IntersectionObserver, enumerable)]
+#[webapi(interface = web_api_interfaces::IntersectionObserver, enumerable, signature)]
 struct IntersectionObserverTemplateMethodsDeclaration {
     #[webapi(
         method,
         length = 1,
-        callback = observer_runtime::intersection_observer_observe_callback
+        resolved_callback = observer_runtime::intersection_observer_observe_callback
     )]
     observe: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = observer_runtime::intersection_observer_unobserve_callback
+        resolved_callback = observer_runtime::intersection_observer_unobserve_callback
     )]
     unobserve: (),
 
     #[webapi(
         method,
         length = 0,
-        callback = observer_runtime::intersection_observer_disconnect_callback
+        resolved_callback = observer_runtime::intersection_observer_disconnect_callback
     )]
     disconnect: (),
 
     #[webapi(
         method,
         length = 0,
-        callback = observer_runtime::intersection_observer_take_records_callback
+        resolved_callback = observer_runtime::intersection_observer_take_records_callback
     )]
     take_records: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaQueryList, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaQueryList, enumerable, signature)]
 struct MediaQueryListTemplateMethodsDeclaration {
-    #[webapi(method, length = 1, callback = media_query_list_add_listener_callback)]
+    #[webapi(method, length = 1, resolved_callback = media_query_list_add_listener_callback)]
     add_listener: (),
 
-    #[webapi(method, length = 1, callback = media_query_list_remove_listener_callback)]
+    #[webapi(method, length = 1, resolved_callback = media_query_list_remove_listener_callback)]
     remove_listener: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ResizeObserver, enumerable)]
+#[webapi(interface = web_api_interfaces::ResizeObserver, enumerable, signature)]
 struct ResizeObserverTemplateMethodsDeclaration {
-    #[webapi(method, length = 1, callback = resize_observer_observe_callback)]
+    #[webapi(method, length = 1, resolved_callback = resize_observer_observe_callback)]
     observe: (),
 
-    #[webapi(method, length = 1, callback = resize_observer_unobserve_callback)]
+    #[webapi(method, length = 1, resolved_callback = resize_observer_unobserve_callback)]
     unobserve: (),
 
-    #[webapi(method, length = 0, callback = resize_observer_disconnect_callback)]
+    #[webapi(method, length = 0, resolved_callback = resize_observer_disconnect_callback)]
     disconnect: (),
 
-    #[webapi(method, length = 0, callback = resize_observer_take_records_callback)]
+    #[webapi(method, length = 0, resolved_callback = resize_observer_take_records_callback)]
     take_records: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PerformanceObserver, enumerable)]
+#[webapi(interface = web_api_interfaces::PerformanceObserver, enumerable, signature)]
 struct PerformanceObserverTemplateMethodsDeclaration {
-    #[webapi(method, length = 0, callback = performance_observer_observe_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_observer_observe_callback)]
     observe: (),
 
-    #[webapi(method, length = 0, callback = performance_observer_disconnect_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_observer_disconnect_callback)]
     disconnect: (),
 
-    #[webapi(method, length = 0, callback = performance_observer_take_records_callback)]
+    #[webapi(method, length = 0, resolved_callback = performance_observer_take_records_callback)]
     take_records: (),
 }
 
@@ -140,6 +140,10 @@ pub(super) fn install_observer_template_bindings<'s>(
         "ReportingObserver" => {
             let proto = template.prototype_template(scope);
             super::reporting_observer::ReportingObserverPrototypeDeclaration::initialize_prototype_template(scope, proto);
+        }
+        "CrashReportContext" => {
+            let proto = template.prototype_template(scope);
+            super::crash_report::CrashReportPrototype::initialize_prototype_template(scope, proto);
         }
         "ReportBody" | "CSPViolationReportBody" | "PermissionsPolicyViolationReportBody" => {
             super::reporting_observer::records::install_body_template(scope, template, spec_name);

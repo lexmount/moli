@@ -225,8 +225,7 @@ mod tests {
             websocket_socket_id: None,
             method: "POST".to_owned(),
             request_headers: vec![("content-type".to_owned(), "text/plain".to_owned())].into(),
-            request_body: Some("payload".to_owned()),
-            request_body_bytes: Some(bytes::Bytes::from(b"payload".to_vec())),
+            request_body: Some(bytes::Bytes::from(b"payload".to_vec()).into()),
             resource_type: SubresourceResourceType::Fetch,
             request_cookie_report: None,
         }
@@ -259,8 +258,8 @@ mod tests {
         assert_eq!(output.request(), &info.request_data());
         assert_eq!(output.request().url.as_str(), "https://example.com/api");
         assert_eq!(
-            output.request().body_bytes.as_ref().unwrap().as_ptr(),
-            info.request_body_bytes.as_ref().unwrap().as_ptr(),
+            output.request().body.as_ref().unwrap().as_ptr(),
+            info.request_body.as_ref().unwrap().as_ptr(),
             "the pause output must share the original upload allocation"
         );
         assert_eq!(output.resource_type(), SubresourceResourceType::Fetch);

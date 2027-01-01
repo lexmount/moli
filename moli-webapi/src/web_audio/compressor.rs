@@ -25,7 +25,7 @@ struct ObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DynamicsCompressorNode, enumerable)]
+#[webapi(interface = web_api_interfaces::DynamicsCompressorNode, signature, enumerable)]
 struct PrototypeDeclaration {
     #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, THRESHOLD))]
     threshold: (),
@@ -121,7 +121,7 @@ fn bind_node<'s>(
         (options.release, 0.25, 0.0, 1.0),
     ]
     .map(|(value, default, min, max)| {
-        let param = audio_param(scope, default, min, max);
+        let param = audio_param(scope, context, default, min, max);
         if let Some(value) = value {
             audio_param::set_value(scope, param, value);
         }

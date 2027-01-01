@@ -1,8 +1,7 @@
 //! Native scheduled-source bindings for the partial audio backend.
 //!
-//! Store source properties and scheduling state without sending newly exposed
-//! sources through the legacy oscillator fingerprint. PCM playback and timed
-//! `ended` dispatch still need a rendering backend.
+//! Buffer acquisition and source scheduling are shared across offline and
+//! realtime contexts.
 
 use super::*;
 use crate::event_target::simple_object_event_set_handler;
@@ -30,39 +29,39 @@ struct BufferSourceObjectDeclaration {}
 struct ConstantSourceObjectDeclaration {}
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AudioScheduledSourceNode, enumerable)]
+#[webapi(interface = web_api_interfaces::AudioScheduledSourceNode, enumerable, signature)]
 struct ScheduledSourcePrototypeDeclaration {
-    #[webapi(method, length = 0, callback = start)]
+    #[webapi(method, length = 0, resolved_callback = start)]
     start: (),
-    #[webapi(method, length = 0, callback = stop)]
+    #[webapi(method, length = 0, resolved_callback = stop)]
     stop: (),
-    #[webapi(accessor_property, getter = onended_getter, setter = onended_setter)]
+    #[webapi(accessor_property, resolved_getter = onended_getter, resolved_setter = onended_setter)]
     onended: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AudioBufferSourceNode, enumerable)]
+#[webapi(interface = web_api_interfaces::AudioBufferSourceNode, enumerable, signature)]
 struct BufferSourcePrototypeDeclaration {
-    #[webapi(accessor_property, getter = slot_getter, setter = buffer_setter, data = v8str(scope, BUFFER))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = buffer_setter, data = v8str(scope, BUFFER))]
     buffer: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, PLAYBACK_RATE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, PLAYBACK_RATE))]
     playback_rate: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, DETUNE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, DETUNE))]
     detune: (),
-    #[webapi(accessor_property = "loop", getter = slot_getter, setter = loop_setter, data = v8str(scope, LOOP))]
+    #[webapi(accessor_property = "loop", resolved_getter = slot_getter, resolved_setter = loop_setter, data = v8str(scope, LOOP))]
     looping: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = loop_time_setter, data = v8str(scope, LOOP_START))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = loop_time_setter, data = v8str(scope, LOOP_START))]
     loop_start: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = loop_time_setter, data = v8str(scope, LOOP_END))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = loop_time_setter, data = v8str(scope, LOOP_END))]
     loop_end: (),
-    #[webapi(method, length = 0, callback = buffer_start)]
+    #[webapi(method, length = 0, resolved_callback = buffer_start)]
     start: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ConstantSourceNode, enumerable)]
+#[webapi(interface = web_api_interfaces::ConstantSourceNode, enumerable, signature)]
 struct ConstantSourcePrototypeDeclaration {
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, OFFSET))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, OFFSET))]
     offset: (),
 }
 
@@ -257,12 +256,19 @@ pub fn constant_source_constructor_callback<'s>(
 
 fn source_param<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
     default: f64,
     value: f64,
     rate: &'static str,
     fixed: bool,
 ) -> v8::Local<'s, v8::Object> {
-    let param = audio_param(scope, default, -f64::from(f32::MAX), f64::from(f32::MAX));
+    let param = audio_param(
+        scope,
+        context,
+        default,
+        -f64::from(f32::MAX),
+        f64::from(f32::MAX),
+    );
     audio_param::set_value(scope, param, value as f32);
     audio_param::initialize_rate(scope, param, rate, fixed);
     param
@@ -290,8 +296,8 @@ fn initialize_buffer_source<'s>(
     );
     set_web_audio_number_slot(scope, node, LOOP_START, options.loop_start);
     set_web_audio_number_slot(scope, node, LOOP_END, options.loop_end);
-    let playback_rate = source_param(scope, 1.0, options.playback_rate, "k-rate", true);
-    let detune = source_param(scope, 0.0, options.detune, "k-rate", true);
+    let playback_rate = source_param(scope, context, 1.0, options.playback_rate, "k-rate", true);
+    let detune = source_param(scope, context, 0.0, options.detune, "k-rate", true);
     set_private_value(scope, node, PLAYBACK_RATE, playback_rate.into());
     set_private_value(scope, node, DETUNE, detune.into());
 }
@@ -304,7 +310,7 @@ fn initialize_constant_source<'s>(
 ) {
     graph::initialize_node(scope, node, context);
     initialize_scheduling(scope, node);
-    let param = source_param(scope, 1.0, offset, "a-rate", false);
+    let param = source_param(scope, context, 1.0, offset, "a-rate", false);
     set_private_value(scope, node, OFFSET, param.into());
 }
 
@@ -313,10 +319,15 @@ pub fn create_buffer_source<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
+    let context = args.this();
+    let realm = context
+        .get_creation_context(scope)
+        .expect("Audio context realm");
+    let scope = &mut v8::ContextScope::new(scope, realm);
     let node = BufferSourceObjectDeclaration::default()
         .bind(scope)
         .expect("BufferSource declaration should bind");
-    initialize_buffer_source(scope, node, args.this(), BufferSourceOptions::default());
+    initialize_buffer_source(scope, node, context, BufferSourceOptions::default());
     rv.set(node.into());
 }
 
@@ -325,26 +336,33 @@ pub fn create_constant_source<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
+    let context = args.this();
+    let realm = context
+        .get_creation_context(scope)
+        .expect("Audio context realm");
+    let scope = &mut v8::ContextScope::new(scope, realm);
     let node = ConstantSourceObjectDeclaration::default()
         .bind(scope)
         .expect("ConstantSource declaration should bind");
-    initialize_constant_source(scope, node, args.this(), 1.0);
+    initialize_constant_source(scope, node, context, 1.0);
     rv.set(node.into());
 }
 
 fn slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    if let Some(value) = get_private_value(scope, args.this(), &slot) {
+    if let Some(value) = get_private_value(scope, instance.target(), &slot) {
         rv.set(value);
     }
 }
 
 fn buffer_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -359,7 +377,7 @@ fn buffer_setter<'s>(
             return;
         }
     };
-    let node = args.this();
+    let node = instance.target();
     if value.is_some()
         && get_private_value(scope, node, BUFFER_SET)
             .is_some_and(|value| value.boolean_value(scope))
@@ -404,6 +422,7 @@ struct LoopArgs {
 
 fn loop_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -412,7 +431,7 @@ fn loop_setter<'s>(
     };
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         LOOP,
         v8::Boolean::new(scope, parsed.value).into(),
     );
@@ -427,6 +446,7 @@ struct LoopTimeArgs {
 
 fn loop_time_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -435,7 +455,7 @@ fn loop_time_setter<'s>(
     };
     let slot = args.data().to_rust_string_lossy(scope);
     let value = v8::Number::new(scope, parsed.value);
-    set_private_value(scope, args.this(), &slot, value.into());
+    set_private_value(scope, instance.target(), &slot, value.into());
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -447,28 +467,30 @@ struct WhenArgs {
 
 fn start<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<WhenArgs>(scope, &args) else {
         return;
     };
-    if graph::start_source(scope, args.this(), parsed.when, &[])
-        && web_api_interfaces::AudioBufferSourceNode::is_instance(scope, args.this())
+    if graph::start_source(scope, instance.target(), parsed.when, &[])
+        && web_api_interfaces::AudioBufferSourceNode::is_instance(scope, instance.target())
     {
-        record_buffer_start(scope, args.this(), 0.0, f64::INFINITY);
+        record_buffer_start(scope, instance.target(), 0.0, f64::INFINITY);
     }
 }
 
 fn stop<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<WhenArgs>(scope, &args) else {
         return;
     };
-    graph::stop_source(scope, args.this(), parsed.when);
+    graph::stop_source(scope, instance.target(), parsed.when);
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -484,13 +506,14 @@ struct BufferStartArgs {
 
 fn buffer_start<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<BufferStartArgs>(scope, &args) else {
         return;
     };
-    let node = args.this();
+    let node = instance.target();
     let offset = parsed.offset.unwrap_or(0.0);
     if !graph::start_source(
         scope,
@@ -527,27 +550,34 @@ fn acquire_buffer<'s>(
     buffer: v8::Local<'s, v8::Object>,
 ) {
     let rate = buffer::sample_rate(scope, buffer);
-    let content = buffer::acquire(scope, buffer);
     set_web_audio_number_slot(scope, node, ACQUIRED_SAMPLE_RATE, rate);
+    #[cfg(feature = "audio-ext")]
+    if graph::realtime::start(scope, node, buffer) {
+        return;
+    }
+    let content = buffer::acquire(scope, buffer);
     set_private_value(scope, node, ACQUIRED_BUFFER, content.into());
 }
 
 fn onended_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     rv.set(
-        get_private_value(scope, args.this(), ONENDED).unwrap_or_else(|| v8::null(scope).into()),
+        get_private_value(scope, instance.target(), ONENDED)
+            .unwrap_or_else(|| v8::null(scope).into()),
     );
 }
 
 fn onended_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
-    simple_object_event_set_handler(scope, args.this(), "ended", ONENDED, args.get(0));
+    simple_object_event_set_handler(scope, instance.target(), "ended", ONENDED, args.get(0));
 }
 
 pub fn needs_rendering_backend<'s>(
@@ -565,6 +595,31 @@ pub(super) fn render_buffer_source<'s>(
     context_rate: f64,
     remaining_samples: &mut usize,
 ) -> Result<dsp::BufferSource, dsp::RenderError> {
+    let duration = web_audio_number_slot(scope, node, START_DURATION).unwrap_or(f64::INFINITY);
+    let samples = if duration > 0.0
+        && schedule.overlaps(frames)
+        && let Some(channels) = web_audio_array_slot(scope, node, ACQUIRED_BUFFER)
+    {
+        buffer::render_channels(scope, channels, remaining_samples)?
+    } else {
+        Vec::new()
+    };
+    Ok(buffer_source(
+        scope,
+        node,
+        schedule,
+        context_rate,
+        samples.into(),
+    ))
+}
+
+pub(super) fn buffer_source<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    schedule: dsp::BufferSourceSchedule,
+    context_rate: f64,
+    samples: std::sync::Arc<[Vec<f32>]>,
+) -> dsp::BufferSource {
     let sample_rate =
         web_audio_number_slot(scope, node, ACQUIRED_SAMPLE_RATE).unwrap_or(context_rate);
     let offset = web_audio_number_slot(scope, node, START_OFFSET).unwrap_or(0.0);
@@ -577,17 +632,9 @@ pub(super) fn render_buffer_source<'s>(
                 web_audio_number_slot(scope, node, LOOP_END).unwrap_or(0.0),
             )
         });
-    let samples = if duration > 0.0
-        && schedule.overlaps(frames)
-        && let Some(channels) = web_audio_array_slot(scope, node, ACQUIRED_BUFFER)
-    {
-        buffer::render_channels(scope, channels, remaining_samples)?
-    } else {
-        Vec::new()
-    };
     let parameters = buffer_source_parameters(scope, node)
         .map(|parameter| audio_param::render_value(scope, parameter, context_rate));
-    Ok(dsp::BufferSource::new(
+    dsp::BufferSource::new(
         samples,
         parameters,
         dsp::BufferSourceOptions {
@@ -598,7 +645,7 @@ pub(super) fn render_buffer_source<'s>(
             duration,
             loop_points,
         },
-    ))
+    )
 }
 
 pub(super) fn buffer_source_parameters<'s>(

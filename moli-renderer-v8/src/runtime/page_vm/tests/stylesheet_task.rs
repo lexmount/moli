@@ -2,10 +2,9 @@ use super::*;
 
 use crate::page_task_queue::{
     PageConnectedStyleEventTargetEffect, PageConnectedStyleLoadDelayEffect,
-    PageDomManipulationTurnAction, PageNetworkingTurnAction, PageStylesheetNetworkingTargetEffect,
-    RendererOwnerWakeSource, RendererPageConnectedStyleEventTask,
+    PageDomManipulationTurnAction, PageNetworkingTurnAction, RendererOwnerWakeSource,
+    RendererPageConnectedStyleEventTask,
 };
-use crate::runtime::PageTaskCompletion;
 
 fn take_next_style_element_event_task_for_test(
     page_vm: &mut PageVm,
@@ -759,10 +758,10 @@ probe.className = 'replayed-import';
             page_vm
                 .vm_mut()
                 .eval(&format!("{invalidate_root}; 'invalidated'"))?;
-            let outcome = page_vm.apply_selected_page_stylesheet_networking_turn(completion)?;
+            let outcome = page_vm.apply_selected_page_resource_completion_turn(completion)?;
             assert_eq!(
-                outcome.action.target_effect,
-                PageStylesheetNetworkingTargetEffect::AppliedToCurrentOwner
+                outcome.action.document_effect,
+                PageResourceCompletionDocumentEffect::AppliedToCurrentOwner
             );
             assert_ne!(
                 page_vm.vm_mut().eval("getComputedStyle(probe).color")?,
@@ -1253,10 +1252,10 @@ document.head.append(physical);
         let task = page_vm
             .take_stylesheet_networking_body_task_for_test()
             .expect("the physical stylesheet completion must remain in its Networking source");
-        let outcome = page_vm.apply_selected_page_stylesheet_networking_turn(task)?;
+        let outcome = page_vm.apply_selected_page_resource_completion_turn(task)?;
         page_vm
             .finish_selected_page_networking_task(
-                PageNetworkingTurnAction::StylesheetCompletion(outcome.action),
+                PageNetworkingTurnAction::ResourceCompletion(outcome.action),
                 &loader,
             )
             .await?;
@@ -1298,10 +1297,10 @@ document.head.append(link);
         let task = page_vm
             .take_stylesheet_networking_body_task_for_test()
             .expect("one exact stylesheet Networking body should be ready");
-        let outcome = page_vm.apply_selected_page_stylesheet_networking_turn(task)?;
+        let outcome = page_vm.apply_selected_page_resource_completion_turn(task)?;
         assert_eq!(
-            outcome.action.target_effect,
-            PageStylesheetNetworkingTargetEffect::AppliedToCurrentOwner
+            outcome.action.document_effect,
+            PageResourceCompletionDocumentEffect::AppliedToCurrentOwner
         );
         assert_eq!(
             stylesheet_checkpoint_marker(&mut page_vm, "__stylesheetBodyCheckpoint")?,
@@ -1321,10 +1320,10 @@ document.head.append(link);
             page_vm.has_ready_dom_manipulation_task_for_test(),
             "the body may publish the later link event without executing it",
         );
-        assert!(matches!(
-            outcome.action.into_page_task_completion(),
-            PageTaskCompletion::CheckpointOnly
-        ));
+        assert_eq!(
+            outcome.action.body_activity,
+            PageResourceCompletionBodyActivity::NoPageCodeOrEventDispatch
+        );
         server.await.expect("stylesheet fixture server");
         Ok::<_, anyhow::Error>(())
     })
@@ -1577,10 +1576,10 @@ document.write('<!doctype html><html><head><link id="replacement-blocker" rel="s
         );
         assert!(!page_vm.vm().document_runtime.has_pending_style_loads());
 
-        let outcome = page_vm.apply_selected_page_stylesheet_networking_turn(stale_task)?;
+        let outcome = page_vm.apply_selected_page_resource_completion_turn(stale_task)?;
         assert_eq!(
-            outcome.action.target_effect,
-            PageStylesheetNetworkingTargetEffect::RecordedForStaleOwner
+            outcome.action.document_effect,
+            PageResourceCompletionDocumentEffect::DiscardedStaleOwner { current_owner: None }
         );
         assert_eq!(
             page_vm
@@ -1615,7 +1614,7 @@ document.write('<!doctype html><html><head><link id="replacement-blocker" rel="s
         );
         page_vm
             .finish_selected_page_networking_task(
-                PageNetworkingTurnAction::StylesheetCompletion(outcome.action),
+                PageNetworkingTurnAction::ResourceCompletion(outcome.action),
                 &loader,
             )
             .await?;

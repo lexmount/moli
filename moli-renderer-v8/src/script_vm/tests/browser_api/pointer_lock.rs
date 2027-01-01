@@ -1,5 +1,34 @@
 use super::*;
 
+#[test]
+fn pointer_lock_getters_belong_to_each_document_or_shadow_root_interface() {
+    let mut vm = new_parsed_test_vm(
+        "https://pointer-lock-shadow-root-owner.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const get = proto=>Object.getOwnPropertyDescriptor(proto,'pointerLockElement');
+  const shadow=get(ShadowRoot.prototype);
+  if (!shadow || !shadow.enumerable || shadow.set || document.pointerLockElement!==null) return 'descriptor';
+  for (const mode of ['open','closed']) {
+    const root=document.createElement('div').attachShadow({mode});
+    if (root.pointerLockElement!==null) return mode;
+    for (const [d,owner] of [[get(Document.prototype),root],[shadow,document]]) {
+      try {d.get.call(owner);return 'brand';}
+      catch(e){if (!(e instanceof TypeError)) throw e;}
+    }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose pointerLockElement on ShadowRoot");
+    assert_eq!(result, "ok");
+}
+
 #[tokio::test]
 async fn pointer_lock_without_activation_queues_errors_and_rejects_each_promise() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
@@ -115,4 +144,37 @@ async fn activated_pointer_lock_reports_unsupported_after_observable_option_conv
             .expect("unsupported pointer lock result should evaluate"),
         "error|NotSupportedError",
     );
+}
+
+#[test]
+fn pointer_lock_rejects_receiver_and_dictionary_errors_as_promises() {
+    let mut vm = new_storage_html_test_vm(
+        "https://pointer-lock-rejects-receiver-and-dictionary-errors-as-promises.test/",
+    );
+    let result = vm
+        .evaluate_expression_payload_with_await(
+            r#"
+(async () => {
+    const request = Element.prototype.requestPointerLock;
+    let reads = 0;
+    const options = { get unadjustedMovement() { reads++; return true; } };
+    const invalid = request.call(Object.create(document.body), options);
+    if (!(invalid instanceof Promise) ||
+        !await invalid.then(() => false, error => error instanceof TypeError)) {
+        return "receiver";
+    }
+    if (reads) return "converted before checking receiver";
+    const badOptions = request.call(document.body, 1);
+    if (!(badOptions instanceof Promise) ||
+        !await badOptions.then(() => false, error => error instanceof TypeError)) {
+        return "dictionary";
+    }
+    return "ok";
+})()
+"#,
+            true,
+            false,
+        )
+        .unwrap();
+    assert_eq!(result["value"], "ok");
 }

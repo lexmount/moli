@@ -1,31 +1,35 @@
 use super::*;
 use crate::css_style::{CssomStyleAttribute, InlineStyleParseContext};
-use moli_css_parse::{CssDeclarationBlock, CssSetResult, ParsedCssomProperty};
+use moli_css_parse::{CssDeclarationBlock, CssSetResult};
 use style::moli_declaration_block::style_context;
 
 pub(in crate::native_bridge::element::styles) fn set_inline_style_property(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    name: &str,
-    value: &str,
-    priority: bool,
+    input: crate::css_style::CssPropertyInput<'_>,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
         return false;
     };
-    let blocked = runtime.element_inline_style_csp_state(handle)
-        == crate::style_engine::InlineStyleCspState::BlockedAttribute;
+    let blocked = runtime
+        .dom_host()
+        .dom()
+        .find_attribute(handle, "style")
+        .is_some_and(moli_dom::native::Attribute::style_is_blocked);
     let mode = runtime.inline_style_quirks_mode(document);
     let base_url = runtime.element_inline_style_base_url(handle);
     let url_data = UrlExtraData::from(base_url.clone());
     let context = style_context(&url_data, mode);
-    let Some(parsed) = ParsedCssomProperty::parse(name, value, priority, &context) else {
+    let cached = runtime.element_inline_style_declaration_state(handle);
+    let Some(parsed) = input.parse(&context, cached.as_deref().map(|state| &state.block)) else {
+        input.reject(scope);
         return false;
     };
-    let cached = runtime.element_inline_style_declaration_state(handle);
-    let update_base = name == "background-image" && !value.is_empty();
+    let update_base = parsed.property().longhand_id()
+        == Some(style::properties::LonghandId::BackgroundImage)
+        && !parsed.is_removal();
     let parse_context = InlineStyleParseContext {
         document,
         url_data,
@@ -100,6 +104,18 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_css_text(
     css_text: &str,
     base_url: &url::Url,
 ) {
+    replace_inline_style_block(scope, runtime_ptr, handle, base_url, |context| {
+        Some(CssDeclarationBlock::parse_css_text(css_text, context))
+    });
+}
+
+pub(in crate::native_bridge::element::styles) fn replace_inline_style_block(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    base_url: &url::Url,
+    build: impl FnOnce(&style::parser::ParserContext<'_>) -> Option<CssDeclarationBlock>,
+) {
     let runtime = unsafe { &*runtime_ptr };
     let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
         return;
@@ -107,8 +123,9 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_css_text(
     let quirks_mode = runtime.inline_style_quirks_mode(document);
     let url_data = UrlExtraData::from(base_url.clone());
     moli_css_parse::ensure_stylo_browser_compat_prefs();
-    let block =
-        CssDeclarationBlock::parse_css_text(css_text, &style_context(&url_data, quirks_mode));
+    let Some(block) = build(&style_context(&url_data, quirks_mode)) else {
+        return;
+    };
     let style_input_changed = runtime
         .element_inline_style_declaration_state(handle)
         .is_none_or(|old| old.block != block);
@@ -139,25 +156,23 @@ fn commit_inline_style_declaration(
     style_input_changed: bool,
 ) {
     let text = state.css_text();
-    crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let runtime = unsafe { &mut *runtime_ptr };
-        let base_url_changed = base_url.as_ref().is_some_and(|base| {
-            runtime
-                .existing_element_inline_style_base_url(handle)
-                .unwrap_or_else(|| runtime.element_inline_style_base_url(handle))
-                != *base
-        });
-        runtime.set_style_attribute_from_cssom_appending_to_current_reaction_queue(
-            scope,
-            runtime_ptr,
-            handle,
-            CssomStyleAttribute::with_text(state, text.clone(), true),
-            &text,
-            base_url_changed || style_input_changed,
-        );
-        // Complete the commit before invoking attributeChangedCallback.
-        if let Some(base_url) = base_url {
-            runtime.set_element_inline_style_base_url(handle, base_url);
-        }
+    let runtime = unsafe { &mut *runtime_ptr };
+    let base_url_changed = base_url.as_ref().is_some_and(|base| {
+        runtime
+            .existing_element_inline_style_base_url(handle)
+            .unwrap_or_else(|| runtime.element_inline_style_base_url(handle))
+            != *base
     });
+    runtime.set_style_attribute_from_cssom_appending_to_current_reaction_queue(
+        scope,
+        runtime_ptr,
+        handle,
+        CssomStyleAttribute::with_text(state, text.clone(), true),
+        &text,
+        base_url_changed || style_input_changed,
+    );
+    // Complete the commit before invoking attributeChangedCallback.
+    if let Some(base_url) = base_url {
+        runtime.set_element_inline_style_base_url(handle, base_url);
+    }
 }

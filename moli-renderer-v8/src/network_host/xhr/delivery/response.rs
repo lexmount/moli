@@ -273,7 +273,7 @@ pub(crate) fn apply_xhr_streaming_response_head(
     }
     set_xhr_response_head(scope, xhr, head, None);
     super::super::events::xhr_fire_readystatechange(scope, xhr, XhrReadyState::HeadersReceived);
-    !scope.is_execution_terminating()
+    !moli_v8_util::js::is_stopping(scope)
         && super::progress::xhr_stream_is_current(scope, xhr, internal_id)
 }
 
@@ -348,7 +348,7 @@ fn prepare_xhr_response(
                 xhr,
                 XhrReadyState::HeadersReceived,
             );
-            if scope.is_execution_terminating()
+            if moli_v8_util::js::is_stopping(scope)
                 || xhr_is_aborted(scope, xhr)
                 || xhr_state_number_property(scope, xhr, XHR_OPEN_GENERATION_SLOT) != generation
             {
@@ -416,7 +416,7 @@ fn finish_xhr_response(
     set_xhr_state_value(scope, xhr, XHR_RESPONSE_SLOT, response_val);
     if dispatch_intermediate_events {
         super::super::events::xhr_fire_readystatechange(scope, xhr, XhrReadyState::Loading);
-        if scope.is_execution_terminating() {
+        if moli_v8_util::js::is_stopping(scope) {
             return;
         }
         if xhr_is_aborted(scope, xhr) {
@@ -432,7 +432,7 @@ fn finish_xhr_response(
             progress.loaded,
             progress.total,
         );
-        if scope.is_execution_terminating() {
+        if moli_v8_util::js::is_stopping(scope) {
             return;
         }
         if xhr_is_aborted(scope, xhr) {
@@ -440,7 +440,7 @@ fn finish_xhr_response(
         }
     }
     super::super::events::xhr_fire_readystatechange(scope, xhr, XhrReadyState::Done);
-    if scope.is_execution_terminating() {
+    if moli_v8_util::js::is_stopping(scope) {
         return;
     }
     if xhr_is_aborted(scope, xhr) {
@@ -455,7 +455,7 @@ fn finish_xhr_response(
         progress.loaded,
         progress.total,
     );
-    if scope.is_execution_terminating() {
+    if moli_v8_util::js::is_stopping(scope) {
         return;
     }
     xhr_dispatch_progress_event_with_length_computable(
@@ -477,34 +477,13 @@ fn xhr_response_progress(head: &moli_fetch::ResponseHead, loaded: f64) -> XhrRes
         };
     }
 
-    let total = identity_encoded_content_length(&head.headers).map(|value| value as f64);
+    let total =
+        moli_fetch::identity_encoded_content_length(&head.headers).map(|value| value as f64);
     XhrResponseProgress {
         loaded,
         length_computable: total.is_some(),
         total: total.unwrap_or(0.0),
     }
-}
-
-fn identity_encoded_content_length(headers: &[(String, Vec<u8>)]) -> Option<u64> {
-    let headers = moli_fetch::headers_to_byte_strings(headers);
-    let cannot_compare_delivered_body_length = headers.iter().any(|(name, value)| {
-        (name.eq_ignore_ascii_case("content-encoding")
-            && !value.trim().eq_ignore_ascii_case("identity"))
-            || name.eq_ignore_ascii_case("transfer-encoding")
-    });
-    if cannot_compare_delivered_body_length {
-        return None;
-    }
-
-    let mut values = headers
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .flat_map(|(_, value)| value.split(','))
-        .map(|value| value.trim().parse::<u64>());
-    let first = values.next()?.ok()?;
-    values
-        .all(|value| value.ok() == Some(first))
-        .then_some(first)
 }
 
 fn xhr_response_type(
@@ -610,13 +589,13 @@ fn parse_xhr_response_document<'s>(
             &source
         }
     };
+    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+        return v8::null(scope).into();
+    };
+    let document_url = unsafe { &*host_ptr }.document_url().clone();
     let document = if metadata.mime == "text/html" {
-        dom_parser::parse_detached_document_from_string(scope, body_text, &metadata.mime)
+        dom_parser::parse_detached_html_document_from_source(scope, document_url, body_text, false)
     } else {
-        let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-            return v8::null(scope).into();
-        };
-        let document_url = unsafe { &*host_ptr }.document_url().clone();
         dom_parser::parse_detached_xml_document_from_source(
             scope,
             document_url,

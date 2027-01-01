@@ -1,19 +1,19 @@
 use super::*;
 use crate::native_bridge::throw_dom_exception;
-use crate::util::{get_private_object, get_private_value, set_private_value};
+use crate::util::get_private_object;
 use crate::web_api_interfaces;
 use crate::webidl;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::DOMImplementation)]
-struct DomImplementationSingletonDeclaration<'scope> {
+struct DomImplementationObjectDeclaration<'scope> {
     #[webapi(slot = DOM_IMPLEMENTATION_OWNER_DOCUMENT_SLOT)]
-    owner_document: Option<v8::Local<'scope, v8::Object>>,
+    owner_document: v8::Local<'scope, v8::Object>,
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMImplementation)]
+#[webapi(interface = web_api_interfaces::DOMImplementation, signature)]
 struct DomImplementationPrototypeMethodsDeclaration {
     #[webapi(method, enumerable, length = 0, callback = dom_implementation_has_feature_callback)]
     has_feature: (),
@@ -21,21 +21,21 @@ struct DomImplementationPrototypeMethodsDeclaration {
         method,
         enumerable,
         length = 3,
-        callback = dom_implementation_create_document_type_callback
+        resolved_callback = dom_implementation_create_document_type_callback
     )]
     create_document_type: (),
     #[webapi(
         method = "createHTMLDocument",
         enumerable,
         length = 0,
-        callback = dom_implementation_create_html_document_callback
+        resolved_callback = dom_implementation_create_html_document_callback
     )]
     create_html_document: (),
     #[webapi(
         method,
         enumerable,
         length = 2,
-        callback = dom_implementation_create_document_callback
+        resolved_callback = dom_implementation_create_document_callback
     )]
     create_document: (),
 }
@@ -132,11 +132,12 @@ fn create_document_type_value<'s>(
         argv.push(owner_document.into());
     }
     let (bridge, method) = global_bridge_method(scope, "__createDetachedDocumentType")?;
-    method.call(scope, bridge.into(), &argv)
+    moli_v8_util::js::pending::call(scope, method, bridge.into(), &argv).ok()
 }
 
 fn dom_implementation_create_document_type_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -153,10 +154,10 @@ fn dom_implementation_create_document_type_callback<'s>(
         );
         return;
     }
-    let owner_document = dom_implementation_owner_document(scope, args.this());
+    let owner_document = dom_implementation_owner_document(scope, instance.target());
     let relevant_context = owner_document
         .and_then(|document| crate::native_bridge::node_relevant_context(scope, document))
-        .or_else(|| args.this().get_creation_context(scope))
+        .or_else(|| instance.target().get_creation_context(scope))
         .unwrap_or_else(|| scope.get_current_context());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
     match create_document_type_value(target_scope, &parsed, owner_document) {
@@ -173,6 +174,7 @@ fn is_valid_document_type_name(name: &str) -> bool {
 
 fn dom_implementation_create_html_document_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -181,7 +183,7 @@ fn dom_implementation_create_html_document_callback<'s>(
         return;
     };
     let (relevant_context, execution_context) =
-        dom_implementation_document_creation_context(scope, args.this());
+        dom_implementation_document_creation_context(scope, instance.target());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
     match create_html_document_value(target_scope, parsed.title) {
         Some(value) => {
@@ -235,7 +237,7 @@ fn create_html_document_value<'s>(
         Some(title) => vec![crate::util::v8_string_from_utf16_units(scope, &title.0)?.into()],
         None => Vec::new(),
     };
-    method.call(scope, bridge.into(), &call_args)
+    moli_v8_util::js::pending::call(scope, method, bridge.into(), &call_args).ok()
 }
 
 fn create_document_value<'s>(
@@ -254,11 +256,12 @@ fn create_document_value<'s>(
         .unwrap_or_else(|| v8::null(scope).into());
     let argv = [namespace_uri, qualified_name, doctype];
     let (bridge, method) = global_bridge_method(scope, "__createDetachedXmlDocument")?;
-    method.call(scope, bridge.into(), &argv)
+    moli_v8_util::js::pending::call(scope, method, bridge.into(), &argv).ok()
 }
 
 fn dom_implementation_create_document_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -267,7 +270,7 @@ fn dom_implementation_create_document_callback<'s>(
         return;
     };
     let (relevant_context, execution_context) =
-        dom_implementation_document_creation_context(scope, args.this());
+        dom_implementation_document_creation_context(scope, instance.target());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
     match create_document_value(
         target_scope,
@@ -283,28 +286,13 @@ fn dom_implementation_create_document_callback<'s>(
     }
 }
 
-pub(crate) fn ensure_dom_implementation_singleton<'s>(
+pub(crate) fn new_dom_implementation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
+    owner_document: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(singleton) = get_private_value(scope, global, DOM_IMPLEMENTATION_SINGLETON_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        return Some(singleton);
-    }
-    let owner_document = global
-        .get(scope, v8str(scope, "document").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    let singleton = DomImplementationSingletonDeclaration { owner_document }
+    DomImplementationObjectDeclaration { owner_document }
         .bind(scope)
-        .ok()?;
-    set_private_value(
-        scope,
-        global,
-        DOM_IMPLEMENTATION_SINGLETON_SLOT,
-        singleton.into(),
-    );
-    Some(singleton)
+        .ok()
 }
 
 pub(in crate::context_bootstrap) fn install_dom_implementation_template_bindings<'s>(

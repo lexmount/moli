@@ -3,7 +3,9 @@ mod native_load;
 use std::sync::atomic::AtomicU64;
 
 use crate::network::interception_output::ResourceInterceptionContext;
-use crate::network_host::{FetchArgumentError, combined_headers_entries, convert_fetch_arguments};
+use crate::network_host::{
+    FetchArgumentError, FetchInput, combined_headers_entries, convert_fetch_arguments,
+};
 use crate::service_worker_runtime::ServiceWorkerFetchRequestMetadata;
 use crate::types::{
     ScriptNetworkOutputItem, SubresourcePolicyContext, WebSocketLifecycleEvent,
@@ -48,7 +50,7 @@ pub(in crate::worker) fn record_worker_subresource_failure(
     url: Url,
     method: String,
     request_headers: moli_fetch::RequestHeaders,
-    request_body: Option<String>,
+    request_body: Option<moli_fetch::RequestBody>,
     resource_type: SubresourceResourceType,
     error_text: String,
 ) {
@@ -59,7 +61,8 @@ pub(in crate::worker) fn record_worker_subresource_failure(
         url,
         method,
         request_headers,
-        request_body.map(bytes::Bytes::from),
+        request_body,
+        None,
         resource_type,
         error_text,
     );
@@ -72,7 +75,8 @@ pub(in crate::worker) fn record_worker_subresource_failure_with_handle(
     url: Url,
     method: String,
     request_headers: moli_fetch::RequestHeaders,
-    request_body_bytes: Option<bytes::Bytes>,
+    request_body: Option<moli_fetch::RequestBody>,
+    load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     resource_type: SubresourceResourceType,
     error_text: String,
 ) {
@@ -82,11 +86,11 @@ pub(in crate::worker) fn record_worker_subresource_failure_with_handle(
         url,
         method,
         request_headers,
-        request_body_text(&request_body_bytes),
+        request_body,
         resource_type,
         error_text,
     )
-    .with_request_body_bytes(request_body_bytes);
+    .with_load_metadata(load_metadata);
     if let Some(handle) = request_handle {
         record = record.with_request_handle(handle);
     }
@@ -220,7 +224,7 @@ pub(crate) fn register_worker_websocket<'s>(
     let cookie_header = moli_fetch::cookie_header_for_request(
         &loader.request_client().cookie_store(),
         &cookie_url,
-        cookie_context,
+        cookie_context.clone(),
     );
     let cookie_header_for_context = cookie_header
         .as_ref()
@@ -305,6 +309,7 @@ pub(crate) fn register_worker_websocket<'s>(
         WorkerWebSocketState {
             wrapper: v8::Global::new(scope, wrapper),
             connection,
+            cookie_context,
             document_url,
             url,
             load,
@@ -404,8 +409,11 @@ pub(in crate::worker) fn dispatch_worker_websocket_event(
                 response_headers,
                 ..
             } => {
-                let cookie_set_reports =
-                    store_worker_websocket_response_cookies(socket_url, loader, response_headers);
+                let cookie_set_reports = loader.request_client().store_websocket_response_cookies(
+                    socket_url,
+                    response_headers,
+                    &entry.cookie_context,
+                );
                 entry.handshake_recorded = true;
                 output.record_subresource_network(
                     SubresourceNetworkRecord::success(
@@ -533,44 +541,6 @@ fn worker_websocket_frame_opcode(opcode: moli_websocket::FrameOpcode) -> WebSock
     }
 }
 
-fn store_worker_websocket_response_cookies(
-    socket_url: &Url,
-    request_client: &crate::network::context::WorkerResourceLoader,
-    response_headers: &[(String, Vec<u8>)],
-) -> Vec<StoredCookieSetReport> {
-    if !response_headers
-        .iter()
-        .any(|(name, _)| response_header_name_is(name, &HeaderName::from_static("set-cookie")))
-    {
-        return Vec::new();
-    }
-    let response_cookie_url = websocket_cookie_url(socket_url);
-    let cookie_store = request_client.request_client().cookie_store();
-    let mut store = match cookie_store.lock() {
-        Ok(store) => store,
-        Err(error) => {
-            tracing::warn!(%error, "WebSocket response cookies could not access storage");
-            return response_headers
-                .iter()
-                .filter(|(name, _)| {
-                    response_header_name_is(name, &HeaderName::from_static("set-cookie"))
-                })
-                .map(|_| StoredCookieSetReport::store_unavailable())
-                .collect();
-        }
-    };
-    store.store_response_headers_with_reports(&response_cookie_url, response_headers)
-}
-
-fn response_header_name_is(candidate: &str, expected: &HeaderName) -> bool {
-    HeaderName::from_bytes(candidate.as_bytes()).is_ok_and(|candidate| candidate == *expected)
-}
-
-pub(in crate::worker) fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
-    body.as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
-}
-
 pub(in crate::worker) fn make_rejected_promise<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     message: &str,
@@ -578,9 +548,13 @@ pub(in crate::worker) fn make_rejected_promise<'s>(
     let resolver = v8::PromiseResolver::new(scope).expect("worker fetch resolver");
     let promise = resolver.get_promise(scope);
     if let Some(message) = v8_string(scope, message) {
-        resolver.reject(scope, v8::Exception::type_error(scope, message));
+        let _ = moli_v8_util::js::pending::reject(
+            scope,
+            resolver,
+            v8::Exception::type_error(scope, message),
+        );
     } else {
-        resolver.reject(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
     }
     promise
 }
@@ -591,14 +565,14 @@ pub(in crate::worker) fn make_rejected_promise_with_value<'s>(
 ) -> v8::Local<'s, v8::Promise> {
     let resolver = v8::PromiseResolver::new(scope).expect("worker fetch resolver");
     let promise = resolver.get_promise(scope);
-    let _ = resolver.reject(scope, reason);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     promise
 }
 
 pub(in crate::worker) struct ResolvedWorkerFetchInput<'s> {
     resolved_url: Url,
     method: String,
-    body: Option<bytes::Bytes>,
+    body: Option<moli_fetch::RequestBody>,
     headers: Vec<(String, String)>,
     request_mode: moli_fetch::RequestMode,
     credentials_mode: RequestCredentialsMode,
@@ -630,172 +604,35 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
     base_url: &Url,
 ) -> Result<ResolvedWorkerFetchInput<'s>, FetchArgumentError> {
-    if args.length() < 1 {
-        return Err(
-            webidl::WebIdlError::missing_required(webidl::Context::argument("fetch", 1)).into(),
-        );
-    }
-    let args = webidl::try_parse_args::<crate::network_host::FetchArgs>(scope, args)?;
-    let inherit_body = !args.init.body_is_present();
-    let (url, inherited, source) = args.input.materialize_for_fetch(scope, inherit_body)?;
-    let mut request_like = None;
-    let mut consumes_request_body = false;
-    let signal;
-    let (
-        url_input,
-        method,
-        body,
-        headers,
-        request_mode,
-        credentials_mode,
-        redirect_mode,
-        priority,
-        metadata,
-    ) = if let Some(inherited) = inherited {
-        let req_obj = source.expect("request input source");
-        request_like = Some(req_obj);
-        let init = parse_fetch_init(scope, args.init)?;
-        if inherited.body_unusable && !init.body_present {
-            return Err(crate::network_host::request_body_already_used_error().into());
-        }
-        signal = init.signal.unwrap_or(inherited.signal);
-        consumes_request_body = !init.body_present && inherited.body.is_some();
-        let method = if init.method_present {
-            init.method.clone()
-        } else {
-            inherited.method.clone()
-        };
-        let body = if init.body_present {
-            init.body.clone()
-        } else {
-            inherited.body.clone()
-        };
-        let mut headers = if init.headers_present {
-            init.headers.clone()
-        } else {
-            inherited.headers.clone()
-        };
-        if init.body_present && !init.headers_present {
-            append_default_body_content_type(&mut headers, init.body_content_type.as_deref());
-        }
-        let inherited_credentials = request_object_credentials_mode(scope, req_obj)?;
-        let request_mode = init
-            .request_mode
-            .or_else(|| moli_fetch::RequestMode::from_str(&inherited.mode).ok())
-            .unwrap_or(moli_fetch::RequestMode::Cors);
-        validate_worker_no_cors_method(request_mode, &method)?;
-        crate::network_host::validate_request_method_body(&method, body.as_ref())?;
-        let headers = if request_mode == moli_fetch::RequestMode::NoCors {
-            filter_headers_for_guard(&headers, HeadersGuard::RequestNoCors)
-        } else {
-            filter_headers_for_guard(&headers, HeadersGuard::Request)
-        };
-        let credentials_mode = init
-            .credentials_mode
-            .or(inherited_credentials)
-            .unwrap_or(RequestCredentialsMode::SameOrigin);
-        let redirect_mode = init
-            .redirect_mode
-            .or_else(|| crate::network_host::parse_request_redirect_mode_label(&inherited.redirect))
-            .unwrap_or(RequestRedirectMode::Follow);
-        let priority = init.priority.or_else(|| {
-            (inherited.priority != moli_fetch::FetchPriorityHint::Auto)
-                .then_some(inherited.priority)
-        });
-        let metadata = ServiceWorkerFetchRequestMetadata {
-            cache: init.cache.unwrap_or(inherited.cache),
-            referrer: init.referrer.unwrap_or(inherited.referrer),
-            referrer_policy: init.referrer_policy.unwrap_or(inherited.referrer_policy),
-            integrity: init.integrity.unwrap_or(inherited.integrity),
-            keepalive: init.keepalive.unwrap_or(inherited.keepalive),
-            use_cors_preflight: false,
-        };
-        // Validate the merged signal without rereading the legacy input getter.
-        if let Some(signal) = signal.as_ref() {
-            let signal = v8::Local::new(scope, signal);
-            webidl::convert::<crate::abort_signal_route::ResolvedAbortSignal>(
-                scope,
-                signal.into(),
-                webidl::Context::member("Request", "signal"),
-            )?;
-        }
-        (
-            url,
-            method,
-            body,
-            headers,
-            request_mode,
-            credentials_mode,
-            redirect_mode,
-            priority,
-            metadata,
-        )
-    } else {
-        let init = parse_fetch_init(scope, args.init)?;
-        signal = init.signal.flatten();
-        let request_mode = init.request_mode.unwrap_or(moli_fetch::RequestMode::Cors);
-        validate_worker_no_cors_method(request_mode, &init.method)?;
-        crate::network_host::validate_request_method_body(&init.method, init.body.as_ref())?;
-        let headers = if request_mode == moli_fetch::RequestMode::NoCors {
-            filter_headers_for_guard(&init.headers, HeadersGuard::RequestNoCors)
-        } else {
-            filter_headers_for_guard(&init.headers, HeadersGuard::Request)
-        };
-        let credentials_mode = init
-            .credentials_mode
-            .unwrap_or(RequestCredentialsMode::SameOrigin);
-        let redirect_mode = init.redirect_mode.unwrap_or(RequestRedirectMode::Follow);
-        let metadata = ServiceWorkerFetchRequestMetadata {
-            cache: init.cache.unwrap_or_else(|| "default".to_owned()),
-            referrer: init.referrer.unwrap_or_else(|| "about:client".to_owned()),
-            referrer_policy: init.referrer_policy.unwrap_or_default(),
-            integrity: init.integrity.unwrap_or_default(),
-            keepalive: init.keepalive.unwrap_or(false),
-            use_cors_preflight: false,
-        };
-        (
-            url,
-            init.method,
-            init.body,
-            headers,
-            request_mode,
-            credentials_mode,
-            redirect_mode,
-            init.priority,
-            metadata,
-        )
-    };
-    let resolved_url = resolve_context_url(base_url, url_input.as_str(), None)?;
-    url_input.validate_credentials(&resolved_url)?;
-    let signal = signal.as_ref().map(|signal| v8::Local::new(scope, signal));
-    if consumes_request_body && let Some(request_like) = request_like {
-        crate::network_host::mark_request_input_body_used_for_fetch(scope, request_like);
-    }
+    let input = FetchInput::convert(scope, args)?.resolve(
+        scope,
+        base_url,
+        Some("DedicatedWorkerGlobalScope"),
+    )?;
+    let (resolved_url, request) = input.into_request(scope);
+    let cache = request.cache_label().to_owned();
     Ok(ResolvedWorkerFetchInput {
         resolved_url,
-        method,
-        body,
-        headers,
-        request_mode,
-        credentials_mode,
-        redirect_mode,
-        priority,
-        metadata,
-        signal,
+        method: request.method,
+        body: request.body,
+        headers: request.headers,
+        request_mode: request.mode,
+        credentials_mode: request.credentials,
+        redirect_mode: request.redirect,
+        priority: request.priority,
+        metadata: ServiceWorkerFetchRequestMetadata {
+            cache,
+            referrer: request.referrer,
+            referrer_policy: request.referrer_policy,
+            integrity: request.integrity,
+            keepalive: request.keepalive,
+            use_cors_preflight: false,
+        },
+        signal: request
+            .signal
+            .as_ref()
+            .map(|signal| v8::Local::new(scope, signal)),
     })
-}
-
-pub(in crate::worker) fn validate_worker_no_cors_method(
-    request_mode: RequestMode,
-    method: &str,
-) -> Result<(), FetchArgumentError> {
-    if request_mode == RequestMode::NoCors && !moli_fetch::is_cors_safelisted_method(method) {
-        return Err(FetchArgumentError::UnsupportedNoCorsMethod {
-            method: method.to_owned(),
-            interface: Some("DedicatedWorkerGlobalScope"),
-        });
-    }
-    Ok(())
 }
 
 pub(in crate::worker) fn worker_fetch_callback<'s>(
@@ -916,7 +753,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body,
             kind.resource_type(),
             message.clone(),
         );
@@ -931,7 +768,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body,
             kind.resource_type(),
             message.clone(),
         );
@@ -946,7 +783,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body,
             kind.resource_type(),
             message.clone(),
         );
@@ -968,7 +805,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body,
             kind.resource_type(),
             message.clone(),
         );
@@ -988,7 +825,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             resolved_url,
             method,
             headers,
-            request_body_text(&body),
+            body,
             kind.resource_type(),
             message.clone(),
         );
@@ -1012,7 +849,8 @@ pub(super) fn start_worker_resource_fetch<'s>(
     {
         let metadata =
             worker_fetch_script_metadata(state.borrow().referrer_policy.clone(), &request_metadata);
-        let request = Request::new_browser(&method, resolved_url, body, headers, request_origin)
+        let request = Request::new_browser(&method, resolved_url, None, headers, request_origin)
+            .with_body(body)
             .with_initiator_url(&document_url)
             .with_request_mode(request_mode)
             .with_credentials_mode(credentials_mode)
@@ -1094,7 +932,7 @@ pub(in crate::worker) fn reject_worker_fetches_for_signal<'s>(
             );
         }
         let resolver = v8::Local::new(scope, &pending.resolver);
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     }
 }
 
@@ -1158,7 +996,7 @@ pub(in crate::worker) fn start_worker_streaming_fetch(
         started.capture,
     );
     let resolver = v8::Local::new(scope, &resolver);
-    let _ = resolver.resolve(scope, response.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, response.into());
 }
 
 pub(in crate::worker) fn finish_worker_streaming_fetch(
@@ -1226,7 +1064,11 @@ pub(in crate::worker) fn drain_worker_fetch_completion_result(
                 let face = v8::Local::new(scope, face);
                 crate::context_bootstrap::finish_font_face_url_load(scope, face, bytes);
                 // Font bytes stay native; author ArrayBuffer.then is never read.
-                let _ = resolver.resolve(scope, v8::undefined(scope).into());
+                let _ = moli_v8_util::js::pending::resolve(
+                    scope,
+                    resolver,
+                    v8::undefined(scope).into(),
+                );
                 return;
             }
             let response_obj =
@@ -1237,7 +1079,7 @@ pub(in crate::worker) fn drain_worker_fetch_completion_result(
                     response.body,
                     &response.metadata,
                 );
-            let _ = resolver.resolve(scope, response_obj.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, response_obj.into());
         }
         Err(message) => {
             crate::context_bootstrap::record_resource_performance_entry(
@@ -1245,9 +1087,14 @@ pub(in crate::worker) fn drain_worker_fetch_completion_result(
                 pending.resource_timing.failed(&pending.request_url),
             );
             if let Some(message) = v8_string(scope, &message) {
-                let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
+                let _ = moli_v8_util::js::pending::reject(
+                    scope,
+                    resolver,
+                    v8::Exception::type_error(scope, message),
+                );
             } else {
-                let _ = resolver.reject(scope, v8::undefined(scope).into());
+                let _ =
+                    moli_v8_util::js::pending::reject(scope, resolver, v8::undefined(scope).into());
             }
         }
     }

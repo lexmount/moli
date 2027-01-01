@@ -1,5 +1,6 @@
 use super::simple_controls::output_default_value;
 use super::*;
+use crate::context_bootstrap::EncodedSubmissionBody;
 use crate::context_bootstrap::sandbox_blocks_ancestor_or_top_navigation_from_source;
 use crate::dom::native::{DocumentReadyState, DomStringValue};
 use crate::frame_owner_model::MainDocumentLoadCompletionState;
@@ -25,9 +26,44 @@ use moli_encoding::{
 use moli_page_types::NavigationHistoryMutation;
 use url::Url;
 
-/// Runs the control's Enter default action, including its beforeinput gate.
-/// None means this target is not eligible; cancellation is a handled branch
-/// and must never fall through to ordinary character insertion.
+#[cfg(feature = "devtools")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImplicitSubmission {
+    TextField,
+    DefaultButtonOnly,
+}
+
+#[cfg(feature = "devtools")]
+fn implicit_submission_mode(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<ImplicitSubmission> {
+    let input = runtime.dom_host().node(handle)?.as_element()?;
+    if !input.is_html_input() {
+        return None;
+    }
+    match input.input_type() {
+        InputType::Text
+        | InputType::Search
+        | InputType::Tel
+        | InputType::Url
+        | InputType::Email
+        | InputType::Password
+        | InputType::Number => Some(ImplicitSubmission::TextField),
+        InputType::Date
+        | InputType::Month
+        | InputType::Week
+        | InputType::Time
+        | InputType::DatetimeLocal
+        | InputType::Checkbox
+        | InputType::Radio
+        | InputType::Range => Some(ImplicitSubmission::DefaultButtonOnly),
+        _ => None,
+    }
+}
+
+/// Runs the control's Enter default action. Cancellation must not fall
+/// through to ordinary character insertion.
 #[cfg(feature = "devtools")]
 pub(crate) fn perform_implicit_submission_from_control(
     scope: &mut v8::PinScope<'_, '_>,
@@ -35,57 +71,34 @@ pub(crate) fn perform_implicit_submission_from_control(
     control: DomHandle,
     modifiers: u8,
 ) -> Option<RendererInputDispatchOutcome> {
-    if !input_blocks_implicit_submission(unsafe { &*runtime_ptr }, control) {
-        return None;
-    }
-    if !dispatch_beforeinput(
-        scope,
-        runtime_ptr,
-        control,
-        TextEditInputType::InsertLineBreak,
-        None,
-    ) {
-        return Some(RendererInputDispatchOutcome::default());
-    }
-    // beforeinput can change the control type, form owner, or document.
-    let runtime = unsafe { &*runtime_ptr };
-    if !runtime.dom_host().is_connected(control)
-        || !input_blocks_implicit_submission(runtime, control)
-    {
-        return Some(RendererInputDispatchOutcome::default());
+    let mode = implicit_submission_mode(unsafe { &*runtime_ptr }, control)?;
+    // Only a text field receives an editing event. Other eligible inputs
+    // can activate the default button without inserting a line break.
+    if mode == ImplicitSubmission::TextField {
+        if !dispatch_beforeinput(
+            scope,
+            runtime_ptr,
+            control,
+            TextEditInputType::InsertLineBreak,
+            None,
+        ) {
+            return Some(RendererInputDispatchOutcome::default());
+        }
+        // beforeinput can change the control type, form owner, or document.
+        let runtime = unsafe { &*runtime_ptr };
+        if !runtime.dom_host().is_connected(control)
+            || implicit_submission_mode(runtime, control) != Some(mode)
+        {
+            return Some(RendererInputDispatchOutcome::default());
+        }
     }
     Some(perform_implicit_form_submission(
         scope,
         runtime_ptr,
         control,
+        mode,
         modifiers,
     ))
-}
-
-#[cfg(feature = "devtools")]
-fn input_blocks_implicit_submission(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .is_some_and(|element| {
-            element.is_html_input()
-                && matches!(
-                    element.input_type(),
-                    InputType::Text
-                        | InputType::Search
-                        | InputType::Tel
-                        | InputType::Url
-                        | InputType::Email
-                        | InputType::Password
-                        | InputType::Date
-                        | InputType::Month
-                        | InputType::Week
-                        | InputType::Time
-                        | InputType::DatetimeLocal
-                        | InputType::Number
-                )
-        })
 }
 
 #[cfg(feature = "devtools")]
@@ -93,6 +106,7 @@ fn perform_implicit_form_submission(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
+    mode: ImplicitSubmission,
     modifiers: u8,
 ) -> RendererInputDispatchOutcome {
     let runtime = unsafe { &*runtime_ptr };
@@ -113,11 +127,13 @@ fn perform_implicit_form_submission(
     {
         return activate_handle_via_keyboard(scope, runtime_ptr, default_button, modifiers);
     }
-    if controls
-        .iter()
-        .filter(|candidate| input_blocks_implicit_submission(runtime, **candidate))
-        .count()
-        > 1
+    // Without a submit button, only a single blocking field can submit.
+    if mode == ImplicitSubmission::DefaultButtonOnly
+        || controls.iter().any(|&candidate| {
+            candidate != handle
+                && implicit_submission_mode(runtime, candidate)
+                    == Some(ImplicitSubmission::TextField)
+        })
     {
         return RendererInputDispatchOutcome {
             handled: true,
@@ -486,6 +502,7 @@ pub(in crate::native_bridge) fn reset_form_default_action(
             let mut did_change = false;
             for handle in controls {
                 did_change |= runtime.set_user_validity(handle, false);
+                did_change |= runtime.set_indeterminate_override(runtime_ptr, handle, None);
             }
             for plan in plans {
                 match plan {
@@ -573,12 +590,17 @@ pub(in crate::native_bridge) fn submit_form_default_action(
 
     let (target_name, action, source_document) = {
         let runtime = unsafe { &*runtime_ptr };
-        // A present but empty formtarget selects the source browsing context.
+        let source_document = runtime.dom_host().owner_document_handle(form_handle);
+        // Only missing attributes inherit the document's base target. An
+        // explicitly empty formtarget or target selects the source context.
         let target_name =
             submission_attribute(runtime, form_handle, submitter, "formtarget", "target")
+                .or_else(|| {
+                    source_document
+                        .and_then(|doc| runtime.dom_host().document_base_target_for_handle(doc))
+                })
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned);
-        let source_document = runtime.dom_host().owner_document_handle(form_handle);
         (
             target_name,
             resolve_form_submission_action(runtime, form_handle, submitter),
@@ -710,6 +732,7 @@ pub(in crate::native_bridge) fn submit_form_default_action(
                     body,
                     content_type,
                     form_data_entries,
+                    ..
                 } => {
                     if !dispatch_named_iframe_form_navigation_event(
                         scope,
@@ -765,6 +788,7 @@ pub(in crate::native_bridge) fn submit_form_default_action(
                 body,
                 content_type,
                 form_data_entries,
+                ..
             } => {
                 let target_document = source_document.and_then(|source| {
                     form_navigation_target_document(
@@ -912,7 +936,7 @@ enum FormSubmissionMethod {
     },
     Post {
         resolved_url: Url,
-        body: bytes::Bytes,
+        body: moli_fetch::RequestBody,
         content_type: String,
         form_data_entries: Vec<(String, v8::Global<v8::Value>)>,
     },
@@ -960,12 +984,12 @@ fn submit_form_to_popup_browsing_context(
             let Ok(request) = moli_fetch::Request::new_bytes(
                 "POST",
                 resolved_url.as_str(),
-                Some(body),
+                None,
                 vec![("Content-Type".to_owned(), content_type)],
             ) else {
                 return false;
             };
-            (request, Some(form_data))
+            (request.with_body(Some(body)), Some(form_data))
         }
     };
     let source_element = wrap_handle_object(scope, runtime_ptr, submitter.unwrap_or(form_handle));
@@ -1054,7 +1078,7 @@ fn submit_post_form_to_top_level_browsing_context(
     form_handle: DomHandle,
     submitter: Option<DomHandle>,
     resolved_url: Url,
-    body: bytes::Bytes,
+    body: moli_fetch::RequestBody,
     content_type: String,
     form_data_entries: &[(String, v8::Global<v8::Value>)],
     history: NavigationHistoryMutation,
@@ -1114,7 +1138,7 @@ fn submit_post_form_to_child_browsing_context(
     submitter: Option<DomHandle>,
     target_document: DomHandle,
     resolved_url: Url,
-    body: bytes::Bytes,
+    body: moli_fetch::RequestBody,
     content_type: String,
     form_data_entries: &[(String, v8::Global<v8::Value>)],
     initiator: RendererNavigationInitiator,
@@ -1213,7 +1237,7 @@ fn build_form_submission_request(
         let encoded = serialize_submission_body(scope, &entries, enctype?, submission_encoding)?;
         return Some(FormSubmissionMethod::Post {
             resolved_url,
-            body: encoded.body.into(),
+            body: moli_fetch::RequestBody::buffered(encoded.body.into(), encoded.has_blob_upload),
             content_type: encoded.content_type,
             form_data_entries: entries,
         });
@@ -1346,11 +1370,6 @@ fn resolve_form_submission_enctype(
         .unwrap_or("application/x-www-form-urlencoded")
 }
 
-struct EncodedSubmissionBody {
-    body: Vec<u8>,
-    content_type: String,
-}
-
 fn serialize_submission_body(
     scope: &mut v8::PinScope<'_, '_>,
     entries: &[(String, v8::Global<v8::Value>)],
@@ -1358,16 +1377,13 @@ fn serialize_submission_body(
     submission_encoding: &'static encoding_rs::Encoding,
 ) -> Option<EncodedSubmissionBody> {
     Some(match enctype {
-        "multipart/form-data" => {
-            let (body, content_type) = form_data_entries_multipart_body(
-                scope,
-                entries,
-                FORM_SUBMISSION_MULTIPART_BOUNDARY_PREFIX,
-                submission_encoding,
-            )
-            .ok()?;
-            EncodedSubmissionBody { body, content_type }
-        }
+        "multipart/form-data" => form_data_entries_multipart_body(
+            scope,
+            entries,
+            FORM_SUBMISSION_MULTIPART_BOUNDARY_PREFIX,
+            submission_encoding,
+        )
+        .ok()?,
         "text/plain" => {
             let body =
                 normalize_form_submission_pairs(form_data_entries_to_string_pairs(scope, entries))
@@ -1376,11 +1392,13 @@ fn serialize_submission_body(
                     .collect::<Vec<_>>()
                     .join("");
             EncodedSubmissionBody {
+                has_blob_upload: false,
                 body: encode_text_for_legacy_web(&body, submission_encoding).into_owned(),
                 content_type: "text/plain".to_owned(),
             }
         }
         _ => EncodedSubmissionBody {
+            has_blob_upload: false,
             body: form_urlencoded_serialize_pairs(
                 normalize_form_submission_pairs(form_data_entries_to_string_pairs(scope, entries))
                     .iter()

@@ -34,15 +34,15 @@ impl Kind {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::OscillatorNode, enumerable)]
+#[webapi(interface = web_api_interfaces::OscillatorNode, enumerable, signature)]
 struct PrototypeDeclaration {
-    #[webapi(accessor_property = "type", getter = slot_getter, setter = type_setter, data = v8str(scope, TYPE))]
+    #[webapi(accessor_property = "type", resolved_getter = slot_getter, resolved_setter = type_setter, data = v8str(scope, TYPE))]
     kind: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, FREQUENCY))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, FREQUENCY))]
     frequency: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, DETUNE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, DETUNE))]
     detune: (),
-    #[webapi(method, length = 1, callback = set_periodic_wave)]
+    #[webapi(method, length = 1, resolved_callback = set_periodic_wave)]
     set_periodic_wave: (),
 }
 
@@ -145,8 +145,8 @@ fn initialize<'s>(
     }
     source::initialize_scheduling(scope, oscillator);
     let nyquist = audio_context_sample_rate(scope, context) / 2.0;
-    let frequency = audio_param(scope, 440.0, -nyquist, nyquist);
-    let detune = detune_param(scope);
+    let frequency = audio_param(scope, context, 440.0, -nyquist, nyquist);
+    let detune = detune_param(scope, context);
     // Keep the AudioParam's default metadata independent of its initial value.
     audio_param::set_value(scope, frequency, controls.frequency as f32);
     audio_param::set_value(scope, detune, controls.detune as f32);
@@ -233,11 +233,12 @@ pub fn create<'s>(
 
 fn slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    if let Some(value) = get_private_value(scope, args.this(), &slot) {
+    if let Some(value) = get_private_value(scope, instance.target(), &slot) {
         rv.set(value);
     }
 }
@@ -267,6 +268,7 @@ struct TypeArgs {
 
 fn type_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -286,11 +288,12 @@ fn type_setter<'s>(
         );
         return;
     }
-    set_type(scope, args.this(), kind);
+    set_type(scope, instance.target(), kind);
 }
 
 fn set_periodic_wave<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -303,7 +306,7 @@ fn set_periodic_wave<'s>(
         args.get(0),
         webidl::Context::argument("OscillatorNode.setPeriodicWave", 1),
     ) {
-        Ok(wave) => set_wave(scope, args.this(), wave),
+        Ok(wave) => set_wave(scope, instance.target(), wave),
         Err(error) => webidl::throw_error(scope, &error),
     }
 }

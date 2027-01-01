@@ -57,6 +57,14 @@ fn area_href_setter_function<'s>(
     hyperlink_href_setter_function(scope, args, "HTMLAreaElement", &mut rv);
 }
 
+fn mathml_anchor_href_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    hyperlink_href_setter_function(scope, args, "MathMLAnchorElement", &mut rv);
+}
+
 fn base_href_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -94,27 +102,15 @@ fn hyperlink_href_setter_function<'s>(
 pub(super) fn html_referrer_policy_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_null();
-        return;
-    };
-    if !node_is_element(unsafe { &*runtime_ptr }, handle) {
-        rv.set_undefined();
-        return;
-    }
-    let value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .get_attribute(handle, "referrerpolicy")
-        .unwrap_or_default();
-    let Some(value) = v8_string(scope, canonical_referrer_policy_value(&value)) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(value.into());
+    super::global_attributes::canonical_attribute_getter_from_object(
+        scope,
+        args.this(),
+        "referrerpolicy",
+        canonical_referrer_policy_value,
+        rv,
+    );
 }
 
 fn html_cross_origin_getter_function<'s>(
@@ -132,19 +128,7 @@ fn html_cross_origin_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    match unsafe { &*runtime_ptr }
-        .dom_host()
-        .get_attribute(handle, "crossorigin")
-    {
-        Some(value) => {
-            let Some(value) = v8_string(scope, canonical_cross_origin_value(&value)) else {
-                rv.set_null();
-                return;
-            };
-            rv.set(value.into());
-        }
-        None => rv.set_null(),
-    }
+    canonical_cross_origin_getter(scope, unsafe { &*runtime_ptr }, handle, rv);
 }
 
 fn set_html_cross_origin_for_receiver<'s>(
@@ -714,7 +698,7 @@ fn svg_fetch_priority_receiver<'s>(
 fn svg_fetch_priority_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
     interface: &'static str,
     local_name: &'static str,
 ) {
@@ -723,15 +707,13 @@ fn svg_fetch_priority_getter_function<'s>(
     else {
         return;
     };
-    let raw = unsafe { &*runtime_ptr }
-        .dom_host()
-        .get_attribute(handle, "fetchpriority")
-        .unwrap_or_default();
-    let Some(value) = v8_string(scope, canonical_fetch_priority_value(&raw)) else {
-        rv.set_empty_string();
-        return;
-    };
-    rv.set(value.into());
+    super::global_attributes::return_fetch_priority(
+        scope,
+        unsafe { &*runtime_ptr },
+        handle,
+        "fetchpriority",
+        rv,
+    );
 }
 
 fn svg_fetch_priority_setter_function<'s>(
@@ -949,13 +931,12 @@ fn script_inner_text_setter_function<'s>(
 
 fn script_text_content_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     if html_element_getter_receiver(
         scope,
-        instance.target(),
+        args.this(),
         "HTMLScriptElement",
         "textContent",
         "script",
@@ -964,7 +945,7 @@ fn script_text_content_getter_function<'s>(
     {
         return;
     }
-    node_text_content_getter_function(scope, instance, args, rv);
+    node_text_content_getter_function(scope, args, rv);
 }
 
 fn script_text_content_setter_function<'s>(
@@ -1263,22 +1244,9 @@ fn iframe_src_setter_function<'s>(
 fn iframe_srcdoc_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_null();
-        return;
-    };
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, "srcdoc")
-        .unwrap_or_default();
-    match v8_string(scope, &value) {
-        Some(value) => rv.set(value.into()),
-        None => rv.set_null(),
-    }
+    attribute_property_getter_from_object_or_detached(scope, args.this(), "srcdoc", rv);
 }
 
 fn iframe_srcdoc_setter_function<'s>(
@@ -1393,41 +1361,8 @@ pub(super) fn frame_owner_content_window_getter_function<'s>(
         rv.set_null();
         return;
     }
-    let runtime = unsafe { &mut *runtime_ptr };
-    runtime.refresh_child_browsing_context(scope, handle);
-    let exposes_same_origin_wrapper = runtime.frame_owner_can_access_content_document(handle);
-    let window = if exposes_same_origin_wrapper {
-        runtime.child_browsing_context_window_wrapper(scope, handle)
-    } else {
-        runtime.child_browsing_context_window_proxy_for_accessing_context(scope, handle)
-    };
-    if window.is_some() {
-        runtime.mark_child_browsing_context_window_wrapper_exposed_to_top(handle);
-    }
-    if exposes_same_origin_wrapper && window.is_some() {
-        runtime.request_child_frame_realm_materialization(handle);
-    }
-    match window {
-        Some(window) => {
-            if exposes_same_origin_wrapper {
-                runtime.set_cached_detached_iframe_content_window(scope, handle, window);
-            }
-            let context = scope.get_current_context();
-            let window = match crate::native_bridge::window_in_wrapper_world(scope, window, context)
-            {
-                Ok(projected) => projected.unwrap_or(window),
-                Err(error) => {
-                    if let Some(message) =
-                        v8_string(scope, &format!("Window world projection failed: {error}"))
-                    {
-                        let exception = v8::Exception::error(scope, message);
-                        scope.throw_exception(exception);
-                    }
-                    return;
-                }
-            };
-            rv.set(window.into());
-        }
+    match live_frame_owner_content_window_for_handle(scope, runtime_ptr, handle) {
+        Some(window) => rv.set(window.into()),
         None => rv.set_null(),
     }
 }
@@ -1457,7 +1392,7 @@ fn html_script_element_supports_callback<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLScriptElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLScriptElement, enumerable, signature)]
 pub(super) struct HtmlScriptElementTemplateDeclaration {
     #[webapi(static_method, length = 1, callback = html_script_element_supports_callback)]
     supports: (),
@@ -1469,7 +1404,7 @@ pub(super) struct HtmlScriptElementTemplateDeclaration {
     inner_text: (),
     #[webapi(
         accessor_property = "textContent",
-        resolved_getter = script_text_content_getter_function,
+        getter = script_text_content_getter_function,
         setter = script_text_content_setter_function
     )]
     text_content: (),
@@ -1558,7 +1493,7 @@ pub(super) struct HtmlScriptElementTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGScriptElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGScriptElement, enumerable, signature)]
 pub(super) struct SvgScriptElementPrototypeDeclaration {
     #[webapi(
         accessor_property = "fetchPriority",
@@ -1581,8 +1516,15 @@ pub(super) struct SvgScriptElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGImageElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGImageElement, enumerable, signature)]
 pub(super) struct SvgImageElementPrototypeDeclaration {
+    #[webapi(
+        accessor_property = "decoding",
+        getter = html_decoding_getter_function,
+        setter = dom_string_reflection_setter_function,
+        setter_data = DomStringReflection::SvgImageDecoding
+    )]
+    decoding: (),
     #[webapi(
         method,
         length = 0,
@@ -1598,144 +1540,140 @@ pub(super) struct SvgImageElementPrototypeDeclaration {
     fetch_priority: (),
 }
 
+macro_rules! hyperlink_url_bindings {
+    ($name:ident, $interface:ident, $href_setter:ident $(, $stringifier:ident)?) => {
+        #[derive(WebApiFunctionTemplate)]
+        #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
+        pub(super) struct $name {
+            $(
+                #[webapi(method = "toString", length = 0, callback = $stringifier)]
+                to_string: (),
+            )?
+            #[webapi(
+                accessor_property,
+                getter = anchor_href_getter_function,
+                setter = $href_setter
+            )]
+            href: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_host_getter_function,
+                setter = anchor_host_setter_function
+            )]
+            host: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_hostname_getter_function,
+                setter = anchor_hostname_setter_function
+            )]
+            hostname: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_port_getter_function,
+                setter = anchor_port_setter_function
+            )]
+            port: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_pathname_getter_function,
+                setter = anchor_pathname_setter_function
+            )]
+            pathname: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_search_getter_function,
+                setter = anchor_search_setter_function
+            )]
+            search: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_hash_getter_function,
+                setter = anchor_hash_setter_function
+            )]
+            hash: (),
+            #[webapi(accessor_property, getter = anchor_origin_getter_function)]
+            origin: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_protocol_getter_function,
+                setter = anchor_protocol_setter_function
+            )]
+            protocol: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_username_getter_function,
+                setter = anchor_username_setter_function
+            )]
+            username: (),
+            #[webapi(
+                accessor_property,
+                getter = anchor_password_getter_function,
+                setter = anchor_password_setter_function
+            )]
+            password: (),
+        }
+    };
+}
+
+hyperlink_url_bindings!(
+    HtmlAnchorElementUrlPrototypeDeclaration,
+    HTMLAnchorElement,
+    anchor_href_setter_function
+);
+hyperlink_url_bindings!(
+    HtmlAreaElementUrlPrototypeDeclaration,
+    HTMLAreaElement,
+    area_href_setter_function,
+    area_to_string_callback
+);
+hyperlink_url_bindings!(
+    MathMlAnchorElementUrlPrototypeDeclaration,
+    MathMLAnchorElement,
+    mathml_anchor_href_setter_function
+);
+
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAnchorElement, enumerable)]
-pub(super) struct HtmlAnchorElementUrlPrototypeDeclaration {
+#[webapi(interface = web_api_interfaces::MathMLAnchorElement, enumerable, signature)]
+pub(super) struct MathMlAnchorElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = anchor_href_getter_function,
-        setter = anchor_href_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MathMlAnchorTarget
     )]
-    href: (),
+    target: (),
     #[webapi(
         accessor_property,
-        getter = anchor_host_getter_function,
-        setter = anchor_host_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MathMlAnchorRel
     )]
-    host: (),
+    rel: (),
     #[webapi(
         accessor_property,
-        getter = anchor_hostname_getter_function,
-        setter = anchor_hostname_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MathMlAnchorHreflang
     )]
-    hostname: (),
+    hreflang: (),
     #[webapi(
-        accessor_property,
-        getter = anchor_port_getter_function,
-        setter = anchor_port_setter_function
+        accessor_property = "type",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MathMlAnchorType
     )]
-    port: (),
+    type_: (),
     #[webapi(
-        accessor_property,
-        getter = anchor_pathname_getter_function,
-        setter = anchor_pathname_setter_function
+        accessor_property = "relList",
+        getter = html_rel_list_getter_function,
+        setter = html_rel_list_setter_function,
+        setter_data = ElementReflectionInterface::MathMlAnchorElement
     )]
-    pathname: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_search_getter_function,
-        setter = anchor_search_setter_function
-    )]
-    search: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_hash_getter_function,
-        setter = anchor_hash_setter_function
-    )]
-    hash: (),
-    #[webapi(accessor_property, getter = anchor_origin_getter_function)]
-    origin: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_protocol_getter_function,
-        setter = anchor_protocol_setter_function
-    )]
-    protocol: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_username_getter_function,
-        setter = anchor_username_setter_function
-    )]
-    username: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_password_getter_function,
-        setter = anchor_password_setter_function
-    )]
-    password: (),
+    rel_list: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable)]
-pub(super) struct HtmlAreaElementUrlPrototypeDeclaration {
-    #[webapi(method = "toString", length = 0, callback = area_to_string_callback)]
-    to_string: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_href_getter_function,
-        setter = area_href_setter_function
-    )]
-    href: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_host_getter_function,
-        setter = anchor_host_setter_function
-    )]
-    host: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_hostname_getter_function,
-        setter = anchor_hostname_setter_function
-    )]
-    hostname: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_port_getter_function,
-        setter = anchor_port_setter_function
-    )]
-    port: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_pathname_getter_function,
-        setter = anchor_pathname_setter_function
-    )]
-    pathname: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_search_getter_function,
-        setter = anchor_search_setter_function
-    )]
-    search: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_hash_getter_function,
-        setter = anchor_hash_setter_function
-    )]
-    hash: (),
-    #[webapi(accessor_property, getter = anchor_origin_getter_function)]
-    origin: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_protocol_getter_function,
-        setter = anchor_protocol_setter_function
-    )]
-    protocol: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_username_getter_function,
-        setter = anchor_username_setter_function
-    )]
-    username: (),
-    #[webapi(
-        accessor_property,
-        getter = anchor_password_getter_function,
-        setter = anchor_password_setter_function
-    )]
-    password: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLImageElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLImageElement, enumerable, signature)]
 pub(super) struct HtmlImageElementUrlPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1869,7 +1807,7 @@ pub(super) struct HtmlImageElementUrlPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLSourceElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLSourceElement, enumerable, signature)]
 pub(super) struct HtmlSourceElementUrlPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1919,7 +1857,7 @@ pub(super) struct HtmlSourceElementUrlPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLEmbedElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLEmbedElement, enumerable, signature)]
 pub(super) struct HtmlEmbedElementUrlPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1949,6 +1887,20 @@ pub(super) struct HtmlEmbedElementUrlPrototypeDeclaration {
     )]
     r#type: (),
     #[webapi(
+        accessor_property,
+        getter = html_hspace_getter_function,
+        setter = unsigned_long_reflection_setter_function,
+        setter_data = UnsignedLongReflection::EmbedHspace
+    )]
+    hspace: (),
+    #[webapi(
+        accessor_property,
+        getter = html_vspace_getter_function,
+        setter = unsigned_long_reflection_setter_function,
+        setter_data = UnsignedLongReflection::EmbedVspace
+    )]
+    vspace: (),
+    #[webapi(
         method = "getSVGDocument",
         length = 0,
         callback = frame_owner_get_svg_document_function
@@ -1957,7 +1909,7 @@ pub(super) struct HtmlEmbedElementUrlPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLFrameElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLFrameElement, enumerable, signature)]
 pub(super) struct HtmlFrameElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property = "noResize",
@@ -2018,13 +1970,40 @@ pub(super) struct HtmlFrameElementLegacyPrototypeDeclaration {
     content_window: (),
 }
 
+fn iframe_allow_payment_request_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    reflection::boolean_attribute_property_getter_from_object_or_detached(
+        scope,
+        instance.target(),
+        "allowpaymentrequest",
+        rv,
+    );
+}
+
+fn iframe_allow_payment_request_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    reflection::set_boolean_attribute_property_on_object_or_detached(
+        scope,
+        instance.target(),
+        "allowpaymentrequest",
+        args.get(0),
+    );
+    rv.set_undefined();
+}
+
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLIFrameElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLIFrameElement, enumerable, signature)]
 pub(super) struct HtmlIFrameElementPrototypeDeclaration {
-    // The getter returns an empty src on the interface prototype.
     #[webapi(
         accessor_property,
-        receiver = false,
         getter = iframe_src_getter_function,
         setter = iframe_src_setter_function
     )]
@@ -2065,8 +2044,8 @@ pub(super) struct HtmlIFrameElementPrototypeDeclaration {
     referrer_policy: (),
     #[webapi(
         accessor_property,
-        getter = node_sandbox_getter_function,
-        setter = node_sandbox_setter_function
+        getter = class_list::iframe_sandbox_getter_function,
+        setter = class_list::iframe_sandbox_setter_function
     )]
     sandbox: (),
     #[webapi(
@@ -2075,6 +2054,12 @@ pub(super) struct HtmlIFrameElementPrototypeDeclaration {
         setter = node_allow_fullscreen_setter_function
     )]
     allow_fullscreen: (),
+    #[webapi(
+        accessor_property = "allowPaymentRequest",
+        resolved_getter = iframe_allow_payment_request_getter,
+        resolved_setter = iframe_allow_payment_request_setter
+    )]
+    allow_payment_request: (),
     #[webapi(
         accessor_property,
         getter = node_credentialless_getter_function,
@@ -2149,7 +2134,7 @@ pub(super) struct HtmlIFrameElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLBaseElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLBaseElement, enumerable, signature)]
 pub(super) struct HtmlBaseElementUrlPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2160,8 +2145,15 @@ pub(super) struct HtmlBaseElementUrlPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLLinkElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLLinkElement, enumerable, signature)]
 pub(super) struct HtmlLinkElementUrlPrototypeDeclaration {
+    #[webapi(
+        accessor_property = "imageSizes",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::LinkImageSizes
+    )]
+    image_sizes: (),
     #[webapi(
         accessor_property,
         getter = link_sizes_getter_function,
@@ -2260,7 +2252,7 @@ pub(super) struct HtmlLinkElementUrlPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLStyleElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLStyleElement, enumerable, signature)]
 pub(super) struct HtmlStyleElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2291,7 +2283,7 @@ pub(super) struct HtmlStyleElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGStyleElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGStyleElement, enumerable, signature)]
 pub(super) struct SvgStyleElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2323,7 +2315,7 @@ pub(super) struct SvgStyleElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLDetailsElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLDetailsElement, enumerable, signature)]
 pub(super) struct HtmlDetailsElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2334,7 +2326,7 @@ pub(super) struct HtmlDetailsElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLDialogElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLDialogElement, enumerable, signature)]
 pub(super) struct HtmlDialogElementPrototypeDeclaration {
     #[webapi(
         accessor_property = "closedBy",
@@ -2358,12 +2350,14 @@ pub(super) struct HtmlDialogElementPrototypeDeclaration {
     show: (),
     #[webapi(method, length = 0, callback = dialog_show_modal_callback)]
     show_modal: (),
-    #[webapi(method, length = 1, callback = dialog_close_callback)]
+    #[webapi(method, length = 0, callback = dialog_close_callback)]
     close: (),
+    #[webapi(method, length = 0, callback = dialog_request_close_callback)]
+    request_close: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLMetaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLMetaElement, enumerable, signature)]
 pub(super) struct HtmlMetaElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2389,7 +2383,7 @@ pub(super) struct HtmlMetaElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLMetaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLMetaElement, enumerable, signature)]
 pub(super) struct HtmlMetaElementMediaPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2401,8 +2395,14 @@ pub(super) struct HtmlMetaElementMediaPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAnchorElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLAnchorElement, enumerable, signature)]
 pub(super) struct HtmlAnchorElementTargetPrototypeDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = interest_for_element_getter_function,
+        setter = interest_for_element_setter_function
+    )]
+    interest_for_element: (),
     #[webapi(
         accessor_property,
         getter = anchor_target_getter_function,
@@ -2412,8 +2412,14 @@ pub(super) struct HtmlAnchorElementTargetPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable, signature)]
 pub(super) struct HtmlAreaElementTargetPrototypeDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = interest_for_element_getter_function,
+        setter = interest_for_element_setter_function
+    )]
+    interest_for_element: (),
     #[webapi(
         accessor_property,
         getter = area_target_getter_function,
@@ -2423,7 +2429,7 @@ pub(super) struct HtmlAreaElementTargetPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable, signature)]
 pub(super) struct HtmlAreaElementReferrerPolicyPrototypeDeclaration {
     #[webapi(
         accessor_property = "referrerPolicy",
@@ -2435,8 +2441,15 @@ pub(super) struct HtmlAreaElementReferrerPolicyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLAreaElement, enumerable, signature)]
 pub(super) struct HtmlAreaElementPrototypeDeclaration {
+    #[webapi(
+        accessor_property = "windowFeatures",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::AreaWindowFeatures
+    )]
+    window_features: (),
     #[webapi(
         accessor_property,
         getter = html_alt_getter_function,
@@ -2482,7 +2495,7 @@ pub(super) struct HtmlAreaElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
         getter = html_ping_getter_function,
-        setter = html_ping_setter_function,
+        setter = usv_string_reflection_setter_function,
         setter_data = UsvStringReflection::AreaPing
     )]
     ping: (),
@@ -2495,7 +2508,7 @@ pub(super) struct HtmlAreaElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLBaseElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLBaseElement, enumerable, signature)]
 pub(super) struct HtmlBaseElementTargetPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2506,7 +2519,7 @@ pub(super) struct HtmlBaseElementTargetPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLLinkElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLLinkElement, enumerable, signature)]
 pub(super) struct HtmlLinkElementTargetPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -2516,103 +2529,50 @@ pub(super) struct HtmlLinkElementTargetPrototypeDeclaration {
     target: (),
 }
 
-pub(super) fn install_html_rel_template_bindings<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    interface: ElementReflectionInterface,
-) {
-    let getter = v8::FunctionTemplate::builder(html_rel_getter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .length(0)
-        .build(scope);
-    getter.set_class_name(v8str(scope, "get rel"));
-    let setter_data = interface
-        .to_v8_template_value(scope)
-        .expect("Element reflection interface must convert to V8 template data");
-    let setter = v8::FunctionTemplate::builder(html_rel_setter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .data(setter_data)
-        .length(1)
-        .build(scope);
-    setter.set_class_name(v8str(scope, "set rel"));
-    prototype.set_accessor_property(
-        v8str(scope, "rel").into(),
-        Some(getter),
-        Some(setter),
-        v8::PropertyAttribute::NONE,
-    );
-
-    let getter = v8::FunctionTemplate::builder(html_rel_list_getter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .length(0)
-        .build(scope);
-    getter.set_class_name(v8str(scope, "get relList"));
-    let setter_data = interface
-        .to_v8_template_value(scope)
-        .expect("Element reflection interface must convert to V8 template data");
-    let setter = v8::FunctionTemplate::builder(html_rel_list_setter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .data(setter_data)
-        .length(1)
-        .build(scope);
-    setter.set_class_name(v8str(scope, "set relList"));
-    prototype.set_accessor_property(
-        v8str(scope, "relList").into(),
-        Some(getter),
-        Some(setter),
-        v8::PropertyAttribute::NONE,
-    );
+macro_rules! html_rel_bindings {
+    ($(($name:ident, $interface:ident, $reflection:ident)),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
+            pub(super) struct $name {
+                #[webapi(
+                    accessor_property,
+                    getter = html_rel_getter_function,
+                    setter = html_rel_setter_function,
+                    setter_data = ElementReflectionInterface::$reflection
+                )]
+                rel: (),
+                #[webapi(
+                    accessor_property = "relList",
+                    getter = html_rel_list_getter_function,
+                    setter = html_rel_list_setter_function
+                )]
+                rel_list: (),
+            }
+        )+
+    };
 }
 
-pub(super) fn install_html_name_template_binding<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    interface: ElementReflectionInterface,
-) {
-    let getter = v8::FunctionTemplate::builder(html_name_getter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .length(0)
-        .build(scope);
-    getter.set_class_name(v8str(scope, "get name"));
-    let setter_data = interface
-        .to_v8_template_value(scope)
-        .expect("Element reflection interface must convert to V8 template data");
-    let setter = v8::FunctionTemplate::builder(html_name_setter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .data(setter_data)
-        .length(1)
-        .build(scope);
-    setter.set_class_name(v8str(scope, "set name"));
-    prototype.set_accessor_property(
-        v8str(scope, "name").into(),
-        Some(getter),
-        Some(setter),
-        v8::PropertyAttribute::NONE,
-    );
+html_rel_bindings! {
+    (
+        HtmlAnchorRelDeclaration,
+        HTMLAnchorElement,
+        HtmlAnchorElement
+    ),
+    (HtmlAreaRelDeclaration, HTMLAreaElement, HtmlAreaElement),
+    (HtmlFormRelDeclaration, HTMLFormElement, HtmlFormElement),
+    (HtmlLinkRelDeclaration, HTMLLinkElement, HtmlLinkElement),
 }
-
-pub(super) const HTML_NAME_REFLECTION_INTERFACES: &[ElementReflectionInterface] = &[
-    ElementReflectionInterface::HtmlAnchorElement,
-    ElementReflectionInterface::HtmlButtonElement,
-    ElementReflectionInterface::HtmlDetailsElement,
-    ElementReflectionInterface::HtmlEmbedElement,
-    ElementReflectionInterface::HtmlFieldSetElement,
-    ElementReflectionInterface::HtmlFrameElement,
-    ElementReflectionInterface::HtmlIFrameElement,
-    ElementReflectionInterface::HtmlImageElement,
-    ElementReflectionInterface::HtmlInputElement,
-    ElementReflectionInterface::HtmlMapElement,
-    ElementReflectionInterface::HtmlMetaElement,
-    ElementReflectionInterface::HtmlObjectElement,
-    ElementReflectionInterface::HtmlOutputElement,
-    ElementReflectionInterface::HtmlParamElement,
-    ElementReflectionInterface::HtmlSelectElement,
-    ElementReflectionInterface::HtmlTextAreaElement,
-];
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGAElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGAElement, enumerable, signature)]
 pub(super) struct SvgAElementPrototypeDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = interest_for_element_getter_function,
+        setter = interest_for_element_setter_function
+    )]
+    interest_for_element: (),
     #[webapi(
         accessor_property = "download",
         getter = dom_string_reflection_getter_function,
@@ -2630,8 +2590,7 @@ pub(super) struct SvgAElementPrototypeDeclaration {
     #[webapi(
         accessor_property = "relList",
         getter = html_rel_list_getter_function,
-        setter = dom_string_reflection_setter_function,
-        setter_data = DomStringReflection::SvgAnchorRel
+        setter = html_rel_list_setter_function
     )]
     rel_list: (),
     #[webapi(
@@ -2658,14 +2617,14 @@ pub(super) struct SvgAElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
         getter = html_ping_getter_function,
-        setter = html_ping_setter_function,
+        setter = usv_string_reflection_setter_function,
         setter_data = UsvStringReflection::SvgAnchorPing
     )]
     ping: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGMarkerElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGMarkerElement, enumerable, signature)]
 pub(super) struct SvgMarkerElementPrototypeDeclaration {
     #[webapi(
         accessor_property,

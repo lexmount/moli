@@ -804,3 +804,34 @@ fn legacy_modes_never_install_layout_working_sets() {
         );
     }
 }
+
+#[test]
+fn realtime_child_animation_changes_only_the_owning_document() {
+    let mut vm = fixture();
+    let child = install_child(&mut vm);
+    let host = vm._context_host.clone();
+    let before = host.borrow().realtime_main_numeric_solves_for_test();
+    vm.eval(
+        "const target = child.document.getElementById('target'); \
+         const effect = target.animate({width:['80px','160px']},1000); effect.pause()",
+    )
+    .unwrap();
+    for (command, width) in [
+        ("effect.currentTime = 500", "120"),
+        ("effect.cancel()", "80"),
+    ] {
+        assert_eq!(
+            vm.eval(&format!("{command}; target.offsetWidth")).unwrap(),
+            width
+        );
+        assert_eq!(
+            host.borrow().last_realtime_layout_documents_for_test(),
+            HashSet::from([child])
+        );
+        assert_eq!(
+            host.borrow().realtime_main_numeric_solves_for_test(),
+            before
+        );
+        assert_eq!(count(&vm), 2);
+    }
+}

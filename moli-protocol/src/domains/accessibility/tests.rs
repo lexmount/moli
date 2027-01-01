@@ -1025,7 +1025,7 @@ fn renderer_backed_ax_node_id(node: &Value) -> String {
         .unwrap_or_else(|| panic!("expected AX nodeId in AX node: {node}"));
     assert_eq!(
         node_id,
-        format!("AX-{backend_node_id}"),
+        backend_node_id.to_string(),
         "DOM-backed AX nodeId should use renderer backend identity: {node}"
     );
     node_id.to_owned()
@@ -1553,6 +1553,68 @@ async fn get_root_ax_node_requires_loaded_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn decimal_ax_ids_round_trip_through_action_lookup_and_child_queries() {
+    let mut ctx = TestContext::new();
+    load_page_async(
+        &mut ctx,
+        "<!doctype html><ul><li><button>Go</button></li></ul><ol><li>Second</li></ol>",
+    )
+    .await;
+    ctx.process_async(json!({"id": 1, "method": "Accessibility.getFullAXTree"}))
+        .await;
+    let tree = ctx.take_one();
+    let nodes = tree["result"]["nodes"].as_array().expect("AX nodes");
+    let mut by_id = std::collections::HashMap::new();
+    for node in nodes {
+        let id = node["nodeId"].as_str().expect("AX ID string");
+        // WebArena turns a bracketed ID into an integer and looks it up as a string.
+        let action_id = id.parse::<u64>().expect("decimal AX ID").to_string();
+        assert_eq!(action_id, id);
+        assert!(by_id.insert(id, node).is_none(), "duplicate AX ID {id}");
+    }
+    for node in nodes {
+        if let Some(parent) = node.get("parentId") {
+            assert!(by_id.contains_key(parent.as_str().unwrap()));
+        }
+        for child in node["childIds"].as_array().unwrap() {
+            assert!(by_id.contains_key(child.as_str().unwrap()));
+        }
+    }
+
+    let button = find_ax_node(nodes, "button", "Go");
+    let id = renderer_backed_ax_node_id(button);
+    let text = find_ax_node(nodes, "StaticText", "Go");
+    for query in [id.clone(), format!("AX-{id}")] {
+        ctx.process_async(json!({
+            "id": 2, "method": "Accessibility.getChildAXNodes", "params": {"id": query}
+        }))
+        .await;
+        let reply = ctx.take_one();
+        let children = reply["result"]["nodes"].as_array().unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0]["nodeId"], text["nodeId"]);
+        assert_eq!(children[0]["parentId"], id);
+    }
+
+    let marker = find_ax_node(nodes, "ListMarker", "• ");
+    assert!(marker.get("backendDOMNodeId").is_none());
+    ctx.process_async(json!({
+        "id": 3, "method": "Accessibility.getChildAXNodes", "params": {"id": marker["nodeId"]}
+    }))
+    .await;
+    assert_eq!(ctx.take_one()["result"]["nodes"], json!([]));
+
+    let invalid_marker = moli_core::page::AccessibilityNodeId::ListMarker(
+        std::num::NonZeroU32::new(renderer_backend_dom_node_id(button)).unwrap(),
+    );
+    ctx.process_async(json!({
+        "id": 4, "method": "Accessibility.getChildAXNodes", "params": {"id": invalid_marker}
+    }))
+    .await;
+    ctx.expect_error(4, -32000, "Could not find node with given id");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn get_child_ax_nodes_returns_immediate_children() {
     let mut ctx = TestContext::new();
     load_page_async(
@@ -1703,7 +1765,7 @@ async fn get_child_ax_nodes_validates_ax_id_and_frame() {
     ctx.process_async(json!({
         "id": 38,
         "method": "Accessibility.getChildAXNodes",
-        "params": { "id": "AX-999" }
+        "params": { "id": "999" }
     }))
     .await;
     ctx.expect_error(38, -32000, "Could not find node with given id");
@@ -1743,7 +1805,7 @@ async fn get_child_ax_nodes_requires_loaded_page() {
     ctx.process_async(json!({
         "id": 390,
         "method": "Accessibility.getChildAXNodes",
-        "params": { "id": "AX-1" }
+        "params": { "id": "1" }
     }))
     .await;
     ctx.expect_error(390, -32000, "NoDocumentLoaded");
@@ -1761,7 +1823,7 @@ async fn get_child_ax_nodes_rejects_ax_zero_and_returns_empty_for_leaf() {
     ctx.process_async(json!({
         "id": 391,
         "method": "Accessibility.getChildAXNodes",
-        "params": { "id": "AX-0" }
+        "params": { "id": "0" }
     }))
     .await;
     ctx.expect_error(391, -32602, "InvalidParams");
@@ -1812,6 +1874,12 @@ async fn get_full_ax_tree_returns_root_and_descendants() {
     assert!(nodes.len() >= 5);
     assert_eq!(nodes[0]["role"]["value"], "RootWebArea");
     renderer_backend_dom_node_id(&nodes[0]);
+    for node in nodes {
+        assert!(
+            node["childIds"].is_array(),
+            "missing childIds array: {node}"
+        );
+    }
     assert!(
         nodes[0]["childIds"]
             .as_array()
@@ -1890,11 +1958,11 @@ async fn get_full_ax_tree_exposes_basic_roles_and_document_name() {
             .iter()
             .any(|node| node["role"]["value"] == "link" && node["name"]["value"] == "Docs")
     );
-    assert!(
-        nodes
-            .iter()
-            .any(|node| node["role"]["value"] == "image" && node["name"]["value"] == "Hero")
-    );
+    let image = nodes
+        .iter()
+        .find(|node| node["role"]["value"] == "image" && node["name"]["value"] == "Hero")
+        .expect("Hero image");
+    assert_eq!(image["childIds"], json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

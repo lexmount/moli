@@ -1,10 +1,13 @@
 //! Shared download metadata and streaming body transfer.
 
-use std::path::Path;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result};
 use http::HeaderName;
-use moli_fetch::{FetchCancelHandle, Request, RequestMode, StreamingRawResponse};
+use moli_fetch::{FetchCancelHandle, Request, StreamingRawResponse};
 use moli_header_field::{split_outside_quoted_strings, unquote_parameter_value};
 use moli_renderer_v8::RendererDownloadBody;
 use sanitize_filename::Options;
@@ -12,18 +15,22 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use url::Url;
 
 pub fn download_request(url: &str, initiator: Option<&Url>) -> Result<Request> {
-    let request = Request::get(url)
-        .context("invalid download URL")?
-        .with_request_mode(RequestMode::Navigate)
-        .with_top_level_navigation_cookie_context()
-        .with_page_network_policy()
-        .with_request_origin(
-            initiator.map_or(moli_url::WebOrigin::Opaque, moli_url::WebOrigin::from_url),
-        );
-    Ok(match initiator {
-        Some(url) => request.with_initiator_url(url),
-        None => request,
-    })
+    Ok(Request::new_navigation(
+        "GET",
+        Url::parse(url).context("invalid download URL")?,
+        None,
+        vec![],
+        initiator,
+        None,
+    )
+    .with_page_network_policy())
+}
+
+/// Suggested names can be numbered on collision. A GUID must remain exact.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DownloadName {
+    Suggested(String),
+    Guid(String),
 }
 
 #[derive(Debug)]
@@ -59,6 +66,44 @@ impl DownloadBody {
             Self::Blob(data) => Some(data.len() as u64),
             Self::Streaming(_) | Self::Intercepted(_) => None,
         }
+    }
+
+    /// Stream to a private file in the destination directory. Publish only
+    /// after a successful flush and return the name actually claimed on disk.
+    pub async fn save_to(
+        self,
+        directory: &Path,
+        name: DownloadName,
+        cancel: &FetchCancelHandle,
+        progress: impl FnMut(u64),
+    ) -> Result<(PathBuf, u64)> {
+        let directory = directory.to_owned();
+        let temporary = tokio::task::spawn_blocking(move || {
+            fs::create_dir_all(&directory).context("Create the download folder")?;
+            tempfile::Builder::new()
+                .prefix(".moli-")
+                .suffix(".crdownload")
+                .tempfile_in(directory)
+                .context("Create the temporary download file")
+        })
+        .await??;
+        let (file, temp_path) = temporary.into_parts();
+        let mut writer = tokio::fs::File::from_std(file);
+        let transport = self.cancellation_handle();
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(anyhow::anyhow!("Download canceled")),
+            result = self.write_to(&mut writer, progress) => result,
+        };
+        if result.is_err() {
+            transport.cancel();
+            let _ = writer.flush().await;
+        }
+        let bytes = result?;
+        drop(writer);
+        anyhow::ensure!(!cancel.is_cancelled(), "Download canceled");
+        let path = tokio::task::spawn_blocking(move || persist_file(temp_path, name)).await??;
+        Ok((path, bytes))
     }
 
     /// Transfers the body and flushes the writer before reporting success.
@@ -121,6 +166,41 @@ impl DownloadBody {
         writer.flush().await?;
         Ok(received)
     }
+}
+
+fn persist_file(mut temp: tempfile::TempPath, target: DownloadName) -> Result<PathBuf> {
+    let (name, allow_suffix) = match target {
+        DownloadName::Suggested(name) => (sanitize_filename(&name), true),
+        DownloadName::Guid(guid) => (sanitize_filename(&guid), false),
+    };
+    let file = Path::new(&name);
+    let stem = file
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(&name);
+    let extension = file
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| format!(".{ext}"))
+        .unwrap_or_default();
+    for number in 0.. {
+        let path = if number == 0 {
+            temp.with_file_name(&name)
+        } else {
+            let suffix = format!(" ({number})");
+            let limit = 255usize.saturating_sub(suffix.len() + extension.len());
+            let stem = &stem[..stem.floor_char_boundary(limit)];
+            temp.with_file_name(format!("{stem}{suffix}{extension}"))
+        };
+        match temp.persist_noclobber(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if allow_suffix && error.error.kind() == io::ErrorKind::AlreadyExists => {
+                temp = error.path
+            }
+            Err(error) => return Err(error.error).context("Save the finished download"),
+        }
+    }
+    unreachable!()
 }
 
 pub fn content_length_from_headers(headers: &[(String, Vec<u8>)]) -> Option<u64> {
@@ -270,6 +350,63 @@ fn header_name_is(candidate: &str, expected: &HeaderName) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn concurrent_downloads_claim_distinct_names_and_keep_existing_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("downloads");
+        fs::create_dir(&root).unwrap();
+        let root = root.as_path();
+        fs::write(root.join("report.csv"), b"original").unwrap();
+        fs::write(root.join("report.csv.crdownload"), b"unrelated").unwrap();
+
+        let save = |byte| async move {
+            let content = vec![byte; 128 * 1024];
+            let (path, bytes) = DownloadBody::Buffered(content.clone())
+                .save_to(
+                    root,
+                    DownloadName::Suggested("../report.csv".into()),
+                    &FetchCancelHandle::new(),
+                    |_| {},
+                )
+                .await
+                .unwrap();
+            assert_eq!(bytes, content.len() as u64);
+            assert_eq!(fs::read(&path).unwrap(), content);
+            path
+        };
+        let (first, second) = tokio::join!(save(b'a'), save(b'b'));
+        let mut files = [first, second];
+        files.sort();
+        assert_eq!(
+            files,
+            [root.join("report (1).csv"), root.join("report (2).csv")]
+        );
+        assert_eq!(fs::read(root.join("report.csv")).unwrap(), b"original");
+        assert_eq!(
+            fs::read(root.join("report.csv.crdownload")).unwrap(),
+            b"unrelated"
+        );
+        assert_eq!(fs::read_dir(root).unwrap().count(), 4);
+    }
+
+    #[tokio::test]
+    async fn guid_download_does_not_replace_or_rename_an_existing_artifact() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::write(root.join("GUID-1"), b"original").unwrap();
+        let result = DownloadBody::Buffered(b"new".to_vec())
+            .save_to(
+                root,
+                DownloadName::Guid("GUID-1".into()),
+                &FetchCancelHandle::new(),
+                |_| {},
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(fs::read(root.join("GUID-1")).unwrap(), b"original");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
 
     #[test]
     fn content_length_from_headers_parses_case_insensitive_header_name() {

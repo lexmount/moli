@@ -56,6 +56,42 @@ fn svg_text_position_native_receivers_reject_forgery_before_conversion_in_the_ca
 }
 
 #[test]
+fn svg_text_content_getters_allocate_in_the_element_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-text-content-getters-allocate-in.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                for (const [owner, caller] of [[window, child], [child, window]]) {
+                    for (const tag of ["text", "tspan", "textPath"]) {
+                        const node = owner.document.createElementNS("http://www.w3.org/2000/svg", tag);
+                        for (const [name, type] of [["textLength", owner.SVGAnimatedLength],
+                                                     ["lengthAdjust", owner.SVGAnimatedEnumeration]]) {
+                            const proto = caller.SVGTextContentElement.prototype;
+                            const getter = Object.getOwnPropertyDescriptor(proto, name).get;
+                            const value = getter.call(node);
+                            check(Object.getPrototypeOf(value) === type.prototype, tag + " " + name + " realm");
+                            check(node[name] === value, "owner getter shares the first wrapper");
+                            const cloned = getter.call(node.cloneNode(false));
+                            check(cloned !== value && cloned instanceof type, "clone wrapper");
+                        }
+                    }
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn svg_text_position_lists_keep_the_element_realm_across_borrowed_getters() {
     let mut vm = new_storage_html_test_vm("https://svg-text-list-realm.test/");
     let result = vm.eval(r#"

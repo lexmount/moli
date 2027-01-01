@@ -6,7 +6,7 @@
 
 use crate::page_task_queue::{
     RendererPageNetworkingOwner, RendererPageNetworkingTask, RendererPageReadyDescriptor,
-    RendererPageSchedulerTask, RendererPageStylesheetNetworkingTask,
+    RendererPageSchedulerTask,
 };
 
 use super::PageVm;
@@ -14,23 +14,23 @@ use super::PageVm;
 impl PageVm {
     pub(crate) fn take_stylesheet_networking_body_task_for_test(
         &mut self,
-    ) -> Option<RendererPageStylesheetNetworkingTask> {
+    ) -> Option<crate::page_resource_completion::RendererPageResourceCompletion> {
         let sources = self.page_task_executor_sources_for_test();
         let task = sources.take_scheduler_task_for_executor_test(|descriptor| {
             matches!(
                 descriptor,
                 RendererPageReadyDescriptor::Networking {
-                    owner: RendererPageNetworkingOwner::StylesheetCompletion(_),
+                    owner: RendererPageNetworkingOwner::ResourceCompletion(owner),
                     ..
-                }
+                } if owner.is_stylesheet()
             )
         })?;
-        let RendererPageSchedulerTask::Networking(
-            RendererPageNetworkingTask::StylesheetCompletion(task),
-        ) = task
+        let RendererPageSchedulerTask::Networking(RendererPageNetworkingTask::ResourceCompletion(
+            task,
+        )) = task
         else {
             unreachable!("StylesheetCompletion descriptor must dequeue its own Networking variant")
         };
-        Some(task)
+        Some(*task)
     }
 }

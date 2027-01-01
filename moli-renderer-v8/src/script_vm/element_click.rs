@@ -81,7 +81,6 @@ impl ScriptVm {
                 .ok_or(ClickError::StaleNode)?;
             let rect = read_client_rects(&host, handle)
                 .map_err(layout_error)?
-                .into_iter()
                 .next()
                 .ok_or(ClickError::NoClickableRect)?;
             let viewport = host

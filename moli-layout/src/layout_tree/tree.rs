@@ -11,11 +11,12 @@ use std::{
 
 use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition, pass::InlineSvgViewport};
 
+use super::PrincipalBoxIndex;
 use super::model::{
     FramePlacement, FrozenCoordinateSpace, LayoutBoxGeometry, LayoutClipNode,
     LayoutCoordinateSpaceId, LayoutFragment, LayoutFragmentBoxModel, LayoutFragmentId,
     LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint, LayoutQuad, LayoutScrollExtent,
-    LayoutScrollbarControls, LayoutSize, LayoutTransform2D, LayoutViewport,
+    LayoutScrollbarControls, LayoutSize, LayoutTransform2D, LayoutUsedInsets, LayoutViewport,
 };
 
 fn allocation<T>(capacity: usize) -> usize {
@@ -82,6 +83,8 @@ pub struct FrozenLayoutBox<N> {
     /// or box-sizing/writing-mode when an ordinary read reuses an older layout
     /// snapshot. This is interpretation metadata, not another copy of sizes.
     pub(crate) css_sizing: Option<CssSizing>,
+    /// Physical insets for out-of-flow boxes in this layout, before transforms.
+    pub(crate) positioned_insets: Option<LayoutUsedInsets>,
     /// A box that can own a self-painting layer for MouseEvent coordinates.
     pub(crate) is_event_layer: bool,
     /// Index into this tree's SVG layout publication.
@@ -275,6 +278,7 @@ pub struct FrozenLayoutTree<N> {
     /// Dense box storage for this publication. Geometry and paint metadata
     /// use these indices, while tree relationships and fragment order are explicit.
     pub boxes: Vec<FrozenLayoutBox<N>>,
+    pub(crate) principal_boxes: PrincipalBoxIndex,
     pub fragments: super::LayoutFragments,
     pub(crate) inline_box_models: Vec<LayoutFragmentBoxModel>,
     /// Control records are in box order and only present for boxes with geometry.
@@ -307,6 +311,45 @@ where
             }
         }
         self.published_svg_layouts = published;
+    }
+
+    pub(crate) fn frame_slot(
+        &self,
+        owner: LayoutOutputBoxId,
+    ) -> Option<(usize, &FrozenEmbeddedFrame<N>)> {
+        let slot = self
+            .embedded_frames
+            .binary_search_by_key(&owner, |frame| frame.parent_box)
+            .ok()?;
+        Some((slot, &self.embedded_frames[slot]))
+    }
+
+    pub(crate) fn adopt_viewports(
+        &mut self,
+        previous: &mut Self,
+        changed: Vec<InlineSvgViewport>,
+        frames: HashMap<LayoutOutputBoxId, (usize, LayoutViewport)>,
+    ) {
+        self.embedded_frames = std::mem::take(&mut previous.embedded_frames);
+        for (slot, viewport) in frames.into_values() {
+            self.embedded_frames[slot].viewport = viewport;
+        }
+        self.object_geometry = std::mem::take(&mut previous.object_geometry);
+        self.published_svg_layouts = previous.published_svg_layouts.take();
+        if let Some(svg) = &mut self.published_svg_layouts {
+            for viewport in changed {
+                let slot = self.boxes[viewport.owner.index()]
+                    .svg_layout
+                    .expect("validated SVG owner");
+                svg.layouts[slot.index()].viewport = viewport;
+            }
+        }
+    }
+
+    pub(crate) fn svg_owner(&self, element: N) -> Option<LayoutOutputBoxId> {
+        let svg = self.published_svg_layouts.as_ref()?;
+        let &(id, _) = svg.owners.get(&element)?;
+        Some(svg.at(id).viewport.owner)
     }
 
     pub(crate) fn svg_viewport(&self, source: N) -> Option<&InlineSvgViewport> {
@@ -432,6 +475,17 @@ where
     /// Whether a published CSS subtree inside SVG owns this source.
     pub fn contains_embedded_svg_css_source(&self, source: N) -> bool {
         self.embedded_svg_css_layout(source).is_some()
+    }
+
+    pub(super) fn may_have_object_geometry(&self, source: N) -> bool {
+        // SvgLayoutResult::project emits only non-root elements. They are
+        // already indexed for SVG DOM queries. Standalone trees can also
+        // supply object geometry directly, without published SVG layouts.
+        !self.object_geometry.is_empty()
+            && self
+                .published_svg_layouts
+                .as_ref()
+                .is_none_or(|svg| svg.owners.contains_key(&source))
     }
 
     pub(super) fn embedded_svg_css_layout(
@@ -721,6 +775,7 @@ where
         let box_allocations = self.box_allocations();
         let own_estimated_geometry_bytes = std::mem::size_of::<Self>()
             .saturating_add(allocation::<FrozenLayoutBox<N>>(self.boxes.capacity()))
+            .saturating_add(self.principal_boxes.allocation_size())
             .saturating_add(allocation::<N>(self.image_sources.capacity()))
             .saturating_add(self.fragments.estimated_bytes())
             .saturating_add(allocation::<LayoutScrollbarControls>(
@@ -730,16 +785,10 @@ where
             .saturating_add(allocation::<LayoutFragmentBoxModel>(
                 self.inline_box_models.capacity(),
             ))
-            .saturating_add(allocation::<LayoutObjectGeometry<N>>(
-                self.object_geometry.capacity(),
-            ))
             .saturating_add(allocation::<(N, LayoutOutputBoxId)>(
                 self.scroll_proxy_links.capacity(),
             ))
             .saturating_add(allocation::<LayoutClipNode>(self.clip_chain.capacity()))
-            .saturating_add(allocation::<FrozenEmbeddedFrame<N>>(
-                self.embedded_frames.capacity(),
-            ))
             .saturating_add(box_allocations)
             .saturating_add(
                 self.scroll_projection
@@ -748,15 +797,26 @@ where
             );
         let own = LayoutTreeRetentionMetrics {
             box_count: self.boxes.len(),
-            fragment_count: self
-                .fragments
-                .len()
-                .saturating_add(self.object_geometry.len()),
+            fragment_count: self.fragments.len(),
             estimated_geometry_bytes: own_estimated_geometry_bytes,
+        };
+        own.combined(self.embedded_retention())
+    }
+
+    pub(crate) fn embedded_retention(&self) -> LayoutTreeRetentionMetrics {
+        let own = LayoutTreeRetentionMetrics {
+            box_count: 0,
+            fragment_count: self.object_geometry.len(),
+            estimated_geometry_bytes: allocation::<LayoutObjectGeometry<N>>(
+                self.object_geometry.capacity(),
+            )
+            .saturating_add(allocation::<FrozenEmbeddedFrame<N>>(
+                self.embedded_frames.capacity(),
+            )),
         };
         self.published_svg_layouts
             .as_ref()
-            .map_or(own, |frozen| own.combined(frozen.retention_metrics()))
+            .map_or(own, |svg| own.combined(svg.retention_metrics()))
     }
 
     /// Rejects a tree that would make the single latest-layout slot an
@@ -906,6 +966,7 @@ where
             content_size,
             root_box,
             boxes,
+            principal_boxes: PrincipalBoxIndex::default(),
             fragments: super::LayoutFragments::new(fragments),
             inline_box_models,
             scrollbar_controls: Vec::new(),

@@ -64,11 +64,11 @@ use serde_json::{Map, Value, json};
 use tokio::time::sleep;
 use tracing::warn;
 
-use super::AppState;
 use super::webdriver_files::{
     create_transfer_directory, downloadable_file_bytes, downloadable_file_zip_base64,
     selected_files_from_paths, uploaded_file_from_base64_zip,
 };
+use super::{AppState, SharedAppState};
 
 mod alerts;
 mod cookies;
@@ -1547,13 +1547,13 @@ fn classic_exception_text_is_webdriver_sentinel(text: &str, sentinel: &str) -> b
         || first_line.strip_prefix("Uncaught (in promise) Error: ") == Some(sentinel)
 }
 
-pub(super) async fn webdriver_classic_status(State(state): State<AppState>) -> Response {
+pub(super) async fn webdriver_classic_status(State(state): State<SharedAppState>) -> Response {
     let ready = state.classic_session_registry.lock().session_count() == 0;
     classic_webdriver_json_response(StatusCode::OK, classic_status_response(ready, ""))
 }
 
 pub(super) async fn webdriver_classic_new_session(
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let Some(instance_connection) = state.control.connection() else {
@@ -1630,7 +1630,7 @@ pub(super) async fn webdriver_classic_new_session(
     let initial_storage_partition = state.initial_storage_partition();
     let runtime = ClassicSessionRuntimeHandle::spawn(
         initial_storage_partition,
-        state.navigation_runtime_config.clone(),
+        state.navigation_runtime_config.as_ref().clone(),
         instance_connection,
     );
     let create_context = ClassicDevToolsCommandContext::new(session.session_id.as_str());
@@ -1722,7 +1722,7 @@ pub(super) async fn webdriver_classic_new_session(
 
 pub(super) async fn webdriver_classic_delete_session(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let runtime = state
         .classic_session_registry
@@ -1742,7 +1742,7 @@ pub(super) async fn webdriver_classic_delete_session(
 
 pub(super) async fn webdriver_classic_upload_file(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -1789,7 +1789,7 @@ pub(super) async fn webdriver_classic_upload_file(
 
 pub(super) async fn webdriver_classic_get_downloadable_files(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let directory = match classic_download_directory(&state, &session_id) {
         Ok(directory) => directory,
@@ -1809,7 +1809,7 @@ pub(super) async fn webdriver_classic_get_downloadable_files(
 
 pub(super) async fn webdriver_classic_download_file(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -1863,7 +1863,7 @@ pub(super) async fn webdriver_classic_download_file(
 
 pub(super) async fn webdriver_classic_delete_downloadable_files(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let directory = match classic_download_directory(&state, &session_id) {
         Ok(directory) => directory,
@@ -1880,7 +1880,7 @@ pub(super) async fn webdriver_classic_delete_downloadable_files(
 
 pub(super) async fn webdriver_classic_get_service_workers(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_session_binding(&state, &session_id) {
         Ok(binding) => binding,
@@ -2031,7 +2031,7 @@ fn classic_service_worker_log_value(entry: RuntimeConsoleEvent) -> Option<Value>
 
 pub(super) async fn webdriver_classic_navigate(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -2066,7 +2066,7 @@ pub(super) async fn webdriver_classic_navigate(
 
 pub(super) async fn webdriver_classic_get_url(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -2093,14 +2093,14 @@ pub(super) async fn webdriver_classic_get_url(
 
 pub(super) async fn webdriver_classic_get_title(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     webdriver_classic_evaluate_string_command(session_id, state, title_command, "title").await
 }
 
 pub(super) async fn webdriver_classic_get_timeouts(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let timeouts = match state.classic_session_registry.lock().timeouts(&session_id) {
         Some(timeouts) => timeouts,
@@ -2116,7 +2116,7 @@ pub(super) async fn webdriver_classic_get_timeouts(
 
 pub(super) async fn webdriver_classic_set_timeouts(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     if body.is_empty() {
@@ -2157,7 +2157,7 @@ pub(super) async fn webdriver_classic_set_timeouts(
 
 pub(super) async fn webdriver_classic_get_source(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -2178,7 +2178,7 @@ pub(super) async fn webdriver_classic_get_source(
 
 pub(super) async fn webdriver_classic_take_screenshot(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_top_level_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -2199,7 +2199,7 @@ pub(super) async fn webdriver_classic_take_screenshot(
 
 pub(super) async fn webdriver_classic_print_page(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -2226,7 +2226,7 @@ pub(super) async fn webdriver_classic_print_page(
 
 async fn webdriver_classic_evaluate_string_command(
     session_id: String,
-    state: AppState,
+    state: SharedAppState,
     build_command: impl FnOnce(&ClassicDevToolsCommandContext) -> AutomationCommand,
     label: &'static str,
 ) -> Response {
@@ -2299,7 +2299,7 @@ async fn classic_current_url(binding: &ClassicSessionBinding) -> Result<String, 
 
 pub(super) async fn webdriver_classic_switch_frame(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -2417,7 +2417,7 @@ pub(super) async fn webdriver_classic_switch_frame(
 
 pub(super) async fn webdriver_classic_switch_parent_frame(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_top_level_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -2511,7 +2511,7 @@ async fn classic_popup_window_handles_by_id_for_script_result(
 
 pub(super) async fn webdriver_classic_refresh(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_top_level_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -2538,21 +2538,21 @@ pub(super) async fn webdriver_classic_refresh(
 
 pub(super) async fn webdriver_classic_back(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     webdriver_classic_traverse_history(session_id, state, -1).await
 }
 
 pub(super) async fn webdriver_classic_forward(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     webdriver_classic_traverse_history(session_id, state, 1).await
 }
 
 async fn webdriver_classic_traverse_history(
     session_id: String,
-    state: AppState,
+    state: SharedAppState,
     delta: i32,
 ) -> Response {
     let binding = match classic_top_level_browsing_context_binding(&state, &session_id).await {
@@ -2626,7 +2626,7 @@ async fn webdriver_classic_execute_page_load_command(
 
 pub(super) async fn webdriver_classic_execute_sync(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -2706,7 +2706,7 @@ pub(super) async fn webdriver_classic_execute_sync(
 
 pub(super) async fn webdriver_classic_execute_async(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -2786,7 +2786,7 @@ pub(super) async fn webdriver_classic_execute_async(
 
 pub(super) async fn webdriver_classic_find_element(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     webdriver_classic_find_element_with_mode(session_id, state, body, false).await
@@ -2794,7 +2794,7 @@ pub(super) async fn webdriver_classic_find_element(
 
 pub(super) async fn webdriver_classic_find_elements(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     webdriver_classic_find_element_with_mode(session_id, state, body, true).await
@@ -2802,7 +2802,7 @@ pub(super) async fn webdriver_classic_find_elements(
 
 pub(super) async fn webdriver_classic_find_child_element(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     webdriver_classic_find_element_with_mode_and_root(
@@ -2817,7 +2817,7 @@ pub(super) async fn webdriver_classic_find_child_element(
 
 pub(super) async fn webdriver_classic_find_child_elements(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     webdriver_classic_find_element_with_mode_and_root(
@@ -2832,7 +2832,7 @@ pub(super) async fn webdriver_classic_find_child_elements(
 
 pub(super) async fn webdriver_classic_get_element_shadow_root(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -2965,7 +2965,7 @@ fn classic_author_shadow_root_reference_from_described_node(
 
 pub(super) async fn webdriver_classic_find_shadow_element(
     Path((session_id, shadow_root_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     webdriver_classic_find_shadow_element_with_mode(session_id, shadow_root_id, state, body, false)
@@ -2974,7 +2974,7 @@ pub(super) async fn webdriver_classic_find_shadow_element(
 
 pub(super) async fn webdriver_classic_find_shadow_elements(
     Path((session_id, shadow_root_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     webdriver_classic_find_shadow_element_with_mode(session_id, shadow_root_id, state, body, true)
@@ -2983,7 +2983,7 @@ pub(super) async fn webdriver_classic_find_shadow_elements(
 
 pub(super) async fn webdriver_classic_find_element_with_mode(
     session_id: String,
-    state: AppState,
+    state: SharedAppState,
     body: Bytes,
     multiple: bool,
 ) -> Response {
@@ -2993,7 +2993,7 @@ pub(super) async fn webdriver_classic_find_element_with_mode(
 async fn webdriver_classic_find_shadow_element_with_mode(
     session_id: String,
     shadow_root_id: String,
-    state: AppState,
+    state: SharedAppState,
     body: Bytes,
     multiple: bool,
 ) -> Response {
@@ -3045,7 +3045,7 @@ async fn webdriver_classic_find_shadow_element_with_mode(
 
 async fn webdriver_classic_find_element_with_mode_and_root(
     session_id: String,
-    state: AppState,
+    state: SharedAppState,
     body: Bytes,
     multiple: bool,
     root_element_id: Option<String>,
@@ -3432,7 +3432,7 @@ fn classic_find_element_should_retry_error(error: &DevToolsError) -> bool {
 
 pub(super) async fn webdriver_classic_get_element_attribute(
     Path((session_id, element_id, name)): Path<(String, String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -3462,7 +3462,7 @@ pub(super) async fn webdriver_classic_get_element_attribute(
 
 pub(super) async fn webdriver_classic_get_element_text(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -3546,7 +3546,7 @@ fn classic_text_should_fallback_to_dom_text(error: &ClassicError) -> bool {
 
 pub(super) async fn webdriver_classic_get_element_tag_name(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -3577,7 +3577,7 @@ pub(super) async fn webdriver_classic_get_element_tag_name(
 
 pub(super) async fn webdriver_classic_get_active_element(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -3632,7 +3632,7 @@ pub(super) async fn webdriver_classic_get_active_element(
 
 pub(super) async fn webdriver_classic_element_equals(
     Path((session_id, element_id, other_element_id)): Path<(String, String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -3699,7 +3699,7 @@ fn classic_element_live_identity_from_described_node(
 
 pub(super) async fn webdriver_classic_is_element_enabled(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -3746,7 +3746,7 @@ pub(super) async fn webdriver_classic_is_element_enabled(
 
 pub(super) async fn webdriver_classic_is_element_selected(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -3815,7 +3815,7 @@ pub(super) async fn webdriver_classic_is_element_selected(
 
 pub(super) async fn webdriver_classic_get_element_rect(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -3846,7 +3846,7 @@ pub(super) async fn webdriver_classic_get_element_rect(
 
 pub(super) async fn webdriver_classic_take_element_screenshot(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -3885,7 +3885,7 @@ pub(super) async fn webdriver_classic_take_element_screenshot(
 
 pub(super) async fn webdriver_classic_get_element_css_value(
     Path((session_id, element_id, property_name)): Path<(String, String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -3936,7 +3936,7 @@ pub(super) async fn webdriver_classic_get_element_css_value(
 
 pub(super) async fn webdriver_classic_get_element_computed_label(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     webdriver_classic_get_element_computed_value(
         state,
@@ -3949,7 +3949,7 @@ pub(super) async fn webdriver_classic_get_element_computed_label(
 
 pub(super) async fn webdriver_classic_get_element_computed_role(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     webdriver_classic_get_element_computed_value(
         state,
@@ -3994,7 +3994,7 @@ impl ClassicComputedElementValue {
 }
 
 async fn webdriver_classic_get_element_computed_value(
-    state: AppState,
+    state: SharedAppState,
     session_id: String,
     element_id: String,
     kind: ClassicComputedElementValue,
@@ -4043,7 +4043,7 @@ async fn webdriver_classic_get_element_computed_value(
 
 pub(super) async fn webdriver_classic_is_element_displayed(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -4111,7 +4111,7 @@ async fn webdriver_classic_element_property_value(
 
 pub(super) async fn webdriver_classic_get_element_property(
     Path((session_id, element_id, name)): Path<(String, String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -4193,7 +4193,7 @@ pub(super) async fn webdriver_classic_get_element_property(
 
 pub(super) async fn webdriver_classic_clear_element(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -4259,7 +4259,7 @@ fn classic_clear_element_result(value: Value) -> Result<(), ClassicError> {
 
 pub(super) async fn webdriver_classic_click_element(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -4283,7 +4283,7 @@ pub(super) async fn webdriver_classic_click_element(
 
 pub(super) async fn webdriver_classic_send_keys_to_element(
     Path((session_id, element_id)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -4813,7 +4813,7 @@ fn webdriver_classic_expect_empty_result(
 
 pub(super) async fn webdriver_classic_perform_actions(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -4864,7 +4864,7 @@ pub(super) async fn webdriver_classic_perform_actions(
 
 pub(super) async fn webdriver_classic_release_actions(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,

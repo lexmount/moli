@@ -51,6 +51,47 @@ fn custom_media_rule_query_mutations_update_the_cascade_and_survive_detachment()
 }
 
 #[test]
+fn rule_style_put_forwards_preserves_values_and_getter_exceptions() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-rule-forward-declarations.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('p { color: red } @page { color: red } @keyframes k { from { color: red } }');
+  const [style, page, keyframes] = sheet.cssRules;
+  for (const rule of [style, page, keyframes.cssRules[0]]) {
+    const native = rule.style;
+    const initial = native.cssText;
+    const {set} = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(rule), 'style');
+    let seen;
+    const value = {toString() { throw Error('early conversion'); }};
+    Object.defineProperty(rule, 'style', {
+      configurable: true, get() { return {set cssText(v) { seen = v; }}; },
+    });
+    set.call(rule, value);
+    if (seen !== value || native.cssText !== initial) return 'target';
+    const marker = {};
+    Object.defineProperty(rule, 'style', {configurable: true, get() { throw marker; }});
+    try { set.call(rule, 'color: blue'); return 'missing exception'; }
+    catch (e) { if (e !== marker) throw e; }
+    delete rule.style;
+    set.call(rule, 'color: blue');
+    if (native !== rule.style) return 'identity';
+    if (rule !== page && native.getPropertyValue('color') !== 'blue') return 'native';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("forward rule style assignments through the exposed declaration");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_rule_family_exposes_cssom_rule_branding_and_style_rule_surface() {
     let mut vm = new_storage_test_vm("https://css-rule-family.test/");
 
@@ -1159,6 +1200,172 @@ fn css_style_rule_css_text_invalid_multi_rule_reset_restores_native_rule() {
     );
 }
 #[test]
+fn css_style_rule_selector_text_serializes_the_live_selector_list() {
+    let mut vm = new_storage_test_vm("https://css-selector-serialization.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('.seed { color: red; }');
+  const rule = sheet.cssRules[0];
+  for (const [input, expected = input] of [
+    ['  #container ', '#container'],
+    ['span  div  ', 'span div'],
+    ['article > .card::before'],
+    ['#a#b'],
+    ['.one, main > .two'],
+    ['::part(mypart):lang(en)'],
+    ['::part(mypart):dir(ltr)'],
+    ['*|div', 'div'],
+    ['*|*', '*'],
+    ['[|lang]', '[lang]'],
+    ['[*|lang]'],
+    ['*:not(:active)', ':not(:active)'],
+    [':first-line', '::first-line'],
+    ['[data-x]'],
+    ['[att=val]', '[att="val"]'],
+    ['[data-x~="foo"]'],
+    ["[data-x^='foo']", '[data-x^="foo"]'],
+    ['[data-x*=""]'],
+    ['[data-x="foo" i]'],
+    ['[data-x|="foo"]'],
+    ['[data-x="a|b"]'],
+    ['[ns\\:foo]'],
+    ['[\\30zonk]', '[\\30 zonk]'],
+    ['[\\@]'],
+    [':is(ul,ol,.list) > [hidden]', ':is(ul, ol, .list) > [hidden]'],
+    [':where(:hover,:focus)', ':where(:hover, :focus)'],
+    [':not([disabled],[selected])', ':not([disabled], [selected])'],
+    [':nth-child(  3n - 0)', ':nth-child(3n)'],
+    [':nth-child(even)', ':nth-child(2n)'],
+    [':nth-last-child(odd)', ':nth-last-child(2n+1)'],
+    [':nth-of-type( -1n + 5 )', ':nth-of-type(-n+5)'],
+    [':nth-last-of-type(+10)', ':nth-last-of-type(10)'],
+  ]) {
+    rule.selectorText = input;
+    if (rule.selectorText !== expected || rule.cssText !== expected + ' { color: red; }') {
+      return JSON.stringify([input, rule.selectorText, rule.cssText]);
+    }
+  }
+  const before = rule.cssText;
+  for (const invalid of ['', 'div[', '.one,', '[data-x=foo bar]', 'data-x=foo', '> .child']) {
+    rule.selectorText = invalid;
+    if (rule.cssText !== before) return JSON.stringify([invalid, rule.cssText]);
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("read selectorText and cssText from the same CSSStyleRule");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn css_style_rule_selector_text_uses_stylesheet_namespaces() {
+    let mut vm = new_storage_test_vm("https://css-selector-namespaces.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(
+    '@namespace url("http://www.w3.org/1999/xhtml");' +
+    '@namespace html url("http://www.w3.org/1999/xhtml");' +
+    '@namespace svg url("http://www.w3.org/2000/svg");' +
+    '@namespace ns\\:odd url("urn:odd"); .seed { color: red; }'
+  );
+  const rule = sheet.cssRules[4];
+  for (const [input, expected = input] of [
+    ['*|div'],
+    ['*|*.card'],
+    ['html|div', 'div'],
+    ['html|*.card', '.card'],
+    ['svg|*.card'],
+    ['[ns\\:odd|foo]'],
+    ['html|div:is(.a,.b)', 'div:is(.a, .b)'],
+    ['svg|a, :not(html|div), *|span, |div', 'svg|a, :not(div), *|span, |div'],
+  ]) {
+    rule.selectorText = input;
+    if (rule.selectorText !== expected) return JSON.stringify([input, rule.selectorText]);
+  }
+  const before = rule.cssText;
+  for (const invalid of ['math|mi', 'missing|*.card', 'svg|[', 'svg|a, :not(math|mi), *|span, |div']) {
+    rule.selectorText = invalid;
+    if (rule.cssText !== before) return JSON.stringify([invalid, rule.cssText]);
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("resolve selector namespaces against the destination stylesheet");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn css_scope_selector_text_preserves_relative_selectors_and_validates_limits() {
+    let mut vm = new_storage_test_vm("https://css-scope-selector-mutation.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(
+    '@scope (.a:hover,#b,div) to (> .b) { .old {} }' +
+    '@scope (.c) to (& > &) {} @scope (div::before) {} @scope to (>>) {}'
+  );
+  const scope = sheet.cssRules[0];
+  const rule = scope.cssRules[0];
+  rule.selectorText = '> .child';
+  return [sheet.cssRules.length, scope.start, scope.end, rule.selectorText, sheet.cssRules[1].end].join('|');
+})()
+"#,
+        )
+        .expect("parse relative selectors in their rule context");
+    assert_eq!(result, "2|.a:hover, #b, div|> .b|> .child|& > &");
+}
+
+#[test]
+fn nested_rule_relative_selectors_follow_the_nearest_style_or_scope_through_media() {
+    let mut vm = new_storage_test_vm("https://css-nesting-context.test/");
+    let result = vm.eval(r#"(() => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync('@scope (.root) { @media all { .old {} } .parent { @media all { .old {} } } }');
+        const scope = sheet.cssRules[0];
+        const groups = [scope.cssRules[0], scope.cssRules[1].cssRules[0]];
+        const out = [];
+        for (const group of groups) {
+            group.cssRules[0].selectorText = '> .changed';
+            group.insertRule('> .added {}', 1);
+            out.push(group.cssRules[0].selectorText, group.cssRules[1].selectorText);
+        }
+        return out.join('|');
+    })()"#).unwrap();
+    assert_eq!(result, "> .changed|> .added|& > .changed|& > .added");
+}
+
+#[test]
+fn css_supports_accepts_one_selector_while_style_rules_accept_lists() {
+    let mut vm = new_storage_test_vm("https://css-supports-selector-list.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('.seed {}');
+  const rule = sheet.cssRules[0];
+  const list = 'div:is(.a, .b), span';
+  rule.selectorText = list;
+  return [rule.selectorText, CSS.supports("selector(div[attr=','])"),
+          CSS.supports('selector(div:is(.a, .b))'), CSS.supports('selector(' + list + ')')].join('|');
+})()
+"#,
+        )
+        .expect("validate a selector() condition with nested commas");
+    assert_eq!(result, "div:is(.a, .b), span|true|true|false");
+}
+
+#[test]
 fn css_style_rule_selector_text_mutation_preserves_live_stylesheet() {
     let mut vm = new_storage_test_vm("https://css-style-rule-selector-text-live-tree.test/");
 
@@ -1615,6 +1822,47 @@ fn css_counter_style_properties_edit_attached_and_detached_native_rules() {
 }
 
 #[test]
+fn css_counter_style_images_round_trip_through_descriptor_setters() {
+    let mut vm = new_parsed_test_vm(
+        "https://counter-style-images.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@counter-style marks { system: numeric; symbols: A url(two.svg); }');
+  const rule = sheet.cssRules[0];
+  const initial = rule.symbols;
+  rule.prefix = 'url(start.svg)';
+  rule.suffix = 'linear-gradient(yellow, blue)';
+  rule.pad = 'url(space.svg) 3';
+  rule.negative = 'url(minus.svg) ")"';
+  rule.symbols = 'url(one.svg) "two"';
+  const serialized = rule.cssText;
+  rule.symbols = 'linear-gradient(red, blue)';
+  rule.prefix = 'url(invalid.svg) trailing';
+  rule.suffix = 'linear-gradient(red, )';
+  const unchanged = rule.cssText === serialized;
+  sheet.replaceSync(serialized);
+  const copy = sheet.cssRules[0];
+  return [initial, copy.prefix, copy.suffix, copy.pad, copy.negative, copy.symbols,
+          unchanged, copy.cssText === serialized].join('|');
+})()
+"#,
+        )
+        .expect("counter images should survive CSSOM edits and reparsing");
+    assert_eq!(
+        result,
+        concat!(
+            r#"A url("two.svg")|url("start.svg")|linear-gradient(yellow, blue)|"#,
+            r#"3 url("space.svg")|url("minus.svg") ")"|url("one.svg") "two"|true|true"#
+        )
+    );
+}
+
+#[test]
 fn css_counter_style_rule_css_text_reset_preserves_live_stylesheet() {
     let mut vm = new_storage_test_vm("https://css-counter-style-css-text-live-reset.test/");
 
@@ -1791,7 +2039,7 @@ fn css_rule_style_sync_uses_internal_declaration_state_not_css_text_property() {
     );
 }
 #[test]
-fn css_rule_style_assignment_uses_internal_declaration_setter() {
+fn css_rule_style_assignment_respects_shadowed_and_native_css_text() {
     let mut vm = new_storage_test_vm("https://rule-style-internal-assignment.test/");
 
     let result = vm
@@ -1847,6 +2095,19 @@ fn css_rule_style_assignment_uses_internal_declaration_setter() {
   });
   margin.style = 'content: "y"; color: red;';
 
+  // Own cssText properties receive the assignments without mutating the rules.
+  if (rule.style.getPropertyValue('color') || keyframe.style.getPropertyValue('opacity') ||
+      nested.style.getPropertyValue('font-size') !== '12px' ||
+      page.style.getPropertyValue('margin-top') !== '1px' ||
+      margin.style.getPropertyValue('content') !== '"x"') {
+    throw new Error('assignment bypassed an own cssText property');
+  }
+  for (const owner of [rule, keyframe, nested, page, margin]) {
+    const assigned = owner.style.cssText;
+    delete owner.style.cssText;
+    owner.style = assigned;
+  }
+
   return [
     rule.style.getPropertyValue('color'),
     rule.cssText,
@@ -1864,7 +2125,7 @@ fn css_rule_style_assignment_uses_internal_declaration_setter() {
 })()
 "#,
         )
-        .expect("CSS rule style assignment should use internal declaration setter");
+        .expect("CSS rule style assignment should follow the exposed cssText setter");
 
     assert_eq!(
         result,
@@ -2069,4 +2330,154 @@ fn scroll_snap_type_round_trips_valid_axes_and_preserves_strictness_on_invalid_w
         })()
     "##).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn cssom_pending_declarations_survive_mixed_mutations_and_serialization() {
+    let mut vm = new_storage_html_test_vm("https://pending-storage.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks=0; const failures=[],coverage=[];
+  const equal=(actual,expected,label)=>{checks++;if(actual!==expected)failures.push({label,actual,expected});};
+  const cases=[
+    ['container', 'card / inline-size'], ['columns', '10px 3'],
+    ['column-rule', '2px solid red'], ['font-synthesis', 'none'],
+    ['text-box', 'trim-both cap alphabetic'], ['text-wrap', 'wrap balance'],
+    ['place-items', 'center start'], ['place-self', 'center end'],
+    ['inset', '1px 2px 3px 4px'], ['inset-block', '1px 2px'], ['inset-inline', '3px 4px'],
+    ['grid-row', '2 / 4'], ['grid-area', '1 / 2 / 3 / 4'],
+    ['grid-template', '10px / 20px'], ['grid', '10px / 20px'],
+    ['scroll-margin', '1px 2px 3px 4px'], ['scroll-margin-block', '1px 2px'],
+    ['scroll-margin-inline', '3px 4px'], ['scroll-padding', '1px 2px 3px 4px'],
+    ['scroll-padding-block', '1px 2px'], ['scroll-padding-inline', '3px 4px'],
+    ['contain-intrinsic-size', '10px 20px'],
+    ['border-block', '2px solid red'], ['border-inline', '3px dotted blue'],
+    ['border-block-color', 'red blue'], ['border-inline-color', 'blue green'],
+    ['border-block-style', 'solid dashed'], ['border-inline-style', 'dotted double'],
+    ['border-block-width', '2px 3px'], ['border-inline-width', '4px 5px'],
+    ['border-start-start-radius', '1px 2px'],
+    ['padding-block', '1px 2px'], ['padding-inline', '3px 4px'],
+    ['animation-range', 'entry 10% exit 90%'],
+    ['scroll-timeline', '--progress x'], ['view-timeline', '--progress y'],
+    ['background', 'red'], ['border', '1px solid blue'], ['font', 'italic 12px serif'],
+    ['animation', '2s linear 1s 3 alternate both paused spin'],
+    ['transition', 'opacity 2s ease-in 1s'], ['all', 'initial'],
+    ['font-variant', 'small-caps'],
+    ['text-decoration', 'underline red']
+  ];
+  for (const [property] of cases) {
+    if(property==='all')continue;
+    for(const input of ['var(--pending)','env(test)']) {
+      for(const source of ['method','cssText','attribute','detached-document','rule']) {
+        for(const priority of ['','important']) {
+          const element=(source==='detached-document'?document.implementation.createHTMLDocument(''):document).createElement('div');
+          const sheet=new CSSStyleSheet();sheet.replaceSync('div {}');
+          const style=source==='rule'?sheet.cssRules[0].style:element.style;
+          const label=[property,input,source,priority||'normal'].join(':');
+          if(source==='cssText')style.cssText=property+':'+input+(priority?' !important':'')+';';
+          else if(source==='attribute')element.setAttribute('style',property+':'+input+(priority?' !important':'')+';');
+          else style.setProperty(property,input,priority);
+          const verify=(step)=>{
+            equal(style.getPropertyValue(property),input,label+':'+step+':value');
+            equal(style.getPropertyPriority(property),priority,label+':'+step+':priority');
+          };
+          verify('initial');
+          const side=property==='animation'?'transition-timing-function':'animation-timing-function';
+          for(const [name,value] of [['--unrelated','kept'],['opacity','0.5'],[side,'linear(0,1)'],['outline-color','invert']]) {
+            style.setProperty(name,value);verify('write '+name);
+          }
+          const serialized=style.cssText;
+          const copy=new CSSStyleSheet();copy.replaceSync('div{'+serialized+'}');
+          equal(copy.cssRules[0].style.getPropertyValue(property),input,label+':serialized value');
+          equal(copy.cssRules[0].style.getPropertyPriority(property),priority,label+':serialized priority');
+          for(const name of [side,'--unrelated','opacity','outline-color']) {
+            style.removeProperty(name);verify('remove '+name);
+          }
+          coverage.push({property,input,source,priority});
+        }
+      }
+    }
+  }
+  return JSON.stringify({checks,coverage,failures});
+})()
+"#,
+        )
+        .expect("pending declaration storage checks should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 17200, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
+fn cssom_pending_declarations_survive_compatibility_writes() {
+    let mut vm = new_storage_html_test_vm("https://pending-compat-storage.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks=0; const failures=[];
+  const equal=(actual,expected,label)=>{checks++;if(actual!==expected)failures.push({label,actual,expected});};
+  equal(CSS.supports('-webkit-transform-origin','20px 30px 0px'),true,'legacy fixture support');
+  for(const [property,input] of [['border','var(--edge) solid black'],['container','var(--name)'],['columns','var(--columns)'],['grid-template','var(--tracks)']]) {
+    for(const source of ['method','cssText','attribute','detached-document','rule']) {
+      for(const priority of ['','important']) {
+        const element=(source==='detached-document'?document.implementation.createHTMLDocument(''):document).createElement('div');
+        const sheet=new CSSStyleSheet();sheet.replaceSync('div {}');
+        const style=source==='rule'?sheet.cssRules[0].style:element.style;
+        const label=[property,source,priority||'normal'].join(':');
+        if(source==='cssText')style.cssText=property+':'+input+(priority?' !important':'')+';';
+        else if(source==='attribute')element.setAttribute('style',property+':'+input+(priority?' !important':'')+';');
+        else style.setProperty(property,input,priority);
+        const verify=step=>{equal(style.getPropertyValue(property),input,label+':'+step+':value');equal(style.getPropertyPriority(property),priority,label+':'+step+':priority');};
+        verify('initial');
+        style.setProperty('-webkit-transform-origin','20px 30px 0px');verify('legacy write');
+        equal(style.getPropertyValue('-webkit-transform-origin'),'20px 30px 0px',label+':legacy authored depth');
+        style.removeProperty('-webkit-transform-origin');verify('legacy remove');
+        style.setProperty('-webkit-transform-origin','initial','important');verify('legacy wide write');
+        const copy=new CSSStyleSheet();copy.replaceSync('div{'+style.cssText+'}');
+        equal(copy.cssRules[0].style.getPropertyValue(property),input,label+':serialized value');
+        equal(copy.cssRules[0].style.getPropertyPriority(property),priority,label+':serialized priority');
+      }
+    }
+  }
+  return JSON.stringify({checks,failures});
+})()
+"#,
+        )
+        .expect("pending declaration compatibility checks should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 441, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
+fn css_rule_css_text_replacement_rejects_wrong_kinds_and_multiple_rules() {
+    let mut vm = new_storage_test_vm("https://css-replacement-grammar.test/");
+    let result = vm.eval(r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('.a { color: red; } @media screen { .b { color: red; } } @keyframes k { from { opacity: 1; } }');
+  const [a, group, keys] = sheet.cssRules;
+  const b = group.cssRules[0], frame = keys.cssRules[0];
+  const styles = [a.style, b.style, frame.style];
+  const before = Array.from(sheet.cssRules, rule => rule.cssText).join();
+  group.cssText = '.x { color: red; }';
+  a.cssText = '@media print {}';
+  b.cssText = '@supports (width: 10px) {}';
+  frame.cssText = 'from { opacity: 0; } to { opacity: 1; }';
+  const unchanged = before === Array.from(sheet.cssRules, rule => rule.cssText).join();
+  frame.cssText = 'from { opacity: 0; }';
+  a.cssText = '.a { color: blue; }';
+  b.cssText = '.b { color: green; }';
+  return [unchanged, styles[0].color, styles[1].color, styles[2].opacity,
+          frame.keyText, frame.cssText, a.style === styles[0], b.style === styles[1],
+          keys.cssRules[0] === frame, frame.style === styles[2]].join('|');
+})()
+"#).unwrap();
+    assert_eq!(
+        result,
+        "true|blue|green|0|0%|0% { opacity: 0; }|true|true|true|true"
+    );
 }

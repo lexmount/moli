@@ -65,7 +65,7 @@ impl BlobReadTask {
                     }
                 };
                 if let Some(value) = value {
-                    let _ = resolver.resolve(scope, value);
+                    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
                 } else {
                     let error = scope.exception().unwrap_or_else(|| {
                         let message = v8::String::new(scope, "Could not allocate Blob read result")
@@ -73,7 +73,7 @@ impl BlobReadTask {
                         v8::Exception::error(scope, message)
                     });
                     scope.reset();
-                    let _ = resolver.reject(scope, error);
+                    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
                 }
             }
             BlobReadRecipient::Stream {
@@ -91,19 +91,12 @@ impl BlobReadTask {
     }
 }
 
-fn blob_relevant_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    blob: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Context>> {
-    moli_webapi_declare::web_api_object_target(scope, blob)?.get_creation_context(scope)
-}
-
 pub(super) fn read_blob<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     blob: v8::Local<'s, v8::Object>,
     mode: BlobReadMode,
 ) -> Option<v8::Local<'s, v8::Promise>> {
-    let context = blob_relevant_context(scope, blob)?;
+    let context = blob.get_creation_context(scope)?;
     // The Blob owns both the read promise and its binary result, including
     // when its method was borrowed from another (possibly retired) Window.
     let scope = &mut v8::ContextScope::new(scope, context);
@@ -136,7 +129,17 @@ pub(crate) fn stream_blob<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     blob: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let context = blob_relevant_context(scope, blob)?;
+    let target = moli_webapi_declare::web_api_object_target(scope, blob)?;
+    stream_blob_receiver(scope, target)
+}
+
+// The Blob method adapter has already checked this receiver. Other callers
+// enter through stream_blob and still have to validate their input.
+pub(super) fn stream_blob_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    blob: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let context = blob.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     super::stream::create(scope, blob)
 }

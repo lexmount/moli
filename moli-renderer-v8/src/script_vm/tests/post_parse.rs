@@ -725,6 +725,36 @@ async fn window_timer_uses_webidl_callback_function_semantics() {
 }
 
 #[tokio::test]
+async fn animation_frame_document_open_preserves_the_current_batch_and_handle_counter() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_page_task_executor_test_vm_with_loader(
+        "https://animation-frame-document-open.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+globalThis.frameTimes = [];
+const firstHandle = requestAnimationFrame(timestamp => {
+  frameTimes.push(timestamp);
+  document.open();
+  document.write('<!doctype html><body>replacement');
+  document.close();
+});
+const secondHandle = requestAnimationFrame(timestamp => {
+  frameTimes.push(timestamp);
+  globalThis.thirdHandle = requestAnimationFrame(next => frameTimes.push(next));
+});
+"queued"
+"#,
+    )
+    .unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(vm.eval("frameTimes.length === 3 && frameTimes[0] === frameTimes[1] && frameTimes[2] > frameTimes[1] && thirdHandle > secondHandle").unwrap(), "true");
+}
+
+#[tokio::test]
 async fn request_animation_frame_callbacks_share_one_timestamp_per_batch() {
     let mut vm = new_storage_page_task_executor_test_vm("https://example.com/");
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
@@ -778,6 +808,26 @@ async fn request_animation_frame_callbacks_share_one_timestamp_per_batch() {
 }
 
 #[tokio::test]
+async fn animation_frame_cancellation_has_a_separate_handle_namespace() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    for source in [
+        "const handle = setTimeout(() => { callbackRan = true; }, 0); cancelAnimationFrame(handle)",
+        "const handle = requestAnimationFrame(() => { callbackRan = true; }); clearTimeout(handle)",
+    ] {
+        let mut vm = new_page_task_executor_test_vm_with_loader(
+            "https://animation-frame-handle-namespace.test/",
+            &loader,
+        );
+        vm.eval("globalThis.callbackRan = false").unwrap();
+        vm.eval(source).unwrap();
+        vm.advance_timers_until_deadline_for_test(&loader)
+            .await
+            .unwrap();
+        assert_eq!(vm.eval("String(callbackRan)").unwrap(), "true", "{source}");
+    }
+}
+
+#[tokio::test]
 async fn request_animation_frame_reports_exceptions_to_the_callback_realm() {
     let mut vm = new_storage_page_task_executor_test_vm("https://example.com/");
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
@@ -807,6 +857,38 @@ async fn request_animation_frame_reports_exceptions_to_the_callback_realm() {
         vm.eval("JSON.stringify(globalThis.__animationFrameErrorWindows)")
             .expect("reported animation frame errors"),
         r#"["frame1"]"#
+    );
+}
+
+#[tokio::test]
+async fn animation_frame_reports_errors_and_checkpoints_before_the_next_callback() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_page_task_executor_test_vm_with_loader(
+        "https://animation-frame-error-order.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+globalThis.frameOrder = [];
+addEventListener('error', event => {
+  event.preventDefault();
+  frameOrder.push('error');
+});
+requestAnimationFrame(() => {
+  frameOrder.push('callback');
+  queueMicrotask(() => frameOrder.push('microtask'));
+  throw new Error('animation frame failure');
+});
+requestAnimationFrame(() => frameOrder.push('next-callback'));
+"#,
+    )
+    .unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("frameOrder.join('|')").unwrap(),
+        "callback|error|microtask|next-callback"
     );
 }
 
@@ -875,6 +957,33 @@ async fn request_animation_frame_uses_webidl_callback_function_semantics() {
             .expect("animation frame Web IDL callback facts"),
         r#"{"callbackRealm":true,"receiverUndefined":true,"argumentCount":1,"timestampFinite":true,"proxyCalls":1}"#
     );
+}
+
+#[tokio::test]
+async fn animation_frame_timestamp_does_not_read_author_performance_property() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_page_task_executor_test_vm_with_loader(
+        "https://animation-frame-native-timeline.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+const nativePerformance = performance;
+globalThis.frameTimestampIsRelative = false;
+Object.defineProperty(window, 'performance', {
+  get() { throw new Error('must not read the author performance getter'); }
+});
+requestAnimationFrame(timestamp => {
+  frameTimestampIsRelative = timestamp >= 0 &&
+    timestamp <= nativePerformance.now() && timestamp < nativePerformance.timeOrigin;
+});
+"#,
+    )
+    .unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(vm.eval("String(frameTimestampIsRelative)").unwrap(), "true");
 }
 
 #[tokio::test]

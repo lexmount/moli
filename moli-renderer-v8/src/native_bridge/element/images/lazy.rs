@@ -66,7 +66,7 @@ pub(super) fn revealed_lazy_image_handles(
         .dom_host()
         .html_elements_by_local_name_in_shadow_including_subtree(document, "img");
     candidates.retain(|&handle| {
-        is_unadmitted_lazy_image(runtime, document, handle)
+        lazy_image_admission(runtime, document, handle).is_some()
             && image_is_near_live_viewport(runtime, document, output, handle)
     });
     // The tag index is unordered. Keep the arena order used for request admission.
@@ -79,7 +79,7 @@ pub(super) fn lazy_image_is_revealed(
     document: DomHandle,
     handle: DomHandle,
 ) -> bool {
-    is_unadmitted_lazy_image(runtime, document, handle)
+    lazy_image_admission(runtime, document, handle).is_some()
         && runtime
             .with_latest_layout_tree_for_document(document, |tree| {
                 image_is_near_live_viewport(runtime, document, tree, handle)
@@ -87,21 +87,32 @@ pub(super) fn lazy_image_is_revealed(
             .unwrap_or(false)
 }
 
-fn is_unadmitted_lazy_image(
+pub(super) enum LazyImageAdmission {
+    Start,
+    Reload,
+    Density(f64),
+}
+
+pub(super) fn lazy_image_admission(
     runtime: &PageScriptHost,
     document: DomHandle,
     handle: DomHandle,
-) -> bool {
-    runtime.dom_host().node(handle).is_some_and(|node| {
-        node.is_connected()
-            && runtime.dom_host().owner_document_handle(handle) == Some(document)
-            && image_uses_lazy_loading(runtime, node)
-            && node
-                .as_element()
-                .is_some_and(|element| !element.image_load_dispatched())
-            && !runtime.dom_host().is_svg_use_instance_member(handle)
-            && runtime.pending_image_load_event(handle).is_none()
-    })
+) -> Option<LazyImageAdmission> {
+    let dom = runtime.dom_host();
+    let node = dom.node(handle)?;
+    if !node.is_connected()
+        || dom.owner_document_handle(handle) != Some(document)
+        || !image_uses_lazy_loading(runtime, node)
+        || dom.is_svg_use_instance_member(handle)
+    {
+        return None;
+    }
+    if !node.as_element()?.image_load_dispatched()
+        && runtime.pending_image_load_event(handle).is_none()
+    {
+        return Some(LazyImageAdmission::Start);
+    }
+    super::src::auto_source_change(runtime, document, handle)
 }
 
 fn image_is_near_live_viewport(
@@ -113,7 +124,8 @@ fn image_is_near_live_viewport(
     let Some(geometry) = output.intersection_geometry(handle, None) else {
         return false;
     };
-    if !geometry.target_has_layout || !geometry.target_visible {
+    // Visibility affects painting. A hidden box still intersects the load margin.
+    if !geometry.target_has_layout {
         return false;
     }
 
@@ -154,15 +166,12 @@ fn live_scroll_translation(
     geometry
         .scroll_containers
         .iter()
-        .filter_map(|container| {
-            let live = runtime
-                .dom_host()
-                .node(container.source)
-                .and_then(Node::as_element)?;
-            Some((
-                container.metrics.scroll_offset.x - live.scroll_left() as f32,
-                container.metrics.scroll_offset.y - live.scroll_top() as f32,
-            ))
+        .map(|container| {
+            let live = runtime.layout_scroll_offset(container.source);
+            (
+                container.metrics.scroll_offset.x - live.x,
+                container.metrics.scroll_offset.y - live.y,
+            )
         })
         .fold((0.0, 0.0), |(x, y), (dx, dy)| (x + dx, y + dy))
 }

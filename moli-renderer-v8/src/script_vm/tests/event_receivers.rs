@@ -1,6 +1,80 @@
 use super::*;
 
 #[test]
+fn borrowed_event_target_dispatch_uses_indexed_db_state_only_on_real_event_targets() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://idb-events.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(
+        r#"(() => {
+      const child = document.querySelector('iframe').contentWindow;
+      const assert = (ok, message) => { if (!ok) throw Error(message); };
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} =
+            realm.EventTarget.prototype;
+        const request = other.indexedDB.open('borrowed');
+        Object.setPrototypeOf(request, null);
+        let calls = 0;
+        function record(event) {
+          assert(this === request && event.target === request, 'request identity');
+          ++calls;
+        }
+        add.call(request, 'probe', record);
+        dispatch.call(request, new other.Event('probe'));
+        remove.call(request, 'probe', record);
+        dispatch.call(request, new other.Event('probe'));
+        assert(calls === 1, 'borrowed request dispatch');
+        for (const receiver of [other.indexedDB, Object.create(request), new Proxy(request, {})]) {
+          let error;
+          try { dispatch.call(receiver, new other.Event('probe')); } catch (e) { error = e; }
+          assert(error instanceof realm.TypeError, 'invalid IndexedDB receiver');
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn node_listeners_resolve_the_live_target_after_options_conversion() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://node-listeners.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(
+        r#"(() => {
+      const child = document.querySelector('iframe').contentWindow;
+      const assert = (ok, message) => { if (!ok) throw Error(message); };
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const doc = other.document;
+        const target = doc.createElement('div');
+        const otherDoc = doc.implementation.createHTMLDocument('second');
+        const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} =
+            realm.EventTarget.prototype;
+        let calls = 0;
+        function record(e) {
+          assert(this === target && e.target === target, 'adopted target');
+          ++calls;
+        }
+        add.call(target, 'check', record, {
+          get capture() { otherDoc.adoptNode(target); return false; }
+        });
+        assert(target.ownerDocument === otherDoc, 'add conversion');
+        dispatch.call(target, new other.Event('check'));
+        remove.call(target, 'check', record, {
+          get capture() { doc.adoptNode(target); return false; }
+        });
+        assert(target.ownerDocument === doc, 'remove conversion');
+        dispatch.call(target, new other.Event('check'));
+        assert(calls === 1, 'listener on live target');
+      }
+    })()"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn derived_event_dictionaries_convert_ancestors_before_own_members() {
     let mut vm = new_storage_page_task_executor_test_vm("https://event-dictionary-order.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")
@@ -108,8 +182,7 @@ fn css_event_animation_members_preserve_native_identity_and_reject_forged_brands
                 crate::web_api_interfaces::CSSTransition::DESCRIPTOR,
             ),
         ] {
-            let native = v8::Object::new(scope);
-            descriptor.initialize(scope, native).unwrap();
+            let native = descriptor.new_instance(scope).unwrap();
             let key = crate::util::v8str(scope, name);
             assert_eq!(global.set(scope, key.into(), native.into()), Some(true));
         }
@@ -154,6 +227,46 @@ fn css_event_animation_members_preserve_native_identity_and_reject_forged_brands
 }
 
 #[test]
+fn borrowed_event_fields_follow_the_dispatch_and_wrapper_realm() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://events.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const other = document.body.appendChild(document.createElement('iframe')).contentWindow;
+            for (const [realm, owner] of [[window, other], [other, window]]) {
+                const target = owner.document.body;
+                const event = new owner.CustomEvent('test', {bubbles: true, cancelable: true});
+                const get = name => Object.getOwnPropertyDescriptor(realm.Event.prototype, name).get;
+                const check = (value, expected) => {
+                    for (const [name, result] of Object.entries(expected)) {
+                        const read = get(name);
+                        if (read.call(value) !== result) throw Error('wrong ' + name);
+                        let error;
+                        try { read.call(new Proxy(value, {})); } catch (e) { error = e; }
+                        if (!(error instanceof realm.TypeError)) throw Error('receiver ' + name);
+                    }
+                };
+                check(event, {type: 'test', bubbles: true, cancelable: true, composed: false,
+                              defaultPrevented: false, eventPhase: 0, target: null,
+                              srcElement: null, currentTarget: null});
+                let observed;
+                target.addEventListener('test', e => {
+                    e.preventDefault();
+                    check(e, {eventPhase: 2, target, srcElement: target, currentTarget: target,
+                              defaultPrevented: true});
+                    observed = true;
+                }, {once: true});
+                if (target.dispatchEvent(event) || !observed) throw Error('dispatch');
+                Object.setPrototypeOf(event, null);
+                check(event, {eventPhase: 0, target, srcElement: target, currentTarget: null,
+                              type: 'test', defaultPrevented: true});
+            }
+            return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn progress_and_version_change_constructors_keep_distinct_dom_string_types() {
     let mut vm = new_storage_html_test_vm("https://event-type-code-units.test/");
     let result = vm.eval(r##"
@@ -179,5 +292,23 @@ fn progress_and_version_change_constructors_keep_distinct_dom_string_types() {
             return 'ok';
         })()
     "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn borrowed_progress_events_expose_the_original_byte_counts() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const progress = new ProgressEvent('progress',{lengthComputable:true,loaded:123,total:4294967301});
+        const empty = new ProgressEvent('progress');
+        const progressProto = Object.getPrototypeOf(progress);
+        const emptyProto = Object.getPrototypeOf(empty);
+        if (!Reflect.get(progressProto, 'lengthComputable', progress) || Reflect.get(progressProto, 'loaded', progress) !== 123 || Reflect.get(progressProto, 'total', progress) !== 4294967301) return 'counters';
+        if (Reflect.get(emptyProto, 'lengthComputable', empty) || Reflect.get(emptyProto, 'loaded', empty) !== 0 || Reflect.get(emptyProto, 'total', empty) !== 0) return 'zero';
+        const loaded = Object.getOwnPropertyDescriptor(ProgressEvent.prototype,'loaded').get;
+        if (loaded.call(progress) !== progress.loaded) return 'borrowed';
+        try { loaded.call(new Event('progress')); return 'wrong receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"#).unwrap();
     assert_eq!(result, "ok");
 }

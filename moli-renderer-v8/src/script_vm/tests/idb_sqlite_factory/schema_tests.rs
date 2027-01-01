@@ -1,6 +1,44 @@
 use super::*;
 
 #[tokio::test]
+async fn borrowed_dom_string_lists_distinguish_database_and_transaction_names() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    run(
+        &mut page,
+        &loader,
+        r#"
+        globalThis.db = await open('names',1,db => {
+            db.createObjectStore('zebra');
+            db.createObjectStore('alpha');
+        });
+        const tx = db.transaction('zebra');
+        globalThis.subset = tx.objectStoreNames;
+        await complete(tx);
+        return true;
+    "#,
+    )
+    .await;
+    page.eval(
+        r#"
+        const names = db.objectStoreNames;
+        const namesProto = Object.getPrototypeOf(names);
+        const subsetProto = Object.getPrototypeOf(subset);
+    "#,
+    )
+    .unwrap();
+    let result = run(&mut page, &loader, r#"
+        if (Reflect.get(namesProto, 'length', names) !== 2 || namesProto.item.call(names, 0) !== 'alpha' || namesProto.item.call(names, 1) !== 'zebra') return 'order';
+        if (namesProto.item.call(names, 2) !== null || !namesProto.contains.call(names, 'alpha') || namesProto.contains.call(names, 'ALPHA')) return 'lookup';
+        if (Reflect.get(subsetProto, 'length', subset) !== 1 || subsetProto.contains.call(subset, 'alpha') || !subsetProto.contains.call(subset, 'zebra')) return 'scope';
+        db.close();
+        return true;
+    "#).await;
+    assert_eq!(result, "true");
+}
+
+#[tokio::test]
 async fn idb_sqlite_schema_validates_key_paths_synchronously_without_poisoning_upgrade() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
@@ -44,4 +82,44 @@ async fn idb_sqlite_schema_validates_key_paths_synchronously_without_poisoning_u
         output,
         r#"{"errors":["SyntaxError","SyntaxError","SyntaxError","SyntaxError","SyntaxError","SyntaxError","SyntaxError","ConstraintError","SyntaxError","SyntaxError","ConstraintError","ConstraintError","InvalidAccessError","InvalidAccessError","InvalidStateError","InvalidStateError"],"value":{"id":1,"group":"ok"},"names":["records"]}"#
     );
+}
+
+#[tokio::test]
+async fn borrowed_transactions_keep_their_store_scope_after_completion() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    run(
+        &mut page,
+        &loader,
+        r#"
+        globalThis.db = await open('scope', 1, db => {
+            db.createObjectStore('first');
+            db.createObjectStore('second');
+        });
+        globalThis.tx = db.transaction('second','readwrite');
+        tx.objectStore('second').put('sample', 2);
+        await complete(tx);
+        return true;
+    "#,
+    )
+    .await;
+    page.eval(
+        r#"
+        const proto = Object.getPrototypeOf(tx);
+    "#,
+    )
+    .unwrap();
+    let result = run(&mut page, &loader, r#"
+        if (Reflect.get(proto, 'db', tx) !== db || Reflect.get(proto, 'mode', tx) !== 'readwrite' || Reflect.get(proto, 'error', tx) !== null) return 'metadata';
+        const names = Reflect.get(proto, 'objectStoreNames', tx);
+        if (names.length !== 1 || names.item(0) !== 'second') return 'scope';
+        for (const fn of [() => proto.objectStore.call(tx, 'second'), () => proto.abort.call(tx), () => proto.commit.call(tx)]) {
+            try { fn(); return 'active'; }
+            catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        }
+        db.close();
+        return true;
+    "#).await;
+    assert_eq!(result, "true");
 }

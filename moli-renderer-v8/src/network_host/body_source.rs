@@ -34,6 +34,7 @@ use moli_webapi_declare::WebApiObject;
 use parking_lot::Mutex;
 
 const BODY_SOURCE_KIND_BYTES: &str = "bytes";
+const BODY_SOURCE_KIND_BYTES_WITH_BLOB: &str = "bytes-with-blob";
 const BODY_SOURCE_KIND_BLOB: &str = "blob";
 const BODY_SOURCE_BLOB_SLOT: &str = "__lmNetworkBodySourceBlob";
 const BODY_SOURCE_KIND_STREAM: &str = "stream";
@@ -360,7 +361,7 @@ impl CaptureTee {
         for resolver in waiting {
             if let Some(resolver) = resolver.into_local(scope) {
                 let value = v8::undefined(scope);
-                let _ = resolver.resolve(scope, value.into());
+                let _ = moli_v8_util::js::pending::resolve(scope, resolver, value.into());
             }
         }
     }
@@ -538,13 +539,19 @@ pub(in crate::network_host) fn set_network_body_owned_bytes<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     bytes: impl Into<Vec<u8>>,
+    has_blob_upload: bool,
 ) -> Option<v8::Local<'s, v8::ArrayBuffer>> {
     // JS can mutate this backing store, so it must own its bytes exclusively.
     let buffer = blob::array_buffer_from_bytes(scope, bytes.into())?;
     // Keep body storage behind a dedicated source object. Today this source is
     // still ArrayBuffer-backed; stream/spool-backed variants should extend this
     // module instead of teaching Fetch/XHR call sites about more hidden slots.
-    let source = OwnedNetworkBodySourceDeclaration::new(BODY_SOURCE_KIND_BYTES, buffer)
+    let kind = if has_blob_upload {
+        BODY_SOURCE_KIND_BYTES_WITH_BLOB
+    } else {
+        BODY_SOURCE_KIND_BYTES
+    };
+    let source = OwnedNetworkBodySourceDeclaration::new(kind, buffer)
         .bind(scope)
         .expect("owned network body source declaration should bind");
     set_network_body_source_object(scope, object, source);
@@ -591,6 +598,21 @@ fn stream_body_original_source<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     network_body_source_slot_value(scope, source, BODY_SOURCE_ORIGINAL_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+}
+
+pub(in crate::network_host) fn network_body_has_blob_upload<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+) -> bool {
+    let Some(source) = network_body_source_from_object(scope, owner) else {
+        return false;
+    };
+    // A transferred or cloned Request can wrap the original replay source.
+    let source = stream_body_original_source(scope, source).unwrap_or(source);
+    matches!(
+        network_body_source_kind(scope, source).as_deref(),
+        Some(BODY_SOURCE_KIND_BLOB | BODY_SOURCE_KIND_BYTES_WITH_BLOB)
+    )
 }
 
 fn network_body_source_uses_stream<'s>(
@@ -1173,8 +1195,8 @@ fn try_network_body_bytes_from_storage<'s>(
             };
         }
 
-        Some(kind) if kind != BODY_SOURCE_KIND_BYTES => return Ok(None),
-        _ => {}
+        Some(BODY_SOURCE_KIND_BYTES | BODY_SOURCE_KIND_BYTES_WITH_BLOB) | None => {}
+        Some(_) => return Ok(None),
     }
     if let Some(bytes) = network_body_source_bytes(scope, object) {
         return Ok(Some(bytes));
@@ -1484,10 +1506,16 @@ pub(crate) fn consume_native_body_value_for_teardown_test<'s>(
     let resolver = v8::PromiseResolver::new(scope).unwrap();
     match result {
         NetworkBodyConsumption::Ready(value) => {
-            assert_eq!(resolver.resolve(scope, value), Some(true));
+            assert_eq!(
+                moli_v8_util::js::pending::resolve(scope, resolver, value),
+                Ok(true)
+            );
         }
         NetworkBodyConsumption::Rejected(reason) => {
-            assert_eq!(resolver.reject(scope, reason), Some(true));
+            assert_eq!(
+                moli_v8_util::js::pending::reject(scope, resolver, reason),
+                Ok(true)
+            );
         }
         NetworkBodyConsumption::Failed => panic!("retained native body could not be consumed"),
         NetworkBodyConsumption::Pending(_) => unreachable!(),
@@ -1704,7 +1732,7 @@ fn consume_network_body_value_from_source_inner<'s>(
     let Some(bytes) = bytes else {
         return (NetworkBodyConsumption::Failed, None);
     };
-    match body_materialization_value(scope, bytes, kind) {
+    match body_materialization_value(scope, Cow::Owned(bytes), kind) {
         Ok(value) => (NetworkBodyConsumption::Ready(value), None),
         Err(error) => (NetworkBodyConsumption::Rejected(error), None),
     }
@@ -2176,7 +2204,7 @@ fn resolve_pending_body_bytes<'s>(
             if let Some(destination) = destination {
                 completion::queue_body_value(scope, resolver, blob.into(), destination);
             } else {
-                let _ = resolver.resolve(scope, blob.into());
+                let _ = moli_v8_util::js::pending::resolve(scope, resolver, blob.into());
             }
         } else {
             reject_body_materialization(
@@ -2192,7 +2220,7 @@ fn resolve_pending_body_bytes<'s>(
     // A small native body already in memory follows the existing Networking
     // completion path without waiting for an unrelated FileReading task.
     if let Some(bytes) = data.as_bytes() {
-        resolve_body_materialization(scope, resolver, bytes.to_vec(), kind, destination);
+        resolve_body_materialization(scope, resolver, bytes, kind, destination);
         return;
     }
     let pending = v8::Global::new(scope, resolver);
@@ -2254,17 +2282,18 @@ fn reject_body_materialization_with_reason<'s>(
     if let Some(destination) = task_destination {
         completion::queue_body_completion(scope, resolver, Err(error), kind, destination);
     } else {
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     }
 }
 
-fn resolve_body_materialization<'s>(
+fn resolve_body_materialization<'s, 'bytes>(
     scope: &mut v8::PinScope<'s, '_>,
     resolver: v8::Local<'s, v8::PromiseResolver>,
-    bytes: Vec<u8>,
+    bytes: impl Into<Cow<'bytes, [u8]>>,
     kind: PendingBodyMaterializationKind,
     task_destination: Option<BodyTaskDestination>,
 ) {
+    let bytes = bytes.into();
     if let Some(destination) = task_destination {
         if matches!(
             kind,
@@ -2274,27 +2303,33 @@ fn resolve_body_materialization<'s>(
             match body_materialization_value(scope, bytes, kind) {
                 Ok(value) => completion::queue_body_value(scope, resolver, value, destination),
                 Err(error) => {
-                    let _ = resolver.reject(scope, error);
+                    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
                 }
             }
         } else {
-            completion::queue_body_completion(scope, resolver, Ok(bytes), kind, destination);
+            completion::queue_body_completion(
+                scope,
+                resolver,
+                Ok(bytes.into_owned()),
+                kind,
+                destination,
+            );
         }
         return;
     }
     match body_materialization_value(scope, bytes, kind) {
         Ok(value) => {
-            let _ = resolver.resolve(scope, value);
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
         }
         Err(error) => {
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }
 
 fn body_materialization_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    bytes: Vec<u8>,
+    bytes: Cow<'_, [u8]>,
     kind: PendingBodyMaterializationKind,
 ) -> Result<v8::Local<'s, v8::Value>, v8::Local<'s, v8::Value>> {
     match kind {
@@ -2320,14 +2355,14 @@ fn body_materialization_value<'s>(
             })
         }
         PendingBodyMaterializationKind::ArrayBuffer(realm) => {
-            binary_body_materialization_value(scope, bytes, realm, false)
+            binary_body_materialization_value(scope, bytes.into_owned(), realm, false)
         }
         PendingBodyMaterializationKind::Bytes(realm) => {
-            binary_body_materialization_value(scope, bytes, realm, true)
+            binary_body_materialization_value(scope, bytes.into_owned(), realm, true)
         }
         PendingBodyMaterializationKind::Blob { headers } => {
             let mime_type = body_blob_type(scope, headers);
-            blob::build_blob_object(scope, bytes, mime_type)
+            blob::build_blob_object(scope, bytes.into_owned(), mime_type)
                 .map(Into::into)
                 .ok_or_else(|| v8::undefined(scope).into())
         }
@@ -2603,7 +2638,7 @@ fn call_controller_method<'s>(
 ) -> Option<v8::Local<'s, v8::Value>> {
     let method = controller.get(scope, v8str(scope, name).into())?;
     let method = v8::Local::<v8::Function>::try_from(method).ok()?;
-    method.call(scope, controller.into(), argv)
+    moli_v8_util::js::pending::call(scope, method, controller.into(), argv).ok()
 }
 
 #[cfg(test)]

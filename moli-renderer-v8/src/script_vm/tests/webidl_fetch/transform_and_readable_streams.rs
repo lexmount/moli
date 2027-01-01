@@ -890,6 +890,27 @@ fn readable_stream_bad_strategy_size_errors_stream() {
 }
 
 #[test]
+fn borrowed_stream_strategies_keep_size_algorithms_and_limits() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const count = new CountQueuingStrategy({highWaterMark: 3});
+        const bytes = new ByteLengthQueuingStrategy({highWaterMark: 2.5});
+        const countProto = Object.getPrototypeOf(count);
+        const bytesProto = Object.getPrototypeOf(bytes);
+        if (Reflect.get(countProto, 'highWaterMark', count) !== 3 || Reflect.get(bytesProto, 'highWaterMark', bytes) !== 2.5) return 'mark';
+        if (Reflect.get(countProto, 'size', count) !== count.size || Reflect.get(bytesProto, 'size', bytes) !== bytes.size) return 'identity';
+        const data = new Uint16Array(3);
+        if (Reflect.get(bytesProto, 'size', bytes)(data) !== 6 || Reflect.get(countProto, 'size', count)(data) !== 1) return 'sizes';
+        const get = Object.getOwnPropertyDescriptor(CountQueuingStrategy.prototype, 'size').get;
+        try { get.call(bytes); return 'brand'; }
+        catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn queuing_strategy_constructors_expose_high_water_mark_and_size() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
@@ -1551,4 +1572,29 @@ fn readable_stream_cancel_follows_underlying_source_result() {
         after_reject_settled,
         r#"["throw-called:sync","throw:true","resolve:true:true","reject:true:true"]"#
     );
+}
+
+#[test]
+fn borrowed_readable_stream_acquires_one_lock_for_readers_and_iterators() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const source = new ReadableStream();
+        const split = new ReadableStream({start(c) { c.close(); }});
+        const sourceProto = Object.getPrototypeOf(source);
+        const splitProto = Object.getPrototypeOf(split);
+        if (Reflect.get(sourceProto, 'locked', source)) return 'initial';
+        const reader = sourceProto.getReader.call(source);
+        reader.closed.catch(() => {});
+        if (!source.locked || !Reflect.get(sourceProto, 'locked', source)) return 'reader';
+        try { source.getReader(); return 'duplicate'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        reader.releaseLock();
+        if (Reflect.get(sourceProto, 'locked', source)) return 'release';
+        const iter = sourceProto.values.call(source, {preventCancel:true});
+        if (!source.locked) return 'iterator';
+        iter.return().catch(() => {});
+        const branches = splitProto.tee.call(split);
+        if (branches.length !== 2 || !split.locked) return 'tee';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }

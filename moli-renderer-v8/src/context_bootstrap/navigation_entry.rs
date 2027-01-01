@@ -10,13 +10,12 @@ use super::navigation_window::{
     navigation_document_is_active, runtime_window_owner, window_location_for_holder,
 };
 use super::*;
-use crate::util::get_private_value;
 use crate::web_api_interfaces;
-use moli_history::{HistoryEntry, ScrollRestoration};
+use moli_history::{HistoryEntry, ScrollOffset, ScrollRestoration};
 use moli_page_types::NavigationHistoryEntryId;
 use moli_session_history::NavigationHistoryDocumentId;
 use moli_session_history::NavigationHistoryEntryKey;
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 pub(super) mod wrappers;
 
@@ -33,10 +32,13 @@ enum EntryStringField {
 #[webapi(
     interface = web_api_interfaces::NavigationHistoryEntry,
     own_to_string_tag = "NavigationHistoryEntry",
-    readonly_to_string_tag,
-    enumerable
+    readonly_to_string_tag
 )]
-struct NavigationHistoryEntryObjectDeclaration {
+struct NavigationHistoryEntryObjectDeclaration {}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::NavigationHistoryEntry, enumerable, signature)]
+pub(super) struct NavigationHistoryEntryMembers {
     #[webapi(accessor_property, getter = navigation_entry_url_getter)]
     url: (),
 
@@ -56,16 +58,6 @@ struct NavigationHistoryEntryObjectDeclaration {
     get_state: (),
 }
 
-fn finite_window_number_slot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    slot: &str,
-) -> Option<f64> {
-    get_private_value(scope, object, slot)
-        .and_then(|value| value.number_value(scope))
-        .filter(|value| value.is_finite())
-}
-
 pub(super) fn save_current_navigation_entry_scroll_position<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
@@ -73,10 +65,9 @@ pub(super) fn save_current_navigation_entry_scroll_position<'s>(
     let Some(entry) = navigation_current_entry(scope, owner) else {
         return;
     };
-    let scroll_x = finite_window_number_slot(scope, owner, WINDOW_SCROLL_X_SLOT).unwrap_or(0.0);
-    let scroll_y = finite_window_number_slot(scope, owner, WINDOW_SCROLL_Y_SLOT).unwrap_or(0.0);
+    let (scroll_x, scroll_y) = window_scroll_position(scope, owner);
     if let Some(entry) = native::entry(scope, entry) {
-        entry.borrow_mut().scroll_offset = Some((scroll_x, scroll_y));
+        entry.borrow_mut().scroll_offset = Some(ScrollOffset::new(scroll_x, scroll_y));
     }
 }
 
@@ -87,11 +78,18 @@ pub(super) fn restore_current_navigation_entry_scroll_position<'s>(
     let Some(entry) = navigation_current_entry(scope, owner) else {
         return false;
     };
-    let Some((scroll_x, scroll_y)) =
-        native::entry(scope, entry).and_then(|entry| entry.borrow().scroll_offset)
+    let Some(offset) = native::entry(scope, entry).and_then(|entry| entry.borrow().scroll_offset)
     else {
         return false;
     };
+    let (scroll_x, scroll_y) = offset.coordinates();
+    if let Some((ptr, root)) = window_accessors::realtime_scroll_root(scope, owner) {
+        let host = unsafe { &mut *ptr };
+        if host.set_scroll_position(root, scroll_x, scroll_y) {
+            host.note_realtime_scroll_change(Some(root));
+        }
+        return true;
+    }
     let scroll_x = v8::Number::new(scope, scroll_x);
     set_private_value(scope, owner, WINDOW_SCROLL_X_SLOT, scroll_x.into());
     let scroll_y = v8::Number::new(scope, scroll_y);
@@ -291,11 +289,11 @@ fn navigation_entry_url_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !navigation_entry_is_active(scope, args.this()) {
+    let owner = runtime_window_owner(scope, args.this());
+    if !navigation_document_is_active(scope, owner) {
         rv.set(v8::String::empty(scope).into());
         return;
     }
-    let owner = runtime_window_owner(scope, args.this());
     let is_current_document = navigation_current_entry(scope, owner).is_some_and(|current| {
         current.strict_equals(args.this().into())
             || navigation_entries_share_document(scope, current, args.this())
@@ -351,11 +349,11 @@ fn navigation_entry_same_document_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !navigation_entry_is_active(scope, args.this()) {
+    let owner = runtime_window_owner(scope, args.this());
+    if !navigation_document_is_active(scope, owner) {
         rv.set_bool(false);
         return;
     }
-    let owner = runtime_window_owner(scope, args.this());
     if let Some(current_entry) = navigation_current_entry(scope, owner)
         && navigation_entries_share_document(scope, current_entry, args.this())
     {
@@ -393,10 +391,10 @@ pub(super) fn navigation_entry_index_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     entry: v8::Local<'s, v8::Object>,
 ) -> i64 {
-    if !navigation_entry_is_active(scope, entry) {
+    let owner = runtime_window_owner(scope, entry);
+    if !navigation_document_is_active(scope, owner) {
         return -1;
     }
-    let owner = runtime_window_owner(scope, entry);
     if let Some(entries) = native::window_entries(scope, owner)
         && let Some(entry) = native::entry(scope, entry)
     {

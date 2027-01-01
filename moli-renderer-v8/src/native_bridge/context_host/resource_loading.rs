@@ -1,7 +1,9 @@
 use super::{OwnerDispatchScope, PageScriptHost};
 use crate::network::loads::{ResourceLoadDisposition, ResourceLoadKind, ResourceLoadLease};
 use crate::{
-    module_runtime::{ModuleAttributesKey, PendingDynamicModuleImport, WasmModuleRecord},
+    module_runtime::{
+        ModuleMapKey, PendingDynamicModuleEvaluationReaction, PendingDynamicModuleImport,
+    },
     page_task_queue::RendererResourceCompletionSender,
     renderer_resource_scheduler::RendererResourceScheduler,
     types::{
@@ -76,14 +78,6 @@ impl PageScriptHost {
         unsafe { &mut *self.document_runtime }.resolve_module_specifier(specifier, base_url)
     }
 
-    pub(crate) fn native_module_wasm_record_for(
-        &self,
-        module: v8::Local<'_, v8::Module>,
-    ) -> Option<WasmModuleRecord> {
-        // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-        unsafe { &*self.document_runtime }.native_module_wasm_record_for(module)
-    }
-
     pub(crate) fn native_wasm_instance_for_namespace<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -93,30 +87,32 @@ impl PageScriptHost {
         unsafe { &*self.document_runtime }.native_wasm_instance_for_namespace(scope, namespace)
     }
 
-    pub(crate) fn native_resolved_dependency_module_for(
-        &self,
-        referrer: v8::Local<'_, v8::Module>,
-        specifier: &str,
-        attributes: &ModuleAttributesKey,
-    ) -> Option<v8::Global<v8::Module>> {
-        // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-        unsafe { &*self.document_runtime }
-            .native_resolved_dependency_module_for(referrer, specifier, attributes)
-    }
-
-    pub(crate) fn native_document_modulator_ptr(
-        &self,
-    ) -> *const crate::module_runtime::NativeDocumentModulator {
-        // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-        unsafe { &*self.document_runtime }.native_document_modulator_ptr()
-    }
-
-    pub(crate) fn queue_native_dynamic_module_import(
+    pub(crate) fn start_dynamic_import(
         &mut self,
         request: PendingDynamicModuleImport,
-    ) {
+        key: &ModuleMapKey,
+    ) -> Option<u64> {
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
-        unsafe { &mut *self.document_runtime }.queue_native_dynamic_module_import(request);
+        let runtime = unsafe { &mut *self.document_runtime };
+        if let Some(target) = request.evaluated_target(runtime, key) {
+            return Some(
+                runtime.reserve_native_dynamic_module_evaluation_reaction(request, target),
+            );
+        }
+        runtime.queue_native_dynamic_module_import(request);
+        None
+    }
+
+    pub(crate) fn take_cached_import(
+        &mut self,
+        id: u64,
+    ) -> Option<PendingDynamicModuleEvaluationReaction> {
+        // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
+        let runtime = unsafe { &mut *self.document_runtime };
+        let owner = runtime.native_dynamic_module_evaluation_reaction_owner(id)?;
+        let reaction = runtime.take_native_dynamic_module_evaluation_reaction(id, owner)?;
+        self.dynamic_module_import_owner_is_current(owner)
+            .then_some(reaction)
     }
 
     pub(crate) fn current_dynamic_module_import_owner(
@@ -1468,7 +1464,11 @@ impl PageScriptHost {
     pub(crate) fn resource_scheduler(&self) -> RendererResourceScheduler {
         // Reusing the initial Window replaces its Document completion sender.
         // New requests snapshot that sender; in-flight work keeps its old one.
-        RendererResourceScheduler::new(self.resource_completion_sender())
+        RendererResourceScheduler::new(
+            self.resource_completion_sender(),
+            self.browser_context_runtime(),
+            self.service_worker_client_id_for_window_fetch(None),
+        )
     }
 
     #[cfg(test)]
@@ -1773,19 +1773,16 @@ impl PageScriptHost {
                 SubresourceBodyFinished::failed_with_partial_body(handle, error_text, partial_body),
             );
         } else {
-            self.record_subresource_network(
-                SubresourceNetworkRecord::failure(
-                    streaming.pending.info.frame_id.clone(),
-                    streaming.pending.info.document_url.clone(),
-                    streaming.request_url,
-                    streaming.request_method,
-                    streaming.request_headers,
-                    streaming.request_body,
-                    streaming.pending.info.resource_type,
-                    error_text,
-                )
-                .with_request_body_bytes(streaming.pending.info.request_body_bytes.clone()),
-            );
+            self.record_subresource_network(SubresourceNetworkRecord::failure(
+                streaming.pending.info.frame_id.clone(),
+                streaming.pending.info.document_url.clone(),
+                streaming.request_url,
+                streaming.request_method,
+                streaming.request_headers,
+                streaming.request_body,
+                streaming.pending.info.resource_type,
+                error_text,
+            ));
         }
     }
 
@@ -1835,8 +1832,7 @@ impl PageScriptHost {
                 pending.info.request_body.clone(),
                 pending.info.resource_type,
                 error_text,
-            )
-            .with_request_body_bytes(pending.info.request_body_bytes.clone());
+            );
             if let Some(handle) = pending.info.network_request_handle {
                 record = record.with_request_handle(handle);
             }
@@ -1896,8 +1892,7 @@ impl PageScriptHost {
                 pending.request_body.clone(),
                 pending.pending.info.resource_type,
                 error_text,
-            )
-            .with_request_body_bytes(pending.pending.info.request_body_bytes.clone());
+            );
             if let Some(handle) = pending.pending.info.network_request_handle {
                 record = record.with_request_handle(handle);
             }
@@ -1923,19 +1918,16 @@ impl PageScriptHost {
                 ),
             );
         } else {
-            self.record_subresource_network(
-                SubresourceNetworkRecord::failure(
-                    streaming.pending.info.frame_id.clone(),
-                    streaming.pending.info.document_url.clone(),
-                    streaming.request_url,
-                    streaming.request_method,
-                    streaming.request_headers,
-                    streaming.request_body,
-                    streaming.pending.info.resource_type,
-                    error_text,
-                )
-                .with_request_body_bytes(streaming.pending.info.request_body_bytes.clone()),
-            );
+            self.record_subresource_network(SubresourceNetworkRecord::failure(
+                streaming.pending.info.frame_id.clone(),
+                streaming.pending.info.document_url.clone(),
+                streaming.request_url,
+                streaming.request_method,
+                streaming.request_headers,
+                streaming.request_body,
+                streaming.pending.info.resource_type,
+                error_text,
+            ));
         }
     }
 
@@ -2771,6 +2763,6 @@ fn reject_fetch_continuation(
         && let Some(resolver) = fetch.into_resolver()
     {
         let resolver = v8::Local::new(scope, &resolver);
-        let _ = resolver.reject(scope, reason);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     }
 }

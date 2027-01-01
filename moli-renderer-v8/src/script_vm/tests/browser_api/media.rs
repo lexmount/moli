@@ -1,5 +1,34 @@
 use super::*;
 
+#[test]
+fn readding_an_existing_cue_repositions_it_among_equal_time_peers() {
+    let mut vm = new_parsed_test_vm(
+        "https://cue-tied-readd-order.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const track = document.createElement('video').addTextTrack('subtitles');
+  const cues = ['a', 'b', 'c'].map(text => new VTTCue(1, 2, text));
+  for (const cue of cues) track.addCue(cue);
+  const list = track.cues;
+  const read = () => Array.from(list, cue => cue.text).join('');
+  const results = [read()];
+  track.addCue(cues[0]);
+  results.push(list.length, read());
+  track.removeCue(cues[1]);
+  track.addCue(cues[1]);
+  results.push(read(), cues.every(cue => cue.track === track));
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("reorder an existing cue among equal-time peers on addCue");
+    assert_eq!(result, "abc|3|bca|cab|true");
+}
+
 #[tokio::test]
 async fn media_cue_state_and_list_updates_ignore_author_getters() {
     use base64::Engine;
@@ -111,6 +140,74 @@ fn borrowed_track_apis_create_objects_in_the_receiver_realm() {
 }
 
 #[test]
+fn duplicate_cue_ids_resolve_in_the_current_order_after_retiming_and_renaming() {
+    let mut vm = new_parsed_test_vm(
+        "https://duplicate-cue-id-order.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const track = document.createElement('video').addTextTrack('metadata');
+  const first = new VTTCue(1, 2, 'a');
+  const second = new VTTCue(1, 4, 'b');
+  first.id = second.id = 'dup';
+  track.addCue(first);
+  track.addCue(second);
+  const list = track.cues;
+  const read = () => list.getCueById('dup')?.text;
+  const results = [read()];
+  first.endTime = 5;
+  results.push(read());
+  first.id = 'other';
+  results.push(read());
+  track.removeCue(second);
+  results.push(list.getCueById('dup') === null, list.getCueById('other') === first);
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("resolve duplicate cue IDs in live time order");
+    assert_eq!(result, "b|a|b|true|true");
+}
+
+#[test]
+fn borrowed_cue_members_preserve_timing_text_and_handlers() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://cue.test/");
+    vm.eval("globalThis.original = new VTTCue(0, 3, 'one')")
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const proto = Object.getPrototypeOf(original);
+        Reflect.set(proto, 'startTime', 1, original);
+        Reflect.set(proto, 'text', 'two', original);
+        Reflect.set(proto, 'pauseOnExit', true, original);
+        const enter = () => {};
+        Reflect.set(proto, 'onenter', enter, original);
+        if (original.startTime !== 1 || original.text !== 'two' ||
+            !original.pauseOnExit || original.onenter !== enter) return 'write';
+        original.id = 'updated';
+        if (Reflect.get(proto, 'id', original) !== 'updated' || Reflect.get(proto, 'endTime', original) !== 3 ||
+            proto.getCueAsHTML.call(original).textContent !== 'two') return 'read';
+        let converted = false;
+        const setter = Object.getOwnPropertyDescriptor(TextTrackCue.prototype, 'startTime').set;
+        try {
+            setter.call(new Proxy(original, {}), { valueOf() { converted = true; return 0; } });
+            return 'author proxy accepted';
+        } catch (e) {
+            if (!(e instanceof TypeError) || converted) return 'conversion order';
+        }
+        return 'ok';
+    })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn cue_ids_match_exact_utf16_units_in_live_cue_lists() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"
@@ -129,6 +226,30 @@ fn cue_ids_match_exact_utf16_units_in_live_cue_lists() {
         if (cues.getCueById('\ufffd') !== first || cues.getCueById('\udfff') !== null) return 'collision';
         second.id = { toString() { return '\udfff'; } };
         if (cues.getCueById('\ud800') !== null || cues.getCueById('\udfff') !== second) return 'live';
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn media_and_resource_cross_origin_distinguish_missing_and_empty_values() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+        for (const tag of ['video', 'audio', 'img', 'script', 'link']) {
+            const el = document.createElement(tag);
+            el.setAttributeNS('urn:other', 'crossorigin', 'anonymous');
+            if (el.crossOrigin !== null) return tag + ' missing';
+            for (const [raw, expected] of [['', 'anonymous'], ['USE-Credentials', 'use-credentials'],
+                                           ['use-credentials ', 'anonymous']]) {
+                el.setAttributeNS(null, 'crossorigin', raw);
+                if (el.crossOrigin !== expected) return tag + ' ' + raw;
+            }
+            el.crossOrigin = null;
+            if (el.crossOrigin !== null || el.getAttributeNS('urn:other', 'crossorigin') !== 'anonymous')
+                return tag + ' removed';
+        }
         return 'ok';
     })()
     "###).unwrap();
@@ -358,10 +479,10 @@ async fn media_source_object_url_uses_the_executing_window_during_child_resource
             URL.revokeObjectURL(mediaUrl);
             "#,
         );
-        let result = v8::Script::compile(scope, source, None)
-            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script));
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        let result = crate::script_execution::execute_compiled_script(scope, script);
         crate::native_bridge::restore_active_child_window_scope(scope, previous);
-        assert!(result.is_some(), "creating and attaching the object URL");
+        assert!(result.is_ok(), "creating and attaching the object URL");
         Ok(())
     })
     .unwrap();
@@ -615,6 +736,39 @@ async fn media_source_buffers_h264_and_aac() {
             "page teardown should release playback while its document host still exists"
         );
     }
+}
+
+#[test]
+fn invalid_outer_volume_assignment_retains_a_successful_reentrant_write() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-volume-invalid-outer-write.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  return ['audio', 'video'].map(kind => {
+    const media = document.createElement(kind);
+    media.muted = true;
+    let failure;
+    try {
+      media.volume = {
+        valueOf() {
+          media.volume = 0.25;
+          return 2;
+        },
+      };
+    } catch (error) {
+      failure = error.name;
+    }
+    return [failure, media.volume, media.muted].join();
+  }).join('|');
+})()
+"#,
+        )
+        .expect("preserve a nested volume write when outer validation fails");
+    assert_eq!(result, "IndexSizeError,0.25,true|IndexSizeError,0.25,true");
 }
 
 #[tokio::test]
@@ -910,6 +1064,45 @@ async fn media_dangling_markup_still_dispatches_report_only_csp() {
     );
 }
 
+#[tokio::test]
+async fn media_volume_events_ignore_signed_zero_and_duplicate_endpoints() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://volume.test/", &loader);
+    let initial = vm
+        .eval(
+            r#"
+        const audio = document.createElement('audio');
+        const video = document.createElement('video');
+        const changes = [];
+        for (const media of [audio, video]) {
+            media.addEventListener('volumechange', () => changes.push(media.localName));
+            media.volume = 1;
+            media.volume = 0;
+            media.volume = -0;
+            media.volume = 0;
+            media.volume = 1;
+            media.volume = 1;
+        }
+        changes.length
+    "#,
+        )
+        .unwrap();
+    assert_eq!(initial, "0");
+    for _ in 0..4 {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, "volumechange").await;
+    }
+    assert_eq!(
+        vm.eval("changes.join('|')").unwrap(),
+        "audio|audio|video|video"
+    );
+    assert!(
+        !vm.run_one_media_element_event_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+}
+
 #[test]
 fn media_play_returns_a_fulfilled_promise() {
     let mut vm = new_storage_test_vm("https://media-play-promise.test/");
@@ -947,6 +1140,38 @@ fn media_play_returns_a_fulfilled_promise() {
         result,
         r#"{"promiseTag":"[object Promise]","paused":false,"events":"play,playing","outcome":"fulfilled:undefined"}"#
     );
+}
+
+#[test]
+fn borrowed_media_errors_read_the_native_decode_failure() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let context = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context, |scope, _| {
+        let value =
+            moli_webapi::media_error::new_media_error_value(scope, 3, "bad sample").unwrap();
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "sample");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), value.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    let result = vm.eval(r#"(() => {
+        const proto = Object.getPrototypeOf(sample);
+        if (Reflect.get(proto, 'code', sample) !== MediaError.MEDIA_ERR_DECODE || Reflect.get(proto, 'message', sample) !== 'bad sample') return 'error';
+        for (const name of ['code', 'message']) {
+            const original = Reflect.get(proto, name, sample);
+            Object.defineProperty(sample, name, {value: 'shadow'});
+            const get = Object.getOwnPropertyDescriptor(MediaError.prototype, name).get;
+            if (get.call(sample) !== original) return name;
+            try { get.call({}); return 'receiver'; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+        }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -1038,6 +1263,44 @@ fn media_numeric_setters_parse_webidl_values() {
         result,
         "0.25:1|throw:IndexSizeError|throw:IndexSizeError|0.25|throw:TypeError|throw:TypeError|1.5:1|throw:RangeError|throw:TypeError|3.5:1|-4|throw:TypeError|throw:TypeError"
     );
+}
+
+#[test]
+fn media_volume_locked_selector_parses_for_adjustable_media() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-volume-locked.test/",
+        r#"<!doctype html>
+        <style>
+          #media:not(:volume-locked) { color: green; }
+          #media:volume-locked { color: red; }
+        </style>
+        <audio id="media"></audio>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const media = document.getElementById('media');
+  media.volume = 0.25;
+  const adjustableVolume = media.volume;
+  media.volume = 0;
+  media.muted = true;
+  return [
+    CSS.supports('selector(:volume-locked)'),
+    document.querySelector(':volume-locked') === null,
+    document.createElement('video').matches(':volume-locked'),
+    media.matches(':muted:not(:volume-locked)'),
+    getComputedStyle(media).color,
+    adjustableVolume,
+    media.volume
+  ].join('|');
+})()
+"#,
+        )
+        .expect("volume-locked selectors should parse and match through CSSOM and DOM queries");
+
+    assert_eq!(result, "true|true|false|true|rgb(0, 128, 0)|0.25|0");
 }
 
 #[tokio::test]
@@ -1178,6 +1441,65 @@ async fn media_pseudo_classes_update_has_ancestor_styles() {
         .expect("media seek completion task should evaluate");
 
     assert_eq!(after_task, "false,false,false,rgb(0, 0, 0),1,1");
+}
+
+#[test]
+fn cold_media_time_assignments_do_not_start_a_seek() {
+    let mut vm = new_parsed_test_vm(
+        "https://cold-media-time-assignments-do-not.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const time = Object.getOwnPropertyDescriptor(child.HTMLMediaElement.prototype, "currentTime");
+                for (const tag of ["audio", "video"]) {
+                    const element = document.createElement(tag);
+                    for (const value of [1, -1, Number.MAX_VALUE, 0, -0, 2]) {
+                        time.set.call(element, value);
+                        check(Object.is(time.get.call(element), value === 0 ? 0 : value), tag + " " + value);
+                        check(element.readyState === 0 && !element.seeking, "no seek before metadata");
+                    }
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+fn default_playback_rate_is_independent_until_media_load_and_uses_restricted_doubles() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-default-rate-and-events.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const tag of ['audio','video']) {
+    const el=document.createElement(tag);
+    if (el.defaultPlaybackRate!==1 || el.playbackRate!==1) return 'default';
+    el.playbackRate=2;
+    el.defaultPlaybackRate={valueOf(){return 1.25;}};
+    if (el.playbackRate!==2 || el.defaultPlaybackRate!==1.25) return 'independent';
+    try {el.defaultPlaybackRate=Infinity;return 'infinity';}
+    catch(e){if (!(e instanceof TypeError)) throw e;}
+    el.load();
+    if (el.playbackRate!==1.25 || el.cloneNode().defaultPlaybackRate!==1) return 'load';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("retain default playback rates and queue ratechange events");
+    assert_eq!(result, "ok");
 }
 
 #[tokio::test]
@@ -1537,6 +1859,56 @@ async fn slotted_media_state_invalidates_shadow_stylesheet_source() {
 }
 
 #[test]
+fn borrowed_track_and_cue_list_members_follow_live_changes() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://lists.test/");
+    vm.eval(
+        r#"
+        const video = document.createElement('video');
+        const el = document.createElement('track');
+        el.id = 'sub';
+        el.label = 'Titles';
+        video.append(el);
+        globalThis.tracks = video.textTracks;
+        globalThis.targetTrack = el.track;
+        targetTrack.mode = 'hidden';
+        globalThis.cueList = targetTrack.cues;
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const tracksProto = Object.getPrototypeOf(tracks);
+        const targetTrackProto = Object.getPrototypeOf(targetTrack);
+        const cueListProto = Object.getPrototypeOf(cueList);
+        if (Reflect.get(tracksProto, 'length', tracks) !== 1 || tracksProto.getTrackById.call(tracks, 'sub') !== el.track) return 'track list';
+        if (Reflect.get(targetTrackProto, 'label', targetTrack) !== 'Titles' || Reflect.get(targetTrackProto, 'cues', targetTrack) !== el.track.cues) return 'metadata';
+        const fn = () => {};
+        Reflect.set(tracksProto, 'onaddtrack', fn, tracks);
+        Reflect.set(targetTrackProto, 'oncuechange', fn, targetTrack);
+        if (video.textTracks.onaddtrack !== fn || el.track.oncuechange !== fn) return 'handlers';
+        const cue = new VTTCue(0, 1, 'sample');
+        cue.id = 'test';
+        targetTrackProto.addCue.call(targetTrack, cue);
+        if (Reflect.get(cueListProto, 'length', cueList) !== 1 || cueListProto.getCueById.call(cueList, 'test') !== cue || cue.track !== el.track)
+            return 'membership';
+        targetTrackProto.removeCue.call(targetTrack, cue);
+        if (Reflect.get(cueListProto, 'length', cueList) || cue.track !== null) return 'removal';
+        try {
+            Object.getOwnPropertyDescriptor(TextTrackList.prototype, 'length').get.call(cueList);
+            return 'wrong list';
+        } catch (e) {
+            if (!(e instanceof TypeError)) return 'wrong error';
+        }
+        return 'ok';
+    })()"#
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn manual_text_tracks_ignore_inherited_array_setters() {
     let mut vm =
         new_storage_html_test_vm("https://manual-text-tracks-ignore-inherited-array-setters.test/");
@@ -1795,6 +2167,35 @@ fn media_error_instance_attributes_are_readonly_prototype_accessors() {
 }
 
 #[test]
+fn cue_html_fragments_are_independent_of_later_text_and_dom_edits() {
+    let mut vm = new_parsed_test_vm(
+        "https://vtt-fragment-snapshot.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const cue = new VTTCue(1, 2, '<b>A</b>');
+  const old = cue.getCueAsHTML();
+  const first = old.firstChild;
+  cue.text = '<i>changed</i>';
+  const current = cue.getCueAsHTML();
+  first.textContent = 'local';
+  const fresh = cue.getCueAsHTML();
+  return [
+    old !== current, first.localName, current.firstChild.localName,
+    current.textContent, fresh.firstChild !== current.firstChild,
+    fresh.textContent, old.textContent, cue.text,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("isolate WebVTT fragments from later cue and DOM edits");
+    assert_eq!(result, "true|b|i|changed|true|changed|local|<i>changed</i>");
+}
+
+#[test]
 fn html_track_element_constants_are_declared_on_constructor_and_prototype() {
     let mut vm = new_storage_test_vm("https://html-track-constants-declared.test/");
 
@@ -1917,6 +2318,34 @@ fn preconfigured_track_keeps_its_identity_when_attached_to_media() {
     })()
     "###).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn explicit_mute_preference_survives_default_muted_attribute_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://explicit-muted-preference.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const media = document.createElement('audio');
+  const read = () => [media.muted, media.defaultMuted, media.hasAttribute('muted')].join();
+  media.muted = false;
+  media.defaultMuted = true;
+  const values = [read()];
+  media.muted = true;
+  media.removeAttribute('muted');
+  values.push(read());
+  media.muted = false;
+  values.push(read());
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("separate an explicit mute preference from defaultMuted changes");
+    assert_eq!(result, "false,true,true|true,false,false|false,false,false");
 }
 
 #[test]
@@ -2168,6 +2597,37 @@ fn media_list_id_lookups_require_an_argument_before_string_conversion() {
         )
         .unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn text_track_reuses_its_cue_list_after_mutations_while_disabled() {
+    let mut vm = new_parsed_test_vm(
+        "https://cue-list-disabled-interval.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const track = document.createElement('video').addTextTrack('metadata');
+  const cue = new VTTCue(1, 3, 'first');
+  track.addCue(cue);
+  const saved = track.cues;
+  track.mode = 'disabled';
+  const hidden = track.cues === null;
+  cue.id = 'renamed';
+  const next = new VTTCue(2, 5, 'second');
+  track.addCue(next);
+  track.mode = 'hidden';
+  return [
+    hidden, saved === track.cues, saved.length,
+    saved.getCueById('renamed') === cue, saved[1] === next,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("retain cue list identity across a disabled interval");
+    assert_eq!(result, "true|true|2|true|true");
 }
 
 #[test]
@@ -2495,6 +2955,45 @@ async fn media_text_track_list_addtrack_events_are_queued() {
 }
 
 #[tokio::test]
+async fn media_ratechange_queues_one_task_per_effective_rate_change() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://media-rate.test/", &loader);
+    let initial = vm
+        .eval(
+            r#"
+        const audio = document.createElement('audio');
+        const video = document.createElement('video');
+        const changes = [];
+        for (const media of [audio, video]) {
+            media.addEventListener('ratechange', () => changes.push(media.localName));
+            media.defaultPlaybackRate = 1;
+            media.defaultPlaybackRate = 1.5;
+            media.defaultPlaybackRate = 1.5;
+            media.playbackRate = 1;
+            media.playbackRate = 2;
+            media.playbackRate = 2;
+        }
+        changes.length
+    "#,
+        )
+        .unwrap();
+    assert_eq!(initial, "0");
+    for _ in 0..4 {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, "ratechange").await;
+    }
+    assert_eq!(
+        vm.eval("changes.join('|')").unwrap(),
+        "audio|audio|video|video"
+    );
+    assert!(
+        !vm.run_one_media_element_event_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn media_text_track_mode_change_notifications_are_coalesced() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
@@ -2624,6 +3123,36 @@ async fn media_active_cues_update_after_media_load_and_play() {
 
     assert_eq!(after, "true|0:2|1:first|2:third:first");
 }
+#[test]
+fn default_track_eligibility_uses_current_unqualified_attributes() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        function mode(configure) {
+            const video = document.createElement('video');
+            const element = document.createElement('track');
+            element.setAttributeNS('urn:test', 'default', '');
+            element.setAttributeNS('urn:test', 'kind', 'metadata');
+            video.append(element);
+            configure(element);
+            video.play();
+            video.pause();
+            return element.track.mode;
+        }
+        if (mode(() => {}) !== 'disabled') return 'foreign';
+        if (mode(t => { t.default = true; }) !== 'showing') return 'foreign kind';
+        if (mode(t => { t.default = true; t.kind = 'ChApTeRs'; }) !== 'hidden') return 'kind';
+        if (mode(t => { t.default = true; t.default = false; }) !== 'disabled') return 'removed';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn default_metadata_and_chapter_tracks_load_in_hidden_mode() {
     let mut vm = new_storage_test_vm("https://default-text-track-modes.test/");
@@ -3206,6 +3735,35 @@ fn text_track_cache_keeps_list_identity_when_a_source_is_replaced() {
 }
 
 #[test]
+fn get_track_by_id_uses_live_owner_metadata_after_argument_conversion() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const video = document.createElement('video');
+        const el = document.createElement('track');
+        el.id = 'first';
+        video.append(el);
+        const list = video.textTracks;
+        const track = el.track;
+        Object.defineProperty(track, 'id', {get() { throw Error('author getter'); }});
+        if (list.getTrackById('first') !== track) return 'initial';
+        const argument = { toString() { el.id = 'live'; return 'live'; } };
+        if (list.getTrackById(argument) !== track || list.getTrackById('first') !== null)
+            return 'mutation';
+        el.id = '\ufffd';
+        if (list.getTrackById('\ud800') !== null || list.getTrackById('\ufffd') !== track)
+            return 'code units';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn text_track_id_and_cue_order_follow_wpt_edges() {
     let mut vm = new_storage_test_vm("https://text-track-order.test/");
 
@@ -3241,6 +3799,32 @@ fn text_track_id_and_cue_order_follow_wpt_edges() {
 
     assert_eq!(result, "LoremIpsum:true|123|231|123|312");
 }
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+#[test]
+fn borrowed_media_sources_preserve_list_identity_and_closed_state() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const source = new MediaSource();
+        const proto = Object.getPrototypeOf(source);
+        if (Reflect.get(proto, 'readyState', source) !== 'closed' || !Number.isNaN(Reflect.get(proto, 'duration', source))) return 'state';
+        if (Reflect.get(proto, 'sourceBuffers', source) !== source.sourceBuffers ||
+            Reflect.get(proto, 'activeSourceBuffers', source) !== source.activeSourceBuffers ||
+            Reflect.get(proto, 'sourceBuffers', source) === source.activeSourceBuffers) return 'lists';
+        for (const action of [() => proto.endOfStream.call(source), () => { Reflect.set(proto, 'duration', 1, source); }]) {
+            try { action(); return 'open'; }
+            catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        }
+        try { Reflect.set(proto, 'duration', -1, source); return 'duration'; }
+        catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn media_source_constructor_preserves_prototype_chain_and_static_surface() {
     let mut vm = new_storage_test_vm("https://example.com/");
@@ -3286,6 +3870,60 @@ fn media_source_constructor_preserves_prototype_chain_and_static_surface() {
         r#"{"ctorType":"function","staticType":"function","staticName":"isTypeSupported","staticLength":1,"staticDescriptor":[true,true,true,true],"keysContainStatic":true,"instanceOf":true,"prototypeMatches":true,"constructorName":"MediaSource","ownKeys":[]}"#
     );
 }
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+#[tokio::test]
+async fn borrowed_source_buffers_apply_offsets_to_the_attached_buffer() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://buffer.test/", &loader);
+    vm.eval(
+        r#"
+        globalThis.video = document.createElement('video');
+        globalThis.source = new MediaSource();
+        (document.body || document.documentElement).appendChild(video);
+        video.src = URL.createObjectURL(source);
+    "#,
+    )
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while vm.eval("source.readyState").unwrap() != "open" {
+            if !vm
+                .run_one_media_element_event_executor_turn(&loader)
+                .await
+                .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    vm.eval(
+        r#"
+        globalThis.buffer = source.addSourceBuffer('video/mp4; codecs="avc1.64000a"');
+        const proto = Object.getPrototypeOf(buffer);
+    "#,
+    )
+    .unwrap();
+    let result = vm
+        .eval(
+            r#"(() => {
+        if (Reflect.get(proto, 'updating', buffer) || Reflect.get(proto, 'buffered', buffer).length !== 0) return 'state';
+        Reflect.set(proto, 'timestampOffset', -1.25, buffer);
+        if (buffer.timestampOffset !== -1.25) return 'write';
+        try { Reflect.set(proto, 'timestampOffset', Infinity, buffer); return 'infinity'; }
+        catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return Reflect.get(proto, 'timestampOffset', buffer);
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "-1.25");
+}
+
 #[test]
 fn media_source_is_type_supported_applies_webidl_conversion() {
     let mut vm = new_storage_test_vm("https://media-source-webidl.test/");
@@ -4514,6 +5152,38 @@ fn media_query_list_listeners_use_event_listener_callback_interface_semantics() 
 }
 
 #[test]
+fn media_controls_list_is_live_forwarded_and_has_a_distinct_supported_token_set() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-controls-list-tokens.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const el of [new Audio(), document.createElement('video')]) {
+    const list = el.controlsList;
+    if (!(list instanceof DOMTokenList) || list === el.classList || list.length) return 'initial';
+    el.controlsList = 'nodownload nofullscreen nodownload';
+    if (list !== el.controlsList || list.length !== 2 || list[0] !== 'nodownload') return 'forward';
+    list.remove('nodownload');
+    if (el.getAttribute('controlslist') !== 'nofullscreen') return 'write';
+    el.setAttribute('controlslist', 'custom');
+    if (!list.contains('custom') || list.supports('custom')) return 'tokens';
+    for (const name of ['NODOWNLOAD','nofullscreen','noplaybackrate','noremoteplayback']) {
+      if (!list.supports(name)) return name;
+    }
+    if (list.supports('noopener') || el.controls) return 'independent';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose a live controlsList on audio and video elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_query_list_listener_uses_callback_realm_and_exact_window_lifetime() {
     let mut vm = new_parsed_test_vm(
         "https://mql-callback-realm.test/",
@@ -4674,6 +5344,36 @@ fn video_dimensions_parse_html_integer_prefixes_with_the_signed_limit() {
 }
 
 #[test]
+fn media_preserves_pitch_is_independent_of_rates_attributes_and_other_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-preserves-pitch-state.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const {get, set} = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'preservesPitch');
+  const audio = new Audio();
+  const video = document.createElement('video');
+  if (!get.call(audio) || !get.call(video)) return 'initial';
+  set.call(audio, 0);
+  audio.playbackRate = 1.5;
+  if (audio.preservesPitch || !video.preservesPitch || audio.hasAttribute('preservespitch')) return 'state';
+  audio.setAttribute('preservespitch', 'true');
+  if (audio.preservesPitch) return 'attribute';
+  audio.preservesPitch = 'false';
+  if (!audio.preservesPitch) return 'boolean';
+  try { set.call(document.body, true); return 'brand'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("retain the preservesPitch preference on media elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_loading_and_dimensions_only_reflect_local_attributes() {
     let mut vm = new_storage_html_test_vm(
         "https://media-loading-and-dimensions-only-reflect-local-attributes.test/",
@@ -4753,6 +5453,52 @@ fn get_user_media_rejects_like_chrome_without_capture_devices() {
     );
 }
 
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+#[test]
+fn add_source_buffer_checks_the_mime_type_before_the_source_state() {
+    let mut vm = new_parsed_test_vm(
+        "https://add-source-buffer-checks-the.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = new MediaSource();
+  const marker = {};
+  const types = [
+    {toString() { throw marker; }},
+    '',
+    'video/unsupported',
+    'video/mp4; codecs="avc1.64000a"'
+  ];
+  const outcomes = [];
+  for (const type of types) {
+    try {
+      source.addSourceBuffer(type);
+      return 'added a buffer';
+    } catch (error) {
+      if (error === marker) outcomes.push('marker');
+      else if (error instanceof TypeError) outcomes.push('type');
+      else if (error instanceof DOMException) outcomes.push(error.name);
+      else return 'unexpected error';
+    }
+  }
+  return [...outcomes, source.sourceBuffers.length, source.activeSourceBuffers.length].join('|');
+})()
+"#,
+        )
+        .expect("distinguish addSourceBuffer MIME errors on a closed source");
+    assert_eq!(
+        result,
+        "marker|type|NotSupportedError|InvalidStateError|0|0"
+    );
+}
+
 #[test]
 fn audio_param_set_value_at_time_is_shared_and_checks_receivers_before_conversion() {
     let mut vm = new_storage_html_test_vm("https://audioparam-prototype.test/");
@@ -4782,6 +5528,34 @@ fn audio_param_set_value_at_time_is_shared_and_checks_receivers_before_conversio
     "##,
         )
         .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn video_disable_picture_in_picture_is_a_video_only_boolean_attribute() {
+    let mut vm = new_parsed_test_vm(
+        "https://video-disable-picture-in-picture.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const video=document.createElement('video');
+  const key='disablePictureInPicture';
+  if(video[key]!==false || key in document.createElement('audio')) return 'placement';
+  video.setAttribute('disablepictureinpicture','false');
+  if(video[key]!==true) return 'presence';
+  video[key]=0;
+  if(video.hasAttribute('disablepictureinpicture')) return 'remove';
+  video[key]={valueOf(){throw Error('unexpected coercion');}};
+  if(video.getAttribute('disablepictureinpicture')!=='') return 'set';
+  if(!video.cloneNode()[key]) return 'clone';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("reflect disablePictureInPicture on video elements");
     assert_eq!(result, "ok");
 }
 
@@ -4903,4 +5677,38 @@ fn text_track_metadata_distinguishes_removed_attributes_from_private_slots() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn media_play_rejects_invalid_receivers_in_the_method_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-play-receiver.test/",
+        "<!doctype html><body><iframe></iframe><video></video>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const video = document.querySelector('video');
+  globalThis.playRejections = 0;
+  for (const realm of [window, document.querySelector('iframe').contentWindow]) {
+    const {play, pause} = realm.HTMLMediaElement.prototype;
+    for (const receiver of [null, {}, document.body, Object.create(realm.HTMLVideoElement.prototype),
+                            new Proxy(video, {})]) {
+      const promise = play.call(receiver);
+      if (Object.getPrototypeOf(promise) !== realm.Promise.prototype) return 'wrong Promise realm';
+      promise.catch(error => {
+        if (error instanceof realm.TypeError) ++playRejections;
+      });
+    }
+    try { pause.call(document.body); return 'pause accepted a non-media element'; }
+    catch (error) { if (!(error instanceof realm.TypeError)) throw error; }
+  }
+  return video.paused && playRejections === 0 ? 'ok' : 'unexpected synchronous effect';
+})()
+"#,
+        )
+        .expect("play must return a promise even when the receiver is invalid");
+    assert_eq!(result, "ok");
+    assert_eq!(vm.eval("playRejections").unwrap(), "10");
 }

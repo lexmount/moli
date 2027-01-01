@@ -388,11 +388,40 @@ fn window_wrapper_template_is_deferred_until_the_first_popup() {
     vm.eval("globalThis.first = open('about:blank#first');")
         .unwrap();
     let first_template = cached_template(&mut vm).expect("first popup should build its template");
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "first");
+        let first =
+            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        let handler = v8::Object::new(scope);
+        let proxy = v8::Proxy::new(scope, first, handler).unwrap();
+        assert_eq!(first.internal_field_count(), 3);
+        assert_eq!(global.internal_field_count(), 1);
+        for name in ["Window", "EventTarget"] {
+            let (template, _) =
+                crate::context_bootstrap::IntrinsicInterface::constructor_template(scope, name)?;
+            assert!(
+                template.has_instance(first.into()),
+                "popup must implement {name}"
+            );
+            assert!(
+                template.has_instance(global.into()),
+                "global must implement {name}"
+            );
+            assert!(
+                !template.has_instance(proxy.into()),
+                "a JavaScript Proxy must not inherit the popup's {name} identity"
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
             const second = open('about:blank#second');
-            return first !== second && first.opener === window && second.opener === window &&
+            return Object.hasOwn(first, 'location') &&
+                first !== second && first.opener === window && second.opener === window &&
                 first.location.hash === '#first' && second.location.hash === '#second';
         })()"#
         )
@@ -1289,4 +1318,31 @@ fn insecure_context_exposure_filter_does_not_invoke_lazy_constructors() {
     assert!(!storage_materialized);
     assert!(!storage_buckets_materialized);
     assert!(!vm._context_host.borrow().has_storage_task_state());
+}
+
+#[test]
+fn window_storage_keeps_instance_interceptors_and_its_backing_area() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const proto = realm.Storage.prototype;
+        const length = Object.getOwnPropertyDescriptor(proto, "length").get;
+        const entries = [other.localStorage, other.sessionStorage];
+        const key = 'benchTestKey';
+        for (const storage of entries) {
+            check(realm, storage, length);
+            check(realm, storage, proto.getItem);
+            check(realm, storage, proto.setItem);
+            const old = length.call(storage);
+            Object.setPrototypeOf(storage, null);
+            proto.setItem.call(storage, key, "first");
+            storage[45] = "second";
+            assert(length.call(storage) === old + 2 && storage[key] === "first", "named");
+            assert(proto.getItem.call(storage, "45") === "second", "indexed");
+            assert(proto.getItem.call(entries[storage === entries[0] ? 1 : 0], key) === null, "separate");
+            delete storage[key];
+            proto.removeItem.call(storage, "45");
+            assert(length.call(storage) === old, "removal");
+        }
+        "#,
+    );
 }

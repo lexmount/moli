@@ -1,0 +1,179 @@
+use super::graph::Budget;
+use super::*;
+use moli_webapi::css_values::{serialize_unit, unit_suffix};
+
+enum Task {
+    Value(usize, bool, bool),
+    Magnitude(usize),
+    Text(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Serialization {
+    Numeric,
+    Transform,
+}
+
+pub(in crate::context_bootstrap::css_runtime::typed_om) fn serialize<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    serialize_expression(scope, object, Serialization::Numeric)
+}
+
+pub(in crate::context_bootstrap::css_runtime::typed_om) fn serialize_transform_argument<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    serialize_expression(scope, object, Serialization::Transform)
+}
+
+/// Carry the sign on each edge while flattening. A shared sum can occur
+/// both negated and unmodified in the same transform.
+fn ordered_terms(
+    scope: &mut v8::PinScope<'_, '_>,
+    graph: &[Node],
+    op: Kind,
+    children: &[usize],
+    negate: bool,
+    budget: &mut Budget,
+) -> Option<Vec<(usize, bool)>> {
+    let mut flat = Vec::with_capacity(children.len());
+    let mut work = children
+        .iter()
+        .rev()
+        .map(|&i| (i, negate))
+        .collect::<Vec<_>>();
+    while let Some((index, negative)) = work.pop() {
+        match &graph[index] {
+            Node::Math(kind, nested) if *kind == op => {
+                budget.reserve(scope, nested.len() * 2)?;
+                work.extend(nested.iter().rev().map(|&i| (i, negative)));
+            }
+            Node::Math(Kind::Negate, args) if op == Kind::Sum => {
+                budget.reserve(scope, 1)?;
+                work.push((args[0], !negative));
+            }
+            Node::Unit(unit) if op == Kind::Sum => flat.push((index, negative ^ (unit.value < 0.))),
+            _ => flat.push((index, negative)),
+        }
+    }
+    // CSS Values 4 sorts numbers first, then percentages, dimensions in
+    // ASCII unit order, then other expressions. Equal keys stay in source order.
+    flat.sort_by_key(|&(index, _)| match &graph[index] {
+        Node::Unit(unit) => (false, unit_suffix(&unit.unit)),
+        Node::Math(..) => (true, ""),
+    });
+    Some(flat)
+}
+
+fn serialize_expression<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    mode: Serialization,
+) -> Option<String> {
+    let mut graph = graph::read(scope, object)?;
+    if mode == Serialization::Transform {
+        Node::normalize_transform(&mut graph)
+            .map_err(|e| conversion::throw(scope, e))
+            .ok()?;
+        if let Node::Unit(unit) = &graph[0] {
+            return Some(format!("calc({})", serialize_unit(unit.value, &unit.unit)));
+        }
+    }
+    let mut tasks = vec![Task::Value(0, false, false)];
+    let mut output = String::new();
+    let mut budget = Budget::new();
+    while let Some(task) = tasks.pop() {
+        if output.len() > 16 * 1024 * 1024 {
+            crate::util::throw_range_error(scope, "CSS math serialization is too large");
+            return None;
+        }
+        let (index, nested, paren_less) = match task {
+            Task::Text(text) => {
+                output.push_str(text);
+                continue;
+            }
+            Task::Magnitude(index) => {
+                let Node::Unit(unit) = &graph[index] else {
+                    return None;
+                };
+                output.push_str(&serialize_unit(unit.value.abs(), &unit.unit));
+                continue;
+            }
+            Task::Value(index, nested, paren_less) => (index, nested, paren_less),
+        };
+        let (op, items) = match &graph[index] {
+            Node::Unit(unit) => {
+                output.push_str(&serialize_unit(unit.value, &unit.unit));
+                continue;
+            }
+            Node::Math(op, items) => (*op, items),
+        };
+        budget.reserve(scope, items.len() * 2)?;
+        if matches!(op, Kind::Min | Kind::Max | Kind::Clamp) {
+            output.push_str(op.name());
+            output.push('(');
+            tasks.push(Task::Text(")"));
+            for (i, &child) in items.iter().enumerate().rev() {
+                tasks.push(Task::Value(child, true, true));
+                if i > 0 {
+                    tasks.push(Task::Text(", "));
+                }
+            }
+            continue;
+        }
+        if !paren_less {
+            output.push_str(if nested { "(" } else { "calc(" });
+            tasks.push(Task::Text(")"));
+        }
+        if op == Kind::Invert || (op == Kind::Negate && mode == Serialization::Numeric) {
+            output.push_str(if op == Kind::Negate { "-" } else { "1 / " });
+            tasks.push(Task::Value(items[0], true, false));
+            continue;
+        }
+        if mode == Serialization::Transform {
+            let negate = op == Kind::Negate;
+            let op = if negate { Kind::Sum } else { op };
+            let terms = ordered_terms(scope, &graph, op, items, negate, &mut budget)?;
+            for (i, &(child, negative)) in terms.iter().enumerate().rev() {
+                if op == Kind::Sum {
+                    let unit = matches!(graph[child], Node::Unit(_));
+                    tasks.push(if unit {
+                        Task::Magnitude(child)
+                    } else {
+                        Task::Value(child, true, false)
+                    });
+                    let prefix = match (i == 0, negative, unit) {
+                        (true, true, true) => "-",
+                        (true, true, false) => "-1 * ",
+                        (true, false, _) => "",
+                        (false, true, _) => " - ",
+                        (false, false, _) => " + ",
+                    };
+                    tasks.push(Task::Text(prefix));
+                } else {
+                    push_operation(&mut tasks, &graph, op, i, child);
+                }
+            }
+        } else {
+            for (i, &child) in items.iter().enumerate().rev() {
+                push_operation(&mut tasks, &graph, op, i, child);
+            }
+        }
+    }
+    Some(output)
+}
+
+fn push_operation(tasks: &mut Vec<Task>, graph: &[Node], op: Kind, index: usize, child: usize) {
+    let (value, separator) = match (&graph[child], op) {
+        (Node::Math(Kind::Negate, args), Kind::Sum) if index > 0 => (args[0], " - "),
+        (Node::Math(Kind::Invert, args), Kind::Product) if index > 0 => (args[0], " / "),
+        (_, Kind::Sum) => (child, " + "),
+        _ => (child, " * "),
+    };
+    tasks.push(Task::Value(value, true, false));
+    if index > 0 {
+        tasks.push(Task::Text(separator));
+    }
+}

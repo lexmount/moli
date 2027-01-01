@@ -1,7 +1,7 @@
 use crate::automation::{
     AutomationEvent, DevToolsFetchRequestId, DevToolsFrameId, DevToolsLoaderId,
     DevToolsNetworkInterceptId, DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId,
-    NetworkRedirectResponseEvent, NetworkRequestEvent,
+    NetworkRedirectResponseEvent, NetworkRequestBody, NetworkRequestEvent,
 };
 use moli_cookie_jar::StoredCookieSetReport;
 use moli_core::page::{
@@ -261,6 +261,7 @@ pub(crate) fn emit_request_will_be_sent_extra_info(
 pub(crate) fn emit_request_will_be_sent(
     out: &mut impl CdpNetworkAutomationEventSink,
     session_id: Option<&str>,
+    max_post_data_size: Option<usize>,
     request_id: &str,
     frame_id: &str,
     loader_id: &str,
@@ -268,7 +269,7 @@ pub(crate) fn emit_request_will_be_sent(
     document_url: &Url,
     request_url: &Url,
     method: &str,
-    request_body: Option<&str>,
+    request_body: Option<NetworkRequestBody>,
     request_headers: &[(String, String)],
     resource_type: DevToolsNetworkResourceType,
     load_metadata: Option<RequestLoadMetadata>,
@@ -300,7 +301,7 @@ pub(crate) fn emit_request_will_be_sent(
             document_url: Some(document_url.as_str().to_owned()),
             method: Some(method.to_owned()),
             request_headers: request_headers.to_vec(),
-            request_body: request_body.map(str::to_owned),
+            request_body,
             request_initiator_type: Some(request_initiator_type.as_cdp_initiator_type().to_owned()),
             bidi_request_initiator_type: bidi_request_initiator_type_override(
                 request_initiator_type,
@@ -351,6 +352,7 @@ pub(crate) fn emit_request_will_be_sent(
             auth_challenge: None,
         },
         session_id,
+        max_post_data_size,
         emit_request_extra_info,
     );
     if emit_request_extra_info && let Some(cookie_access_report) = cookie_access_report {
@@ -367,6 +369,7 @@ pub(crate) fn emit_request_will_be_sent(
 
 pub(crate) fn fetch_subresource_initial_request_network_events(
     session_id: Option<&str>,
+    max_post_data_size: Option<usize>,
     output: &TargetSubresourceFetchPauseNetworkOutput,
 ) -> Vec<BackgroundProtocolEvent> {
     let resource_type = output.resource_type().into();
@@ -450,7 +453,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
     // Chromium's pause-side requestWillBeSent omits the transport Cookie
     // header and does not synthesize requestWillBeSentExtraInfo from the cookie
     // lookup. The network stack owns the single ExtraInfo event for this hop.
-    emit_network_before_request_sent(&mut events, event, session_id, false);
+    emit_network_before_request_sent(&mut events, event, session_id, max_post_data_size, false);
     if let Some(redirect) = redirect_with_extra_info {
         emit_redirect_response_received_extra_info(
             &mut events,
@@ -472,7 +475,7 @@ pub(crate) fn emit_response_received_extra_info(
 ) {
     // CDP represents repeated raw response fields under one key, with their
     // values joined by newlines in the order they were received.
-    let mut headers = serde_json::Map::new();
+    let mut headers = serde_json::Map::with_capacity(response_headers.len());
     for (name, value) in response_headers {
         let value = moli_fetch::decode_header_value(value);
         match headers.entry(name) {
@@ -901,6 +904,17 @@ pub(crate) fn emit_loading_failed(
     );
 }
 
+// These objects contain fixed fields plus optional metadata appended by
+// the caller. Allocate the map once and move prepared subtrees directly
+// into their original positions, including request and response headers.
+macro_rules! event_fields {
+    ($extra:expr; $($key:literal: $value:expr),+ $(,)?) => {{
+        let mut fields = serde_json::Map::with_capacity([$($key),+].len() + $extra);
+        $(fields.insert($key.to_owned(), Value::from($value));)+
+        Value::Object(fields)
+    }};
+}
+
 pub(crate) fn emit_cdp_network_automation_event(
     out: &mut impl CdpNetworkAutomationEventSink,
     event: AutomationEvent,
@@ -908,7 +922,7 @@ pub(crate) fn emit_cdp_network_automation_event(
 ) {
     match event {
         AutomationEvent::NetworkBeforeRequestSent(network_event) => {
-            emit_network_before_request_sent(out, network_event, session_id, true);
+            emit_network_before_request_sent(out, network_event, session_id, None, true);
         }
         AutomationEvent::NetworkResponseStarted(network_event) => {
             let params = {
@@ -928,7 +942,34 @@ pub(crate) fn emit_cdp_network_automation_event(
                             .map(|url| response_protocol_for_url(&url).to_owned())
                             .unwrap_or_default()
                     });
-                let mut params = json!({
+                let connection = network_event.response_connection.as_deref();
+                let status = network_event.status.unwrap_or_default();
+                let connection_fields = connection.map_or(0, |conn| {
+                    usize::from(conn.timing.is_some())
+                        + usize::from(conn.tls.is_some())
+                        + 2 * usize::from(conn.peer.is_some())
+                });
+                let mut response = event_fields!(connection_fields;
+                    "url": network_event.url.as_str(),
+                    "status": status,
+                    "statusText": network_event
+                        .status_text
+                        .as_deref()
+                        .unwrap_or_else(|| http_status_text(status)),
+                    "headers": Value::Object(headers_as_json_object(&network_event.response_headers)),
+                    "mimeType": response_mime_type,
+                    "charset": charset,
+                    "connectionReused": false,
+                    "connectionId": 0,
+                    "encodedDataLength": network_event.encoded_data_length.unwrap_or_default(),
+                    "fromDiskCache": network_event.from_cache,
+                    "securityState": "secure",
+                    "protocol": response_protocol,
+                );
+                apply_connection_metadata(&mut response, connection);
+                let extra = usize::from(network_event.frame_id.is_some())
+                    + usize::from(network_event.fetch_request_id.is_some());
+                let mut params = event_fields!(extra;
                     "requestId": network_event.request_id.as_str(),
                     "loaderId": network_event.loader_id.as_ref().map(|id| id.as_str()).unwrap_or(""),
                     "timestamp": network_event.timestamp.unwrap_or_default(),
@@ -936,28 +977,8 @@ pub(crate) fn emit_cdp_network_automation_event(
                         .resource_type
                         .map(DevToolsNetworkResourceType::as_cdp_type)
                         .unwrap_or_default(),
-                    "response": {
-                        "url": network_event.url.as_str(),
-                        "status": network_event.status.unwrap_or_default(),
-                        "statusText": network_event
-                            .status_text
-                            .as_deref()
-                            .unwrap_or_else(|| http_status_text(network_event.status.unwrap_or_default())),
-                        "headers": headers_as_json_object(&network_event.response_headers),
-                        "mimeType": response_mime_type,
-                        "charset": charset,
-                        "connectionReused": false,
-                        "connectionId": 0,
-                        "encodedDataLength": network_event.encoded_data_length.unwrap_or_default(),
-                        "fromDiskCache": network_event.from_cache,
-                        "securityState": "secure",
-                        "protocol": response_protocol,
-                    },
+                    "response": response,
                     "hasExtraInfo": network_event.has_extra_info,
-                });
-                apply_connection_metadata(
-                    &mut params["response"],
-                    network_event.response_connection.as_deref(),
                 );
                 if let Some(frame_id) = network_event.frame_id.as_ref() {
                     params["frameId"] = json!(frame_id.as_str());
@@ -1031,6 +1052,7 @@ pub(super) fn emit_network_before_request_sent(
     out: &mut impl CdpNetworkAutomationEventSink,
     network_event: NetworkRequestEvent,
     session_id: Option<&str>,
+    max_post_data_size: Option<usize>,
     include_cookie_header_from_access_report: bool,
 ) {
     let cookie_header_report = include_cookie_header_from_access_report
@@ -1039,40 +1061,53 @@ pub(super) fn emit_network_before_request_sent(
     let resource_type = network_event
         .resource_type
         .unwrap_or(DevToolsNetworkResourceType::Other);
-    let mut params = json!({
+    // Network only advertises the presence of Blob/File uploads. Fetch
+    // interception still needs the original bytes, including multipart data.
+    let body = network_event.request_body.as_ref().filter(|body| {
+        !body.has_blob_upload() && max_post_data_size.is_none_or(|max| body.len() <= max)
+    });
+    let mut request = cdp_request_payload(
+        &network_event.url,
+        network_event.method.as_deref().unwrap_or_default(),
+        &network_event.request_headers,
+        body,
+        cookie_header_report,
+        resource_type,
+        network_event.load_metadata,
+    );
+    if body.is_none() && network_event.request_body.is_some() {
+        request["hasPostData"] = Value::Bool(true);
+    }
+    // Chromium reports an empty subresource upload as one empty entry.
+    if let Some(body) = body
+        && (!body.is_empty() || resource_type != DevToolsNetworkResourceType::Document)
+    {
+        insert_post_data_entries(&mut request, body);
+    }
+    let extra = usize::from(network_event.frame_id.is_some())
+        + usize::from(network_event.redirect_response.is_some())
+        + usize::from(cookie_header_report.is_some())
+        + usize::from(network_event.bidi_request_initiator_type.is_some())
+        + usize::from(network_event.fetch_request_id.is_some());
+    let mut params = event_fields!(extra;
         "requestId": network_event.request_id.as_str(),
         "loaderId": network_event.loader_id.as_ref().map(|id| id.as_str()).unwrap_or(""),
         "documentURL": network_event.document_url.as_deref().unwrap_or_default(),
-        "request": cdp_request_payload(
-            &network_event.url,
-            network_event.method.as_deref().unwrap_or_default(),
-            &network_event.request_headers,
-            network_event.request_body.as_deref(),
-            cookie_header_report,
-            resource_type,
-            network_event.load_metadata,
-        ),
+        "request": request,
         "timestamp": network_event.timestamp.unwrap_or_default(),
         "wallTime": network_event.wall_time.unwrap_or_default(),
-        "initiator": {
-            "type": network_event
-                .request_initiator_type
-                .as_deref()
-                .unwrap_or("other")
-        },
+        "initiator": json!({"type": network_event.request_initiator_type.as_deref().unwrap_or("other")}),
         "redirectHasExtraInfo": network_event.redirect_has_extra_info,
         "type": resource_type.as_cdp_type(),
         "hasUserGesture": false,
-    });
+    );
     if let Some(frame_id) = network_event.frame_id.as_ref() {
         params["frameId"] = json!(frame_id.as_str());
     }
     if let Some(redirect_response) = network_event.redirect_response.as_ref() {
         params["redirectResponse"] = network_redirect_response_payload(redirect_response);
     }
-    if include_cookie_header_from_access_report
-        && let Some(cookie_access_report) = network_event.request_cookie_report.as_ref()
-    {
+    if let Some(cookie_access_report) = cookie_header_report {
         params["cookieAccessReport"] = cookie_query_report_to_json(cookie_access_report);
     }
     if let Some(bidi_request_initiator_type) = network_event.bidi_request_initiator_type.as_ref() {
@@ -1090,28 +1125,31 @@ pub(super) fn emit_network_before_request_sent(
 }
 
 pub fn fetch_auth_required_params(network_event: &NetworkRequestEvent) -> Value {
-    json!({
+    let mut params = json!({
         "requestId": network_event.request_id.as_str(),
         "frameId": network_event.frame_id.as_ref().map(|id| id.as_str()).unwrap_or(""),
-        "request": fetch_request_payload(network_event),
+        "request": null,
         "resourceType": network_event
             .resource_type
             .unwrap_or(DevToolsNetworkResourceType::Other)
             .as_cdp_type(),
         "authChallenge": fetch_auth_challenge_payload(network_event),
-    })
+    });
+    params["request"] = fetch_request_payload(network_event);
+    params
 }
 
 pub fn fetch_request_paused_params(network_event: &NetworkRequestEvent) -> Value {
     let mut params = json!({
         "requestId": network_event.request_id.as_str(),
         "frameId": network_event.frame_id.as_ref().map(|id| id.as_str()).unwrap_or(""),
-        "request": fetch_request_payload(network_event),
+        "request": null,
         "resourceType": network_event
             .resource_type
             .unwrap_or(DevToolsNetworkResourceType::Other)
             .as_cdp_type(),
     });
+    params["request"] = fetch_request_payload(network_event);
     if let Some(network_id) = network_event.network_id.as_ref() {
         params["networkId"] = json!(network_id.as_str());
     }
@@ -1141,31 +1179,49 @@ pub fn fetch_request_paused_params(network_event: &NetworkRequestEvent) -> Value
 }
 
 fn fetch_request_payload(network_event: &NetworkRequestEvent) -> Value {
-    cdp_request_payload(
+    let mut request = cdp_request_payload(
         &network_event.url,
         network_event.method.as_deref().unwrap_or_default(),
         &network_event.request_headers,
-        network_event.request_body.as_deref(),
+        network_event.request_body.as_ref(),
         network_event.request_cookie_report.as_ref(),
         network_event
             .resource_type
             .unwrap_or(DevToolsNetworkResourceType::Other),
         network_event.load_metadata,
-    )
+    );
+    // An empty Blob still reaches Fetch as a body element, unlike empty text.
+    if let Some(body) = network_event.request_body.as_ref()
+        && (!body.is_empty() || body.has_blob_upload())
+    {
+        insert_post_data_entries(&mut request, body);
+    }
+
+    request
+}
+
+fn insert_post_data_entries(request: &mut Value, body: &NetworkRequestBody) {
+    let entry = [(
+        "bytes".to_owned(),
+        Value::String(moli_base64::encode(body.bytes())),
+    )];
+    request["postDataEntries"] = Value::Array(vec![Value::Object(entry.into_iter().collect())]);
 }
 
 pub(crate) fn cdp_request_payload(
     url: &str,
     method: &str,
     headers: &[(String, String)],
-    body: Option<&str>,
+    body: Option<&NetworkRequestBody>,
     cookie_report: Option<&moli_cookie_jar::StoredCookieQueryReport>,
     resource_type: DevToolsNetworkResourceType,
     load_metadata: Option<RequestLoadMetadata>,
 ) -> Value {
-    let load_metadata = load_metadata.unwrap_or_else(|| RequestLoadMetadata {
-        initial_priority: default_request_priority(resource_type),
-        referrer_policy: moli_fetch::DEFAULT_REFERRER_POLICY,
+    let load_metadata = load_metadata.unwrap_or_else(|| {
+        RequestLoadMetadata::new(
+            default_request_priority(resource_type),
+            moli_fetch::DEFAULT_REFERRER_POLICY,
+        )
     });
     let initial_priority = match load_metadata.initial_priority {
         ResourceLoadPriority::VeryLow => "VeryLow",
@@ -1174,16 +1230,19 @@ pub(crate) fn cdp_request_payload(
         ResourceLoadPriority::High => "High",
         ResourceLoadPriority::VeryHigh => "VeryHigh",
     };
-    let mut request = json!({
+    // Request events can carry both postData and postDataEntries.
+    let mut request = event_fields!(2 * usize::from(body.is_some());
         "url": url,
         "method": method,
-        "headers": request_headers_as_json_object(headers, cookie_report),
+        "headers": Value::Object(request_headers_as_json_object(headers, cookie_report)),
         "hasPostData": body.is_some(),
         "initialPriority": initial_priority,
         "referrerPolicy": load_metadata.referrer_policy,
-    });
-    if let Some(body) = body {
-        request["postData"] = json!(body);
+    );
+    if let Some(body) = body
+        && !(body.has_blob_upload() && body.is_empty())
+    {
+        request["postData"] = Value::String(body.text().into_owned());
     }
     request
 }
@@ -1441,7 +1500,7 @@ fn apply_connection_metadata(
             std::net::IpAddr::V4(ip) => ip.to_string(),
             std::net::IpAddr::V6(ip) => format!("[{ip}]"),
         };
-        response["remoteIPAddress"] = json!(address);
+        response["remoteIPAddress"] = Value::String(address);
         response["remotePort"] = json!(peer.port());
     }
 }
@@ -1457,7 +1516,7 @@ fn resource_timing(timing: &moli_fetch::NetworkResponseTiming, reused: bool) -> 
     let dns = !reused && timing.dns_end_us != 0;
     let connect = !reused && timing.connect_end_us != 0;
     let tls = connect && timing.tls_end_us != 0;
-    json!({
+    event_fields!(0;
         "requestTime": event_time_seconds(timing.request_start),
         "proxyStart": -1,
         "proxyEnd": -1,
@@ -1477,7 +1536,7 @@ fn resource_timing(timing: &moli_fetch::NetworkResponseTiming, reused: bool) -> 
         "pushEnd": 0,
         "receiveHeadersStart": ms(timing.headers_start_us),
         "receiveHeadersEnd": ms(timing.headers_end_us),
-    })
+    )
 }
 
 fn network_redirect_response_payload(response: &NetworkRedirectResponseEvent) -> Value {
@@ -1535,7 +1594,8 @@ mod tests {
 
     use crate::automation::{
         AutomationEvent, DevToolsFrameId, DevToolsLoaderId, DevToolsNetworkInterceptId,
-        DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId, NetworkRequestEvent,
+        DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId, NetworkRequestBody,
+        NetworkRequestEvent,
     };
     use crate::domains::network::TargetSubresourceFetchPauseNetworkOutput;
 
@@ -1544,6 +1604,112 @@ mod tests {
         emit_cdp_network_automation_event, emit_loading_failed, emit_request_will_be_sent,
         emit_response_received, fetch_subresource_initial_request_network_events,
     };
+
+    #[test]
+    fn request_payload_preserves_empty_headers_and_distinguishes_an_empty_body() {
+        let request = |headers: &[(String, String)], body| {
+            super::cdp_request_payload(
+                "https://example.test/submit",
+                "POST",
+                headers,
+                body,
+                None,
+                DevToolsNetworkResourceType::Fetch,
+                None,
+            )
+        };
+        let no_body = request(&[], None);
+        assert_eq!(no_body["headers"], json!({}));
+        assert_eq!(no_body["hasPostData"], false);
+        assert!(no_body.get("postData").is_none());
+
+        let empty = NetworkRequestBody::from(bytes::Bytes::new());
+        let empty_body = request(&[("X-Token".into(), "123".into())], Some(&empty));
+        assert_eq!(empty_body["headers"], json!({ "X-Token": "123" }));
+        assert_eq!(empty_body["hasPostData"], true);
+        assert_eq!(empty_body["postData"], "");
+    }
+
+    #[test]
+    fn post_data_entries_preserve_binary_uploads_above_four_mib() {
+        let mut bytes = vec![0xff; 4 * 1024 * 1024 + 1];
+        bytes[0] = 0;
+        let body = NetworkRequestBody::from(bytes::Bytes::from(bytes));
+        let mut request = json!({});
+        super::insert_post_data_entries(&mut request, &body);
+        let entry = request["postDataEntries"][0]["bytes"].as_str().unwrap();
+        assert!(moli_base64::decode(entry).unwrap() == body.as_ref());
+    }
+
+    #[test]
+    fn request_events_carry_the_upload_as_post_data_entries() {
+        let binary = b"\0\xff\xc3(\x80A";
+        let one_entry = |bytes: &str| json!([{ "bytes": bytes }]);
+        for (name, text, bytes, network, fetch) in [
+            ("no body", None, None, None, None),
+            (
+                "text",
+                Some("body"),
+                Some(&b"body"[..]),
+                Some(one_entry("Ym9keQ==")),
+                Some(one_entry("Ym9keQ==")),
+            ),
+            (
+                "not UTF-8",
+                Some("\0\u{fffd}\u{fffd}(\u{fffd}A"),
+                Some(&binary[..]),
+                Some(one_entry("AP/DKIBB")),
+                Some(one_entry("AP/DKIBB")),
+            ),
+            ("empty", Some(""), Some(&b""[..]), Some(one_entry("")), None),
+        ] {
+            let url = Url::parse("https://example.test/submit").unwrap();
+            let bytes = bytes.map(bytes::Bytes::from_static);
+            let mut events = Vec::new();
+            emit_request_will_be_sent(
+                &mut events,
+                Some("SID-1"),
+                None,
+                "REQ-1",
+                "FRAME-1",
+                "LOADER-1",
+                1.0,
+                &url,
+                &url,
+                "POST",
+                bytes.map(NetworkRequestBody::from),
+                &[],
+                DevToolsNetworkResourceType::Fetch,
+                None,
+                SubresourceRequestInitiatorType::Script,
+                None,
+                false,
+                None,
+                true,
+                &[],
+            );
+            let (message, sidecar) = events.remove(0).into_parts();
+            let Some(AutomationEvent::NetworkBeforeRequestSent(event)) = sidecar else {
+                panic!("{name}: expected the request event");
+            };
+            assert_eq!(message["params"]["request"]["postData"].as_str(), text);
+            assert_eq!(
+                message["params"]["request"].get("postDataEntries"),
+                network.as_ref(),
+                "Network, {name}"
+            );
+            for params in [
+                super::fetch_request_paused_params(&event),
+                super::fetch_auth_required_params(&event),
+            ] {
+                assert_eq!(
+                    params["request"].get("postDataEntries"),
+                    fetch.as_ref(),
+                    "Fetch, {name}"
+                );
+            }
+        }
+    }
 
     fn protocol_messages_from_background_events(
         events: Vec<crate::conn::BackgroundProtocolEvent>,
@@ -1570,6 +1736,7 @@ mod tests {
             emit_request_will_be_sent(
                 &mut events,
                 Some("SID-1"),
+                None,
                 "REQ-1",
                 "FRAME-1",
                 "LOADER-1",
@@ -1656,8 +1823,7 @@ mod tests {
             websocket_socket_id: None,
             method: "POST".to_owned(),
             request_headers: vec![("x-test".to_owned(), "1".to_owned())].into(),
-            request_body: Some("body".to_owned()),
-            request_body_bytes: Some(bytes::Bytes::from_static(b"body")),
+            request_body: Some(bytes::Bytes::from_static(b"body").into()),
             resource_type: SubresourceResourceType::Fetch,
             request_cookie_report: None,
         };
@@ -1670,7 +1836,7 @@ mod tests {
             &info,
         );
 
-        let events = fetch_subresource_initial_request_network_events(Some("SID-1"), &output);
+        let events = fetch_subresource_initial_request_network_events(Some("SID-1"), None, &output);
         assert_eq!(events.len(), 1);
         let (message, sidecar) = events.into_iter().next().unwrap().into_parts();
         let out = [message];
@@ -1687,6 +1853,10 @@ mod tests {
         );
         assert_eq!(out[0]["params"]["request"]["method"], json!("POST"));
         assert_eq!(out[0]["params"]["request"]["postData"], json!("body"));
+        assert_eq!(
+            out[0]["params"]["request"]["postDataEntries"],
+            json!([{ "bytes": "Ym9keQ==" }])
+        );
         assert_eq!(out[0]["params"]["request"]["initialPriority"], "High");
         assert_eq!(
             out[0]["params"]["request"]["referrerPolicy"],
@@ -1698,7 +1868,7 @@ mod tests {
             Some(AutomationEvent::NetworkBeforeRequestSent(event))
                 if event.request_id.as_str() == "REQ-42"
                     && event.method.as_deref() == Some("POST")
-                    && event.request_body.as_deref() == Some("body")
+                    && event.request_body.as_ref().is_some_and(|body| body.text() == "body")
                     && event.resource_type == Some(DevToolsNetworkResourceType::Fetch)
                     && event.fetch_request_id.is_none()
         ));
@@ -1822,6 +1992,7 @@ mod tests {
         emit_request_will_be_sent(
             &mut events,
             Some("SID-1"),
+            None,
             "REQ-42",
             "FRAME-1",
             "LOADER-1",
@@ -1832,10 +2003,10 @@ mod tests {
             None,
             &[],
             DevToolsNetworkResourceType::Fetch,
-            Some(moli_fetch::RequestLoadMetadata {
-                initial_priority: moli_fetch::ResourceLoadPriority::Low,
-                referrer_policy: "no-referrer",
-            }),
+            Some(moli_fetch::RequestLoadMetadata::new(
+                moli_fetch::ResourceLoadPriority::Low,
+                "no-referrer",
+            )),
             SubresourceRequestInitiatorType::Script,
             Some((
                 &redirect_url,

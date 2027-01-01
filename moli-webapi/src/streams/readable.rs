@@ -103,17 +103,11 @@ pub fn new_readable_stream_from_source<'s>(
 
 pub(in crate::streams) fn readable_stream_get_reader_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = args.this();
-    if !is_readable_stream_object(scope, stream) {
-        throw_type_error(
-            scope,
-            "ReadableStream.getReader called on incompatible receiver",
-        );
-        return;
-    }
+    let stream = instance.target();
     let Some(reader_kind) = readable_stream_get_reader_mode(scope, &args) else {
         return;
     };
@@ -178,26 +172,14 @@ fn readable_stream_get_reader_mode(
 
 pub(in crate::streams) fn readable_stream_cancel_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !is_readable_stream_object(scope, args.this()) {
-        let error = v8::Exception::type_error(
-            scope,
-            v8str(
-                scope,
-                "ReadableStream.cancel called on incompatible receiver",
-            ),
-        );
-        if let Some(promise) = rejected_promise_value(scope, error) {
-            rv.set(promise);
-        }
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<ReadableStreamCancelArgs<'s>>(scope, &args) else {
         return;
     };
-    match readable_stream_access_snapshot(scope, args.this()).plan_cancel_entry() {
+    match readable_stream_access_snapshot(scope, instance.target()).plan_cancel_entry() {
         CancelEntryPlan::RejectLocked => {
             let error =
                 v8::Exception::type_error(scope, v8str(scope, "Cannot cancel a locked stream"));
@@ -211,7 +193,7 @@ pub(in crate::streams) fn readable_stream_cancel_callback<'s>(
         CancelEntryPlan::Continue => {}
     }
     let reason = parsed.reason.unwrap_or_else(|| v8::undefined(scope).into());
-    if let Some(promise) = cancel_readable_stream(scope, args.this(), reason) {
+    if let Ok(promise) = cancel_readable_stream(scope, instance.target(), reason) {
         rv.set(promise);
     } else {
         rv.set_undefined();
@@ -220,17 +202,11 @@ pub(in crate::streams) fn readable_stream_cancel_callback<'s>(
 
 pub(in crate::streams) fn readable_stream_pipe_through_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = args.this();
-    if !is_readable_stream_object(scope, stream) {
-        throw_type_error(
-            scope,
-            "ReadableStream.pipeThrough called on incompatible receiver",
-        );
-        return;
-    }
+    let stream = instance.target();
     let Some(parsed) = webidl::parse_args::<ReadableStreamPipeThroughArgs<'s>>(scope, &args) else {
         return;
     };
@@ -243,7 +219,7 @@ pub(in crate::streams) fn readable_stream_pipe_through_callback<'s>(
     let options = match parse_stream_pipe_options(scope, parsed.options) {
         Ok(options) => options,
         Err(error) => {
-            scope.throw_exception(error);
+            error.propagate(scope);
             return;
         }
     };
@@ -313,7 +289,7 @@ fn readable_writable_pair_writable<'s>(
 fn parse_stream_pipe_options<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: Option<v8::Local<'s, v8::Value>>,
-) -> Result<StreamPipeOptions<'s>, v8::Local<'s, v8::Value>> {
+) -> JsResult<'s, StreamPipeOptions<'s>> {
     let Some(value) = value else {
         return Ok(StreamPipeOptions::default());
     };
@@ -321,10 +297,10 @@ fn parse_stream_pipe_options<'s>(
         return Ok(StreamPipeOptions::default());
     }
     let Ok(options) = v8::Local::<v8::Object>::try_from(value) else {
-        return Err(v8::Exception::type_error(
+        return Err(JsFailure::Exception(v8::Exception::type_error(
             scope,
             v8str(scope, "StreamPipeOptions must be an object"),
-        ));
+        )));
     };
     let prevent_abort = stream_pipe_option_bool(scope, options, "preventAbort")?;
     let prevent_cancel = stream_pipe_option_bool(scope, options, "preventCancel")?;
@@ -340,7 +316,7 @@ fn stream_pipe_option_bool<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     options: v8::Local<'s, v8::Object>,
     name: &'static str,
-) -> Result<bool, v8::Local<'s, v8::Value>> {
+) -> JsResult<'s, bool> {
     let value = stream_pipe_option_value(scope, options, name)?;
     Ok(value.is_some_and(|value| value.boolean_value(scope)))
 }
@@ -348,7 +324,7 @@ fn stream_pipe_option_bool<'s>(
 fn stream_pipe_signal<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     options: v8::Local<'s, v8::Object>,
-) -> Result<Option<v8::Local<'s, v8::Object>>, v8::Local<'s, v8::Value>> {
+) -> JsResult<'s, Option<v8::Local<'s, v8::Object>>> {
     let Some(value) = stream_pipe_option_value(scope, options, "signal")? else {
         return Ok(None);
     };
@@ -356,16 +332,16 @@ fn stream_pipe_signal<'s>(
         return Ok(None);
     }
     let Ok(signal) = v8::Local::<v8::Object>::try_from(value) else {
-        return Err(v8::Exception::type_error(
+        return Err(JsFailure::Exception(v8::Exception::type_error(
             scope,
             v8str(scope, "StreamPipeOptions.signal must be an AbortSignal"),
-        ));
+        )));
     };
     if !stream_pipe_signal_is_abort_signal(scope, signal) {
-        return Err(v8::Exception::type_error(
+        return Err(JsFailure::Exception(v8::Exception::type_error(
             scope,
             v8str(scope, "StreamPipeOptions.signal must be an AbortSignal"),
-        ));
+        )));
     }
     Ok(Some(signal))
 }
@@ -381,19 +357,11 @@ fn stream_pipe_option_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     options: v8::Local<'s, v8::Object>,
     name: &'static str,
-) -> Result<Option<v8::Local<'s, v8::Value>>, v8::Local<'s, v8::Value>> {
-    let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-    let scope = try_catch.init();
-    let Some(key) = v8_string(&scope, name) else {
+) -> JsResult<'s, Option<v8::Local<'s, v8::Value>>> {
+    let Some(key) = v8_string(scope, name) else {
         return Ok(None);
     };
-    match options.get(&scope, key.into()) {
-        Some(value) => Ok(Some(value)),
-        None if scope.has_caught() => Err(scope
-            .exception()
-            .unwrap_or_else(|| v8::undefined(&scope).into())),
-        None => Ok(None),
-    }
+    js::get(scope, options, key.into())
 }
 
 fn start_readable_stream_pipe_to<'s>(
@@ -435,14 +403,11 @@ pub fn start_internal_readable_stream_pipe_to<'s>(
 
 pub(in crate::streams) fn readable_stream_pipe_to_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = args.this();
-    if !is_readable_stream_object(scope, stream) {
-        set_rejected_pipe_to_type_error(scope, &mut rv, "Cannot pipe an invalid ReadableStream");
-        return;
-    }
+    let stream = instance.target();
     if args.length() < 1 {
         set_rejected_pipe_to_type_error(
             scope,
@@ -464,7 +429,11 @@ pub(in crate::streams) fn readable_stream_pipe_to_callback<'s>(
         return;
     }
     let options_value = (args.length() > 1 && !args.get(1).is_undefined()).then(|| args.get(1));
-    let options = match parse_stream_pipe_options(scope, options_value) {
+    let Ok(result) = moli_v8_util::js::catch(parse_stream_pipe_options(scope, options_value))
+    else {
+        return;
+    };
+    let options = match result {
         Ok(options) => options,
         Err(error) => {
             set_rejected_pipe_to_error(scope, &mut rv, error);
@@ -491,14 +460,11 @@ pub(in crate::streams) fn readable_stream_pipe_to_callback<'s>(
 
 pub(in crate::streams) fn readable_stream_tee_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = args.this();
-    if !is_readable_stream_object(scope, stream) {
-        throw_type_error(scope, "ReadableStream.tee called on incompatible receiver");
-        return;
-    }
+    let stream = instance.target();
     match tee_readable_stream(scope, stream) {
         Ok(result) => rv.set(result.into()),
         Err(TeeStartError::Locked) => throw_type_error(scope, "Cannot tee a locked stream"),
@@ -530,17 +496,11 @@ fn set_rejected_pipe_to_error<'s>(
 
 pub(in crate::streams) fn readable_stream_async_iterator_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = args.this();
-    if !is_readable_stream_object(scope, stream) {
-        throw_type_error(
-            scope,
-            "ReadableStream.values called on incompatible receiver",
-        );
-        return;
-    }
+    let stream = instance.target();
     let Some(parsed) = webidl::parse_args::<ReadableStreamValuesArgs>(scope, &args) else {
         return;
     };
@@ -606,16 +566,10 @@ fn new_readable_stream_async_iterator_object<'s>(
 
 pub(in crate::streams) fn readable_stream_locked_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !is_readable_stream_object(scope, args.this()) {
-        throw_type_error(
-            scope,
-            "ReadableStream.locked called on incompatible receiver",
-        );
-        return;
-    }
-    let locked = readable_stream_locked(scope, args.this());
+    let locked = readable_stream_locked(scope, instance.target());
     rv.set(v8::Boolean::new(scope, locked).into());
 }

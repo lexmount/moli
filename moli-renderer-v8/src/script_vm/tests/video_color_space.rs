@@ -15,31 +15,22 @@ fn video_color_space_preserves_conversion_native_brands_and_json_dictionaries() 
 }
 
 #[test]
-fn video_color_space_accepts_registered_native_proxy_receivers() {
+fn video_color_space_keeps_its_snapshot_without_a_public_prototype() {
     let mut vm = new_storage_page_task_executor_test_vm("https://video-color-space.test/");
     vm.eval("globalThis.nativeColorSpace = new VideoColorSpace({primaries:'smpte432', transfer:'iec61966-2-1', matrix:'rgb', fullRange:true})").unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "nativeColorSpace");
-        let target =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
-        vm.eval("nativeColorSpace.primaries + '|' + nativeColorSpace.transfer + '|' + nativeColorSpace.matrix + '|' + nativeColorSpace.fullRange").unwrap(),
+        vm.eval(
+            r#"
+            Object.setPrototypeOf(nativeColorSpace, null);
+            ['primaries', 'transfer', 'matrix', 'fullRange']
+                .map(key => Reflect.get(VideoColorSpace.prototype, key, nativeColorSpace)).join('|')
+        "#
+        )
+        .unwrap(),
         "smpte432|iec61966-2-1|rgb|true"
     );
     assert_eq!(
-        vm.eval("JSON.stringify(nativeColorSpace.toJSON())")
+        vm.eval("JSON.stringify(VideoColorSpace.prototype.toJSON.call(nativeColorSpace))")
             .unwrap(),
         r#"{"fullRange":true,"matrix":"rgb","primaries":"smpte432","transfer":"iec61966-2-1"}"#
     );

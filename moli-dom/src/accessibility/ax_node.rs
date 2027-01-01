@@ -11,11 +11,30 @@ pub enum AccessibilityNodeId {
     ListMarker(NonZeroU32),
 }
 
+impl AccessibilityNodeId {
+    // DOM IDs use the full nonzero u32 range. Tag synthetic markers above it
+    // so both kinds round-trip as decimal strings even through JS Number.
+    const LIST_MARKER_BIT: u64 = 1 << u32::BITS;
+
+    pub fn from_protocol_id(id: &str) -> Option<Self> {
+        if !matches!(id.as_bytes().first(), Some(b'1'..=b'9')) {
+            return None;
+        }
+        let value = id.parse::<u64>().ok()?;
+        let owner = NonZeroU32::new(u32::try_from(value & !Self::LIST_MARKER_BIT).ok()?)?;
+        Some(if value & Self::LIST_MARKER_BIT == 0 {
+            Self::Dom(owner)
+        } else {
+            Self::ListMarker(owner)
+        })
+    }
+}
+
 impl fmt::Display for AccessibilityNodeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Dom(id) => write!(f, "AX-{id}"),
-            Self::ListMarker(id) => write!(f, "AX-LM-{id}"),
+            Self::Dom(id) => id.fmt(f),
+            Self::ListMarker(id) => (Self::LIST_MARKER_BIT | u64::from(id.get())).fmt(f),
         }
     }
 }
@@ -294,7 +313,7 @@ mod tests {
         assert_eq!(node.properties(), Some(&[][..]));
         assert_eq!(
             serde_json::to_string(&node).expect("AX JSON"),
-            r#"{"nodeId":"AX-7","backendDOMNodeId":7,"ignored":false,"role":{"type":"role","value":"generic"},"properties":[]}"#
+            r#"{"nodeId":"7","backendDOMNodeId":7,"ignored":false,"role":{"type":"role","value":"generic"},"properties":[]}"#
         );
 
         node.set_rare_data(None, Some(json!({"type":"string", "value":"text"})), None);
@@ -329,10 +348,10 @@ mod tests {
 
             let serialized = serde_json::to_string(&node).expect("AX JSON");
             let mut expected = json!({
-                "nodeId":"AX-7", "backendDOMNodeId":7, "ignored":true,
+                "nodeId":"7", "backendDOMNodeId":7, "ignored":true,
                 "ignoredReasons":reasons, "role":{"type":"role", "value":"textbox"},
                 "name":{"type":"computedString", "value":"A name"}, "value":value,
-                "parentId":"AX-1", "childIds":[],
+                "parentId":"1", "childIds":[],
             });
             if let Some(properties) = &properties {
                 expected["properties"] = json!(properties);
@@ -358,10 +377,10 @@ mod tests {
         marker.parent_id = Some(AccessibilityNodeId::Dom(id(7)));
         marker.child_ids = Some(Vec::new());
         let expected = json!({
-            "nodeId":"AX-LM-7", "ignored":false,
+            "nodeId":"4294967303", "ignored":false,
             "role":{"type":"role", "value":"ListMarker"},
             "name":{"type":"computedString", "value":"• "},
-            "properties":[], "parentId":"AX-7", "childIds":[],
+            "properties":[], "parentId":"7", "childIds":[],
         });
         assert!(marker.rare_data.is_none());
         assert_eq!(
@@ -386,9 +405,34 @@ mod tests {
         for value in [1, 2_000_000_000, u32::MAX] {
             let dom = AccessibilityNodeId::Dom(id(value));
             let marker = AccessibilityNodeId::ListMarker(id(value));
-            assert_ne!(dom, marker);
-            assert_eq!(dom.to_string(), format!("AX-{value}"));
-            assert_eq!(marker.to_string(), format!("AX-LM-{value}"));
+            assert_eq!(dom.to_string(), value.to_string());
+            assert!(marker.to_string().parse::<u64>().unwrap() > u64::from(u32::MAX));
+            for id in [dom, marker] {
+                let wire = id.to_string();
+                assert_eq!(serde_json::to_value(id).unwrap(), json!(wire));
+                assert_eq!(AccessibilityNodeId::from_protocol_id(&wire), Some(id));
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_ax_ids_cannot_alias_a_live_node() {
+        for invalid in [
+            "",
+            "0",
+            "01",
+            "-1",
+            "+1",
+            "7x",
+            "4294967296",
+            "8589934593",
+            "18446744073709551616",
+        ] {
+            assert_eq!(
+                AccessibilityNodeId::from_protocol_id(invalid),
+                None,
+                "{invalid}"
+            );
         }
     }
 }

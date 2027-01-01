@@ -99,7 +99,7 @@ impl DomHost {
         let affects_native_layout =
             self.attribute_affects_native_layout(handle, namespace, local_name);
         let change = if namespace.is_none() && local_name == "style" {
-            LayoutInputChange::Style(LayoutTargetChange::Node)
+            LayoutInputChange::Style
         } else {
             LayoutInputChange::Native(LayoutTargetChange::Node)
         };
@@ -190,6 +190,15 @@ impl DomHost {
             return self.cssom_style_attribute_effects(handle, None);
         }
         DomMutationEffects::default()
+    }
+
+    /// Resolve the pending style write without mutating its DOM text or
+    /// emitting an additional attribute mutation.
+    pub fn finish_inline_style_admission(&mut self, handle: DomHandle, allowed: bool) -> bool {
+        self.node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+            .and_then(Element::style_attribute_mut)
+            .is_some_and(|attribute| attribute.finish_style_admission(allowed))
     }
 
     /// Install a declaration source with the same text as the committed attribute.
@@ -415,6 +424,12 @@ impl DomHost {
         apply: impl FnOnce(&mut NativeDom) -> bool,
     ) -> DomAttributeMutationOutcome {
         let content_name = namespace.is_none().then_some(local_name);
+        let mut tool_forms = Default::default();
+        // These attributes can change who owns a control or which control a
+        // label describes. Capture the old association before resetting it.
+        if let Some(name @ ("form" | "for" | "id" | "type")) = content_name {
+            self.tool_form_attribute_change(handle, name, &mut tool_forms);
+        }
         let checked_radio_owner =
             if content_name == Some("form") && (value.is_some() || prior_value.is_some()) {
                 let owner = self.checked_radio_form_owner_snapshot(handle);
@@ -457,6 +472,9 @@ impl DomHost {
         let selected =
             self.selected_option_before_select_attribute_change(handle, namespace, local_name);
         let effects = if apply(&mut self.dom) {
+            if content_name == Some("http-equiv") {
+                self.dom.note_meta_csp_candidate(handle);
+            }
             // Changing the effective popover mode can implicitly close it.
             if open_popover && !self.is_in_top_layer(handle) {
                 self.dom
@@ -484,6 +502,10 @@ impl DomHost {
             }
             self.record_attribute_mutation_with_named_lookup(handle, namespace, local_name);
             let mut effects = self.node_update_effects(handle);
+            if let Some(name) = content_name {
+                self.tool_form_attribute_change(handle, name, &mut tool_forms);
+                effects.tool_forms = tool_forms;
+            }
             self.mark_stylesheet_owner_attribute_change(
                 &mut effects,
                 handle,
@@ -612,16 +634,9 @@ impl DomHost {
     }
 
     fn preserve_select_attribute_selection(&mut self, selected: Option<DomHandle>) {
-        let Some(option) = selected else {
-            return;
-        };
-        let Some(element) = self.node(option).and_then(Node::as_element) else {
-            return;
-        };
-        // Keep the previous single-row fallback when the new attributes
-        // would displace it.
-        if !element.selected() {
-            self.set_selected_state_with_dirty(option, true, element.selected_dirty());
+        // Keep the previous single-row fallback if the new attributes would displace it.
+        if let Some(option) = selected {
+            self.set_option_selectedness_preserving_dirty(option, true);
         }
     }
 
@@ -645,13 +660,8 @@ impl DomHost {
             .is_some_and(Element::selected)
         {
             for option in self.select_option_elements(select) {
-                // Preserve the dirtiness set by an earlier IDL selection.
-                if option != handle
-                    && let Some(element) = self.node(option).and_then(Node::as_element)
-                    && element.selected()
-                {
-                    let _ =
-                        self.set_selected_state_with_dirty(option, false, element.selected_dirty());
+                if option != handle {
+                    self.set_option_selectedness_preserving_dirty(option, false);
                 }
             }
             let _ = self.set_select_explicit_none_state(select, false);

@@ -74,6 +74,13 @@ impl PageScriptHost {
         let Some(target) = self.current_window_document_task_target(scope) else {
             return false;
         };
+        self.queue_document_scroll_events_for_target(target)
+    }
+
+    pub(super) fn queue_document_scroll_events_for_target(
+        &self,
+        target: WindowDocumentTaskTarget,
+    ) -> bool {
         self.queue_rendering_events(
             target,
             &[
@@ -93,7 +100,7 @@ impl PageScriptHost {
             EventTargetHandle::Node(handle) => {
                 self.window_document_task_target_for_node(scope, handle)
             }
-            EventTargetHandle::ChildWindow(_) => None,
+            EventTargetHandle::ChildWindow(_) | EventTargetHandle::PopupWindow(_) => None,
         };
         let Some(target) = target else {
             return false;
@@ -293,6 +300,14 @@ impl PageScriptHost {
         let Some(target) = self.window_document_task_target_for_node(scope, element) else {
             return;
         };
+        self.queue_element_scroll_events_for_target(target, element);
+    }
+
+    pub(super) fn queue_element_scroll_events_for_target(
+        &self,
+        target: WindowDocumentTaskTarget,
+        element: DomHandle,
+    ) {
         self.queue_rendering_events(
             target,
             &[

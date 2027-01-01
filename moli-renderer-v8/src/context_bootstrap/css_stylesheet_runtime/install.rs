@@ -1,10 +1,12 @@
 use super::*;
 use crate::web_api_interfaces;
-pub(crate) use moli_webapi::css_stylesheet::css_font_feature_values_map_backing;
+pub(crate) use moli_webapi::css_stylesheet::{
+    css_font_feature_values_map_backing, new_css_font_feature_values_map,
+};
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSFontFeatureValuesMap, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSFontFeatureValuesMap, enumerable, signature)]
 struct CssFontFeatureValuesMapPrototypeDeclaration {
     #[webapi(accessor_property, getter = css_font_feature_values_map_size_getter_callback)]
     size: (),
@@ -84,10 +86,11 @@ pub(in crate::context_bootstrap) fn install_css_stylesheet_template_bindings<'s>
         }
         "CSSRuleList" => {
             CssRuleListPrototypeDeclaration::initialize_prototype_template(scope, prototype);
-            install_css_rule_list_indexed_property_handler(scope, template);
+            indexed::configure::<RuleList>(template.instance_template(scope));
         }
         "MediaList" => {
             MediaListPrototypeDeclaration::initialize_prototype_template(scope, prototype);
+            indexed::configure::<MediaItems>(template.instance_template(scope));
         }
         "CSSRule" => {
             CssRuleConstantsDeclaration::initialize_template(scope, template);
@@ -150,7 +153,7 @@ pub(in crate::context_bootstrap) fn install_css_stylesheet_template_bindings<'s>
         }
         "CSSKeyframesRule" => {
             CssKeyframesRulePrototypeDeclaration::initialize_prototype_template(scope, prototype);
-            install_css_keyframes_rule_indexed_property_handler(scope, template);
+            indexed::configure::<KeyframesList>(template.instance_template(scope));
         }
         "CSSKeyframeRule" => {
             CssKeyframeRulePrototypeDeclaration::initialize_prototype_template(scope, prototype);
@@ -176,26 +179,18 @@ pub(in crate::context_bootstrap) fn install_css_stylesheet_template_bindings<'s>
                 scope, prototype,
             );
         }
-        "HTMLStyleElement" | "HTMLLinkElement" | "SVGStyleElement" | "ProcessingInstruction" => {
-            LinkStylePrototypeDeclaration::initialize_prototype_template(scope, prototype);
+        "HTMLStyleElement" => {
+            HtmlStyleSheetDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "HTMLLinkElement" => {
+            HtmlLinkSheetDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "SVGStyleElement" => {
+            SvgStyleSheetDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "ProcessingInstruction" => {
+            ProcessingInstructionSheetDeclaration::initialize_prototype_template(scope, prototype);
         }
         _ => {}
     }
-}
-
-pub(crate) fn install_css_rule_list_surface<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    list: v8::Local<'s, v8::Object>,
-) {
-    CssRuleListDeclaration {}
-        .bind_into(scope, list)
-        .expect("CSSRuleList declaration should bind into list");
-}
-
-pub(crate) fn new_css_font_feature_values_map<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    backing: v8::Local<'s, v8::Map>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = ensure_intrinsic_interface_prototype(scope, "CSSFontFeatureValuesMap").ok()?;
-    moli_webapi::css_stylesheet::new_css_font_feature_values_map(scope, backing, prototype)
 }

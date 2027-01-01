@@ -135,9 +135,9 @@ pub(in crate::context_bootstrap) fn file_reader_abort_callback<'s>(
     set_file_reader_ready_state(scope, reader, 2.0);
     set_file_reader_result(scope, reader, v8::null(scope).into());
     set_file_reader_pending_result(scope, reader, v8::null(scope).into());
-    dispatch_file_reader_event(scope, reader, "abort", 0.0, 0.0);
+    dispatch_file_reader_event(scope, reader, "abort", 0.0, None);
     if file_reader_ready_state(scope, reader) != 1.0 {
-        dispatch_file_reader_event(scope, reader, "loadend", 0.0, 0.0);
+        dispatch_file_reader_event(scope, reader, "loadend", 0.0, None);
     }
     rv.set_undefined();
 }
@@ -153,18 +153,14 @@ pub(crate) enum FileReaderReadMode {
 fn file_reader_start_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     reader: v8::Local<'s, v8::Object>,
-    blob_value: v8::Local<'s, v8::Object>,
+    blob: v8::Local<'s, v8::Object>,
     mode: FileReaderReadMode,
 ) -> bool {
-    let blob = moli_webapi_declare::web_api_object_target(scope, blob_value)
-        .expect("converted Blob argument");
     let Some(data) = blob::blob_data_from_object(scope, blob) else {
         return false;
     };
     let mime_type = blob::blob_mime_type_from_object(scope, blob).unwrap_or_default();
     let total = data.len() as f64;
-    let reader = moli_webapi_declare::web_api_object_target(scope, reader)
-        .expect("FileReader receiver validated by WebIDL");
     let Some(context) = reader.get_creation_context(scope) else {
         return false;
     };

@@ -9,23 +9,22 @@ use moli_webapi_declare::WebApiObject;
 
 pub const SVG_ANGLE_READ_ONLY_SLOT: &str = "__moliSvgAngleReadOnly";
 pub const SVG_ANGLE_UNIT_TYPE_SLOT: &str = "__moliSvgAngleUnitType";
-pub const SVG_ANGLE_VALUE_AS_STRING_SLOT: &str = "__moliSvgAngleValueAsString";
 pub const SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT: &str = "__moliSvgAngleValueInSpecifiedUnits";
-pub const SVG_ANGLE_VALUE_SLOT: &str = "__moliSvgAngleValue";
 pub const SVG_ANIMATED_ANGLE_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedAngleAnimVal";
 pub const SVG_ANIMATED_ANGLE_BASE_VAL_SLOT: &str = "__moliSvgAnimatedAngleBaseVal";
 pub const SVG_ANIMATED_BOOLEAN_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedBooleanAnimVal";
 pub const SVG_ANIMATED_BOOLEAN_BASE_VAL_SLOT: &str = "__moliSvgAnimatedBooleanBaseVal";
-pub const SVG_ANIMATED_ENUMERATION_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedEnumerationAnimVal";
-pub const SVG_ANIMATED_ENUMERATION_BASE_VAL_SLOT: &str = "__moliSvgAnimatedEnumerationBaseVal";
+pub const SVG_ANIMATED_ENUMERATION_OWNER_ELEMENT_SLOT: &str =
+    "__moliSvgAnimatedEnumerationOwnerElement";
+pub const SVG_ANIMATED_ENUMERATION_PROPERTY_INDEX_SLOT: &str =
+    "__moliSvgAnimatedEnumerationPropertyIndex";
 pub const SVG_ANIMATED_INTEGER_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedIntegerAnimVal";
 pub const SVG_ANIMATED_INTEGER_BASE_VAL_SLOT: &str = "__moliSvgAnimatedIntegerBaseVal";
 pub const SVG_ANIMATED_LENGTH_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedLengthAnimVal";
 pub const SVG_ANIMATED_LENGTH_BASE_VAL_SLOT: &str = "__moliSvgAnimatedLengthBaseVal";
 pub const SVG_ANIMATED_LENGTH_LIST_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedLengthListAnimVal";
 pub const SVG_ANIMATED_LENGTH_LIST_BASE_VAL_SLOT: &str = "__moliSvgAnimatedLengthListBaseVal";
-pub const SVG_ANIMATED_NUMBER_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedNumberAnimVal";
-pub const SVG_ANIMATED_NUMBER_BASE_VAL_SLOT: &str = "__moliSvgAnimatedNumberBaseVal";
+pub const SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT: &str = "__moliSvgAnimatedNumberOwnerElement";
 pub const SVG_ANIMATED_NUMBER_LIST_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedNumberListAnimVal";
 pub const SVG_ANIMATED_NUMBER_LIST_BASE_VAL_SLOT: &str = "__moliSvgAnimatedNumberListBaseVal";
 pub const SVG_ANIMATED_PRESERVE_ASPECT_RATIO_ANIM_VAL_SLOT: &str =
@@ -38,9 +37,8 @@ pub const SVG_ANIMATED_STRING_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedStringAnim
 pub const SVG_ANIMATED_STRING_BASE_VAL_SLOT: &str = "__moliSvgAnimatedStringBaseVal";
 pub const SVG_ANIMATED_TRANSFORM_LIST_ANIM_VAL_SLOT: &str = "__moliSvgAnimatedTransformListAnimVal";
 pub const SVG_ANIMATED_TRANSFORM_LIST_BASE_VAL_SLOT: &str = "__moliSvgAnimatedTransformListBaseVal";
-pub const SVG_LENGTH_UNIT_SUFFIX_SLOT: &str = "__moliSvgLengthUnitSuffix";
-pub const SVG_LENGTH_UNIT_TYPE_SLOT: &str = "__moliSvgLengthUnitType";
-pub const SVG_LENGTH_VALUE_AS_STRING_SLOT: &str = "__moliSvgLengthValueAsString";
+pub const SVG_LENGTH_UNIT_SLOT: &str = "__moliSvgLengthUnit";
+pub const SVG_LENGTH_WEBIDL_FLOAT_SLOT: &str = "__moliSvgLengthWebIdlFloat";
 pub const SVG_LENGTH_VALUE_IN_SPECIFIED_UNITS_SLOT: &str = "__moliSvgLengthValueInSpecifiedUnits";
 pub const SVG_LENGTH_VALUE_SLOT: &str = "__moliSvgLengthValue";
 pub const SVG_NUMBER_VALUE_SLOT: &str = "__moliSvgNumberValue";
@@ -53,10 +51,7 @@ pub const SVG_PRESERVE_ASPECT_RATIO_READ_ONLY_SLOT: &str = "__moliSvgPreserveAsp
 pub const SVG_STRING_LIST_ITEMS_SLOT: &str = "__moliSvgStringListItems";
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedString,
-    own_to_string_tag = "SVGAnimatedString"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedString)]
 pub struct SvgAnimatedStringObjectDeclaration {
     #[webapi(slot = SVG_ANIMATED_STRING_BASE_VAL_SLOT)]
     base_val: String,
@@ -65,10 +60,7 @@ pub struct SvgAnimatedStringObjectDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedBoolean,
-    own_to_string_tag = "SVGAnimatedBoolean"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedBoolean)]
 pub struct SvgAnimatedBooleanObjectDeclaration {
     #[webapi(slot = SVG_ANIMATED_BOOLEAN_BASE_VAL_SLOT)]
     base_val: bool,
@@ -77,22 +69,14 @@ pub struct SvgAnimatedBooleanObjectDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedNumber,
-    own_to_string_tag = "SVGAnimatedNumber"
-)]
-struct SvgAnimatedNumberObjectDeclaration {
-    #[webapi(slot = SVG_ANIMATED_NUMBER_BASE_VAL_SLOT)]
-    base_val: f64,
-    #[webapi(slot = SVG_ANIMATED_NUMBER_ANIM_VAL_SLOT)]
-    anim_val: f64,
+#[webapi(interface = web_api_interfaces::SVGAnimatedNumber)]
+pub struct SvgAnimatedNumberObjectDeclaration<'scope> {
+    #[webapi(slot = SVG_ANIMATED_NUMBER_OWNER_ELEMENT_SLOT)]
+    owner: v8::Local<'scope, v8::Object>,
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedInteger,
-    own_to_string_tag = "SVGAnimatedInteger"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedInteger)]
 struct SvgAnimatedIntegerObjectDeclaration {
     #[webapi(slot = SVG_ANIMATED_INTEGER_BASE_VAL_SLOT)]
     base_val: i32,
@@ -101,22 +85,19 @@ struct SvgAnimatedIntegerObjectDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::SVGNumber, own_to_string_tag = "SVGNumber")]
+#[webapi(interface = web_api_interfaces::SVGNumber)]
 struct SvgNumberObjectDeclaration {
     #[webapi(slot = SVG_NUMBER_VALUE_SLOT)]
     value: f64,
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedEnumeration,
-    own_to_string_tag = "SVGAnimatedEnumeration"
-)]
-struct SvgAnimatedEnumerationObjectDeclaration {
-    #[webapi(slot = SVG_ANIMATED_ENUMERATION_BASE_VAL_SLOT)]
-    base_val: u32,
-    #[webapi(slot = SVG_ANIMATED_ENUMERATION_ANIM_VAL_SLOT)]
-    anim_val: u32,
+#[webapi(interface = web_api_interfaces::SVGAnimatedEnumeration)]
+pub struct SvgAnimatedEnumerationObjectDeclaration<'scope> {
+    #[webapi(slot = SVG_ANIMATED_ENUMERATION_OWNER_ELEMENT_SLOT)]
+    owner: v8::Local<'scope, v8::Object>,
+    #[webapi(slot = SVG_ANIMATED_ENUMERATION_PROPERTY_INDEX_SLOT)]
+    property_index: u32,
 }
 
 #[derive(WebApiObject)]
@@ -186,16 +167,14 @@ struct SvgAnimatedPreserveAspectRatioObjectDeclaration<'scope> {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::SVGLength, fallback_to_string_tag = "SVGLength")]
 pub struct SvgLengthObjectDeclaration {
-    #[webapi(slot = SVG_LENGTH_UNIT_TYPE_SLOT)]
-    unit_type: u32,
-    #[webapi(slot = SVG_LENGTH_UNIT_SUFFIX_SLOT)]
-    unit_suffix: String,
+    #[webapi(slot = SVG_LENGTH_UNIT_SLOT)]
+    unit: u32,
     #[webapi(slot = SVG_LENGTH_VALUE_SLOT)]
     value: f64,
     #[webapi(slot = SVG_LENGTH_VALUE_IN_SPECIFIED_UNITS_SLOT)]
     value_in_specified_units: f64,
-    #[webapi(slot = SVG_LENGTH_VALUE_AS_STRING_SLOT)]
-    value_as_string: String,
+    #[webapi(slot = SVG_LENGTH_WEBIDL_FLOAT_SLOT)]
+    webidl_float: bool,
 }
 
 #[derive(WebApiObject)]
@@ -203,21 +182,14 @@ pub struct SvgLengthObjectDeclaration {
 pub struct SvgAngleObjectDeclaration {
     #[webapi(slot = SVG_ANGLE_UNIT_TYPE_SLOT)]
     unit_type: u32,
-    #[webapi(slot = SVG_ANGLE_VALUE_SLOT)]
-    value: f64,
     #[webapi(slot = SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT)]
     value_in_specified_units: f64,
-    #[webapi(slot = SVG_ANGLE_VALUE_AS_STRING_SLOT)]
-    value_as_string: String,
     #[webapi(slot = SVG_ANGLE_READ_ONLY_SLOT)]
     read_only: bool,
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedLengthList,
-    own_to_string_tag = "SVGAnimatedLengthList"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedLengthList)]
 pub struct SvgAnimatedLengthListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_ANIMATED_LENGTH_LIST_BASE_VAL_SLOT)]
     base_val: v8::Local<'scope, v8::Object>,
@@ -226,10 +198,7 @@ pub struct SvgAnimatedLengthListObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedNumberList,
-    own_to_string_tag = "SVGAnimatedNumberList"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedNumberList)]
 pub struct SvgAnimatedNumberListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_ANIMATED_NUMBER_LIST_BASE_VAL_SLOT)]
     base_val: v8::Local<'scope, v8::Object>,
@@ -238,10 +207,7 @@ pub struct SvgAnimatedNumberListObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(
-    interface = web_api_interfaces::SVGAnimatedTransformList,
-    own_to_string_tag = "SVGAnimatedTransformList"
-)]
+#[webapi(interface = web_api_interfaces::SVGAnimatedTransformList)]
 pub struct SvgAnimatedTransformListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_ANIMATED_TRANSFORM_LIST_BASE_VAL_SLOT)]
     base_val: v8::Local<'scope, v8::Object>,
@@ -250,7 +216,7 @@ pub struct SvgAnimatedTransformListObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::SVGStringList, own_to_string_tag = "SVGStringList")]
+#[webapi(interface = web_api_interfaces::SVGStringList)]
 pub struct SvgStringListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_STRING_LIST_ITEMS_SLOT)]
     items: Vec<v8::Local<'scope, v8::Value>>,
@@ -280,15 +246,6 @@ struct SvgRectObjectDeclaration {
     height: f64,
 }
 
-pub fn build_svg_animated_number<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: f64,
-) -> v8::Local<'s, v8::Object> {
-    SvgAnimatedNumberObjectDeclaration::new(value, value)
-        .bind(scope)
-        .expect("SVGAnimatedNumber declaration should bind")
-}
-
 pub fn build_svg_animated_integer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: i32,
@@ -305,15 +262,6 @@ pub fn build_svg_number<'s>(
     SvgNumberObjectDeclaration::new(value)
         .bind(scope)
         .expect("SVGNumber declaration should bind")
-}
-
-pub fn build_svg_animated_enumeration<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: u32,
-) -> v8::Local<'s, v8::Object> {
-    SvgAnimatedEnumerationObjectDeclaration::new(value, value)
-        .bind(scope)
-        .expect("SVGAnimatedEnumeration declaration should bind")
 }
 
 pub fn new_svg_animated_preserve_aspect_ratio<'s>(

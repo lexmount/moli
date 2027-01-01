@@ -226,7 +226,7 @@ pub fn is_point_in_fill_with_rule(
 }
 
 /// Account for implicit subpath closure without mutating the caller's path.
-fn is_point_in_path_with_rule(
+pub fn is_point_in_path_with_rule(
     path: &BezPath,
     point: SvgGeometryPoint,
     fill_rule: SvgFillRule,

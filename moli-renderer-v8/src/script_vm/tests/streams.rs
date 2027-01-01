@@ -1535,6 +1535,37 @@ JSON.stringify((() => {
 }
 
 #[test]
+fn borrowed_async_iterator_return_drains_pending_reads_and_unlocks() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        globalThis.reason = {};
+        globalThis.source = new ReadableStream({
+            start(c) { c.enqueue(7); },
+            cancel(value) { globalThis.cancelled = value; }
+        });
+        globalThis.steps = source.values();
+        const proto = Object.getPrototypeOf(steps);
+        globalThis.outcome = 'pending';
+        Promise.all([proto.next.call(steps), steps.return(reason), proto.next.call(steps)]).then(
+            ([first, last, end]) => {
+                outcome = [first.value, first.done, last.done, last.value === reason,
+                    end.done, cancelled === reason, source.locked].join(':');
+            }, e => { outcome = e.name; });
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+    vm.eval("undefined").unwrap();
+    assert_eq!(
+        vm.eval("outcome").unwrap(),
+        "7:false:true:true:true:true:false"
+    );
+}
+
+#[test]
 fn readable_reader_access_transitions_acquire_release_and_reject_locked_cancel() {
     let mut vm = stream_test_vm();
 
@@ -5780,4 +5811,61 @@ fn readable_stream_from_does_not_inherit_author_start_algorithms() {
         }
     }
     assert_eq!(vm.eval("internalSourceResult").unwrap(), "[7,false,true,0]");
+}
+
+#[test]
+fn identity_transform_preserves_chunk_identity_without_serialization_or_stalled_writes() {
+    let mut vm = stream_test_vm();
+    vm.eval(r#"
+        globalThis.result = "pending";
+        (async () => {
+            const stream = new TransformStream();
+            const writer = stream.writable.getWriter();
+            const reader = stream.readable.getReader();
+            for (const chunk of [() => 1, { get value() { throw new Error('unexpected getter'); } }, {}, 7]) {
+                const write = writer.write(chunk);
+                const read = await reader.read();
+                if (read.done || read.value !== chunk) throw new Error("lost chunk identity");
+                await write;
+            }
+            await writer.close();
+            result = (await reader.read()).done ? "ok" : "not closed";
+        })().catch(e => result = String(e));
+    "#).unwrap();
+    assert_eq!(vm.eval("result").unwrap(), "ok");
+}
+
+#[test]
+fn writable_stream_private_queues_and_abort_records_ignore_inherited_setters() {
+    let mut vm = stream_test_vm();
+    vm.eval(
+        r#"
+        globalThis.result = "pending";
+        (async () => {
+            let hits = 0, calls = "";
+            const install = () => Object.defineProperty(Array.prototype, "1", {
+                configurable: true, set() { ++hits; }
+            });
+            for (const before of [true, false]) {
+                try {
+                    if (before) install();
+                    const writer = new WritableStream({
+                        write(chunk) { calls += chunk; },
+                        abort(reason) { if (!before) install(); calls += reason; }
+                    }).getWriter();
+                    const first = writer.write("a");
+                    const second = writer.write("b");
+                    await first;
+                    await second;
+                    await writer.abort("!");
+                } finally {
+                    delete Array.prototype[1];
+                }
+            }
+            result = calls + ":" + hits;
+        })().catch(e => result = String(e));
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("result").unwrap(), "ab!ab!:0");
 }

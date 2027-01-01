@@ -164,6 +164,42 @@ fn live_node_replace_child_rejects_non_child_with_not_found_error() {
 }
 
 #[test]
+fn parent_node_children_stay_live_through_borrowed_replace_children_calls() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://parent-livefrag.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const owner of [window, child]) for (const callee of [window, child]) {
+    const doc = owner.document.implementation.createHTMLDocument('');
+    for (const kind of ['DocumentFragment', 'Element']) {
+      const root = kind === 'Element' ? doc.createElement('div') : doc.createDocumentFragment();
+      const proto = callee[kind].prototype;
+      const get = name => Object.getOwnPropertyDescriptor(proto, name).get.call(root);
+      const children = get('children');
+      const a = doc.createElement('a');
+      const b = doc.createElement('b');
+      proto.replaceChildren.call(root, a);
+      if (children !== get('children') || children.length !== 1 || children[0] !== a) throw Error(kind + ' initial');
+      proto.replaceChildren.call(root, doc.createComment('ignore'), b);
+      if (children.length !== get('childElementCount') || children.length !== 1 ||
+          get('firstElementChild') !== b || get('lastElementChild') !== b || children[0] !== b)
+        throw Error(kind + ' replacement');
+      proto.replaceChildren.call(root);
+      if (children.length || get('firstElementChild') || get('lastElementChild')) throw Error(kind + ' clear');
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("parent node children stay live through borrowed replace children calls");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn detached_document_fragment_inserts_children_and_empties_fragment() {
     let mut vm = new_storage_test_vm("https://detached-document-fragment.test/");
 
@@ -410,6 +446,137 @@ fn detached_node_remove_child_and_remove_refresh_parent_surface() {
 }
 
 #[test]
+fn parent_node_variadic_conversion_finishes_before_reparenting() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://parent-convert.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const owner of [window, child]) for (const callee of [window, child]) {
+    const doc = owner.document;
+    for (const kind of ['Element', 'DocumentFragment']) for (const name of ['append', 'prepend', 'replaceChildren']) {
+      const root = kind === 'Element' ? doc.createElement('div') : doc.createDocumentFragment();
+      const first = root.appendChild(doc.createElement('a'));
+      const source = doc.createElement('section');
+      const moved = source.appendChild(doc.createElement('b'));
+      const marker = {};
+      const order = [];
+      const before = {toString() { order.push('before'); return 'abc'; }};
+      const fail = {toString() { order.push('fail'); throw marker; }};
+      let error;
+      try { callee[kind].prototype[name].call(root, before, moved, fail, before); } catch (e) { error = e; }
+      if (error !== marker || order.join() !== 'before,fail' || root.childNodes.length !== 1 ||
+          root.firstChild !== first || source.firstChild !== moved) throw Error(kind + '.' + name);
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("parent node variadic conversion finishes before reparenting");
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn adjacent_node_insertion_checks_parent_before_moving_the_argument() {
+    let mut vm = new_parsed_test_vm("https://adjacent.test/", "<!doctype html><body>");
+    let result = vm.eval(r###"
+    (() => {
+
+        const detached = document.createElement('span');
+        const node = document.createElement('i');
+        document.body.appendChild(node);
+        for (const where of ['beforebegin', 'afterend']) {
+            if (detached.insertAdjacentElement(where, node) !== null) return 'element result';
+            if (detached.insertAdjacentText(where, 'x') !== undefined) return 'text result';
+            for (const [method, value] of [['insertAdjacentElement', node], ['insertAdjacentText', 'x']]) {
+                try { document.documentElement[method](where, value); return method; }
+                catch (error) { if (error.name !== 'HierarchyRequestError') return error.name; }
+            }
+            if (node.parentNode !== document.body) return 'moved';
+        }
+        detached.insertAdjacentText('beforeend', 'tail');
+        if (detached.insertAdjacentElement('afterbegin', node) !== node ||
+            detached.firstChild !== node || detached.textContent !== 'tail') return 'children';
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn adjacent_insertion_preserves_element_identity_and_text_code_units_across_realms() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://adjacent-adj.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const rows = [];
+  const check = (name, body) => {
+    traps = 0;
+    try { if (!body()) throw Error(name); }
+    catch(error) { rows.push({name, error: String(error)}); }
+  };
+  const other = document.querySelector('#child').contentWindow;
+  const realms = [globalThis, other];
+  const element = doc => doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  let traps = 0;
+  const handler = {get() {traps++; throw Error('author get');}, getPrototypeOf() {traps++; throw Error('author prototype');}};
+  for (const [ci, callee] of realms.entries()) for (const [oi, owner] of realms.entries())
+  for (const flavor of ['live', 'html', 'xml']) {
+    const doc = flavor === 'live' ? owner.document : flavor === 'html' ?
+      owner.document.implementation.createHTMLDocument('attributes') : owner.document.implementation.createDocument(null, 'root');
+    const prefix = `${ci}/${oi}/${flavor}`;
+    const root = element(doc);
+    (doc.body || doc.documentElement).appendChild(root);
+    const proto = callee.Element.prototype;
+    const typeError = body => {try {body(); return false;} catch(error) {return Object.getPrototypeOf(error) === callee.TypeError.prototype;}};
+    for (const position of ['beforebegin','afterbegin','beforeend','afterend','wrong']) {
+      for (const attached of [false, true]) for (const [vi, value] of [null, doc.createTextNode(''), new Proxy(root, handler)].entries()) {
+        check(`${prefix}/adjacent/type/${position}/${attached}/${vi}`, () => {
+          const target = element(doc); if (attached) root.appendChild(target);
+          try {return typeError(() => proto.insertAdjacentElement.call(target, position, value)) && traps === 0;}
+          finally {target.remove();}
+        });
+      }
+    }
+    check(`${prefix}/adjacent/position-conversion-first`, () => {
+      const sentinel = {};
+      try {proto.insertAdjacentElement.call(root, {toString() {throw sentinel;}}, null); return false;}
+      catch(error) {return error === sentinel;}
+    });
+    for (const position of ['beforebegin','afterbegin','beforeend','afterend']) {
+      check(`${prefix}/adjacent/insert/${position}`, () => {
+        const parent = element(doc), target = element(doc), node = element(doc);
+        parent.appendChild(target); root.appendChild(parent);
+        const value = proto.insertAdjacentElement.call(target, position, node);
+        const expectedParent = position === 'afterbegin' || position === 'beforeend' ? target : parent;
+        const ok = value === node && node.parentNode === expectedParent;
+        parent.remove(); return ok;
+      });
+      for (const [vi, value] of ['\ud800', '\udfff', '\ud800a\udfff', '𝌆', '', null, 0].entries())
+      check(`${prefix}/adjacent/text/${position}/${vi}`, () => {
+        const parent = element(doc), target = element(doc); parent.appendChild(target); root.appendChild(parent);
+        const result = proto.insertAdjacentText.call(target, position, value);
+        const node = position === 'beforebegin' ? target.previousSibling : position === 'afterend' ? target.nextSibling : target.firstChild;
+        const ok = result === undefined && node.nodeType === 3 && node.data === String(value) && node.ownerDocument === doc;
+        parent.remove(); return ok;
+      });
+    }
+    root.remove();
+  }
+  return JSON.stringify(rows);
+})()
+"#,
+        )
+        .expect("adjacent insertion preserves element identity and text code units across realms");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn element_insert_adjacent_methods_parse_webidl_arguments() {
     let mut vm = new_storage_test_vm("https://insert-adjacent-webidl.test/");
 
@@ -466,6 +633,42 @@ fn element_insert_adjacent_methods_parse_webidl_arguments() {
     assert_eq!(
         result,
         "true|elementtextundefinedbold|bold|throw:TypeError|throw:TypeError|throw:RangeError|throw:TypeError|throw:SyntaxError|throw:TypeError|throw:TypeError|throw:TypeError|throw:TypeError"
+    );
+}
+
+#[test]
+fn shadow_root_replacement_moves_only_the_children() {
+    let mut vm = new_parsed_test_vm(
+        "https://shadow-root-replacement-moves-only.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement('section');
+  const shadow = host.attachShadow({mode: 'open'});
+  const x = document.createElement('i'), y = document.createElement('b');
+  shadow.append(x, y);
+  const parent = document.createElement('div');
+  const old = document.createElement('span');
+  parent.append('left', old, 'right');
+  const observer = new MutationObserver(() => {});
+  for (const node of [parent, shadow]) observer.observe(node, {childList: true});
+  const result = parent.replaceChild(shadow, old);
+  const [remove, insert, extra] = observer.takeRecords();
+  return [result === old, shadow.host === host, shadow.childNodes.length,
+          remove.target === shadow, remove.removedNodes.length, insert.target === parent,
+          insert.addedNodes[0] === x, insert.addedNodes[1] === y, insert.removedNodes[0] === old,
+          insert.previousSibling === parent.firstChild, insert.nextSibling === parent.lastChild,
+          extra === undefined].join('|');
+})()
+"#,
+        )
+        .expect("verify ShadowRoot replacement records on both parents");
+    assert_eq!(
+        result,
+        "true|true|0|true|2|true|true|true|true|true|true|true"
     );
 }
 
@@ -1150,6 +1353,32 @@ fn mutation_observer_child_list_records_node_moves_and_fragments() {
 }
 
 #[test]
+fn replace_data_can_split_a_surrogate_pair_while_preserving_the_mutation_old_value() {
+    let mut vm = new_parsed_test_vm(
+        "https://character-data-split-codepoint.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const text = document.createTextNode('a\u{1f600}b');
+  const observer = new MutationObserver(() => {});
+  observer.observe(text, { characterDataOldValue: true });
+  text.replaceData(2, 1, '!');
+  const records = observer.takeRecords();
+  return [
+    text.length, text.data.charCodeAt(1) === 0xd83d, text.data.slice(2),
+    records.length, records[0].target === text, records[0].oldValue === 'a\u{1f600}b',
+  ].join('|');
+})()
+"#,
+        )
+        .expect("preserve the old value when replaceData splits a surrogate pair");
+    assert_eq!(result, "4|true|!b|1|true|true");
+}
+
+#[test]
 fn mutation_observer_coalesces_child_node_replace_with_records() {
     let mut vm = new_storage_test_vm("https://mutation-observer-replace-with.test/");
 
@@ -1582,5 +1811,69 @@ fn detached_document_selector_queries_share_order_and_preserve_snapshots() {
                 doc.querySelector('i') === null && doc.querySelectorAll('i').length === 0;
         })()
     "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn borrowed_node_iterator_follows_reference_removal_and_direction_changes() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const root = document.body.appendChild(document.createElement('div'));
+        root.innerHTML = '<a></a><b></b>';
+        const iterator = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT);
+        const proto = Object.getPrototypeOf(iterator);
+        if (Reflect.get(proto, 'root', iterator) !== root || Reflect.get(proto, 'filter', iterator) !== null ||
+            Reflect.get(proto, 'whatToShow', iterator) !== NodeFilter.SHOW_ELEMENT || !Reflect.get(proto, 'pointerBeforeReferenceNode', iterator))
+            return 'metadata';
+        if (proto.nextNode.call(iterator) !== root || iterator.pointerBeforeReferenceNode) return 'advance';
+        if (iterator.nextNode() !== root.firstChild || Reflect.get(proto, 'referenceNode', iterator) !== root.firstChild)
+            return 'reference';
+        root.firstChild.remove();
+        if (Reflect.get(proto, 'referenceNode', iterator) !== root || proto.nextNode.call(iterator) !== root.lastChild)
+            return 'removal';
+        if (proto.previousNode.call(iterator) !== root.lastChild || !iterator.pointerBeforeReferenceNode)
+            return 'backward';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn node_normalize_keeps_comments_and_cdata_as_text_run_boundaries() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://node-runs.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  const xml = document.implementation.createDocument(null, 'root');
+  for (const doc of [document, child.document, document.implementation.createHTMLDocument(''), xml]) {
+    for (const method of [Node.prototype.normalize, child.Node.prototype.normalize]) {
+      const parent = doc.createElement('container');
+      const left = parent.appendChild(doc.createTextNode('a'));
+      parent.append(doc.createTextNode(''), doc.createTextNode('b'));
+      const boundary = parent.appendChild(doc.createComment(''));
+      const nested = parent.appendChild(doc.createElement('nested'));
+      nested.append(doc.createTextNode('x'), doc.createTextNode('y'));
+      const right = parent.appendChild(doc.createTextNode('z'));
+      method.call(parent);
+      if (parent.childNodes.length !== 4 || parent.firstChild !== left || left.data !== 'ab' ||
+          left.nextSibling !== boundary || nested.childNodes.length !== 1 ||
+          nested.textContent !== 'xy' || parent.lastChild !== right || right.data !== 'z') throw Error('text run');
+      if (doc === xml) {
+        const split = doc.createElement('split');
+        const section = doc.createCDATASection('');
+        split.append(doc.createTextNode('a'), section, doc.createTextNode('b'));
+        method.call(split);
+        if (split.childNodes.length !== 3 || split.childNodes[1] !== section) throw Error('CDATA boundary');
+      }
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("node normalize keeps comments and cdata as text run boundaries");
     assert_eq!(result, "true");
 }

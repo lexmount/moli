@@ -173,7 +173,7 @@ fn failed_performance_observer_finalization_is_terminal() {
                 .set_integrity_level(scope, v8::IntegrityLevel::Frozen),
             Some(true)
         );
-        interface.assert_failed(scope, "failed to define `supportedEntryTypes` value");
+        interface.assert_failed(scope, "failed to define `supportedEntryTypes` accessor");
     });
 }
 
@@ -297,6 +297,25 @@ fn canvas_factories_preserve_v8_template_and_native_identity_without_public_look
         webgl::build_webgl_debug_renderer_info_object
     );
     check!(WEBGLLoseContext, webgl::build_webgl_lose_context_object);
+    with_unpublished_interface("TextMetrics", |scope, interface| {
+        let metrics = moli_webapi::text_metrics::CanvasTextMetricsDeclaration {
+            width: 12.5,
+            actual_bounding_box_ascent: 8.0,
+            actual_bounding_box_descent: 2.0,
+        }
+        .bind(scope)
+        .unwrap();
+        let template = interface
+            .registry
+            .ready_template(scope, interface.id)
+            .unwrap();
+        assert!(template.has_instance(metrics.into()));
+        assert!(interfaces::TextMetrics::is_instance(scope, metrics));
+        let width = metrics.get(scope, v8str(scope, "width").into()).unwrap();
+        assert_eq!(width.number_value(scope), Some(12.5));
+        assert_eq!(interface.registry.build_count(interface.id), 1);
+        assert_eq!(lazy_getter_calls(), 0);
+    });
 }
 
 #[test]
@@ -309,9 +328,7 @@ fn materialized_xhr_initializes_separate_listener_registries_on_its_instances() 
         );
         let mut registries: Vec<v8::Local<v8::Object>> = Vec::new();
         for _ in 0..2 {
-            let xhr = interface
-                .constructor
-                .new_instance(scope, &[])
+            let xhr = moli_v8_util::js::pending::construct(scope, interface.constructor, &[])
                 .expect("XHR instance");
             let upload = xhr
                 .get(scope, v8str(scope, "upload").into())

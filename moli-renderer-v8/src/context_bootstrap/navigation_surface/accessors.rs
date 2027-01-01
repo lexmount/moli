@@ -28,7 +28,7 @@ impl ScrollRestoration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::History)]
+#[webapi(interface = web_api_interfaces::History, signature)]
 pub(super) struct HistoryPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, getter = history_length_getter_function, enumerable)]
     length: (),
@@ -46,7 +46,7 @@ pub(super) struct HistoryPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Navigation)]
+#[webapi(interface = web_api_interfaces::Navigation, signature)]
 pub(super) struct NavigationPrototypeAccessorsDeclaration {
     #[webapi(accessor_property = "canGoBack", getter = navigation_can_go_back_getter_function, enumerable)]
     can_go_back: (),
@@ -78,17 +78,12 @@ fn navigation_can_go_back_getter_function<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let owner = runtime_window_owner(scope, args.this());
-    if !navigation_document_is_active(scope, owner) {
+    let document = NavigationDocument::for_owner(scope, owner);
+    if !document.is_active(scope) || document.hides_entries(scope) {
         rv.set_bool(false);
         return;
     }
-    if navigation_document_has_opaque_origin(scope, owner)
-        || super::super::navigation_window::navigation_document_is_initial_empty(scope, owner)
-    {
-        rv.set_bool(false);
-        return;
-    }
-    if let Some((current, _)) = pending_child_navigation_position(scope, owner) {
+    if let Some((current, _)) = pending_child_navigation_position(scope, document) {
         rv.set_bool(current > 0);
         return;
     }
@@ -103,17 +98,12 @@ fn navigation_can_go_forward_getter_function<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let owner = runtime_window_owner(scope, args.this());
-    if !navigation_document_is_active(scope, owner) {
+    let document = NavigationDocument::for_owner(scope, owner);
+    if !document.is_active(scope) || document.hides_entries(scope) {
         rv.set_bool(false);
         return;
     }
-    if navigation_document_has_opaque_origin(scope, owner)
-        || super::super::navigation_window::navigation_document_is_initial_empty(scope, owner)
-    {
-        rv.set_bool(false);
-        return;
-    }
-    if let Some((current, len)) = pending_child_navigation_position(scope, owner) {
+    if let Some((current, len)) = pending_child_navigation_position(scope, document) {
         rv.set_bool(current + 1 < len);
         return;
     }
@@ -126,9 +116,11 @@ fn navigation_can_go_forward_getter_function<'s>(
 
 fn pending_child_navigation_position<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
+    document: NavigationDocument,
 ) -> Option<(u32, u32)> {
-    let handle = child_browsing_context_handle_for_runtime_owner(scope, owner)?;
+    let NavigationDocument::Child(handle) = document else {
+        return None;
+    };
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     unsafe { &*host_ptr }.pending_child_browsing_context_navigation_position(handle)
 }
@@ -162,20 +154,15 @@ fn navigation_current_entry_getter_function<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let owner = runtime_window_owner(scope, args.this());
-    if !navigation_document_is_active(scope, owner)
-        && !navigation_error_event_active(scope, args.this())
-    {
-        rv.set(v8::null(scope).into());
-        return;
-    }
-    if navigation_document_has_opaque_origin(scope, owner)
-        || super::super::navigation_window::navigation_document_is_initial_empty(scope, owner)
+    let document = NavigationDocument::for_owner(scope, owner);
+    if (!document.is_active(scope) && !navigation_error_event_active(scope, args.this()))
+        || document.hides_entries(scope)
     {
         rv.set(v8::null(scope).into());
         return;
     }
     rv.set(
-        navigation_current_entry_value(scope, args.this())
+        navigation_current_entry_value(scope, args.this(), owner)
             .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }

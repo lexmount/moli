@@ -3,8 +3,8 @@
 use crate::{blob, interfaces as web_api_interfaces};
 use moli_file_api::file::normalize_file_last_modified;
 use moli_time::unix_epoch_millis;
-use moli_v8_util::{get_private_value, set_private_value, throw_type_error, v8_string};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
+use moli_v8_util::{get_private_value, set_private_value, throw_type_error};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
 const FILE_NAME_SLOT: &str = "__lmFileName";
@@ -34,17 +34,19 @@ struct FileMetadataDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::File)]
+#[webapi(interface = web_api_interfaces::File, signature)]
 struct FilePrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, resolved_getter = file_name_attribute_getter_callback, enumerable)]
+    #[webapi(accessor_property, getter = file_name_attribute_getter_callback, enumerable)]
     name: (),
     #[webapi(
         accessor_property,
-        resolved_getter = file_last_modified_attribute_getter_callback,
+        getter = file_last_modified_attribute_getter_callback,
         enumerable
     )]
     last_modified: (),
-    #[webapi(accessor_property, resolved_getter = file_relative_path_attribute_getter_callback, enumerable)]
+    #[webapi(accessor_property = "lastModifiedDate", getter = file_last_modified_date_getter, enumerable)]
+    last_modified_date: (),
+    #[webapi(accessor_property, getter = file_relative_path_attribute_getter_callback, enumerable)]
     webkit_relative_path: (),
 }
 
@@ -91,18 +93,27 @@ pub fn install_file_template_bindings<'s>(
     );
 }
 
-fn file_name_attribute_getter_callback<'s>(
+// Both slots already hold strings. Return the JS value without copying it
+// through a Rust String on every read.
+fn return_file_string<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    target: v8::Local<'s, v8::Object>,
+    slot: &'static str,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let name = private_string_value(scope, instance.target(), FILE_NAME_SLOT).unwrap_or_default();
-    if let Some(value) = v8_string(scope, &name) {
-        rv.set(value.into());
+    if let Some(value) = get_private_value(scope, target, slot).filter(|value| value.is_string()) {
+        rv.set(value);
     } else {
         rv.set_empty_string();
     }
+}
+
+fn file_name_attribute_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    return_file_string(scope, args.this(), FILE_NAME_SLOT, rv);
 }
 
 pub fn file_name_from_object<'s>(
@@ -115,12 +126,27 @@ pub fn file_name_from_object<'s>(
 
 fn file_last_modified_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let last_modified = last_modified(scope, instance.target()).unwrap_or_else(unix_epoch_millis);
+    let last_modified = last_modified(scope, args.this()).unwrap_or_else(unix_epoch_millis);
     rv.set(v8::Number::new(scope, last_modified).into());
+}
+
+fn file_last_modified_date_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let file = args.this();
+    let millis = last_modified(scope, file).unwrap_or_else(unix_epoch_millis);
+    let Some(context) = file.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    if let Some(date) = v8::Date::new(scope, millis) {
+        rv.set(date.into());
+    }
 }
 
 pub fn file_last_modified_from_object<'s>(
@@ -210,17 +236,10 @@ pub fn file_constructor_callback<'s>(
 
 fn file_relative_path_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let relative_path =
-        private_string_value(scope, instance.target(), FILE_RELATIVE_PATH_SLOT).unwrap_or_default();
-    rv.set(
-        v8::String::new(scope, &relative_path)
-            .expect("File path string allocation")
-            .into(),
-    );
+    return_file_string(scope, args.this(), FILE_RELATIVE_PATH_SLOT, rv);
 }
 
 pub fn file_relative_path_from_object<'s>(

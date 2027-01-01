@@ -15,7 +15,7 @@ use moli_protocol_webdriver_classic::{
 use serde_json::json;
 use tracing::warn;
 
-use super::super::AppState;
+use super::super::{AppState, SharedAppState};
 use super::{
     classic_error_into_response, classic_json_body, classic_session_binding,
     classic_success_into_response, classic_top_level_browsing_context_binding,
@@ -25,7 +25,7 @@ use super::{
 
 pub(in crate::protocol_server) async fn webdriver_classic_get_window(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_top_level_browsing_context_binding_without_prompt_handling(
         &state,
@@ -41,7 +41,7 @@ pub(in crate::protocol_server) async fn webdriver_classic_get_window(
 
 pub(in crate::protocol_server) async fn webdriver_classic_get_window_rect(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_top_level_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -55,7 +55,7 @@ pub(in crate::protocol_server) async fn webdriver_classic_get_window_rect(
 
 pub(in crate::protocol_server) async fn webdriver_classic_set_window_rect(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -90,28 +90,28 @@ pub(in crate::protocol_server) async fn webdriver_classic_set_window_rect(
 
 pub(in crate::protocol_server) async fn webdriver_classic_maximize_window(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     webdriver_classic_set_window_state(session_id, state, ClassicWindowState::Maximized).await
 }
 
 pub(in crate::protocol_server) async fn webdriver_classic_minimize_window(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     webdriver_classic_set_window_state(session_id, state, ClassicWindowState::Minimized).await
 }
 
 pub(in crate::protocol_server) async fn webdriver_classic_fullscreen_window(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     webdriver_classic_set_window_state(session_id, state, ClassicWindowState::Fullscreen).await
 }
 
 pub(in crate::protocol_server) async fn webdriver_classic_get_window_handles(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_session_binding(&state, &session_id) {
         Ok(binding) => binding,
@@ -136,7 +136,7 @@ pub(in crate::protocol_server) async fn webdriver_classic_get_window_handles(
 
 pub(in crate::protocol_server) async fn webdriver_classic_switch_window(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -180,7 +180,7 @@ pub(in crate::protocol_server) async fn webdriver_classic_switch_window(
 
 pub(in crate::protocol_server) async fn webdriver_classic_new_window(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     if body.is_empty() {
@@ -221,7 +221,7 @@ pub(in crate::protocol_server) async fn webdriver_classic_new_window(
 
 pub(in crate::protocol_server) async fn webdriver_classic_close_window(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_top_level_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -336,7 +336,7 @@ async fn classic_current_window_rect(
 
 async fn webdriver_classic_set_window_state(
     session_id: String,
-    state: AppState,
+    state: SharedAppState,
     window_state: ClassicWindowState,
 ) -> Response {
     let binding = match classic_top_level_browsing_context_binding(&state, &session_id).await {

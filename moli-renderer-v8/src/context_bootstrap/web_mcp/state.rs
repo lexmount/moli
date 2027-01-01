@@ -28,6 +28,7 @@ pub(crate) struct ModelContextStore {
     pub(super) retired_invocations: Vec<PendingInvocation>,
     pub(super) retirement_task_queued: bool,
     pub(super) dirty_forms: HashMap<DomHandle, HashSet<DomHandle>>,
+    pub(super) dirty_labels: HashSet<DomHandle>,
     pub(super) form_registration_task_queued: bool,
     pub(super) initialized_form_owner: Option<WindowDocumentOwner>,
     pub(super) child_navigations: HashMap<
@@ -70,6 +71,7 @@ pub(super) enum ToolExecutor {
     Callback(CallbackTool),
     Form {
         handle: DomHandle,
+        labels: Vec<DomHandle>,
         autosubmit: bool,
         backend_node_id: Option<u32>,
     },

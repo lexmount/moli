@@ -22,10 +22,13 @@ pub(super) fn invoke_custom_element_constructor(
             crate::script_execution::construct(&mut scope, constructor, &[])
         };
         match created {
-            Some(object) => {
+            Ok(object) => {
                 CustomElementConstructorInvocation::Created(v8::Global::new(&scope, object))
             }
-            None if scope.has_caught() => scope
+            Err(_) if moli_v8_util::js::propagate_termination(&mut scope) => {
+                return CustomElementConstructorInvocation::Empty;
+            }
+            Err(_) if scope.has_caught() => scope
                 .exception()
                 .map(|exception| {
                     CustomElementConstructorInvocation::Exception(v8::Global::new(
@@ -33,7 +36,7 @@ pub(super) fn invoke_custom_element_constructor(
                     ))
                 })
                 .unwrap_or(CustomElementConstructorInvocation::Empty),
-            None => CustomElementConstructorInvocation::Empty,
+            Err(_) => CustomElementConstructorInvocation::Empty,
         }
     };
 
@@ -50,7 +53,7 @@ pub(super) fn invoke_custom_element_constructor(
 pub(super) fn can_perform_custom_element_microtask_checkpoint(
     scope: &v8::PinScope<'_, '_>,
 ) -> bool {
-    !scope.is_execution_terminating()
+    !moli_v8_util::js::is_stopping(scope)
         && scope
             .get_current_context()
             .get_microtask_queue()

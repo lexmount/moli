@@ -3,6 +3,7 @@ pub(super) mod drag;
 
 use super::*;
 use crate::blob;
+use crate::context_bootstrap::indexed_list::{self, IndexedList};
 use crate::native_bridge::throw_dom_exception;
 use crate::util::{get_private_object, get_private_value, set_private_value};
 use crate::web_api_interfaces;
@@ -40,7 +41,6 @@ const DATA_TRANSFER_STORE_ITEMS_SLOT: &str = "__lmDragDataStoreItems";
 const DATA_TRANSFER_MODE_SLOT: &str = "__lmDataTransferMode";
 const DATA_TRANSFER_ITEM_LIST_ARRAY_SLOT: &str = "__lmDataTransferItemArray";
 const DATA_TRANSFER_ITEM_LIST_OWNER_SLOT: &str = "__lmDataTransferOwner";
-const DATA_TRANSFER_ITEM_LIST_INDEXED_LENGTH_SLOT: &str = "__lmDataTransferItemListIndexedLength";
 const DATA_TRANSFER_ITEM_TITLE_SLOT: &str = "__lmDataTransferItemTitle";
 const DATA_TRANSFER_ITEM_BASE_URL_SLOT: &str = "__lmDataTransferItemBaseURL";
 
@@ -92,25 +92,25 @@ fn item_data_transfer_mode<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DataTransfer)]
+#[webapi(interface = web_api_interfaces::DataTransfer, signature)]
 struct DataTransferPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = data_transfer_files_getter, enumerable)]
+    #[webapi(accessor_property, resolved_getter = data_transfer_files_getter, enumerable)]
     files: (),
-    #[webapi(accessor_property, getter = data_transfer_items_getter, enumerable)]
+    #[webapi(accessor_property, resolved_getter = data_transfer_items_getter, enumerable)]
     items: (),
-    #[webapi(accessor_property, getter = data_transfer_types_getter, enumerable)]
+    #[webapi(accessor_property, resolved_getter = data_transfer_types_getter, enumerable)]
     types: (),
     #[webapi(
         accessor_property = "dropEffect",
-        getter = data_transfer_drop_effect_getter,
-        setter = data_transfer_drop_effect_setter,
+        resolved_getter = data_transfer_drop_effect_getter,
+        resolved_setter = data_transfer_drop_effect_setter,
         enumerable
     )]
     drop_effect: (),
     #[webapi(
         accessor_property = "effectAllowed",
-        getter = data_transfer_effect_allowed_getter,
-        setter = data_transfer_effect_allowed_setter,
+        resolved_getter = data_transfer_effect_allowed_getter,
+        resolved_setter = data_transfer_effect_allowed_setter,
         enumerable
     )]
     effect_allowed: (),
@@ -126,26 +126,21 @@ struct DataTransferItemListObjectDeclaration<'s> {
     items: Vec<v8::Local<'s, v8::Value>>,
     #[webapi(slot = DATA_TRANSFER_ITEM_LIST_OWNER_SLOT)]
     owner: v8::Local<'s, v8::Object>,
-    #[webapi(
-        slot = DATA_TRANSFER_ITEM_LIST_INDEXED_LENGTH_SLOT,
-        constructor_default = 0.0
-    )]
-    indexed_length: f64,
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DataTransferItemList)]
+#[webapi(interface = web_api_interfaces::DataTransferItemList, signature)]
 struct DataTransferItemListPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = data_transfer_item_list_length_getter, enumerable)]
+    #[webapi(accessor_property, resolved_getter = data_transfer_item_list_length_getter, enumerable)]
     length: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DataTransferItem)]
+#[webapi(interface = web_api_interfaces::DataTransferItem, signature)]
 struct DataTransferItemPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = data_transfer_item_kind_getter, enumerable)]
+    #[webapi(accessor_property, resolved_getter = data_transfer_item_kind_getter, enumerable)]
     kind: (),
-    #[webapi(accessor_property = "type", getter = data_transfer_item_type_getter, enumerable)]
+    #[webapi(accessor_property = "type", resolved_getter = data_transfer_item_type_getter, enumerable)]
     item_type: (),
 }
 
@@ -189,13 +184,6 @@ struct DataTransferItemListAddStringArgs {
 }
 
 #[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "DataTransferItemList.item")]
-struct DataTransferItemListItemArgs {
-    #[webidl(required)]
-    index: u32,
-}
-
-#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DataTransferItemList.remove")]
 struct DataTransferItemListRemoveArgs {
     #[webidl(required)]
@@ -220,9 +208,13 @@ pub(super) fn install_data_transfer_template_bindings<'s>(
             );
         }
         "DataTransferItemList" => {
+            indexed_list::configure::<TransferItems>(template.instance_template(scope));
             DataTransferItemListPrototypeAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
+        }
+        "FileSystem" => {
+            moli_webapi::drag_data_values::install_file_system_template_bindings(scope, prototype);
         }
         "FileSystemEntry" => {
             moli_webapi::drag_data_values::install_file_system_entry_template_bindings(
@@ -419,65 +411,50 @@ impl<'s> DataTransferItemStore<'s> {
     }
 
     fn set_string_data(self, scope: &mut v8::PinScope<'s, '_>, mime_type: &str, data: &str) {
-        let _ = self.mutate(scope, |scope, item_array| {
-            for index in 0..item_array.length() {
-                let Some(existing) = item_array.get_index(scope, index) else {
-                    continue;
-                };
-                let Ok(existing) = v8::Local::<v8::Object>::try_from(existing) else {
-                    continue;
-                };
-                if item_kind(scope, existing).as_deref() != Some("string")
-                    || item_type(scope, existing).as_deref() != Some(mime_type)
-                {
-                    continue;
-                }
-                set_private_string(scope, existing, DATA_TRANSFER_ITEM_STRING_SLOT, data);
-                // Author replacement supplies a new string, not the native
-                // source's URL label or HTML provenance.
-                for slot in [
-                    DATA_TRANSFER_ITEM_TITLE_SLOT,
-                    DATA_TRANSFER_ITEM_BASE_URL_SLOT,
-                ] {
-                    set_private_value(scope, existing, slot, v8::undefined(scope).into());
-                }
-                return DataTransferItemListMutation::Changed(());
-            }
-
-            if append_string_item(scope, item_array, mime_type, data).is_some() {
-                DataTransferItemListMutation::Changed(())
-            } else {
-                DataTransferItemListMutation::Unchanged(())
-            }
+        let _ = self.mutate(scope, |scope, items| {
+            let Some(record) = build_data_transfer_item_for_string(scope, mime_type, data) else {
+                return DataTransferItemListMutation::Unchanged(());
+            };
+            // setData removes the old item and appends a fresh one. Publish the
+            // list once so retained views of other records keep their identity.
+            self.update_string_items(scope, items, Some(mime_type), Some(record))
         });
     }
 
     fn clear_string_data(self, scope: &mut v8::PinScope<'s, '_>, target_type: Option<&str>) {
-        let _ = self.mutate(scope, |scope, item_array| {
-            let next = v8::Array::new(scope, 0);
-            let mut next_index = 0u32;
-            let mut removed_item = false;
-            for index in 0..item_array.length() {
-                let Some(value) = item_array.get_index(scope, index) else {
-                    continue;
-                };
-                let Ok(item) = v8::Local::<v8::Object>::try_from(value) else {
-                    continue;
-                };
-                if clear_data_removes_item(&item_summary(scope, item), target_type) {
-                    disable_data_transfer_item(scope, item);
-                    removed_item = true;
-                    continue;
-                }
-                define_index_data_property(scope, next.into(), next_index, item.into());
-                next_index += 1;
-            }
-            if !removed_item {
-                return DataTransferItemListMutation::Unchanged(());
-            }
-            set_item_list_records(scope, self.item_list, next);
-            DataTransferItemListMutation::Changed(())
+        let _ = self.mutate(scope, |scope, items| {
+            self.update_string_items(scope, items, target_type, None)
         });
+    }
+
+    fn update_string_items(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        items: v8::Local<'s, v8::Array>,
+        target_type: Option<&str>,
+        replacement: Option<v8::Local<'s, v8::Object>>,
+    ) -> DataTransferItemListMutation<()> {
+        let mut retained = Vec::with_capacity(items.length() as usize + 1);
+        for index in 0..items.length() {
+            let Some(value) = items.get_index(scope, index) else {
+                continue;
+            };
+            if let Ok(item) = v8::Local::<v8::Object>::try_from(value)
+                && clear_data_removes_item(&item_summary(scope, item), target_type)
+            {
+                disable_data_transfer_item(scope, item);
+            } else {
+                retained.push(value);
+            }
+        }
+        if let Some(record) = replacement {
+            retained.push(record.into());
+        } else if retained.len() == items.length() as usize {
+            return DataTransferItemListMutation::Unchanged(());
+        }
+        let next = v8::Array::new_with_elements(scope, &retained);
+        set_item_list_records(scope, self.item_list, next);
+        DataTransferItemListMutation::Changed(())
     }
 
     fn remove(self, scope: &mut v8::PinScope<'s, '_>, index: u32) {
@@ -715,12 +692,49 @@ pub(in crate::context_bootstrap) fn data_transfer_constructor_callback<'s>(
     rv.set(args.this().into());
 }
 
+struct TransferItems;
+
+impl TransferItems {
+    fn views<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        list: v8::Local<'s, v8::Object>,
+    ) -> Option<v8::Local<'s, v8::Array>> {
+        let owner = item_list_owner(scope, list)?;
+        if !data_transfer_mode(scope, owner).can_read_types() {
+            return None;
+        }
+        item_list_array(scope, list)
+    }
+}
+
+impl IndexedList for TransferItems {
+    fn length<'s>(scope: &mut v8::PinScope<'s, '_>, list: v8::Local<'s, v8::Object>) -> u32 {
+        Self::views(scope, list).map_or(0, |views| views.length())
+    }
+
+    fn item<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        list: v8::Local<'s, v8::Object>,
+        index: u32,
+    ) -> Option<v8::Local<'s, v8::Value>> {
+        let views = Self::views(scope, list)?;
+        if index >= views.length() {
+            return None;
+        }
+        views.get_index(scope, index)
+    }
+}
+
 fn build_data_transfer_item_list_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    DataTransferItemListObjectDeclaration::new(owner)
-        .bind(scope)
+    web_api_interfaces::DataTransferItemList::DESCRIPTOR
+        .bind_indexed(
+            scope,
+            DataTransferItemListObjectDeclaration::new(owner),
+            indexed_list::configure::<TransferItems>,
+        )
         .ok()
 }
 
@@ -855,15 +869,6 @@ fn refresh_data_transfer_item_views<'s>(
     let Some(previous_views) = item_list_array(scope, item_list) else {
         return;
     };
-    let previous_length = private_number_property(
-        scope,
-        item_list,
-        DATA_TRANSFER_ITEM_LIST_INDEXED_LENGTH_SLOT,
-    )
-    .unwrap_or(0.0) as u32;
-    for index in 0..previous_length {
-        let _ = item_list.delete_index(scope, index);
-    }
     let mut views = Vec::new();
     let mut files = Vec::new();
     if mode.can_read_types()
@@ -877,6 +882,10 @@ fn refresh_data_transfer_item_views<'s>(
                 continue;
             };
             let view = find_item_view(scope, previous_views, record).or_else(|| {
+                // A borrowed add() or setData() can be running in a different
+                // realm. Only the new item belongs to the store's realm.
+                let context = owner.get_creation_context(scope)?;
+                let scope = &mut v8::ContextScope::new(scope, context);
                 DataTransferItemViewDeclaration::new(owner, record)
                     .bind(scope)
                     .ok()
@@ -884,7 +893,6 @@ fn refresh_data_transfer_item_views<'s>(
             let Some(view) = view else {
                 continue;
             };
-            define_index_data_property(scope, item_list, views.len() as u32, view.into());
             views.push(view.into());
             if item_kind(scope, view).as_deref() == Some("file")
                 && let Some(file) = item_file_object(scope, view)
@@ -908,12 +916,6 @@ fn refresh_data_transfer_item_views<'s>(
         item_list,
         DATA_TRANSFER_ITEM_LIST_ARRAY_SLOT,
         view_array.into(),
-    );
-    set_private_number(
-        scope,
-        item_list,
-        DATA_TRANSFER_ITEM_LIST_INDEXED_LENGTH_SLOT,
-        views.len() as f64,
     );
     if let Some(file_list) = get_private_object(scope, owner, DATA_TRANSFER_FILES_SLOT) {
         sync_file_list_contents(scope, file_list, &files);
@@ -947,6 +949,8 @@ fn ensure_data_transfer_types_snapshot<'s>(
     } else {
         Vec::new()
     };
+    let context = owner.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
     let types_array = crate::util::serialize_v8_array(scope, types.as_slice())
         .unwrap_or_else(|| v8::Array::new(scope, 0));
     types_array
@@ -958,40 +962,44 @@ fn ensure_data_transfer_types_snapshot<'s>(
 
 fn data_transfer_files_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = get_private_value(scope, args.this(), DATA_TRANSFER_FILES_SLOT)
+    let value = get_private_value(scope, instance.target(), DATA_TRANSFER_FILES_SLOT)
         .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
 }
 
 fn data_transfer_items_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = get_private_value(scope, args.this(), DATA_TRANSFER_ITEMS_SLOT)
+    let value = get_private_value(scope, instance.target(), DATA_TRANSFER_ITEMS_SLOT)
         .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
 }
 
 fn data_transfer_types_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = ensure_data_transfer_types_snapshot(scope, args.this())
+    let value = ensure_data_transfer_types_snapshot(scope, instance.target())
         .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
 }
 
 fn data_transfer_drop_effect_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = private_string_property(scope, args.this(), DATA_TRANSFER_DROP_EFFECT_SLOT)
+    let value = private_string_property(scope, instance.target(), DATA_TRANSFER_DROP_EFFECT_SLOT)
         .and_then(|value| v8_string(scope, &value).map(Into::into))
         .unwrap_or_else(|| v8str(scope, "none").into());
     rv.set(value);
@@ -999,6 +1007,7 @@ fn data_transfer_drop_effect_getter<'s>(
 
 fn data_transfer_drop_effect_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1013,22 +1022,25 @@ fn data_transfer_drop_effect_setter<'s>(
             return;
         }
     };
-    native_set_drag_drop_effect(scope, args.this(), &value);
+    native_set_drag_drop_effect(scope, instance.target(), &value);
 }
 
 fn data_transfer_effect_allowed_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = private_string_property(scope, args.this(), DATA_TRANSFER_EFFECT_ALLOWED_SLOT)
-        .and_then(|value| v8_string(scope, &value).map(Into::into))
-        .unwrap_or_else(|| v8str(scope, "uninitialized").into());
+    let value =
+        private_string_property(scope, instance.target(), DATA_TRANSFER_EFFECT_ALLOWED_SLOT)
+            .and_then(|value| v8_string(scope, &value).map(Into::into))
+            .unwrap_or_else(|| v8str(scope, "uninitialized").into());
     rv.set(value);
 }
 
 fn data_transfer_effect_allowed_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1043,14 +1055,16 @@ fn data_transfer_effect_allowed_setter<'s>(
             return;
         }
     };
-    if valid_effect_allowed(&value) && data_transfer_mode(scope, args.this()).can_write_data() {
+    if valid_effect_allowed(&value) && data_transfer_mode(scope, instance.target()).can_write_data()
+    {
         set_private_string(
             scope,
-            args.this(),
+            instance.target(),
             DATA_TRANSFER_EFFECT_ALLOWED_SLOT,
             &value,
         );
-        if let Some(store) = get_private_object(scope, args.this(), DATA_TRANSFER_STORE_SLOT) {
+        if let Some(store) = get_private_object(scope, instance.target(), DATA_TRANSFER_STORE_SLOT)
+        {
             set_private_string(scope, store, DATA_TRANSFER_EFFECT_ALLOWED_SLOT, &value);
         }
     }
@@ -1058,10 +1072,11 @@ fn data_transfer_effect_allowed_setter<'s>(
 
 fn data_transfer_item_kind_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = item_kind(scope, args.this())
+    let value = item_kind(scope, instance.target())
         .and_then(|value| v8_string(scope, &value).map(Into::into))
         .unwrap_or_else(|| v8str(scope, "").into());
     rv.set(value);
@@ -1069,10 +1084,11 @@ fn data_transfer_item_kind_getter<'s>(
 
 fn data_transfer_item_type_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = item_type(scope, args.this())
+    let value = item_type(scope, instance.target())
         .and_then(|value| v8_string(scope, &value).map(Into::into))
         .unwrap_or_else(|| v8str(scope, "").into());
     rv.set(value);
@@ -1080,15 +1096,12 @@ fn data_transfer_item_type_getter<'s>(
 
 fn data_transfer_item_list_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = item_list_owner(scope, args.this())
-        .filter(|owner| data_transfer_mode(scope, *owner).can_read_types())
-        .and_then(|_| item_list_array(scope, args.this()))
-        .map(|items| items.length())
-        .unwrap_or(0);
-    rv.set(v8::Number::new(scope, length as f64).into());
+    let length = TransferItems::length(scope, instance.target());
+    rv.set_uint32(length);
 }
 
 /// Reads an event view without consulting author-visible methods or properties.
@@ -1125,13 +1138,14 @@ pub(crate) fn native_data_transfer_get_data<'s>(
 
 pub(crate) fn data_transfer_get_data_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<DataTransferGetDataArgs>(scope, &args) else {
         return;
     };
-    let value = native_data_transfer_get_data(scope, args.this(), &parsed.format);
+    let value = native_data_transfer_get_data(scope, instance.target(), &parsed.format);
     rv.set(
         v8_string(scope, &value)
             .unwrap_or_else(|| v8str(scope, ""))
@@ -1141,6 +1155,7 @@ pub(crate) fn data_transfer_get_data_callback<'s>(
 
 pub(crate) fn data_transfer_set_data_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1149,7 +1164,7 @@ pub(crate) fn data_transfer_set_data_callback<'s>(
     };
     let normalized_type = normalize_drag_data_type(&parsed.format);
     let value = parsed.data;
-    let Some(store) = DataTransferItemStore::for_owner(scope, args.this()) else {
+    let Some(store) = DataTransferItemStore::for_owner(scope, instance.target()) else {
         return;
     };
     store.set_string_data(scope, &normalized_type, &value);
@@ -1157,6 +1172,7 @@ pub(crate) fn data_transfer_set_data_callback<'s>(
 
 pub(crate) fn data_transfer_clear_data_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1164,7 +1180,7 @@ pub(crate) fn data_transfer_clear_data_callback<'s>(
         return;
     };
     let target_type = parsed.format.as_deref().map(normalize_drag_data_type);
-    let Some(store) = DataTransferItemStore::for_owner(scope, args.this()) else {
+    let Some(store) = DataTransferItemStore::for_owner(scope, instance.target()) else {
         return;
     };
     store.clear_string_data(scope, target_type.as_deref());
@@ -1172,10 +1188,11 @@ pub(crate) fn data_transfer_clear_data_callback<'s>(
 
 pub(crate) fn data_transfer_item_list_add_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let store = DataTransferItemStore::new(args.this());
+    let store = DataTransferItemStore::new(instance.target());
     let item = if args.length() >= 2 {
         let Some(parsed) = webidl::parse_args::<DataTransferItemListAddStringArgs>(scope, &args)
         else {
@@ -1183,7 +1200,7 @@ pub(crate) fn data_transfer_item_list_add_callback<'s>(
         };
         let mime_type = normalize_drag_data_type(&parsed.item_type);
         let data = parsed.data;
-        if !item_list_owner(scope, args.this())
+        if !item_list_owner(scope, instance.target())
             .is_some_and(|owner| data_transfer_mode(scope, owner).can_write_data())
         {
             rv.set(v8::null(scope).into());
@@ -1204,7 +1221,7 @@ pub(crate) fn data_transfer_item_list_add_callback<'s>(
         else {
             return;
         };
-        if !item_list_owner(scope, args.this())
+        if !item_list_owner(scope, instance.target())
             .is_some_and(|owner| data_transfer_mode(scope, owner).can_write_data())
         {
             rv.set(v8::null(scope).into());
@@ -1225,62 +1242,40 @@ pub(crate) fn data_transfer_item_list_add_callback<'s>(
     );
 }
 
-pub(crate) fn data_transfer_item_list_item_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(parsed) = webidl::parse_args::<DataTransferItemListItemArgs>(scope, &args) else {
-        return;
-    };
-    if !item_list_owner(scope, args.this())
-        .is_some_and(|owner| data_transfer_mode(scope, owner).can_read_types())
-    {
-        rv.set(v8::null(scope).into());
-        return;
-    }
-    let Some(value) = args.this().get_index(scope, parsed.index) else {
-        rv.set(v8::null(scope).into());
-        return;
-    };
-    if value.is_undefined() {
-        rv.set(v8::null(scope).into());
-        return;
-    }
-    rv.set(value);
-}
-
 pub(crate) fn data_transfer_item_list_remove_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<DataTransferItemListRemoveArgs>(scope, &args) else {
         return;
     };
-    if !item_list_owner(scope, args.this())
+    if !item_list_owner(scope, instance.target())
         .is_some_and(|owner| data_transfer_mode(scope, owner).can_write_data())
     {
         throw_dom_exception(scope, "InvalidStateError", 11, "The list is not writable.");
         return;
     }
-    DataTransferItemStore::new(args.this()).remove(scope, parsed.index);
+    DataTransferItemStore::new(instance.target()).remove(scope, parsed.index);
 }
 
 pub(crate) fn data_transfer_item_list_clear_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    DataTransferItemStore::new(args.this()).clear(scope);
+    DataTransferItemStore::new(instance.target()).clear(scope);
 }
 
 pub(crate) fn data_transfer_item_get_as_file_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(file) = item_file_object(scope, args.this()) {
+    if let Some(file) = item_file_object(scope, instance.target()) {
         rv.set(file.into());
     } else {
         rv.set(v8::null(scope).into());
@@ -1289,14 +1284,15 @@ pub(crate) fn data_transfer_item_get_as_file_callback<'s>(
 
 pub(crate) fn data_transfer_item_webkit_get_as_entry_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(entry) = item_entry_object(scope, args.this()) {
+    if let Some(entry) = item_entry_object(scope, instance.target()) {
         rv.set(entry.into());
         return;
     }
-    let Some(file) = item_file_object(scope, args.this()) else {
+    let Some(file) = item_file_object(scope, instance.target()) else {
         rv.set(v8::null(scope).into());
         return;
     };

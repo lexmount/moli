@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn materialized_attributes_keep_distinct_prototypes_after_round_trip_adoption() {
+    let mut vm = new_parsed_test_vm(
+        "https://adopt-attributes-round-trip.test/base.html",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector('iframe').contentWindow;
+  const el = child.document.createElement('i');
+  el.setAttribute('a', 'old');
+  const a = el.getAttributeNode('a');
+  document.adoptNode(el);
+  const moved = a.ownerDocument === document;
+  const b = document.createAttribute('b');
+  el.setAttributeNode(b);
+  child.document.adoptNode(el);
+  return [
+    moved, el.getAttributeNode('a') === a, a.ownerDocument === child.document,
+    a instanceof child.Attr, el.getAttributeNode('b') === b,
+    b.ownerDocument === child.document, b instanceof Attr,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("track attributes from both realms through round-trip adoption");
+    assert_eq!(result, "true|true|true|true|true|true|true");
+}
+
+#[test]
 fn document_attribute_factory_realms() {
     let mut vm = new_parsed_test_vm(
         "https://factory-realms.test/",
@@ -66,4 +97,29 @@ fn detached_document_attribute_factories_allocate_in_the_document_realm() {
         }
         return true;
     })()"#).unwrap(), "true");
+}
+
+#[test]
+fn window_named_node_map_keeps_named_and_indexed_handlers() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const el = other.document.createElement('div');
+        el.setAttribute('title', 'hello');
+        el.setAttribute('class', 'x');
+        const map = el.attributes;
+        const proto = realm.NamedNodeMap.prototype;
+        const length = Object.getOwnPropertyDescriptor(proto, 'length').get;
+        check(realm, map, length);
+        check(realm, map, proto.item);
+        check(realm, map, proto.getNamedItem);
+        Object.setPrototypeOf(map, null);
+        const title = el.getAttributeNode('title');
+        assert(length.call(map) === 2 && map[0] === title && map.title === title, 'attributes: handlers');
+        assert(proto.removeNamedItem.call(map, 'title') === title, 'attributes: removal');
+        assert(map.title === undefined && map[0] === el.getAttributeNode('class'), 'attributes: live');
+        assert(proto.setNamedItem.call(map, title) === null, 'attributes: reinsert');
+        assert(proto.item.call(map, 1) === title && map.title === title, 'attributes: readback');
+        assert(el.attributes === map && Object.getPrototypeOf(map) === null, 'attributes: identity');
+        "#,
+    );
 }

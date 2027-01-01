@@ -17,8 +17,8 @@ struct ClassListItemArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DOMTokenList")]
 struct ClassListTokenArgs {
-    #[webidl(required)]
-    token: String,
+    #[webidl(required, converter = "dom_string16")]
+    token: Vec<u16>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -80,7 +80,7 @@ const LINK_REL_LIST_SUPPORTED_TOKENS: &[&str] = &[
 
 const NAVIGATION_REL_LIST_SUPPORTED_TOKENS: &[&str] = &["noreferrer", "noopener", "opener"];
 
-fn rel_list_supports_token(runtime: &PageScriptHost, handle: DomHandle, token: &str) -> bool {
+fn rel_list_supports_token(runtime: &PageScriptHost, handle: DomHandle, token: &[u16]) -> bool {
     let supported_tokens = if runtime.dom_host().is_html_element_named(handle, "link") {
         LINK_REL_LIST_SUPPORTED_TOKENS
     } else if ["a", "area", "form"]
@@ -90,7 +90,7 @@ fn rel_list_supports_token(runtime: &PageScriptHost, handle: DomHandle, token: &
             .dom_host()
             .node(handle)
             .and_then(|node| node.as_element())
-            .is_some_and(|element| element.is_svg_element("a"))
+            .is_some_and(|element| element.is_svg_element("a") || element.is_mathml_element("a"))
     {
         NAVIGATION_REL_LIST_SUPPORTED_TOKENS
     } else {
@@ -98,7 +98,14 @@ fn rel_list_supports_token(runtime: &PageScriptHost, handle: DomHandle, token: &
     };
     supported_tokens
         .iter()
-        .any(|supported| token.eq_ignore_ascii_case(supported))
+        .any(|supported| token_matches_ascii_case_insensitively(token, supported))
+}
+
+fn token_matches_ascii_case_insensitively(token: &[u16], supported: &str) -> bool {
+    token.len() == supported.len()
+        && token.iter().zip(supported.bytes()).all(|(&unit, byte)| {
+            u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(&byte))
+        })
 }
 
 pub(super) fn class_list_item_callback<'s>(
@@ -298,7 +305,7 @@ pub(super) fn class_list_supports_callback<'s>(
         rv.set_bool(false);
         return;
     };
-    match kind {
+    let supported: &[&str] = match kind {
         DomTokenListKind::Class
         | DomTokenListKind::Part
         | DomTokenListKind::HtmlFor
@@ -306,11 +313,34 @@ pub(super) fn class_list_supports_callback<'s>(
             throw_type_error(scope, "DOMTokenList has no supported tokens.");
             return;
         }
-        DomTokenListKind::Rel => {}
-    }
-    rv.set_bool(rel_list_supports_token(
-        unsafe { &*runtime_ptr },
-        handle,
-        &parsed.token,
-    ));
+        DomTokenListKind::Controls => &[
+            "nodownload",
+            "nofullscreen",
+            "noplaybackrate",
+            "noremoteplayback",
+        ],
+        // HTML limits supports() to tokens implemented by this user agent.
+        // Keep this list in sync with document_sandbox_policy_from_attribute.
+        DomTokenListKind::Sandbox => &[
+            "allow-downloads",
+            "allow-modals",
+            "allow-popups-to-escape-sandbox",
+            "allow-same-origin",
+            "allow-scripts",
+            "allow-top-navigation",
+        ],
+        DomTokenListKind::Rel => {
+            rv.set_bool(rel_list_supports_token(
+                unsafe { &*runtime_ptr },
+                handle,
+                &parsed.token,
+            ));
+            return;
+        }
+    };
+    rv.set_bool(
+        supported
+            .iter()
+            .any(|token| token_matches_ascii_case_insensitively(&parsed.token, token)),
+    );
 }

@@ -22,7 +22,7 @@ use std::sync::Arc;
 #[cfg(all(target_os = "ios", target_arch = "aarch64", target_abi = ""))]
 mod ios;
 
-pub(super) fn paint_text_shadow(
+pub(crate) fn paint_text_shadow(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
     shadow: &PaintTextShadow,

@@ -9,38 +9,38 @@ use moli_webapi::interface_constants::XmlHttpRequestConstantsDeclaration;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::XMLHttpRequest, enumerable)]
+#[webapi(interface = web_api_interfaces::XMLHttpRequest, enumerable, signature)]
 struct XmlHttpRequestPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = xhr_number_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = xhr_number_getter, data = callback_data_index_value(scope, 0))]
     ready_state: (),
-    #[webapi(accessor_property, getter = xhr_number_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = xhr_number_getter, data = callback_data_index_value(scope, 1))]
     status: (),
-    #[webapi(accessor_property, getter = xhr_string_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = xhr_string_getter, data = callback_data_index_value(scope, 2))]
     status_text: (),
-    #[webapi(accessor_property, getter = xhr_response_text_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = xhr_response_text_getter, data = callback_data_index_value(scope, 3))]
     response_text: (),
     #[webapi(
         accessor_property,
-        getter = xhr_string_getter,
-        setter = xhr_response_type_setter,
+        resolved_getter = xhr_string_getter,
+        resolved_setter = xhr_response_type_setter,
         data = callback_data_index_value(scope, 4)
     )]
     response_type: (),
-    #[webapi(accessor_property = "responseURL", getter = xhr_string_getter, data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property = "responseURL", resolved_getter = xhr_string_getter, data = callback_data_index_value(scope, 5))]
     response_url: (),
-    #[webapi(accessor_property, getter = xhr_response_getter, data = callback_data_index_value(scope, 6))]
+    #[webapi(accessor_property, resolved_getter = xhr_response_getter, data = callback_data_index_value(scope, 6))]
     response: (),
     #[webapi(
         accessor_property,
-        getter = xhr_number_getter,
-        setter = xhr_timeout_setter,
+        resolved_getter = xhr_number_getter,
+        resolved_setter = xhr_timeout_setter,
         data = callback_data_index_value(scope, 8)
     )]
     timeout: (),
     #[webapi(
         accessor_property,
-        getter = xhr_bool_getter,
-        setter = xhr_with_credentials_setter,
+        resolved_getter = xhr_bool_getter,
+        resolved_setter = xhr_with_credentials_setter,
         data = callback_data_index_value(scope, 9)
     )]
     with_credentials: (),
@@ -51,19 +51,19 @@ struct XmlHttpRequestPrototypeAccessorsDeclaration {
         data = callback_data_index_value(scope, 10)
     )]
     onreadystatechange: (),
-    #[webapi(accessor_property, getter = xhr_upload_getter, data = callback_data_index_value(scope, 11))]
+    #[webapi(accessor_property, resolved_getter = xhr_upload_getter, data = callback_data_index_value(scope, 11))]
     upload: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::XMLHttpRequest, enumerable)]
+#[webapi(interface = web_api_interfaces::XMLHttpRequest, enumerable, signature)]
 struct XmlHttpRequestResponseXmlAccessorDeclaration {
-    #[webapi(accessor_property = "responseXML", getter = xhr_response_xml_getter, data = callback_data_index_value(scope, 7))]
+    #[webapi(accessor_property = "responseXML", resolved_getter = xhr_response_xml_getter, data = callback_data_index_value(scope, 7))]
     response_xml: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::XMLHttpRequestEventTarget, enumerable)]
+#[webapi(interface = web_api_interfaces::XMLHttpRequestEventTarget, enumerable, signature)]
 struct XmlHttpRequestEventTargetPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, getter = xhr_value_getter, setter = xhr_value_setter, data = callback_data_index_value(scope, 12))]
     onload: (),
@@ -135,12 +135,13 @@ pub(crate) fn install_window_xml_http_request_template_bindings<'s>(
     );
 }
 
-fn xhr_number_getter(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+fn xhr_number_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let Some(key) = callback_data_item(
         scope,
         &args,
@@ -154,12 +155,13 @@ fn xhr_number_getter(
     rv.set(v8::Number::new(scope, value).into());
 }
 
-fn xhr_string_getter(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+fn xhr_string_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let Some(key) = callback_data_item(
         scope,
         &args,
@@ -186,12 +188,13 @@ fn xhr_string_getter(
     );
 }
 
-fn xhr_response_text_getter(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+fn xhr_response_text_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let response_type = xhr_state_string_property(scope, xhr, XHR_RESPONSE_TYPE_SLOT)
         .as_deref()
         .and_then(XmlHttpRequestResponseType::parse)
@@ -209,12 +212,13 @@ fn xhr_response_text_getter(
     xhr_value_getter(scope, args, rv);
 }
 
-fn xhr_response_getter(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+fn xhr_response_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let response_type = xhr_state_string_property(scope, xhr, XHR_RESPONSE_TYPE_SLOT)
         .as_deref()
         .and_then(XmlHttpRequestResponseType::parse)
@@ -230,12 +234,13 @@ fn xhr_response_getter(
     xhr_value_getter(scope, args, rv);
 }
 
-fn xhr_response_xml_getter(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+fn xhr_response_xml_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let response_type = xhr_state_string_property(scope, xhr, XHR_RESPONSE_TYPE_SLOT)
         .as_deref()
         .and_then(XmlHttpRequestResponseType::parse)
@@ -253,12 +258,13 @@ fn xhr_response_xml_getter(
     xhr_value_getter(scope, args, rv);
 }
 
-fn xhr_bool_getter(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+fn xhr_bool_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let Some(key) = callback_data_item(
         scope,
         &args,
@@ -272,12 +278,12 @@ fn xhr_bool_getter(
     rv.set(v8::Boolean::new(scope, value).into());
 }
 
-fn xhr_value_getter(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+fn xhr_value_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = args.this();
     let Some(key) = callback_data_item(
         scope,
         &args,
@@ -294,12 +300,13 @@ fn xhr_value_getter(
     );
 }
 
-fn xhr_upload_getter(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+fn xhr_upload_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     rv.set(
         xhr_upload_object(scope, xhr)
             .map(|object| object.into())
@@ -309,10 +316,11 @@ fn xhr_upload_getter(
 
 fn xhr_timeout_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let Some(parsed) = webidl::parse_args::<XhrTimeoutArgs>(scope, &args) else {
         return;
     };
@@ -332,10 +340,11 @@ fn xhr_timeout_setter<'s>(
 
 fn xhr_response_type_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let Some(parsed) = webidl::parse_args::<XhrResponseTypeArgs>(scope, &args) else {
         return;
     };
@@ -370,10 +379,11 @@ fn xhr_response_type_setter<'s>(
 
 fn xhr_with_credentials_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     let ready_state = xhr_ready_state(scope, xhr);
     let send_flag = xhr_state_bool_property(scope, xhr, XHR_SEND_FLAG_SLOT).unwrap_or(false);
     if ready_state != XhrReadyState::Unsent && (ready_state != XhrReadyState::Opened || send_flag) {
@@ -394,7 +404,7 @@ fn xhr_value_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = args.this();
     let Some(key) = callback_data_item(
         scope,
         &args,

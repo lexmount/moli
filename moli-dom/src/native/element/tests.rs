@@ -28,6 +28,52 @@ fn ordinary_elements_keep_control_state_unmaterialized_until_needed() {
 }
 
 #[test]
+fn prefix_lifetime_is_independent_of_other_rare_fields_and_clones() {
+    let mut original = Element::new(
+        "leaf".to_owned(),
+        "urn:tree".to_owned(),
+        Some("long-prefix".to_owned()),
+        Vec::new(),
+    );
+    let mut cloned = original.clone();
+    assert!(original.rare_data.is_materialized());
+    assert!(!original.set_prefix(Some("long-prefix".to_owned())));
+    assert!(original.set_prefix(None));
+    assert!(!original.rare_data.is_materialized());
+    assert_eq!(original.qualified_name(), "leaf");
+    assert_eq!(cloned.prefix(), Some("long-prefix"));
+    assert_eq!(cloned.qualified_name(), "long-prefix:leaf");
+    assert!(cloned.set_custom_element_is_name(Some("x-leaf".to_owned())));
+    assert!(cloned.set_prefix(None));
+    assert_eq!(cloned.custom_element_is_name(), Some("x-leaf"));
+
+    // An explicit empty prefix is still observable through prefix(), even
+    // though it does not contribute a colon to the qualified name.
+    assert!(cloned.set_prefix(Some(String::new())));
+    assert!(cloned.set_custom_element_is_name(None));
+    assert_eq!(cloned.prefix(), Some(""));
+    assert_eq!(cloned.qualified_name(), "leaf");
+    assert!(cloned.set_prefix(None));
+    assert!(!cloned.rare_data.is_materialized());
+}
+
+#[test]
+fn html_creation_folds_ascii_only_and_cloning_the_name_starts_fresh() {
+    let mut source = Element::new_html("An-EXAMPLE-Élément");
+    assert_eq!(source.local_name(), "an-example-Élément");
+    assert_eq!(source.namespace(), "http://www.w3.org/1999/xhtml");
+    assert_eq!(source.custom_element_state(), CustomElementState::Undefined);
+    assert!(source.set_prefix(Some("MiXeD".to_owned())));
+    assert!(source.set_attribute("id".to_owned(), String::new(), None, "source".to_owned()));
+    assert!(source.set_scroll_left(17.0));
+    let copy = source.clone_name_only();
+    assert_eq!(copy.qualified_name(), "MiXeD:an-example-Élément");
+    assert_eq!(copy.custom_element_state(), CustomElementState::Undefined);
+    assert!(!copy.has_attributes());
+    assert_eq!(copy.scroll_left(), 0.0);
+}
+
+#[test]
 fn stateful_element_kinds_materialize_control_state_during_construction() {
     for local_name in ["input", "textarea", "option", "audio", "video", "script"] {
         let element = Element::new_html(local_name);
@@ -240,6 +286,8 @@ fn html_element_interface_name_covers_replay_tags() {
     assert_eq!(html_element_interface_name("tr"), "HTMLTableRowElement");
     assert_eq!(html_element_interface_name("slot"), "HTMLSlotElement");
     assert_eq!(html_element_interface_name("applet"), "HTMLUnknownElement");
+    assert_eq!(html_element_interface_name("menubar"), "HTMLMenuBarElement");
+    assert_eq!(html_element_interface_name("submenu"), "HTMLSubMenuElement");
     assert_eq!(
         html_element_interface_name("menuitem"),
         "HTMLUnknownElement"
@@ -250,6 +298,9 @@ fn html_element_interface_name_covers_replay_tags() {
     assert_eq!(html_element_interface_name("unknown"), "HTMLUnknownElement");
     assert_eq!(html_element_interface_name("hi"), "HTMLUnknownElement");
     assert_eq!(html_element_interface_name("x-foo"), "HTMLElement");
+    assert_eq!(html_element_interface_name("sPan"), "HTMLUnknownElement");
+    assert_eq!(html_element_interface_name("x-Foo"), "HTMLUnknownElement");
+    assert_eq!(html_element_interface_name("x-名"), "HTMLElement");
 }
 
 #[test]
@@ -386,7 +437,9 @@ fn svg_text_content_role_covers_text_tspan_and_text_path() {
 }
 
 #[test]
-fn mathml_element_interface_name_uses_mathml_element() {
+fn mathml_element_interface_name_distinguishes_lowercase_anchors() {
+    assert_eq!(mathml_element_interface_name("a"), "MathMLAnchorElement");
+    assert_eq!(mathml_element_interface_name("A"), "MathMLElement");
     assert_eq!(mathml_element_interface_name("math"), "MathMLElement");
     assert_eq!(mathml_element_interface_name("mrow"), "MathMLElement");
 }
@@ -519,6 +572,61 @@ fn parser_created_link_processing_state_is_consumed_at_children_finish() {
 }
 
 #[test]
+fn namespaced_input_attributes_do_not_change_the_type_or_value_mode() {
+    let mut input = Element::new_html("input");
+    input.set_attribute_ns(
+        "type".to_owned(),
+        "urn:foreign".to_owned(),
+        None,
+        "checkbox".to_owned(),
+    );
+    input.set_attribute_ns(
+        "value".to_owned(),
+        "urn:foreign".to_owned(),
+        None,
+        "foreign".to_owned(),
+    );
+    assert_eq!(input.input_type(), super::InputType::Text);
+    assert_eq!(input.input_value(), "");
+    input.set_attribute_ns(
+        "type".to_owned(),
+        String::new(),
+        None,
+        "checkbox".to_owned(),
+    );
+    assert_eq!(input.input_value(), "on");
+    assert!(input.set_input_value("native"));
+    assert!(!input.input_value_dirty());
+    assert_eq!(input.input_value(), "native");
+    assert_eq!(input.attribute_ns("urn:foreign", "value"), Some("foreign"));
+    assert_eq!(input.attribute_ns("", "value"), Some("native"));
+    input.remove_attribute_ns("urn:foreign", "type");
+    assert_eq!(input.input_type(), super::InputType::Checkbox);
+}
+
+#[test]
+fn native_input_values_reflect_only_in_default_modes() {
+    use crate::native::{DomHost, NativeDom};
+
+    let url = url::Url::parse("https://input.test/").unwrap();
+    let mut host = DomHost::from_dom(NativeDom::new_html(url));
+    for kind in ["checkbox", "radio", "hidden", "submit", "text"] {
+        let input = host.create_element("input");
+        host.set_attribute(input, "type", kind);
+        host.set_attribute(input, "value", "initial");
+        assert!(host.set_input_value(input, "next"), "{kind}");
+        let element = host.node(input).unwrap().as_element().unwrap();
+        assert_eq!(element.input_value(), "next", "{kind}");
+        assert_eq!(element.input_value_dirty(), kind == "text", "{kind}");
+        assert_eq!(
+            element.attribute_ns("", "value"),
+            Some(if kind == "text" { "initial" } else { "next" }),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
 fn email_multiple_attribute_resanitizes_dirty_value() {
     let mut input = Element::new_html("input");
     assert!(input.set_attribute("type".to_owned(), String::new(), None, "email".to_owned()));
@@ -605,12 +713,22 @@ fn range_value_setters_use_element_bounds_and_step_authority() {
 #[test]
 fn parser_input_finalization_preserves_dirty_values_and_skips_other_elements() {
     let mut input = Element::new_html("input");
-    input.set_attribute("type".into(), String::new(), None, "hidden".into());
+    input.set_attribute("type".into(), String::new(), None, "text".into());
     input.set_attribute("value".into(), String::new(), None, "default".into());
     input.set_input_value(" edited\nvalue ");
     assert!(!input.resanitize_input_value_after_parser_attributes());
-    assert_eq!(input.input_value(), " edited\nvalue ");
+    assert_eq!(input.input_value(), " editedvalue ");
     assert!(input.input_value_dirty());
+    assert_eq!(input.attribute("value"), Some("default"));
+
+    let mut hidden = Element::new_html("input");
+    hidden.set_attribute("type".into(), String::new(), None, "hidden".into());
+    hidden.set_input_value(" edited\nvalue ");
+    assert!(!hidden.input_value_dirty());
+    hidden.resanitize_input_value_after_parser_attributes();
+    assert_eq!(hidden.input_value(), " edited\nvalue ");
+    assert_eq!(hidden.attribute("value"), Some(" edited\nvalue "));
+
     let mut div = Element::new_html("div");
     assert!(!div.resanitize_input_value_after_parser_attributes());
     assert!(!div.rare_data.is_materialized());

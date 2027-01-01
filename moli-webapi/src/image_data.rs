@@ -30,39 +30,39 @@ struct ImageDataObjectDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ImageData)]
+#[webapi(interface = web_api_interfaces::ImageData, signature)]
 struct ImageDataPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = image_data_getter_callback,
+        resolved_getter = image_data_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     width: (),
     #[webapi(
         accessor_property,
-        getter = image_data_getter_callback,
+        resolved_getter = image_data_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     height: (),
     #[webapi(
         accessor_property,
-        getter = image_data_getter_callback,
+        resolved_getter = image_data_getter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     data: (),
     #[webapi(
         accessor_property,
-        getter = image_data_getter_callback,
+        resolved_getter = image_data_getter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
     color_space: (),
     #[webapi(
         accessor_property,
-        getter = image_data_getter_callback,
+        resolved_getter = image_data_getter_callback,
         data = callback_data_index_value(scope, 4),
         enumerable
     )]
@@ -155,15 +155,14 @@ pub fn image_data_constructor_callback<'s>(
         return;
     }
 
-    let Some((data, width, height, color_space)) = image_data_constructor_parts(scope, &args)
-    else {
+    let Some((declaration, settings)) = image_data_constructor_parts(scope, &args) else {
         return;
     };
 
-    color_space
+    settings
         .initialize_snapshot(scope, args.this())
         .expect("ImageData settings");
-    ImageDataObjectDeclaration::new(width, height, "rgba-unorm8", data)
+    declaration
         .initialize(scope, args.this())
         .expect("ImageData declaration should initialize object");
     rv.set(args.this().into());
@@ -179,6 +178,7 @@ pub fn install_image_data_template_bindings<'s>(
 
 fn image_data_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -191,20 +191,23 @@ fn image_data_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let value =
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into());
+    let value = get_private_value(scope, instance.target(), slot)
+        .unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
+}
+
+fn rgba8_declaration<'s>(
+    width: u32,
+    height: u32,
+    data: v8::Local<'s, v8::Uint8ClampedArray>,
+) -> ImageDataObjectDeclaration<'s> {
+    ImageDataObjectDeclaration::new(width, height, "rgba-unorm8", data)
 }
 
 fn image_data_constructor_parts<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<(
-    v8::Local<'s, v8::Uint8ClampedArray>,
-    u32,
-    u32,
-    ImageDataSettingsMembers,
-)> {
+) -> Option<(ImageDataObjectDeclaration<'s>, ImageDataSettingsMembers)> {
     // Four arguments select the data overload before any numeric conversion.
     let has_data = args.get(0).is_uint8_clamped_array();
     if args.length() >= 4 || has_data {
@@ -240,7 +243,10 @@ fn image_data_constructor_parts<'s>(
             throw_image_data_index_size_error(scope);
             return None;
         }
-        return Some((data, parsed.width, height, parsed.settings));
+        return Some((
+            rgba8_declaration(parsed.width, height, data),
+            parsed.settings,
+        ));
     }
     let parsed = webidl::parse_args::<ImageDataSizeArgs>(scope, args)?;
     if parsed.width == 0 || parsed.height == 0 {
@@ -249,7 +255,10 @@ fn image_data_constructor_parts<'s>(
     }
     let len = image_data_expected_len(scope, parsed.width, parsed.height)?;
     let data = new_uint8_clamped_array_from_bytes(scope, vec![0; len])?;
-    Some((data, parsed.width, parsed.height, parsed.settings))
+    Some((
+        rgba8_declaration(parsed.width, parsed.height, data),
+        parsed.settings,
+    ))
 }
 
 const IMAGE_DATA_ATTRIBUTE_SLOTS: &[&str] = &[
@@ -334,9 +343,7 @@ fn bind_image_data<'s>(
         return None;
     }
     let data = new_uint8_clamped_array_from_bytes(scope, bytes)?;
-    let image = ImageDataObjectDeclaration::new(width, height, "rgba-unorm8", data)
-        .bind(scope)
-        .ok()?;
+    let image = rgba8_declaration(width, height, data).bind(scope).ok()?;
     ImageDataSettingsMembers { color_space }.initialize_snapshot(scope, image)?;
     Some(image)
 }

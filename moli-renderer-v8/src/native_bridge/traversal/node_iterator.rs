@@ -7,10 +7,11 @@ use crate::native_bridge::bridge::throw_dom_exception;
 
 pub(super) fn node_iterator_root_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
+    let holder = instance.target();
     let Some(snapshot) = node_iterator_snapshot_from_object(scope, holder) else {
         rv.set_null();
         return;
@@ -26,10 +27,11 @@ pub(super) fn node_iterator_root_getter<'s>(
 
 pub(super) fn node_iterator_what_to_show_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
+    let holder = instance.target();
     let Some(snapshot) = node_iterator_snapshot_from_object(scope, holder) else {
         rv.set_null();
         return;
@@ -39,10 +41,11 @@ pub(super) fn node_iterator_what_to_show_getter<'s>(
 
 pub(super) fn node_iterator_filter_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
+    let holder = instance.target();
     let Some(snapshot) = node_iterator_snapshot_from_object(scope, holder) else {
         rv.set_null();
         return;
@@ -56,10 +59,11 @@ pub(super) fn node_iterator_filter_getter<'s>(
 
 pub(super) fn node_iterator_reference_node_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
+    let holder = instance.target();
     let Some(snapshot) = node_iterator_snapshot_from_object(scope, holder) else {
         rv.set_null();
         return;
@@ -75,10 +79,11 @@ pub(super) fn node_iterator_reference_node_getter<'s>(
 
 pub(super) fn node_iterator_pointer_before_reference_node_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
+    let holder = instance.target();
     let Some(snapshot) = node_iterator_snapshot_from_object(scope, holder) else {
         rv.set_bool(false);
         return;
@@ -88,18 +93,20 @@ pub(super) fn node_iterator_pointer_before_reference_node_getter<'s>(
 
 pub(super) fn node_iterator_next_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    traverse_callback(scope, args.this(), rv, IteratorDirection::Forward);
+    traverse_callback(scope, instance.target(), rv, IteratorDirection::Forward);
 }
 
 pub(super) fn node_iterator_previous_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    traverse_callback(scope, args.this(), rv, IteratorDirection::Backward);
+    traverse_callback(scope, instance.target(), rv, IteratorDirection::Backward);
 }
 
 fn traverse_callback<'s>(

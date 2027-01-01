@@ -1,47 +1,24 @@
 use super::*;
 
 #[test]
-fn native_event_target_aliases_keep_dom_and_window_handle_identity() {
+fn borrowed_event_target_methods_keep_dom_and_window_handle_identity() {
     let mut vm = new_parsed_test_vm(
         "https://event-target-handle-identity.test/",
         "<!doctype html><iframe id=child></iframe><div id=host></div>",
     );
     vm.eval(
         r#"
-        globalThis.aliasTraps = 0;
+        let traps = 0;
         const frameWindow = document.querySelector('#child').contentWindow;
         const host = document.querySelector('#host');
         const root = host.attachShadow({mode: 'closed'});
         const inner = root.appendChild(document.createElement('span'));
-        globalThis.targets = [window, frameWindow, inner];
-        globalThis.aliases = targets.map(target => new Proxy(target, {
-            get() {aliasTraps++; throw Error('get trap');},
-            getPrototypeOf() {aliasTraps++; throw Error('prototype trap');},
-            getOwnPropertyDescriptor() {aliasTraps++; throw Error('descriptor trap');}
+        const targets = [window, frameWindow, inner];
+        const proxies = targets.map(target => new Proxy(target, {
+            get() {traps++; throw Error('get trap');},
+            getPrototypeOf() {traps++; throw Error('prototype trap');},
+            getOwnPropertyDescriptor() {traps++; throw Error('descriptor trap');}
         }));
-        true;
-    "#,
-    )
-    .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let aliases = global
-            .get(scope, crate::util::v8str(scope, "aliases").into())
-            .unwrap();
-        let aliases = v8::Local::<v8::Array>::try_from(aliases).unwrap();
-        for index in 0..aliases.length() {
-            let proxy = aliases.get_index(scope, index).unwrap();
-            moli_webapi_declare::register_web_api_proxy(
-                scope,
-                v8::Local::<v8::Proxy>::try_from(proxy).unwrap(),
-            )
-            .unwrap();
-        }
-        Ok(())
-    })
-    .unwrap();
-    vm.eval(
-        r#"
         const assert = (ok, label) => {if (!ok) throw Error(label);};
         const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} = EventTarget.prototype;
         targets.forEach((target, index) => {
@@ -51,11 +28,18 @@ fn native_event_target_aliases_keep_dom_and_window_handle_identity() {
                     'handle identity ' + index);
                 calls++;
             }
-            add.call(aliases[index], 'identity-probe', listener);
+            for (const [fn, args] of [[add, ['identity-probe', listener]],
+                                      [remove, ['identity-probe', listener]],
+                                      [dispatch, [new Event('identity-probe')]]]) {
+                let error;
+                try {fn.call(proxies[index], ...args);} catch (caught) {error = caught;}
+                assert(error instanceof TypeError, 'proxy receiver ' + index);
+            }
             add.call(target, 'identity-probe', listener);
-            dispatch.call(aliases[index], new Event('identity-probe'));
+            target.addEventListener('identity-probe', listener);
+            dispatch.call(target, new Event('identity-probe'));
             assert(calls === 1, 'shared native registry ' + index);
-            remove.call(aliases[index], 'identity-probe', listener);
+            remove.call(target, 'identity-probe', listener);
             dispatch.call(target, new Event('identity-probe'));
             assert(calls === 1, 'remove from native registry ' + index);
         });
@@ -65,12 +49,75 @@ fn native_event_target_aliases_keep_dom_and_window_handle_identity() {
                 event.composedPath()[0] === host);
         }};
         document.addEventListener('retarget-probe', object, {once: true});
-        dispatch.call(aliases[2], new Event('retarget-probe', {bubbles: true, composed: true}));
+        dispatch.call(inner, new Event('retarget-probe', {bubbles: true, composed: true}));
         assert(observed.length === 1 && observed[0], 'Shadow DOM and handleEvent identity');
-        assert(aliasTraps === 0, 'native identity resolution must not invoke traps');
+        assert(traps === 0, 'native identity resolution must not invoke traps');
     "#,
     )
-    .expect("native aliases should reuse handle identity without changing DOM retargeting");
+    .expect("borrowed dispatch should preserve handle identity and DOM retargeting");
+}
+
+#[test]
+fn listener_abort_removes_only_the_exact_event_type() {
+    let mut vm = new_parsed_test_vm(
+        "https://listener-abort-removes-only-the.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const target of [new EventTarget(), document.createElement('div')]) {
+    for (const [a, b] of [['load', 'LOAD'], ['value\0', 'value'], ['é', 'e\u0301']]) {
+      const seen = [];
+      const signal = new AbortController();
+      const listener = e => seen.push(e.type);
+      target.addEventListener(a, listener, {signal: signal.signal});
+      target.addEventListener(b, listener, {once: true});
+      signal.abort();
+      for (const name of [a, b, b]) target.dispatchEvent(new Event(name));
+      if (seen.length !== 1 || seen[0] !== b) return JSON.stringify(seen);
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("abort only the listener matching the exact event type");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn once_listener_is_removed_before_reentrant_handle_event_lookup() {
+    let mut vm = new_parsed_test_vm(
+        "https://once-before-handler-lookup.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = new EventTarget();
+  const outer = new Event('tick');
+  const log = [];
+  const listener = {
+    get handleEvent() {
+      log.push('lookup');
+      if (log.length === 1) target.dispatchEvent(new Event('tick'));
+      return function(event) {
+        log.push(this === listener, event === outer, event.currentTarget === target);
+      };
+    },
+  };
+  target.addEventListener('tick', listener, { once: true });
+  target.dispatchEvent(outer);
+  target.dispatchEvent(new Event('tick'));
+  return log.join();
+})()
+"#,
+        )
+        .expect("remove a once listener before resolving handleEvent");
+    assert_eq!(result, "lookup,true,true,true");
 }
 
 #[test]
@@ -122,11 +169,6 @@ fn simple_event_target_ancestors_resolve_listener_and_dispatch_identities_separa
         globalThis.parentOwner = new EventTarget();
         globalThis.leafTarget = new EventTarget();
         globalThis.parentTarget = new EventTarget();
-        globalThis.aliasTraps = 0;
-        globalThis.leafAlias = new Proxy(leafOwner, {
-            get() {aliasTraps++; throw Error('get trap');},
-            getPrototypeOf() {aliasTraps++; throw Error('prototype trap');}
-        });
         globalThis.chainEvent = new Event('probe', {bubbles: true, cancelable: true});
         globalThis.facts = [];
         const observe = (label, receiver, current, phase, event) => facts.push([
@@ -148,6 +190,7 @@ fn simple_event_target_ancestors_resolve_listener_and_dispatch_identities_separa
         parentOwner.addEventListener('probe', object);
         leafTarget.addEventListener('probe', () => {throw Error('wrong listener registry');});
         parentTarget.addEventListener('probe', () => {throw Error('wrong ancestor registry');});
+        Object.setPrototypeOf(leafOwner, null);
         true;
     "#,
     )
@@ -164,18 +207,12 @@ fn simple_event_target_ancestors_resolve_listener_and_dispatch_identities_separa
         let parent = object("parentOwner");
         let leaf_target = object("leafTarget");
         let parent_target = object("parentTarget");
-        let alias = object("leafAlias");
         let event = object("chainEvent");
-        moli_webapi_declare::register_web_api_proxy(
-            scope,
-            v8::Local::<v8::Proxy>::try_from(alias).unwrap(),
-        )
-        .unwrap();
         crate::context_bootstrap::bind_dispatch_target(scope, leaf, leaf_target);
         crate::context_bootstrap::bind_dispatch_target(scope, parent, parent_target);
         let result = crate::context_bootstrap::dispatch_simple_event_target_event_with_ancestors(
             scope,
-            alias,
+            leaf,
             "probe",
             event,
             &[parent],
@@ -189,7 +226,7 @@ fn simple_event_target_ancestors_resolve_listener_and_dispatch_identities_separa
         r#"[["capture",true,true,true,true,true],["target",true,true,true,true,true],["object",true,true,true,true,true]]"#
     );
     assert_eq!(
-        vm.eval("String(chainEvent.target === leafTarget && chainEvent.currentTarget === null && chainEvent.eventPhase === 0 && chainEvent.composedPath().length === 0 && aliasTraps === 0)").unwrap(),
+        vm.eval("String(chainEvent.target === leafTarget && chainEvent.currentTarget === null && chainEvent.eventPhase === 0 && chainEvent.composedPath().length === 0)").unwrap(),
         "true"
     );
 }
@@ -233,6 +270,17 @@ fn object_local_listener_identity_uses_all_domstring_code_units() {
 }
 
 #[test]
+fn event_listener_types_preserve_utf16_identity_on_native_event_targets() {
+    let mut vm = new_storage_html_test_vm("https://event-listener-type.test/");
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>';")
+        .unwrap();
+    assert_eq!(
+        vm.eval(include_str!("native_listener_types.js")).unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn borrowed_listener_methods_preserve_domstring_identity_across_native_wrappers() {
     let mut vm = new_storage_html_test_vm("https://event-listener-cross-realm-keys.test/");
     let result = vm.eval(r##"
@@ -269,4 +317,109 @@ fn borrowed_listener_methods_preserve_domstring_identity_across_native_wrappers(
         })()
     "##).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn dom_event_worlds_use_native_slots_and_reuse_retained_views_on_redispatch() {
+    let mut vm = new_storage_html_test_vm("https://event-worlds.test/");
+    vm.eval(r#"
+        document.body.innerHTML = '<button id=target></button>';
+        globalThis.target = document.getElementById('target');
+        globalThis.original = new UIEvent('probe', {view: window, detail: 3, cancelable: true});
+        globalThis.reads = 0;
+        for (const name of ['view', 'target', 'currentTarget', 'type', 'detail'])
+            Object.defineProperty(original, name, {get() { reads++; throw new Error('author shadow'); }});
+        globalThis.pageFacts = [];
+        target.addEventListener('reused', event => {
+            pageFacts.push(event === original,
+                Object.getOwnPropertyDescriptor(Event.prototype, 'type').get.call(event) === 'reused');
+            event.preventDefault();
+        });
+        'ready'
+    "#).unwrap();
+    let isolated = vm.create_isolated_world("dom-native-slots", false).unwrap();
+    vm.eval_in_isolated_context(
+        isolated,
+        r#"
+        globalThis.target = document.getElementById('target');
+        globalThis.retained = null;
+        globalThis.facts = [];
+        const NativeUIEvent = UIEvent;
+        target.addEventListener('probe', event => {
+            retained = event;
+            facts.push(event instanceof NativeUIEvent, event.view === window, event.detail === 3,
+                event.target === target, event.currentTarget === target, event.type === 'probe');
+        });
+        // Rewrapping uses the intrinsic interface, even if authors replace a global constructor.
+        globalThis.UIEvent = function() { throw new Error('author constructor'); };
+        'ready'
+    "#,
+    )
+    .unwrap();
+    vm.eval("target.dispatchEvent(original); 'dispatched'")
+        .unwrap();
+    assert_eq!(vm.eval_in_isolated_context(isolated, r#"
+        retained.initUIEvent('reused', false, true, window, 9);
+        target.addEventListener('reused', event => facts.push(event === retained, event.defaultPrevented));
+        facts.push(target.dispatchEvent(retained), retained.defaultPrevented,
+            retained.currentTarget === null, retained.view === window, retained.detail === 9);
+        JSON.stringify(facts)
+    "#).unwrap(), "[true,true,true,true,true,true,true,true,false,true,true,true,true]");
+    assert_eq!(
+        vm.eval("JSON.stringify([reads, pageFacts, original.defaultPrevented])")
+            .unwrap(),
+        "[0,[true,true],true]"
+    );
+}
+
+#[test]
+fn dom_event_worlds_do_not_root_unobserved_foreign_event_wrappers() {
+    let mut vm = new_storage_html_test_vm("https://event-worlds.test/");
+    vm.eval(
+        r#"
+        document.body.innerHTML = '<button id=target></button>';
+        globalThis.keptEvent = new CustomEvent('probe', {detail: {value: 7}});
+        'ready'
+    "#,
+    )
+    .unwrap();
+    let isolated = vm.create_isolated_world("dom-event-gc", false).unwrap();
+    vm.eval_in_isolated_context(isolated, "document.getElementById('target').addEventListener('probe', event => { globalThis.view = event; }, {once: true}); 'ready'")
+        .unwrap();
+    vm.eval("document.getElementById('target').dispatchEvent(keptEvent); 'dispatched'")
+        .unwrap();
+    let context_ptr = &vm
+        .page_isolated_world_contexts
+        .context(isolated)
+        .unwrap()
+        .context as *const _;
+    let view = vm
+        .with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+            let global = scope.get_current_context().global(scope);
+            let value = global
+                .get(scope, crate::util::v8str(scope, "view").into())
+                .unwrap();
+            Ok(v8::Weak::new(
+                scope,
+                v8::Local::<v8::Object>::try_from(value).unwrap(),
+            ))
+        })
+        .unwrap();
+    vm.eval_in_isolated_context(isolated, "view = null; 'released'")
+        .unwrap();
+    vm.renderer_document_isolate
+        .with_entered_renderer_document_isolate(|isolate| {
+            isolate.low_memory_notification();
+            Ok(())
+        })
+        .unwrap();
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        assert!(
+            view.to_local(scope).is_none(),
+            "a retained original event must not root its foreign wrapper"
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(vm.eval("String(keptEvent.detail.value)").unwrap(), "7");
 }

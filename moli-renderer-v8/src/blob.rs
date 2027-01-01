@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use super::{
     resource_owner::{ResourceOwnerId, current_resource_owner_id},
     runtime::RendererStoragePartitionIdentity,
+    structured_clone::RuntimeMessageOpaqueOrigin,
 };
 
 pub(crate) mod read;
@@ -20,9 +21,12 @@ mod stream;
 pub(crate) use reading::{BlobReadTask, stream_blob};
 
 #[derive(Debug, PartialEq, Eq)]
-struct ObjectUrlAccessKey {
+pub(crate) struct ObjectUrlAccessKey {
     partition: RendererStoragePartitionIdentity,
     storage_key: moli_storage_key::MoliStorageKey,
+    /// The nonce in the storage key stays with a frame when it navigates to
+    /// another Document with an opaque origin. This identity does not.
+    opaque_origin: Option<Arc<RuntimeMessageOpaqueOrigin>>,
 }
 
 type RendererBlobStore =
@@ -50,7 +54,7 @@ pub(crate) const RUNTIME: BlobRuntime = BlobRuntime {
         });
     },
     read: reading::read_blob,
-    stream: reading::stream_blob,
+    stream: reading::stream_blob_receiver,
 };
 
 fn current_blob_storage_partition_identity(
@@ -92,18 +96,10 @@ pub(super) fn create_object_url_for_object<'s>(
     storage_key: moli_storage_key::MoliStorageKey,
 ) -> Option<String> {
     let blob_id = blob_id_from_object(scope, object)?;
-    let partition = current_blob_storage_partition_identity(scope)?;
     let owner_id = current_resource_owner_id(scope);
     let origin = storage_key.origin().to_owned();
-    blob_store().create_object_url_with_access_key(
-        owner_id,
-        blob_id,
-        &origin,
-        Some(ObjectUrlAccessKey {
-            partition,
-            storage_key,
-        }),
-    )
+    let access_key = ObjectUrlAccessKey::for_current_realm(scope, storage_key)?;
+    blob_store().create_object_url_with_access_key(owner_id, blob_id, &origin, Some(access_key))
 }
 
 pub(super) fn revoke_object_url(
@@ -111,16 +107,62 @@ pub(super) fn revoke_object_url(
     url: &str,
     storage_key: moli_storage_key::MoliStorageKey,
 ) {
-    let Some(partition) = current_blob_storage_partition_identity(scope) else {
+    let Some(access_key) = ObjectUrlAccessKey::for_current_realm(scope, storage_key) else {
         return;
     };
-    blob_store().revoke_object_url_with_access_key(
-        url,
-        &ObjectUrlAccessKey {
+    blob_store().revoke_object_url_with_access_key(url, &access_key);
+}
+
+impl ObjectUrlAccessKey {
+    pub(crate) fn new(
+        partition: RendererStoragePartitionIdentity,
+        storage_key: moli_storage_key::MoliStorageKey,
+        opaque_origin: Option<Arc<RuntimeMessageOpaqueOrigin>>,
+    ) -> Self {
+        Self {
             partition,
             storage_key,
-        },
-    );
+            opaque_origin,
+        }
+    }
+
+    fn for_current_realm(
+        scope: &mut v8::PinScope<'_, '_>,
+        storage_key: moli_storage_key::MoliStorageKey,
+    ) -> Option<Self> {
+        Some(Self::new(
+            current_blob_storage_partition_identity(scope)?,
+            storage_key,
+            crate::context_bootstrap::RuntimeMessageSourceSecurity::current(scope).opaque_origin(),
+        ))
+    }
+
+    pub(crate) fn for_window(
+        host: &mut crate::native_bridge::PageScriptHost,
+        owner: crate::native_bridge::OwnerDispatchScope,
+    ) -> Option<Self> {
+        let context = host.storage_context_for_dispatch_scope(owner)?;
+        Some(Self::new(
+            host.browser_context_runtime().storage_partition_identity(),
+            context.storage_key().clone(),
+            host.window_message_source_security(owner)
+                .and_then(|security| security.opaque_origin()),
+        ))
+    }
+
+    fn data_and_type(&self, url: &str) -> Option<(BlobData, String)> {
+        blob_store().object_url_data_with_access_key(url, self)
+    }
+
+    pub(crate) fn bytes_and_type(&self, url: &str) -> Option<(Vec<u8>, String)> {
+        let (data, mime_type) = self.data_and_type(url)?;
+        Some((data.read_blocking().ok()?, mime_type))
+    }
+
+    pub(crate) fn body_and_type(&self, url: &str) -> Option<(String, String)> {
+        let (bytes, mime_type) = self.bytes_and_type(url)?;
+        Some((String::from_utf8_lossy(&bytes).into_owned(), mime_type))
+    }
 }
 
 pub(crate) fn object_url_download_data(
@@ -128,31 +170,22 @@ pub(crate) fn object_url_download_data(
     handle: crate::document_runtime::DomHandle,
     url: &str,
 ) -> Option<(BlobData, String)> {
-    use crate::native_bridge::OwnerDispatchScope;
-
-    // The link's Document owns the request, even when click() is called from
-    // another realm. Never authorize through the ambient JS context.
-    let context = match host.owner_dispatch_scope_for_node(handle)? {
-        OwnerDispatchScope::Top => host.top_document_storage_context(),
-        OwnerDispatchScope::Child(handle) => {
-            host.storage_context_for_child_browsing_context(handle)?
-        }
-        OwnerDispatchScope::LightweightPopup(id) => {
-            host.storage_context_for_lightweight_popup(id)?
-        }
-    };
-    let key = ObjectUrlAccessKey {
-        partition: host.browser_context_runtime().storage_partition_identity(),
-        storage_key: context.storage_key().clone(),
-    };
-    blob_store().object_url_data_with_access_key(url, &key)
+    // The link's Document owns the request even for cross-realm click().
+    let owner = host.owner_dispatch_scope_for_node(handle)?;
+    ObjectUrlAccessKey::for_window(host, owner)?.data_and_type(url)
 }
 
-pub(super) fn object_url_body_and_type(url: &str) -> Option<(String, String)> {
-    blob_store().object_url_body_and_type(url)
+pub(super) fn can_access_object_url(
+    scope: &mut v8::PinScope<'_, '_>,
+    url: &str,
+    storage_key: &moli_storage_key::MoliStorageKey,
+) -> bool {
+    ObjectUrlAccessKey::for_current_realm(scope, storage_key.clone())
+        .is_some_and(|key| key.data_and_type(url).is_some())
 }
 
-pub(super) fn object_url_bytes_and_type(url: &str) -> Option<(Vec<u8>, String)> {
+/// Top-level navigation is exempt from the object URL storage-key check.
+pub(super) fn top_level_navigation_blob_bytes(url: &str) -> Option<(Vec<u8>, String)> {
     blob_store().object_url_bytes_and_type(url)
 }
 

@@ -5,22 +5,28 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+audio-ext = ["dep:fft-convolver", "dep:parking_lot", "dep:symphonia", "symphonia/isomp4", "symphonia/wav", "symphonia/pcm"]
+system-output = ["dep:coreaudio-rs", "dep:objc2-core-audio", "dep:miniaudio"]
 media-ext = [
     "dep:anyhow",
-    "dep:coreaudio-rs",
-    "dep:objc2-core-audio",
     "dep:parking_lot",
     "dep:symphonia",
 ]
 
-[target.'cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))'.dependencies]
-anyhow = { version = "1.0.100", optional = true }
+[dependencies]
+fft-convolver = { version = "0.4.0", optional = true }
 parking_lot = { version = "0.13.0", optional = true }
 symphonia = { version = "0.6.1", default-features = false, features = ["aac"], optional = true }
 
-[target.'cfg(all(target_os = "macos", target_pointer_width = "64"))'.dependencies]
+[target.'cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))'.dependencies]
+anyhow = { version = "1.0.100", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 coreaudio-rs = { version = "0.14.2", default-features = false, features = ["audio_unit"], optional = true }
 objc2-core-audio = { version = "0.3.2", default-features = false, features = ["HostTime"], optional = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+miniaudio = { package = "om-fork-miniaudio", version = "0.12.2", optional = true, features = ["ma-no-mp3", "ma-no-flac", "ma-no-wav"] }
 
 [lints]
 workspace = true

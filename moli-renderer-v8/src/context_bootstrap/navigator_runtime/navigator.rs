@@ -125,7 +125,7 @@ struct NavigatorObjectDeclaration<'scope> {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Navigator, enumerable)]
+#[webapi(interface = web_api_interfaces::Navigator, enumerable, signature)]
 struct NavigatorRuntimeDataPrototypeDeclaration {
     #[webapi(accessor_property, getter = navigator_runtime_data_getter_callback, data = callback_data_index_value(scope, 7))]
     vendor_sub: (),
@@ -200,14 +200,14 @@ struct NavigatorRuntimeDataPrototypeDeclaration {
 }
 
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Navigator")]
+#[webapi(fragment, prototype = "Navigator", receiver = [web_api_interfaces::Navigator], signature)]
 struct NavigatorCredentialsPrototypeDeclaration {
-    #[webapi(accessor_property, enumerable, receiver = web_api_interfaces::Navigator::is_instance, getter = navigator_runtime_data_getter_callback, data = callback_data_index_value(scope, 33))]
+    #[webapi(accessor_property, enumerable, getter = navigator_runtime_data_getter_callback, data = callback_data_index_value(scope, 33))]
     credentials: (),
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Navigator)]
+#[webapi(interface = web_api_interfaces::Navigator, signature)]
 struct NavigatorPrototypeMethodsDeclaration {
     #[webapi(method, enumerable, length = 0, callback = navigator_get_gamepads_callback)]
     get_gamepads: (),
@@ -250,7 +250,7 @@ struct WorkerNavigatorObjectDeclaration<'scope> {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WorkerNavigator, enumerable)]
+#[webapi(interface = web_api_interfaces::WorkerNavigator, enumerable, signature)]
 struct WorkerNavigatorRuntimeDataPrototypeDeclaration {
     #[webapi(accessor_property, getter = navigator_runtime_data_getter_callback, data = callback_data_index_value(scope, 0))]
     user_agent: (),
@@ -289,7 +289,7 @@ struct WorkerNavigatorRuntimeDataPrototypeDeclaration {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PermissionStatus, enumerable)]
+#[webapi(interface = web_api_interfaces::PermissionStatus, signature, enumerable)]
 struct PermissionStatusPrototypeDeclaration {
     #[webapi(accessor_property, getter = permission_status_name_getter_callback)]
     name: (),
@@ -299,7 +299,7 @@ struct PermissionStatusPrototypeDeclaration {
 
 #[derive(Default, WebApiObject)]
 #[webapi(
-    interface = web_api_interfaces::NetworkInformation)]
+    interface = web_api_interfaces::NetworkInformation, signature)]
 struct NavigatorConnectionDeclaration {
     // `type` and `downlinkMax` are installed per platform by
     // `build_navigator_connection`.
@@ -381,7 +381,7 @@ pub(in crate::context_bootstrap) fn install_storage_manager_constructor_template
 struct StorageBucketManagerObjectDeclaration {}
 
 #[derive(Default, WebApiObject)]
-#[webapi(interface = web_api_interfaces::ServiceWorkerContainer)]
+#[webapi(interface = web_api_interfaces::ServiceWorkerContainer, signature)]
 struct ServiceWorkerContainerDeclaration {
     #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
     event_listeners: (),
@@ -431,7 +431,6 @@ struct ServiceWorkerContainerDeclaration {
     #[webapi(
         method,
         enumerable,
-        receiver = web_api_interfaces::ServiceWorkerContainer::is_instance,
         callback = service_worker_start_messages_callback,
         length = 0
     )]
@@ -651,7 +650,7 @@ fn navigator_runtime_data_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(backing) = navigator_runtime_data_object(scope, args.this()) else {
+    let Some(backing) = navigator_receiver_data(scope, args.this()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -1729,6 +1728,14 @@ fn navigator_runtime_data_object<'s>(
     navigator: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let navigator = moli_webapi_declare::web_api_object_target(scope, navigator)?;
+    navigator_receiver_data(scope, navigator)
+}
+
+// The declared Navigator and WorkerNavigator getters have already checked the receiver.
+fn navigator_receiver_data<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    navigator: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
     get_private_value(scope, navigator, NAVIGATOR_RUNTIME_DATA_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }

@@ -522,7 +522,7 @@ fn cyclic_nodes(order: &[usize], outputs: &[Vec<usize>], seen: &mut [bool]) -> V
 
 pub(super) type Block = [f32; BLOCK];
 
-fn apply_gain(gain: &mut Param, start: usize, end: usize, output: &mut [Block]) {
+pub(super) fn apply_gain(gain: &mut Param, start: usize, end: usize, output: &mut [Block]) {
     let mut frame = start;
     while frame < end {
         let value = gain.at(frame);

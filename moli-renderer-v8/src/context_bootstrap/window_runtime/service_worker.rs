@@ -18,7 +18,7 @@ use crate::types::ServiceWorkerRegistrationResult;
 use crate::util::{get_private_object, get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_webapi::events::fallback::PlainEventDeclaration;
+use moli_webapi::events::fallback::new_plain_event;
 use moli_webapi::worker_options::service_worker::ServiceWorkerRegistrationOptions;
 use moli_webapi_declare::{WebApiObject, WebApiObjectDeclaration};
 use objects::{Binding, Registration, RegistrationAttributes, Worker};
@@ -269,7 +269,7 @@ where
     match declaration.bind(scope) {
         Ok(object) => object,
         Err(_) => {
-            let object = v8::Object::new(scope);
+            let object = moli_webapi_declare::web_api_object(scope);
             let _ = declaration.initialize(scope, object);
             object
         }
@@ -408,7 +408,7 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_register_callback<'
     }
     let host = unsafe { &mut *host_ptr };
     let Some(request_client) = host
-        .document_resource_loader_for_window_owner(request_context.owner().window_document_owner())
+        .document_resource_loader_for_window_owner(request_context.target().owner())
         .map(|loader| loader.request_client().clone())
     else {
         reject_service_worker_promise(
@@ -430,8 +430,8 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_register_callback<'
         return;
     }
     if host
-        .check_service_worker_registration_csp_for_owner(scope, owner, &script_url)
-        .blocks_request()
+        .check_worker_script_csp_for_owner(scope, owner, &script_url)
+        .is_none()
     {
         reject_service_worker_promise_with_dom_exception(
             scope,
@@ -446,7 +446,7 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_register_callback<'
         .register_pending_service_worker_registration(
             scope,
             resolver,
-            request_context.owner(),
+            request_context.target(),
             args.this(),
         );
     host.start_service_worker_runtime(
@@ -497,7 +497,7 @@ pub(crate) fn settle_service_worker_registration_completion<'s>(
             registrations.into()
         }
     };
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
 }
 
 pub(crate) fn settle_service_worker_ready_completion<'s>(
@@ -507,7 +507,7 @@ pub(crate) fn settle_service_worker_ready_completion<'s>(
     info: ServiceWorkerRegistrationObjectInfo,
 ) {
     let registration = publish_service_worker_registration(scope, container, &info);
-    let _ = resolver.resolve(scope, registration.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, registration.into());
 }
 
 /// Whether one internal ServiceWorker event-dispatch pass entered callback
@@ -715,12 +715,13 @@ fn dispatch_service_worker_client_message_in_owner_scope<'s>(
             ServiceWorkerClientMessageDispatchEffect::CurrentTargetProducedNoDispatchableEvent
         };
     }
-    let Some((data, ports)) =
-        crate::context_bootstrap::structured_deserialize_value_for_message_event(
-            scope,
-            &completion.payload,
-        )
-    else {
+    let Ok(result) = crate::context_bootstrap::structured_deserialize_value_for_message_event(
+        scope,
+        &completion.payload,
+    ) else {
+        return ServiceWorkerClientMessageDispatchEffect::CurrentTargetProducedNoDispatchableEvent;
+    };
+    let Some((data, ports)) = result else {
         return if let Some(callback_effect) =
             dispatch_service_worker_client_messageerror(scope, container, source.into())
         {
@@ -796,9 +797,9 @@ fn service_worker_client_message_callback_dispatch_effect<'s>(
 pub(crate) fn dispatch_service_worker_controller_change(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut crate::native_bridge::PageScriptHost,
-    owner: crate::native_bridge::ServiceWorkerWindowOwner,
+    owner: crate::native_bridge::WindowDocumentTaskTarget,
 ) -> ServiceWorkerInternalEventCallbackDispatchEffect {
-    let window = owner.window_document_owner().window_identity();
+    let window = owner.owner().window_identity();
     let host = unsafe { &*host_ptr };
     let containers = host.service_worker_containers_for_window(scope, window);
     let mut effect = ServiceWorkerInternalEventCallbackDispatchEffect::NoCallbackBodyDispatched;
@@ -947,14 +948,14 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_get_registration_ca
     };
     let promise = resolver.get_promise(scope);
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         rv.set(promise.into());
         return;
     };
     let host = unsafe { &mut *host_ptr };
     let Some(request_context) = service_worker_lookup_request_context(scope, host, args.this())
     else {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         rv.set(promise.into());
         return;
     };
@@ -990,7 +991,7 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_get_registration_ca
         &request_context,
         Some(&client_url),
     ) {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     }
     rv.set(promise.into());
 }
@@ -1021,7 +1022,7 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_get_registrations_c
     });
     if !queued {
         let registrations = v8::Array::new(scope, 0);
-        let _ = resolver.resolve(scope, registrations.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, registrations.into());
     }
     rv.set(promise.into());
 }
@@ -1151,7 +1152,7 @@ fn navigator_service_worker_update_callback<'s>(
             return;
         };
         rv.set(resolver.get_promise(scope).into());
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         return;
     };
 
@@ -1192,7 +1193,7 @@ fn navigator_service_worker_update_callback<'s>(
         return;
     };
     let Some(request_client) = host
-        .document_resource_loader_for_window_owner(request_context.owner().window_document_owner())
+        .document_resource_loader_for_window_owner(request_context.target().owner())
         .map(|loader| loader.request_client().clone())
     else {
         reject_service_worker_promise_with_type_error(
@@ -1218,7 +1219,7 @@ fn navigator_service_worker_update_callback<'s>(
         .register_pending_service_worker_registration(
             scope,
             resolver,
-            request_context.owner(),
+            request_context.target(),
             container,
         );
     host.update_service_worker_registration(
@@ -1256,7 +1257,7 @@ fn navigator_service_worker_unregister_callback<'s>(
         return;
     };
     let (request_id, document_owner, completion_tx) =
-        host.register_pending_service_worker_unregister(scope, resolver, request_context.owner());
+        host.register_pending_service_worker_unregister(scope, resolver, request_context.target());
     let start = match (scope_url.as_ref(), objects::binding(scope, args.this())) {
         (Some(scope_url), Some(Binding::Registration(registration))) => host
             .unregister_service_worker_scope(
@@ -1344,7 +1345,7 @@ fn service_worker_registration_show_notification_callback<'s>(
         );
         return;
     }
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
 }
 
 fn service_worker_registration_get_notifications_callback<'s>(
@@ -1388,7 +1389,7 @@ fn service_worker_registration_get_notifications_callback<'s>(
             let _ = array.set_index(scope, index as u32, object.into());
         }
     }
-    let _ = resolver.resolve(scope, array.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, array.into());
 }
 
 fn service_worker_navigation_preload_manager_enable_callback<'s>(
@@ -1440,7 +1441,8 @@ fn service_worker_navigation_preload_manager_set_enabled<'s>(
     let host = unsafe { &*host_ptr };
     match host.set_service_worker_navigation_preload_enabled(registration_id, enabled) {
         Ok(()) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            let _ =
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         }
         Err(error) => reject_service_worker_navigation_preload_state_error(scope, resolver, error),
     }
@@ -1493,7 +1495,8 @@ fn service_worker_navigation_preload_manager_set_header_value_callback<'s>(
     let host = unsafe { &*host_ptr };
     match host.set_service_worker_navigation_preload_header_value(registration_id, header_value) {
         Ok(()) => {
-            let _ = resolver.resolve(scope, v8::undefined(scope).into());
+            let _ =
+                moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
         }
         Err(error) => reject_service_worker_navigation_preload_state_error(scope, resolver, error),
     }
@@ -1538,7 +1541,7 @@ fn service_worker_navigation_preload_manager_get_state_callback<'s>(
         return;
     };
     let state_object = build_service_worker_navigation_preload_state_object(scope, &state);
-    let _ = resolver.resolve(scope, state_object.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, state_object.into());
 }
 
 fn service_worker_sync_manager_register_callback<'s>(
@@ -1595,7 +1598,7 @@ fn service_worker_sync_manager_register_callback<'s>(
         );
         return;
     }
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
 }
 
 fn service_worker_sync_manager_get_tags_callback<'s>(
@@ -1633,7 +1636,7 @@ fn service_worker_sync_manager_get_tags_callback<'s>(
             let _ = array.set_index(scope, index as u32, value.into());
         }
     }
-    let _ = resolver.resolve(scope, array.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, array.into());
 }
 
 fn service_worker_periodic_sync_manager_register_callback<'s>(
@@ -1695,7 +1698,7 @@ fn service_worker_periodic_sync_manager_register_callback<'s>(
         );
         return;
     }
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
 }
 
 fn service_worker_periodic_sync_manager_get_tags_callback<'s>(
@@ -1734,7 +1737,7 @@ fn service_worker_periodic_sync_manager_get_tags_callback<'s>(
             let _ = array.set_index(scope, index as u32, value.into());
         }
     }
-    let _ = resolver.resolve(scope, array.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, array.into());
 }
 
 fn service_worker_periodic_sync_manager_unregister_callback<'s>(
@@ -1770,7 +1773,7 @@ fn service_worker_periodic_sync_manager_unregister_callback<'s>(
         let host = unsafe { &*host_ptr };
         let _ = host.unregister_service_worker_periodic_sync(&scope_url, &tag.0);
     }
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
 }
 
 use moli_webapi::worker_options::service_worker::service_worker_periodic_sync_options;
@@ -1888,7 +1891,7 @@ fn service_worker_push_manager_subscribe_callback<'s>(
     let value = build_service_worker_push_subscription_object(scope, &scope_url, &subscription)
         .map(v8::Local::into)
         .unwrap_or_else(|| v8::null(scope).into());
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
 }
 
 fn service_worker_push_manager_get_subscription_callback<'s>(
@@ -1926,7 +1929,7 @@ fn service_worker_push_manager_get_subscription_callback<'s>(
         })
         .map(v8::Local::into)
         .unwrap_or_else(|| v8::null(scope).into());
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
 }
 
 fn service_worker_push_manager_permission_state_callback<'s>(
@@ -1943,7 +1946,7 @@ fn service_worker_push_manager_permission_state_callback<'s>(
     let value = v8_string(scope, &state)
         .map(v8::Local::into)
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
 }
 
 fn service_worker_push_permission_state(scope: &mut v8::PinScope<'_, '_>) -> String {
@@ -1981,7 +1984,11 @@ pub(crate) fn settle_service_worker_unregister_completion<'s>(
 ) {
     match result {
         Ok(removed) => {
-            let _ = resolver.resolve(scope, v8::Boolean::new(scope, removed).into());
+            let _ = moli_v8_util::js::pending::resolve(
+                scope,
+                resolver,
+                v8::Boolean::new(scope, removed).into(),
+            );
         }
         Err(error) => reject_service_worker_registration_promise(scope, resolver, error),
     }
@@ -1994,7 +2001,7 @@ fn reject_service_worker_promise(
 ) {
     let message = v8_string(scope, message).unwrap_or_else(|| v8_string(scope, "").unwrap());
     let error = v8::Exception::error(scope, message);
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn reject_service_worker_promise_with_type_error(
@@ -2004,7 +2011,7 @@ fn reject_service_worker_promise_with_type_error(
 ) {
     let message = v8_string(scope, message).unwrap_or_else(|| v8_string(scope, "").unwrap());
     let error = v8::Exception::type_error(scope, message);
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn reject_service_worker_promise_with_dom_exception(
@@ -2014,7 +2021,7 @@ fn reject_service_worker_promise_with_dom_exception(
     name: &str,
 ) {
     let error = crate::context_bootstrap::new_dom_exception_value(scope, message, name);
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn reject_service_worker_registration_promise(
@@ -2352,7 +2359,11 @@ fn service_worker_push_subscription_unsubscribe_callback<'s>(
     };
     let host = unsafe { &*host_ptr };
     let unsubscribed = host.unsubscribe_service_worker_push(&scope_url);
-    let _ = resolver.resolve(scope, v8::Boolean::new(scope, unsubscribed).into());
+    let _ = moli_v8_util::js::pending::resolve(
+        scope,
+        resolver,
+        v8::Boolean::new(scope, unsubscribed).into(),
+    );
 }
 
 fn service_worker_registration_scope_from_this(
@@ -2619,7 +2630,7 @@ pub(in crate::context_bootstrap) fn refresh_lightweight_popup_service_worker_con
     let Some(context) = host.service_worker_window_request_context(owner) else {
         return;
     };
-    let window = context.owner().window_document_owner().window_identity();
+    let window = context.target().owner().window_identity();
     let Some(bound) = objects::container_objects(scope, container) else {
         rebind_service_worker_container(scope, container);
         return;
@@ -2770,6 +2781,10 @@ fn dispatch_service_worker_simple_event<'s>(
     target: v8::Local<'s, v8::Object>,
     event_type: &'static str,
 ) -> ServiceWorkerInternalEventCallbackDispatchEffect {
+    let event_name = v8str(scope, event_type);
+    let Ok(event) = new_plain_event(scope, event_name) else {
+        return ServiceWorkerInternalEventCallbackDispatchEffect::NoCallbackBodyDispatched;
+    };
     let callback_effect = if crate::context_bootstrap::simple_object_event_listeners_snapshot(
         scope, target, event_type,
     )
@@ -2779,8 +2794,6 @@ fn dispatch_service_worker_simple_event<'s>(
     } else {
         ServiceWorkerInternalEventCallbackDispatchEffect::CallbackBodyDispatched
     };
-    let event = v8::Object::new(scope);
-    let _ = PlainEventDeclaration::new(v8str(scope, event_type)).initialize(scope, event);
     dispatch_simple_event_target_event(scope, target, event_type, event);
     callback_effect
 }

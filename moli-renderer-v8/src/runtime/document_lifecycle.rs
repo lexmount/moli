@@ -238,6 +238,13 @@ pub struct RendererDocumentLifecycleIdentity {
     pub epoch: RendererLifecycleEpoch,
 }
 
+impl RendererDocumentLifecycleIdentity {
+    /// True until the first cross-document commit, including across `document.open()`.
+    pub fn is_initial_document(self) -> bool {
+        self.document.lifecycle_document_id == RendererLifecycleDocumentId::INITIAL
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct RendererDocumentLifecycleDriveAdmissionId(u64);
 
@@ -1469,6 +1476,7 @@ mod tests {
 
         let restarted = journal.identity();
         assert_eq!(restarted.document, initial.document);
+        assert!(restarted.is_initial_document());
         assert_eq!(restarted.epoch.0, initial.epoch.0 + 1);
         assert!(journal.pending_document_open_error.is_none());
         let kinds = journal
@@ -1512,6 +1520,8 @@ mod tests {
             .start_cross_document_at(RendererLifecycleStartReason::CrossDocumentCommit, 20)
             .expect("terminated document should permit replacement");
         assert_ne!(stale_identity.document, replacement_identity.document);
+        assert!(stale_identity.is_initial_document());
+        assert!(!replacement_identity.is_initial_document());
         assert_eq!(
             journal.begin_milestone_dispatch(
                 stale_identity,

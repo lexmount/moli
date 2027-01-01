@@ -269,3 +269,128 @@ async fn borrowed_default_world_node_callback_keeps_the_target_documents_wrapper
         assert_eq!(vm.layout_pass_observability_for_test().1, builds);
     }
 }
+
+#[test]
+fn dom_event_worlds_share_propagation_once_passive_and_handler_cancellation() {
+    let mut vm = new_storage_html_test_vm("https://event-worlds.test/");
+    vm.eval(
+        r#"
+        document.body.innerHTML = '<button id=target></button>';
+        globalThis.target = document.getElementById('target');
+        globalThis.trace = [];
+        target.addEventListener('cancel', event => trace.push(['first', event.defaultPrevented]));
+        target.addEventListener('stop', () => trace.push('first'));
+        target.addEventListener('passive', event => trace.push(event.defaultPrevented));
+        target.addEventListener('nested', event => {
+            trace.push(['outer', window.event === event]);
+            target.dispatchEvent(new Event('inner'));
+            trace.push(['restored', window.event === event]);
+        });
+        'ready'
+    "#,
+    )
+    .unwrap();
+    let isolated = vm.create_isolated_world("dom-control", false).unwrap();
+    vm.eval_in_isolated_context(
+        isolated,
+        r#"
+        globalThis.target = document.getElementById('target');
+        globalThis.facts = [];
+        target.addEventListener('cancel', function(event) {
+            facts.push(this === target, event instanceof Event, window.event === event);
+            event.preventDefault();
+        }, {once: true});
+        target.addEventListener('stop', event => event.stopImmediatePropagation(), {once: true});
+        target.addEventListener('passive', event => {
+            event.preventDefault();
+            facts.push(event.defaultPrevented === false);
+        }, {passive: true});
+        target.onclick = function(event) {
+            facts.push(this === target, event instanceof MouseEvent, window.event === event);
+            return false;
+        };
+        target.addEventListener('inner', event => facts.push(window.event === event));
+        'ready'
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+        target.addEventListener('cancel', event => trace.push(['last', event.defaultPrevented]));
+        target.addEventListener('stop', () => trace.push('last'));
+        const first = new Event('cancel', {cancelable: true});
+        const second = new Event('cancel', {cancelable: true});
+        const stop = new Event('stop', {bubbles: true});
+        const passive = new Event('passive', {cancelable: true});
+        const click = new MouseEvent('click', {cancelable: true});
+        const returned = [target.dispatchEvent(first), target.dispatchEvent(second),
+            target.dispatchEvent(stop), target.dispatchEvent(passive), target.dispatchEvent(click)];
+        target.dispatchEvent(new Event('nested'));
+        JSON.stringify({returned, trace, canceled: [first.defaultPrevented, second.defaultPrevented,
+            passive.defaultPrevented, click.defaultPrevented], cleared: window.event === undefined})
+    "#
+        )
+        .unwrap(),
+        r#"{"returned":[false,true,true,true,false],"trace":[["first",false],["last",true],["first",false],["last",false],"first",false,["outer",true],["restored",true]],"canceled":[true,false,false,true],"cleared":true}"#
+    );
+    assert_eq!(
+        vm.eval_in_isolated_context(isolated, "JSON.stringify(facts)")
+            .unwrap(),
+        "[true,true,true,true,true,true,true,true]"
+    );
+}
+
+#[test]
+fn dom_event_worlds_keep_closed_shadow_retargeting_and_callback_object_semantics() {
+    let mut vm = new_storage_html_test_vm("https://event-worlds.test/");
+    vm.eval(r#"
+        document.body.innerHTML = '<div id=host></div>';
+        globalThis.host = document.getElementById('host');
+        globalThis.root = host.attachShadow({mode: 'closed'});
+        globalThis.inner = root.appendChild(document.createElement('button'));
+        globalThis.original = new Event('probe', {bubbles: true, composed: true});
+        globalThis.pageFacts = [];
+        inner.addEventListener('probe', event => pageFacts.push(event === original, event.target === inner));
+        document.addEventListener('probe', event => pageFacts.push(event === original,
+            event.target === host, !event.composedPath().includes(inner)));
+        'ready'
+    "#).unwrap();
+    let isolated = vm
+        .create_isolated_world("dom-shadow-listener", false)
+        .unwrap();
+    vm.eval_in_isolated_context(
+        isolated,
+        r#"
+        const host = document.getElementById('host');
+        globalThis.facts = [];
+        let reads = 0;
+        const callback = {
+            get handleEvent() {
+                reads++;
+                return function(event) {
+                    const path = event.composedPath();
+                    facts.push(this === callback, reads === 1, event instanceof Event,
+                        event.target === host, event.currentTarget === document, path[0] === host,
+                        path.includes(document), path.at(-1) === window,
+                        path.every(value => value === window || value instanceof Node));
+                };
+            }
+        };
+        document.addEventListener('probe', callback, {once: true});
+        'ready'
+    "#,
+    )
+    .unwrap();
+    vm.eval("inner.dispatchEvent(original); 'dispatched'")
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(pageFacts)").unwrap(),
+        "[true,true,true,true,true]"
+    );
+    assert_eq!(
+        vm.eval_in_isolated_context(isolated, "JSON.stringify(facts)")
+            .unwrap(),
+        "[true,true,true,true,true,true,true,true,true]"
+    );
+}

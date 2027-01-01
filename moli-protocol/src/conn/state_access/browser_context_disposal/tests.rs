@@ -143,8 +143,16 @@ async fn context_disposal_owns_native_close_through_cancellation_and_ready_loss(
             assert!(wait.as_mut().now_or_never().is_none());
         }
         drop(release);
-        native.wait().await.unwrap();
-        drop(guard);
+        let response = native.wait().await.unwrap().renderer_output_predecessor();
+        assert_eq!(
+            response.expect("native response fence").cursor(),
+            guard
+                .cancel_or_published()
+                .await
+                .expect("response published before page retirement")
+                .cursor(),
+            "phase={phase}"
+        );
         let ready = tokio::time::timeout(std::time::Duration::from_secs(5), wait)
             .await
             .unwrap();

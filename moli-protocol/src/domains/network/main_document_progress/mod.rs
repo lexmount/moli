@@ -23,7 +23,7 @@ use moli_fetch::{
 use std::sync::Arc;
 use url::Url;
 
-use crate::automation::DevToolsRequestFailure;
+use crate::automation::{DevToolsRequestFailure, NetworkRequestBody};
 use crate::conn::{
     BackgroundEventSender, BackgroundProtocolEvent, CapturedBody, CdpConnection, CommandOwnerScope,
     CommittedNavigationPage, CompletedDownloadBodyArtifact, DownloadNavigation, LoadedNavigation,
@@ -622,6 +622,7 @@ fn completed_or_streaming_document_progress_queue(
 
 #[derive(Clone)]
 struct MainDocumentLiveNetworkProgressSource {
+    post_limits: super::PostDataLimits,
     certificate: super::DocumentCertificate,
     sender: Option<BackgroundEventSender>,
     progress_queue: MainDocumentProgressQueueHandle,
@@ -1112,6 +1113,7 @@ impl MainDocumentLiveNetworkProgressSource {
                 MainDocumentProgressSource::streaming(),
             ),
             session_ids,
+            post_limits: super::PostDataLimits::for_owner(conn, &state.protocol_scope()).clone(),
             request_id: state.request_id.clone()?,
             loader_id: state.loader_id.clone(),
             frame_id: state.frame_id.clone(),
@@ -1259,6 +1261,7 @@ impl MainDocumentLiveNetworkProgressSource {
     fn progress_target(&self) -> MainDocumentProgressEventTarget {
         MainDocumentProgressEventTarget {
             session_ids: self.session_ids.clone(),
+            post_limits: self.post_limits.clone(),
             request_id: self.request_id.clone(),
             loader_id: self.loader_id.clone(),
             frame_id: self.frame_id.clone(),
@@ -1309,6 +1312,7 @@ impl std::fmt::Debug for MainDocumentLiveNetworkProgressSource {
 fn emit_main_document_initial_request_will_be_sent_for_sessions_into(
     output: &mut MainDocumentProgressOutputTarget<'_>,
     session_ids: &[Option<String>],
+    post_limits: &super::PostDataLimits,
     state: &NavigationDispatchState,
     cookie_access_report: Option<&StoredCookieQueryReport>,
 ) -> bool {
@@ -1317,6 +1321,7 @@ fn emit_main_document_initial_request_will_be_sent_for_sessions_into(
     };
     let target = MainDocumentProgressEventTarget {
         session_ids: session_ids.to_vec(),
+        post_limits: post_limits.clone(),
         request_id,
         loader_id: state.loader_id.clone(),
         frame_id: state.frame_id.clone(),
@@ -1348,6 +1353,7 @@ pub(crate) fn emit_fetch_navigation_initial_request_for_pause_background_events(
     emit_main_document_initial_request_will_be_sent_for_sessions_into(
         &mut output,
         &session_ids,
+        super::PostDataLimits::for_owner(conn, &state.protocol_scope()),
         state,
         cookie_access_report,
     )
@@ -1368,13 +1374,14 @@ pub(crate) fn emit_fetch_navigation_redirect_request_background_events(
     emit::emit_main_document_request_will_be_sent(
         out,
         &conn.network_event_session_ids_for_owner(&state.protocol_scope()),
+        super::PostDataLimits::for_owner(conn, &state.protocol_scope()),
         request_id,
         &state.frame_id,
         &state.loader_id,
         timestamp,
         &state.requested_url,
         &state.request_method,
-        state.request_body.as_deref(),
+        state.request_body.clone(),
         &headers,
         state.load_metadata,
         SubresourceRequestInitiatorType::Script,
@@ -1409,6 +1416,7 @@ pub(crate) fn emit_completed_fetch_navigation_hop_background_events(
     };
     let target = MainDocumentProgressEventTarget {
         session_ids: conn.network_event_session_ids_for_owner(&state.protocol_scope()),
+        post_limits: super::PostDataLimits::for_owner(conn, &state.protocol_scope()).clone(),
         request_id,
         loader_id: state.loader_id.clone(),
         frame_id: state.frame_id.clone(),
@@ -1473,6 +1481,7 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
     }
     let target = MainDocumentProgressEventTarget {
         session_ids: session_ids.clone(),
+        post_limits: super::PostDataLimits::for_owner(conn, owner).clone(),
         request_id: request_id.to_owned(),
         loader_id: loader_id.to_owned(),
         frame_id: frame_id.to_owned(),
@@ -1486,7 +1495,7 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
             method: network.request_method.clone(),
             request_body: network.request_body.clone(),
             request_headers: network.request_headers.clone(),
-            load_metadata: None,
+            load_metadata: network.request_load_metadata,
             request_initiator_type: SubresourceRequestInitiatorType::Parser,
             redirect_response: Box::new(None),
             redirect_has_extra_info: false,
@@ -1622,6 +1631,7 @@ pub(crate) fn start_observed_main_document_navigation_progress_background_events
     emit_main_document_initial_request_will_be_sent_for_sessions_into(
         &mut output,
         &session_ids,
+        super::PostDataLimits::for_owner(conn, &state.protocol_scope()),
         state,
         cookie_access_report,
     );
@@ -1666,6 +1676,7 @@ fn observed_navigation_failure_event(
     Some(MainDocumentNavigationProgressEvent::LoadingFailed {
         target: MainDocumentProgressEventTarget {
             session_ids: conn.network_event_session_ids_for_owner(&state.protocol_scope()),
+            post_limits: super::PostDataLimits::for_owner(conn, &state.protocol_scope()).clone(),
             request_id,
             loader_id: state.loader_id.clone(),
             frame_id: state.frame_id.clone(),
@@ -1686,6 +1697,7 @@ fn observed_navigation_finished_event(
     Some(MainDocumentNavigationProgressEvent::LoadingFinished {
         target: MainDocumentProgressEventTarget {
             session_ids: conn.network_event_session_ids_for_owner(&state.protocol_scope()),
+            post_limits: super::PostDataLimits::for_owner(conn, &state.protocol_scope()).clone(),
             request_id,
             loader_id: state.loader_id.clone(),
             frame_id: state.frame_id.clone(),
@@ -1696,6 +1708,7 @@ fn observed_navigation_finished_event(
 }
 
 struct CompletedMainDocumentProgressContext {
+    post_limits: super::PostDataLimits,
     certificate: Option<super::DocumentCertificate>,
     session_ids: Vec<Option<String>>,
     request_id: Option<String>,
@@ -1703,7 +1716,7 @@ struct CompletedMainDocumentProgressContext {
     announced_redirects: usize,
     requested_url: Url,
     request_method: String,
-    request_body: Option<String>,
+    request_body: Option<NetworkRequestBody>,
     request_headers: Vec<(String, String)>,
     load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     loader_id: String,
@@ -1732,6 +1745,8 @@ impl CompletedMainDocumentProgressContext {
         context.certificate = conn
             .runtime_session_owner_slot_for_owner(&state.protocol_scope())
             .map(|slot| slot.document_certificate.clone());
+        context.post_limits =
+            super::PostDataLimits::for_owner(conn, &state.protocol_scope()).clone();
         context.announced_redirects = state.announced_redirects;
         context.load_metadata = state.load_metadata;
         context
@@ -1743,7 +1758,7 @@ impl CompletedMainDocumentProgressContext {
         request_announced: bool,
         requested_url: Url,
         request_method: String,
-        request_body: Option<String>,
+        request_body: Option<NetworkRequestBody>,
         request_headers: Vec<(String, String)>,
         loader_id: String,
         frame_id: String,
@@ -1751,6 +1766,7 @@ impl CompletedMainDocumentProgressContext {
     ) -> Self {
         Self {
             certificate: None,
+            post_limits: Default::default(),
             session_ids,
             request_id,
             request_announced,
@@ -1875,6 +1891,7 @@ impl CompletedMainDocumentProgressContext {
     fn progress_target(&self) -> Option<MainDocumentProgressEventTarget> {
         Some(MainDocumentProgressEventTarget {
             session_ids: self.session_ids.clone(),
+            post_limits: self.post_limits.clone(),
             request_id: self.request_id.clone()?,
             loader_id: self.loader_id.clone(),
             frame_id: self.frame_id.clone(),
@@ -1891,6 +1908,7 @@ struct MainDocumentNavigationProgressEventBatches {
 
 #[derive(Clone)]
 pub(crate) struct MainDocumentProgressEventTarget {
+    post_limits: super::PostDataLimits,
     pub(crate) session_ids: Vec<Option<String>>,
     pub(crate) request_id: String,
     pub(crate) loader_id: String,
@@ -1922,7 +1940,7 @@ enum MainDocumentNavigationProgressEvent {
         target: MainDocumentProgressEventTarget,
         url: Url,
         method: String,
-        request_body: Option<String>,
+        request_body: Option<NetworkRequestBody>,
         request_headers: Vec<(String, String)>,
         load_metadata: Option<moli_fetch::RequestLoadMetadata>,
         request_initiator_type: SubresourceRequestInitiatorType,
@@ -2084,13 +2102,14 @@ impl MainDocumentNavigationProgressEvent {
                 emit::emit_main_document_request_will_be_sent(
                     output,
                     &target.session_ids,
+                    &target.post_limits,
                     &target.request_id,
                     &target.frame_id,
                     &target.loader_id,
                     target.timestamp,
                     &url,
                     &method,
-                    request_body.as_deref(),
+                    request_body,
                     &request_headers,
                     load_metadata,
                     request_initiator_type,
@@ -2273,9 +2292,10 @@ pub(crate) fn record_main_document_request_body(
     let Some(request_id) = state.request_id.clone() else {
         return;
     };
-    let Some(transport_bytes) = state.clone_request_body_bytes() else {
+    let Some(upload) = state.request_body.as_ref() else {
         return;
     };
+    let transport_bytes = upload.bytes();
     let session_ids = conn.network_event_session_ids_for_owner(&state.protocol_scope());
     let data_type = crate::automation::DevToolsNetworkDataType::Request;
     let collector_ids = conn.network_data_collector_ids_for_owner_body(
@@ -2299,10 +2319,7 @@ pub(crate) fn record_main_document_request_body(
         // CDP getRequestPostData uses the text projection that request events
         // and Fetch interception expose, which omits multipart file contents.
         // Never surface raw transport bytes through the CDP captured store.
-        let cdp_request_body = state
-            .request_body
-            .clone()
-            .unwrap_or_else(|| String::from_utf8_lossy(&transport_bytes).into_owned());
+        let cdp_request_body = upload.text().into_owned();
         runtime_slot.record_captured_request_body_with_collector_scope(
             request_id,
             cdp_request_body.into(),

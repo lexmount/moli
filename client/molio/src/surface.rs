@@ -424,11 +424,32 @@ impl MoliSurface {
             self.presented
                 .is_some_and(|(document, _)| document == frame.document)
         });
+        let started = moli_trace::cpu_profile_enabled().then(std::time::Instant::now);
         let image = ViewportImage::new(&frame, bounds, window, previous)?;
         let result = image.paint(bounds, window, Some(pixels));
         if !matches!(result, Ok(true)) {
             image.release_replaced(previous, window);
             return result;
+        }
+        if let Some(started) = started {
+            // The atlas owns the actual uploads. Account for image identities
+            // here, where we can tell exactly which handles were retained.
+            let mut new_images = 0;
+            let mut new_rows = 0;
+            for (index, band) in image.bands.iter().enumerate() {
+                if previous
+                    .and_then(|old| old.bands.get(index))
+                    .is_none_or(|old| !Rc::ptr_eq(&old.texture, &band.texture))
+                {
+                    new_images += 1;
+                    new_rows += band.end - band.start;
+                }
+            }
+            tracing::info!(target: "moli_cpu_profile", stage = "viewport_submit",
+                document = ?frame.document, revision = frame.viewport_revision, sequence = frame.sequence,
+                submit_us = started.elapsed().as_micros() as u64, banded = image.banded,
+                new_images, reused_images = image.bands.len() - new_images,
+                new_image_bytes = u64::from(new_rows) * u64::from(image.width) * 4);
         }
         if let Some(old) = self.image.replace(image) {
             old.release_replaced(self.image.as_ref(), window);
@@ -1172,6 +1193,7 @@ impl Render for MoliSurface {
 fn native_cursor(cursor: moli_core::RendererViewportCursor) -> CursorStyle {
     use RendererViewportCursorKind as Kind;
     match cursor.kind {
+        Kind::None => CursorStyle::Hidden,
         Kind::Pointer => CursorStyle::PointingHand,
         Kind::Text => CursorStyle::IBeam,
         Kind::VerticalText => CursorStyle::IBeamCursorForVerticalLayout,
@@ -1199,7 +1221,6 @@ fn native_cursor(cursor: moli_core::RendererViewportCursor) -> CursorStyle {
         // The platform API only exposes a subset of CSS cursor keywords.
         Kind::Auto
         | Kind::Default
-        | Kind::None
         | Kind::Help
         | Kind::Progress
         | Kind::Wait
@@ -1407,6 +1428,22 @@ mod tests {
             document: RendererDocumentToken::new_for_testing(page_id, 1),
             epoch: RendererLifecycleEpoch(0),
         }
+    }
+
+    #[test]
+    fn css_cursor_none_is_distinct_from_the_default_cursor() {
+        use RendererViewportCursorKind as Kind;
+
+        let style = |kind| {
+            native_cursor(moli_core::RendererViewportCursor {
+                document: test_document(),
+                viewport_revision: 1,
+                kind,
+            })
+        };
+        assert_eq!(style(Kind::None), CursorStyle::Hidden);
+        assert_eq!(style(Kind::Default), CursorStyle::Arrow);
+        assert_eq!(style(Kind::Pointer), CursorStyle::PointingHand);
     }
 
     #[test]

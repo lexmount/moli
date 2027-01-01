@@ -482,6 +482,101 @@ async fn window_message_handler_broadcast_channel_stays_in_lightweight_popup_own
 }
 
 #[test]
+fn closed_message_port_post_message_validates_and_discards_transfers() {
+    let mut vm = new_storage_test_vm("https://closed-port-post.test/");
+    let registry = vm._context_host.borrow().message_port_registry();
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const {port1: sender, port2: formerPeer} = new MessageChannel();
+  sender.close();
+  const {port1, port2} = new MessageChannel();
+  const buffer = new ArrayBuffer(8);
+  const errorOf = fn => {
+    try { fn(); } catch (error) { return error.name; }
+    return null;
+  };
+  const unreadable = {get data() { throw new RangeError(); }};
+  const errors = [
+    errorOf(() => sender.postMessage()),
+    errorOf(() => sender.postMessage(() => {})),
+    errorOf(() => sender.postMessage(unreadable, [sender])),
+    errorOf(() => sender.postMessage(unreadable, [port1, port1])),
+    errorOf(() => sender.postMessage(unreadable, {get transfer() { throw new SyntaxError(); }})),
+    errorOf(() => sender.postMessage(unreadable, [buffer, port1]))
+  ];
+  const before = buffer.byteLength;
+  sender.postMessage(undefined, [formerPeer]);
+  sender.postMessage(0, {transfer: [buffer, port1, port2]});
+  const detached = [formerPeer, port1, port2].map(port =>
+    errorOf(() => structuredClone(0, {transfer: [port]})));
+  return JSON.stringify([errors, before, buffer.byteLength, detached]);
+})()
+"#,
+        )
+        .expect("closed sender should still process transfers");
+    assert_eq!(
+        result,
+        concat!(
+            r#"[["TypeError","DataCloneError","DataCloneError","DataCloneError","SyntaxError","RangeError"],"#,
+            r#"8,0,["DataCloneError","DataCloneError","DataCloneError"]]"#
+        )
+    );
+    assert_eq!(registry.endpoint_count(), 0);
+}
+
+#[tokio::test]
+async fn message_port_moved_during_options_conversion_cannot_send_to_its_old_peer() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://message-port-transfer-options.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+const {port1: sender, port2: receiver} = new MessageChannel();
+const messages = [];
+receiver.onmessage = event => messages.push(event.data);
+let moved;
+sender.postMessage("stale", {
+  get transfer() {
+    moved = structuredClone(sender, {transfer: [sender]});
+    return [];
+  }
+});
+moved.postMessage("live");
+"#,
+    )
+    .expect("transfer while converting postMessage options");
+    for _ in 0..20 {
+        if vm
+            .eval("String(messages.includes('live'))")
+            .expect("delivery state")
+            == "true"
+        {
+            break;
+        }
+        let _ = vm
+            .run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .expect("message turn");
+    }
+    assert_eq!(
+        vm.eval("moved.close(); receiver.close(); JSON.stringify(messages)")
+            .expect("messages received by the peer"),
+        r#"["live"]"#
+    );
+    assert_eq!(
+        vm._context_host
+            .borrow()
+            .message_port_registry()
+            .endpoint_count(),
+        0
+    );
+}
+
+#[test]
 fn closed_message_ports_preserve_transfer_identity_and_clone_aliases() {
     let mut vm = new_storage_test_vm("https://closed-port-clone.test/");
     let registry = vm._context_host.borrow().message_port_registry();
@@ -554,9 +649,9 @@ globalThis.closedWirePayload = [closedWirePort, 7];
             let scope = &mut try_catch.init();
             let failed = if message_event {
                 crate::structured_clone::deserialize_message_event_from_wire(scope, &payload)
-                    .is_none()
+                    .is_err()
             } else {
-                crate::structured_clone::deserialize_from_wire(scope, &payload).is_none()
+                crate::structured_clone::deserialize_from_wire(scope, &payload).is_err()
             };
             assert!(
                 failed,
@@ -638,12 +733,9 @@ closedReceiver.start();
 JSON.stringify([beforeStart, receiverError(), closeEvents]);
 "#).expect("closed transfer connection should be reconstructed");
     assert_eq!(result, r#"["DataCloneError","DataCloneError",0]"#);
+    assert_eq!(registry.endpoint_count(), 1);
     for _ in 0..20 {
-        if vm
-            .eval("String(receiverError() === null)")
-            .expect("connection state")
-            == "true"
-        {
+        if registry.endpoint_count() == 0 {
             break;
         }
         let _ = vm
@@ -651,6 +743,7 @@ JSON.stringify([beforeStart, receiverError(), closeEvents]);
             .await
             .expect("connection-error turn");
     }
+    assert_eq!(registry.endpoint_count(), 0);
     assert_eq!(
         vm.eval(
             r#"
@@ -659,7 +752,7 @@ JSON.stringify([receiverError(), closeEvents]);
 "#
         )
         .expect("closed receiver should transfer again"),
-        "[null,0]"
+        r#"["DataCloneError",0]"#
     );
     assert_eq!(registry.endpoint_count(), 0);
 }

@@ -10,7 +10,7 @@ use super::super::{
     document_runtime::DomHandle,
     util::{
         call_global_bridge_method, context_host_ptr_from_global_bridge, get_private_value,
-        global_bridge_object, set_private_value, throw_type_error, v8_string, v8str,
+        set_private_value, throw_type_error, v8_string, v8str,
     },
 };
 use super::element::{canonical_dir_value, set_reflected_attribute};
@@ -55,6 +55,24 @@ pub(crate) const DETACHED_NATIVE_HANDLE_SLOT: &str = "__moliDetachedNativeHandle
 pub(crate) const DETACHED_NATIVE_NODE_LIST_HANDLES_SLOT: &str =
     "__moliDetachedNativeNodeListHandles";
 const DOCUMENT_ASSOCIATED_WINDOW_SLOT: &str = "__moliDocumentAssociatedWindow";
+
+pub(super) struct DetachedLiveDelegate;
+
+impl moli_v8_util::CachedPrivateSlot for DetachedLiveDelegate {
+    const NAME: &'static str = DETACHED_LIVE_DELEGATE_SLOT;
+
+    // Only set_detached_live_delegate writes this slot, using Self::set
+    // on a live page. Until the first write, no node in this isolate can
+    // have a delegate. Later lookups still see replacements and clearing.
+    #[inline]
+    fn get_object<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let key = Self::cached_key(scope)?;
+        v8::Local::<v8::Object>::try_from(object.get_private(scope, key)?).ok()
+    }
+}
 
 pub(crate) fn node_document_design_mode_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -111,8 +129,7 @@ pub(crate) fn node_document_design_mode_setter_function<'s>(
 pub(in crate::native_bridge) use attributes::attr_wrapper_in_world;
 pub(in crate::native_bridge) use attributes::{AttrReference, is_attr_node_value};
 pub(super) use attributes::{
-    build_named_node_map_wrapper_template, clear_live_attr_cache_entry,
-    clear_live_attr_cache_entry_ns, live_get_attribute_node_ns_object,
+    clear_live_attr_cache_entry, clear_live_attr_cache_entry_ns, live_get_attribute_node_ns_object,
 };
 pub(crate) use attributes::{
     detach_cached_attr_for_removal, live_get_attribute_node_object, live_named_node_map_wrapper,
@@ -165,21 +182,13 @@ pub(in crate::native_bridge) use detached_install::{
     detached_form_owner_object, detached_label_control_object, detached_shadow_root_for_host,
     set_detached_text_replacement_value,
 };
-use detached_install::{
-    install_detached_character_data_instance_properties,
-    install_detached_document_instance_properties,
-    install_detached_document_type_instance_properties,
-    install_detached_element_instance_properties, install_detached_node_core_instance_properties,
-    install_detached_processing_instruction_instance_properties,
-};
 pub(in crate::native_bridge::document) use detached_objects::*;
 pub(crate) use detached_objects::{
-    build_detached_cdata_section_object, build_detached_document_object_from_dom_host,
-    build_detached_document_object_from_dom_host_with_content_type, detached_node_is_connected,
-    detached_record_native_tree_mutations, is_valid_pi_target,
-    preserve_detached_element_bridge_for_custom_prototype, read_detached_native_attribute,
-    read_detached_native_attribute_names, read_detached_native_attribute_snapshot,
-    read_detached_native_has_attribute,
+    build_detached_cdata_section_object,
+    build_detached_document_object_from_dom_host_with_content_type, build_inert_document,
+    detached_node_is_connected, detached_record_native_tree_mutations, is_valid_pi_target,
+    read_detached_native_attribute, read_detached_native_attribute_names,
+    read_detached_native_attribute_snapshot, read_detached_native_has_attribute,
     remove_detached_native_attribute_ns_appending_to_current_reaction_queue,
     write_detached_native_attribute_appending_to_current_reaction_queue,
     write_detached_native_attribute_ns_appending_to_current_reaction_queue,
@@ -445,7 +454,7 @@ impl<'s> moli_webapi_declare::WebApiTemplateValue<'s> for DocumentForwardedRefle
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentForwardedReflectionPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -492,7 +501,7 @@ struct DocumentForwardedReflectionPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentMetadataPrototypeDeclaration {
     #[webapi(accessor_property = "URL", getter = document_url_getter_function)]
     url: (),
@@ -520,7 +529,7 @@ struct DocumentMetadataPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentStructurePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -551,7 +560,7 @@ struct DocumentStructurePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentViewPrototypeDeclaration {
     #[webapi(
         accessor_property = "defaultView",
@@ -561,7 +570,7 @@ struct DocumentViewPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentFocusPrototypeDeclaration {
     #[webapi(
         accessor_property = "activeElement",
@@ -571,7 +580,7 @@ struct DocumentFocusPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentStatePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -592,6 +601,10 @@ struct DocumentStatePrototypeDeclaration {
         getter = document_visibility_state_getter_function
     )]
     visibility_state: (),
+    #[webapi(accessor_property = "webkitHidden", getter = document_hidden_getter_function)]
+    webkit_hidden: (),
+    #[webapi(accessor_property = "webkitVisibilityState", getter = document_visibility_state_getter_function)]
+    webkit_visibility_state: (),
     #[webapi(accessor_property, getter = document_prerendering_getter_function)]
     prerendering: (),
     #[webapi(
@@ -613,7 +626,7 @@ struct DocumentStatePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentCollectionAccessorsPrototypeDeclaration {
     #[webapi(accessor_property, getter = document_forms_getter_function)]
     forms: (),
@@ -634,7 +647,7 @@ struct DocumentCollectionAccessorsPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentCollectionQueryPrototypeDeclaration {
     #[webapi(
         method,
@@ -663,7 +676,7 @@ struct DocumentCollectionQueryPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentObsoleteMethodsPrototypeDeclaration {
     #[webapi(method, length = 0, callback = document_obsolete_noop_callback)]
     clear: (),
@@ -674,14 +687,14 @@ struct DocumentObsoleteMethodsPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DocumentFragment, enumerable)]
+#[webapi(interface = web_api_interfaces::DocumentFragment, enumerable, signature)]
 struct DocumentFragmentGetElementByIdPrototypeDeclaration {
     #[webapi(method, length = 1, callback = document_fragment_get_element_by_id_callback)]
     get_element_by_id: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DocumentFragment)]
+#[webapi(interface = web_api_interfaces::DocumentFragment, signature)]
 struct DocumentFragmentCollectionQueryPrototypeDeclaration {
     #[webapi(
         method,
@@ -926,6 +939,13 @@ fn return_document_title(
 ) {
     use moli_dom::native::NodeType;
     let host = runtime.dom_host();
+    let text = host.document_title_text(document);
+    // A lossy replacement can represent an unpaired surrogate whose exact
+    // UTF-16 units live on the script host.
+    if !text.contains(char::REPLACEMENT_CHARACTER) {
+        set_document_string_return_value(scope, rv, text);
+        return;
+    }
     let Some(title) = host.dom().document_title_element_for_document(document) else {
         rv.set_empty_string();
         return;
@@ -1086,8 +1106,7 @@ fn document_root_element_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated receiver check validates native Document identity");
+    let receiver = args.this();
     let Some((runtime_ptr, handle)) = document_receiver_runtime_and_handle(scope, receiver) else {
         rv.set_null();
         return;
@@ -1590,18 +1609,21 @@ fn document_html_collection_getter<'s>(
     rv.set(collection.into());
 }
 
+pub(crate) fn associated_window_for_document_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let (runtime_ptr, handle) =
+        node_runtime_and_handle_from_object_or_detached(scope, document).ok()?;
+    document_associated_window_for_object(scope, runtime_ptr, handle, document)
+}
+
 fn document_default_view_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_null();
-        return;
-    };
-    match document_associated_window_for_object(scope, runtime_ptr, handle, args.this()) {
+    match associated_window_for_document_receiver(scope, args.this()) {
         Some(window) => rv.set(window.into()),
         None => rv.set_null(),
     }
@@ -1617,7 +1639,7 @@ fn document_associated_window_for_object<'s>(
     if !node_is_document(runtime, handle) {
         return None;
     }
-    let backing = super::node::node_backing_object(scope, document)?;
+    let backing = super::node::node_backing_object(document)?;
     if let Some(window) = get_private_value(scope, backing, DOCUMENT_ASSOCIATED_WINDOW_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
@@ -1650,7 +1672,7 @@ pub(in crate::native_bridge) fn set_document_associated_window<'s>(
     document: v8::Local<'s, v8::Object>,
     window: v8::Local<'s, v8::Object>,
 ) {
-    let Some(document) = super::node::node_backing_object(scope, document) else {
+    let Some(document) = super::node::node_backing_object(document) else {
         return;
     };
     set_private_value(
@@ -1699,14 +1721,14 @@ pub(crate) fn install_document_template_bindings<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentGetElementByIdTemplateDeclaration {
     #[webapi(method = "getElementById", length = 1, callback = node_get_element_by_id_callback)]
     get_element_by_id: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentPrototypeMethodsDeclaration {
     #[webapi(method = "createElement", length = 1, callback = node_create_element_callback)]
     create_element: (),
@@ -1863,9 +1885,11 @@ pub(in crate::native_bridge) fn node_document_has_storage_access_callback<'s>(
     else {
         return;
     };
-    let _ = request
-        .resolver
-        .resolve(scope, v8::Boolean::new(scope, request.secure).into());
+    let _ = moli_v8_util::js::pending::resolve(
+        scope,
+        request.resolver,
+        v8::Boolean::new(scope, request.secure).into(),
+    );
 }
 
 pub(in crate::native_bridge) fn node_document_request_storage_access_callback<'s>(
@@ -1897,7 +1921,7 @@ pub(in crate::native_bridge) fn node_document_request_storage_access_callback<'s
         );
         return;
     }
-    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
 }
 
 struct DocumentStorageAccess<'s> {
@@ -1961,7 +1985,7 @@ fn reject_document_storage_access_receiver<'s>(
     let error = v8_string(scope, &message)
         .map(|message| v8::Exception::type_error(scope, message))
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn reject_document_storage_access_dom_exception<'s>(
@@ -1971,7 +1995,7 @@ fn reject_document_storage_access_dom_exception<'s>(
     name: &str,
 ) {
     let error = dom_exception_value(scope, message, name);
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 pub(super) fn normalize_namespace(namespace: Option<String>) -> Option<String> {
     match namespace.as_deref() {
@@ -1991,7 +2015,7 @@ fn detached_method_forward<'s>(
     for index in 0..args.length() {
         forwarded.push(args.get(index));
     }
-    call_global_bridge_method(scope, helper_name, &forwarded)
+    call_global_bridge_method(scope, helper_name, &forwarded).ok()
 }
 
 pub(super) fn is_html_document(runtime: &PageScriptHost, handle: DomHandle) -> bool {

@@ -1,6 +1,6 @@
 use super::{
     OwnerDispatchScope, PageScriptHost, RuntimeObservableContextToken, WindowDocumentOwner,
-    WindowExecutionContextIdentity, WorkerOwnerScope,
+    WindowDocumentTaskTarget, WindowExecutionContextIdentity, WorkerOwnerScope,
 };
 use crate::context_bootstrap::ServiceWorkerWindowObjects;
 use crate::frame_owner_model::FrameDocumentTaskOwner;
@@ -36,47 +36,16 @@ pub(super) fn service_worker_first_party_storage_key(document_url: &Url) -> Stri
         .serialized_storage_key()
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ServiceWorkerWindowOwner {
-    dispatch_scope: OwnerDispatchScope,
-    document_owner: WindowDocumentOwner,
-}
-
-impl ServiceWorkerWindowOwner {
-    pub(crate) fn new(
-        dispatch_scope: OwnerDispatchScope,
-        document_owner: WindowDocumentOwner,
-    ) -> Self {
-        Self {
-            dispatch_scope,
-            document_owner,
-        }
-    }
-
-    pub(crate) fn dispatch_scope(self) -> OwnerDispatchScope {
-        self.dispatch_scope
-    }
-
-    #[cfg(test)]
-    pub(crate) fn document_owner(self) -> Option<FrameDocumentTaskOwner> {
-        self.document_owner.frame_document_owner()
-    }
-
-    pub(crate) fn window_document_owner(self) -> WindowDocumentOwner {
-        self.document_owner
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ServiceWorkerWindowRequestContext {
-    owner: ServiceWorkerWindowOwner,
+    target: WindowDocumentTaskTarget,
     document_url: Url,
     storage_key: MoliStorageKey,
 }
 
 impl ServiceWorkerWindowRequestContext {
-    pub(crate) fn owner(&self) -> ServiceWorkerWindowOwner {
-        self.owner
+    pub(crate) fn target(&self) -> WindowDocumentTaskTarget {
+        self.target
     }
 
     pub(crate) fn document_url(&self) -> &Url {
@@ -102,7 +71,7 @@ impl ServiceWorkerWindowRequestContext {
 pub(super) type ServiceWorkerWindowPending<I, P> = PendingLedger<I, (), P, WindowDocumentOwner>;
 
 pub(crate) struct ServiceWorkerPromiseResolver {
-    owner: ServiceWorkerWindowOwner,
+    owner: WindowDocumentTaskTarget,
     realm: Option<WindowExecutionContextIdentity>,
     pub(crate) context: v8::Global<v8::Context>,
     pub(crate) resolver: v8::Global<v8::PromiseResolver>,
@@ -220,7 +189,7 @@ impl PageScriptHost {
         &mut self,
         request_context: &ServiceWorkerWindowRequestContext,
     ) -> ServiceWorkerClientId {
-        let dispatch_scope = request_context.owner().dispatch_scope();
+        let dispatch_scope = request_context.target().dispatch_scope();
         let client_id = match dispatch_scope {
             OwnerDispatchScope::Top => self.service_worker_client_id,
             OwnerDispatchScope::Child(handle) => {
@@ -260,7 +229,7 @@ impl PageScriptHost {
                 ServiceWorkerClientFrameType::TopLevel
             }
         };
-        let document_owner = Some(request_context.owner().window_document_owner());
+        let document_owner = Some(request_context.target().owner());
         self.browser_context_runtime
             .register_allocated_service_worker_client(
                 client_id,
@@ -273,39 +242,15 @@ impl PageScriptHost {
         client_id
     }
 
-    fn service_worker_window_owner_for_dispatch_scope(
-        &self,
-        dispatch_scope: OwnerDispatchScope,
-    ) -> Option<ServiceWorkerWindowOwner> {
-        let document_owner = match dispatch_scope {
-            OwnerDispatchScope::Top => {
-                WindowDocumentOwner::Frame(self.current_main_document_task_owner()?)
-            }
-            OwnerDispatchScope::Child(handle) => WindowDocumentOwner::Frame(
-                self.frame_owner_store
-                    .current_child_document_task_owner(handle)?,
-            ),
-            OwnerDispatchScope::LightweightPopup(popup_id) => {
-                WindowDocumentOwner::LightweightPopup(
-                    self.current_lightweight_popup_document_owner(popup_id)?,
-                )
-            }
-        };
-        Some(ServiceWorkerWindowOwner::new(
-            dispatch_scope,
-            document_owner,
-        ))
-    }
-
     #[cfg(test)]
     pub(crate) fn service_worker_window_client_target_for_test(
         &self,
         dispatch_scope: OwnerDispatchScope,
     ) -> Option<crate::types::ServiceWorkerWindowClientTarget> {
-        let owner = self.service_worker_window_owner_for_dispatch_scope(dispatch_scope)?;
+        let owner = self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)?;
         Some(crate::types::ServiceWorkerWindowClientTarget {
             client_id: self.service_worker_client_id_for_subresource_owner(dispatch_scope),
-            document_owner: owner.window_document_owner(),
+            document_owner: owner.owner(),
         })
     }
 
@@ -323,7 +268,7 @@ impl PageScriptHost {
         {
             return None;
         }
-        let owner = self.service_worker_window_owner_for_dispatch_scope(dispatch_scope)?;
+        let owner = self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)?;
         let (document_url, storage_key) = match dispatch_scope {
             OwnerDispatchScope::Top => (
                 self.document_url().clone(),
@@ -343,66 +288,10 @@ impl PageScriptHost {
             ),
         };
         Some(ServiceWorkerWindowRequestContext {
-            owner,
+            target: owner,
             document_url,
             storage_key,
         })
-    }
-
-    pub(crate) fn service_worker_window_owner_is_current(
-        &self,
-        owner: ServiceWorkerWindowOwner,
-    ) -> bool {
-        self.window_document_owner_is_current(owner.window_document_owner())
-            && match (owner.dispatch_scope(), owner.window_document_owner()) {
-                (OwnerDispatchScope::Top, WindowDocumentOwner::Frame(document_owner)) => {
-                    self.current_main_document_task_owner() == Some(document_owner)
-                }
-                (OwnerDispatchScope::Child(handle), WindowDocumentOwner::Frame(document_owner)) => {
-                    self.frame_owner_store
-                        .current_child_document_task_owner(handle)
-                        == Some(document_owner)
-                }
-                (
-                    OwnerDispatchScope::LightweightPopup(popup_id),
-                    WindowDocumentOwner::LightweightPopup(document_owner),
-                ) => document_owner.popup_id() == popup_id,
-                _ => false,
-            }
-    }
-
-    pub(crate) fn window_document_owner_is_current(&self, owner: WindowDocumentOwner) -> bool {
-        match owner {
-            WindowDocumentOwner::Frame(owner) => {
-                self.frame_owner_store.document_task_owner_is_current(owner)
-            }
-            WindowDocumentOwner::LightweightPopup(owner) => {
-                self.lightweight_popup_document_owner_is_current(owner)
-            }
-        }
-    }
-
-    pub(crate) fn window_document_owner_is_current_for_dispatch_scope(
-        &self,
-        owner: WindowDocumentOwner,
-        dispatch_scope: OwnerDispatchScope,
-    ) -> bool {
-        match (owner, dispatch_scope) {
-            (WindowDocumentOwner::Frame(owner), OwnerDispatchScope::Top) => {
-                self.current_main_document_task_owner() == Some(owner)
-            }
-            (WindowDocumentOwner::Frame(owner), OwnerDispatchScope::Child(handle)) => {
-                self.current_child_document_task_owner(handle) == Some(owner)
-            }
-            (
-                WindowDocumentOwner::LightweightPopup(owner),
-                OwnerDispatchScope::LightweightPopup(popup_id),
-            ) => {
-                owner.popup_id() == popup_id
-                    && self.current_lightweight_popup_document_owner(popup_id) == Some(owner)
-            }
-            _ => false,
-        }
     }
 
     pub(crate) fn retire_service_worker_window_document_owner(
@@ -533,7 +422,7 @@ impl PageScriptHost {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
-        owner: ServiceWorkerWindowOwner,
+        owner: WindowDocumentTaskTarget,
     ) -> ServiceWorkerPromiseResolver {
         let context = scope.get_current_context();
         // A borrowed method can create its Promise in another Window's
@@ -564,7 +453,7 @@ impl PageScriptHost {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
-        owner: ServiceWorkerWindowOwner,
+        owner: WindowDocumentTaskTarget,
         container: v8::Local<'_, v8::Object>,
     ) -> ServiceWorkerRegistrationResolver {
         let promise = self.service_worker_promise_resolver(scope, resolver, owner);
@@ -602,7 +491,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
-        owner: ServiceWorkerWindowOwner,
+        owner: WindowDocumentTaskTarget,
         container: v8::Local<'_, v8::Object>,
     ) -> (
         ServiceWorkerRegistrationRequestId,
@@ -611,22 +500,16 @@ impl PageScriptHost {
     ) {
         let registration =
             self.service_worker_registration_resolver(scope, resolver, owner, container);
-        let request_id = self.pending_service_worker_registrations.insert(
-            owner.window_document_owner(),
-            (),
-            registration,
-        );
+        let request_id =
+            self.pending_service_worker_registrations
+                .insert(owner.owner(), (), registration);
         tracing::debug!(
             ?request_id,
             dispatch_scope = ?owner.dispatch_scope(),
-            window_document_owner = ?owner.window_document_owner(),
+            window_document_owner = ?owner.owner(),
             "registered owner-bound service worker registration resolver"
         );
-        (
-            request_id,
-            owner.window_document_owner(),
-            self.service_worker_task_sender(),
-        )
+        (request_id, owner.owner(), self.service_worker_task_sender())
     }
 
     pub(crate) fn take_pending_service_worker_registration(
@@ -643,7 +526,7 @@ impl PageScriptHost {
     #[cfg(test)]
     pub(crate) fn pending_service_worker_registration_owners_for_test(
         &self,
-    ) -> Vec<(ServiceWorkerRegistrationRequestId, ServiceWorkerWindowOwner)> {
+    ) -> Vec<(ServiceWorkerRegistrationRequestId, WindowDocumentTaskTarget)> {
         let mut owners = self
             .pending_service_worker_registrations
             .entries()
@@ -657,29 +540,23 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
-        owner: ServiceWorkerWindowOwner,
+        owner: WindowDocumentTaskTarget,
     ) -> (
         ServiceWorkerUnregisterRequestId,
         WindowDocumentOwner,
         crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) {
         let promise = self.service_worker_promise_resolver(scope, resolver, owner);
-        let request_id = self.pending_service_worker_unregisters.insert(
-            owner.window_document_owner(),
-            (),
-            promise,
-        );
+        let request_id = self
+            .pending_service_worker_unregisters
+            .insert(owner.owner(), (), promise);
         tracing::debug!(
             ?request_id,
             dispatch_scope = ?owner.dispatch_scope(),
-            window_document_owner = ?owner.window_document_owner(),
+            window_document_owner = ?owner.owner(),
             "registered owner-bound service worker unregister resolver"
         );
-        (
-            request_id,
-            owner.window_document_owner(),
-            self.service_worker_task_sender(),
-        )
+        (request_id, owner.owner(), self.service_worker_task_sender())
     }
 
     pub(crate) fn take_pending_service_worker_unregister(
@@ -700,14 +577,12 @@ impl PageScriptHost {
         request_context: ServiceWorkerWindowRequestContext,
         container: v8::Local<'_, v8::Object>,
     ) {
-        let owner = request_context.owner();
+        let owner = request_context.target();
         let registration =
             self.service_worker_registration_resolver(scope, resolver, owner, container);
-        let request_id = self.pending_service_worker_ready.insert(
-            owner.window_document_owner(),
-            (),
-            registration,
-        );
+        let request_id = self
+            .pending_service_worker_ready
+            .insert(owner.owner(), (), registration);
         let client_id = self.ensure_service_worker_client_for_request_context(&request_context);
         self.browser_context_runtime
             .watch_service_worker_ready_registration(
@@ -715,13 +590,13 @@ impl PageScriptHost {
                 request_context.serialized_storage_key(),
                 client_id,
                 request_id,
-                owner.window_document_owner(),
+                owner.owner(),
                 self.service_worker_task_sender(),
             );
         tracing::debug!(
             ?request_id,
             dispatch_scope = ?owner.dispatch_scope(),
-            window_document_owner = ?owner.window_document_owner(),
+            window_document_owner = ?owner.owner(),
             "registered owner-bound service worker ready resolver"
         );
     }
@@ -740,7 +615,7 @@ impl PageScriptHost {
     #[cfg(test)]
     pub(crate) fn pending_service_worker_ready_owners_for_test(
         &self,
-    ) -> Vec<(ServiceWorkerReadyRequestId, ServiceWorkerWindowOwner)> {
+    ) -> Vec<(ServiceWorkerReadyRequestId, WindowDocumentTaskTarget)> {
         let mut owners = self
             .pending_service_worker_ready
             .entries()
@@ -753,12 +628,12 @@ impl PageScriptHost {
     #[cfg(test)]
     pub(crate) fn service_worker_container_observers_for_test(
         &self,
-    ) -> Vec<(ServiceWorkerWindowOwner, String)> {
+    ) -> Vec<(WindowDocumentTaskTarget, String)> {
         self.service_worker_window_environments
             .values()
             .flat_map(|environment| {
                 environment.containers.iter().filter_map(|observer| {
-                    let owner = self.service_worker_window_owner_for_dispatch_scope(
+                    let owner = self.current_window_document_task_target_for_dispatch_scope(
                         observer.realm.dispatch_scope(),
                     )?;
                     Some((owner, environment.objects.storage_key().unwrap().to_owned()))
@@ -996,22 +871,22 @@ impl PageScriptHost {
         container: v8::Local<'_, v8::Object>,
         context: &ServiceWorkerWindowRequestContext,
     ) -> Option<Rc<ServiceWorkerWindowObjects>> {
-        let owner = context.owner();
+        let owner = context.target();
         let realm = self.current_runtime_window_execution_context_identity_for_dispatch_scope(
             scope,
             owner.dispatch_scope(),
         )?;
-        let window = owner.window_document_owner().window_identity();
+        let window = owner.owner().window_identity();
         let storage_key = context.serialized_storage_key();
         if self
-            .retained_service_worker_window(owner.window_document_owner(), &storage_key)
+            .retained_service_worker_window(owner.owner(), &storage_key)
             .is_none()
         {
             let client_id = self.ensure_service_worker_client_for_request_context(context);
             let subscription = self
                 .browser_context_runtime
                 .service_worker_runtime()
-                .window_subscription(client_id, owner.window_document_owner())?;
+                .window_subscription(client_id, owner.owner())?;
             let objects = Rc::new(ServiceWorkerWindowObjects::for_storage_key(storage_key));
             if objects.storage_key() == Some(subscription.receiver.storage_key.as_str()) {
                 let controller = subscription.receiver.take_pending_controller();
@@ -1085,18 +960,15 @@ impl PageScriptHost {
 
     pub(crate) fn service_worker_observation_is_current(
         &self,
-        owner: ServiceWorkerWindowOwner,
+        owner: WindowDocumentTaskTarget,
         realm: WindowExecutionContextIdentity,
     ) -> bool {
         !self.browsing_context_is_closed()
             && self.window_execution_context_identity_is_current(realm)
             && self
-                .service_worker_window_owner_for_dispatch_scope(owner.dispatch_scope())
+                .current_window_document_task_target_for_dispatch_scope(owner.dispatch_scope())
                 .is_some_and(|current| {
-                    self.same_service_worker_document(
-                        current.window_document_owner(),
-                        owner.window_document_owner(),
-                    )
+                    self.same_service_worker_document(current.owner(), owner.owner())
                 })
     }
 
@@ -1148,7 +1020,7 @@ impl PageScriptHost {
         completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) -> ServiceWorkerUnregisterStart {
         let state = self.service_worker_control_state_for_window_owner(
-            request_context.owner().dispatch_scope(),
+            request_context.target().dispatch_scope(),
         );
         if let Some(state) = state.as_ref() {
             return self.unregister_service_worker_scope(
@@ -1214,11 +1086,11 @@ impl PageScriptHost {
     pub(crate) fn apply_service_worker_window_controller_change(
         &self,
         completion: ServiceWorkerControllerChangeCompletion,
-    ) -> Option<ServiceWorkerWindowOwner> {
+    ) -> Option<WindowDocumentTaskTarget> {
         let target = completion.target;
         let dispatch_scope = self.service_worker_window_client_owner(target.client_id)?;
-        let owner = self.service_worker_window_owner_for_dispatch_scope(dispatch_scope)?;
-        let document_owner = owner.window_document_owner();
+        let owner = self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)?;
+        let document_owner = owner.owner();
         if !self.same_service_worker_document(target.document_owner, document_owner) {
             return None;
         }
@@ -1309,7 +1181,7 @@ impl PageScriptHost {
     pub(crate) fn service_worker_window_client_completion_owner(
         &self,
         target: crate::types::ServiceWorkerWindowClientTarget,
-    ) -> Option<ServiceWorkerWindowOwner> {
+    ) -> Option<WindowDocumentTaskTarget> {
         let Some(dispatch_scope) = self.service_worker_window_client_owner(target.client_id) else {
             tracing::debug!(
                 client_id = ?target.client_id,
@@ -1318,7 +1190,8 @@ impl PageScriptHost {
             );
             return None;
         };
-        let Some(owner) = self.service_worker_window_owner_for_dispatch_scope(dispatch_scope)
+        let Some(owner) =
+            self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)
         else {
             tracing::debug!(
                 client_id = ?target.client_id,
@@ -1328,11 +1201,11 @@ impl PageScriptHost {
             );
             return None;
         };
-        if owner.window_document_owner() != target.document_owner {
+        if owner.owner() != target.document_owner {
             tracing::debug!(
                 client_id = ?target.client_id,
                 ?dispatch_scope,
-                window_document_owner = ?owner.window_document_owner(),
+                window_document_owner = ?owner.owner(),
                 target_document_owner = ?target.document_owner,
                 "dropped stale service worker window client completion target"
             );
@@ -1842,7 +1715,7 @@ impl PageScriptHost {
         request_context: &ServiceWorkerWindowRequestContext,
         client_url: &str,
     ) -> Result<Url, crate::service_worker_runtime::ServiceWorkerClientUrlError> {
-        let owner = request_context.owner().dispatch_scope();
+        let owner = request_context.target().dispatch_scope();
         // URL resolution follows the receiver Window's current API base URL.
         // Its authority stays with the native environment origin, including
         // an inherited about:blank origin and a cross-origin <base> element.
@@ -1865,11 +1738,11 @@ impl PageScriptHost {
         client_url: Option<&Url>,
     ) -> bool {
         let Some(result_owner) =
-            self.service_worker_window_owner_for_dispatch_scope(result_dispatch_scope)
+            self.current_window_document_task_target_for_dispatch_scope(result_dispatch_scope)
         else {
             return false;
         };
-        let result_window = result_owner.window_document_owner().window_identity();
+        let result_window = result_owner.owner().window_identity();
         let Some(environment) = self.service_worker_window_environments.get(&result_window) else {
             return false;
         };
@@ -1960,7 +1833,7 @@ impl PageScriptHost {
         url: Url,
         method: String,
         headers: impl Into<moli_fetch::RequestHeaders>,
-        body: Option<bytes::Bytes>,
+        body: Option<moli_fetch::RequestBody>,
         destination: ServiceWorkerRequestDestination,
         request_mode: moli_fetch::RequestMode,
         credentials_mode: moli_fetch::RequestCredentialsMode,

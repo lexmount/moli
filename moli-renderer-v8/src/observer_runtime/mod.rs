@@ -25,16 +25,15 @@ pub(crate) use dom_access::{
     retire_context_token, retire_execution_context_owner,
 };
 pub(crate) use dom_access::{
-    activate_realtime_resize_observer, begin_realtime_resize_observer_sampling,
-    deactivate_realtime_resize_observer, did_publish_realtime_resize_observer_layout,
-    discard_realtime_resize_observer_document_boxes, discard_realtime_resize_observer_tree_boxes,
-    ensure_realtime_resize_observer_controller, has_active_realtime_resize_observers,
-    has_pending_realtime_resize_observers, prune_realtime_resize_observers,
-    realtime_resize_observer_box_was_removed, rebind_realtime_resize_observer_document,
-    register_realtime_resize_observer, request_realtime_resize_observer_checks,
-    request_realtime_resize_observer_document, resize_observer_sampling_sources,
-    retire_realtime_resize_observer_controller, retire_realtime_resize_observer_document,
-    take_realtime_resize_observers,
+    activate_resize_observer, begin_realtime_resize_observer_sampling, deactivate_resize_observer,
+    did_publish_realtime_resize_observer_layout, discard_realtime_resize_observer_document_boxes,
+    discard_realtime_resize_observer_tree_boxes, ensure_realtime_resize_observer_controller,
+    has_active_realtime_resize_observers, has_pending_realtime_resize_observers,
+    prune_realtime_resize_observers, realtime_resize_observer_box_was_removed,
+    rebind_resize_observer_document, register_realtime_resize_observer,
+    request_realtime_resize_observer_checks, request_realtime_resize_observer_document,
+    resize_observer_sampling_sources, retire_realtime_resize_observer_controller,
+    retire_resize_observer_document, take_realtime_resize_observers,
 };
 
 use crate::web_api_interfaces;
@@ -46,13 +45,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::css_style::parse_css_declaration_list;
+use crate::css_style::CssomStyleAttribute;
 use crate::dom::native::{
     DomHost, DomMutationEffects, DomMutationRecord, DomMutationRecordKind, NativeNodeId,
 };
 use crate::webidl;
 use indexmap::IndexSet;
-use moli_css_parse::{normalize_root_margin, root_margin_components};
+use moli_css_parse::ObserverMargin;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 use super::{
@@ -81,41 +80,20 @@ const INTERSECTION_OBSERVER_TRACK_VISIBILITY_SLOT: &str = "__lmIntersectionObser
 const ROOTLESS_IO_CONTENT_FLOW_STEP_PX: f64 = 80.0;
 const ROOTLESS_IO_FLOW_COUNT_LIMIT: usize = 4096;
 const ROOTLESS_IO_SUBTREE_SCAN_LIMIT: usize = 256;
-const ROOTLESS_IO_VERTICAL_GEOMETRY_PROPERTIES: [&str; 18] = [
-    "position",
-    "top",
-    "bottom",
-    "inset",
-    "inset-block",
-    "inset-block-start",
-    "inset-block-end",
-    "margin",
-    "margin-top",
-    "margin-bottom",
-    "margin-block",
-    "margin-block-start",
-    "margin-block-end",
-    "height",
-    "min-height",
-    "max-height",
-    "transform",
-    "translate",
-];
-
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IntersectionObserver, enumerable)]
+#[webapi(interface = web_api_interfaces::IntersectionObserver, enumerable, signature)]
 struct IntersectionObserverPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
     root: (),
-    #[webapi(accessor_property, getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 1))]
     root_margin: (),
-    #[webapi(accessor_property, getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 2))]
     scroll_margin: (),
-    #[webapi(accessor_property, getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 3))]
     thresholds: (),
-    #[webapi(accessor_property, getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 4))]
     delay: (),
-    #[webapi(accessor_property, getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property, resolved_getter = intersection_observer_attribute_getter_callback, data = callback_data_index_value(scope, 5))]
     track_visibility: (),
 }
 
@@ -137,13 +115,52 @@ pub(super) struct ObserverStore {
 #[derive(Clone, Copy, Default)]
 struct RootlessInlineStyleFacts {
     overflow_clips: bool,
-    overflow_x_clips: bool,
-    overflow_y_clips: bool,
     has_vertical_geometry_hint: bool,
 }
 
+impl RootlessInlineStyleFacts {
+    fn from_block(block: &moli_css_parse::CssDeclarationBlock) -> Self {
+        use style::properties::{
+            LonghandId as Id, PropertyDeclaration as Decl, PropertyDeclarationId::Longhand,
+        };
+        use style::values::specified::OverflowValue;
+
+        block.with_declarations(|block| {
+            let mut facts = Self::default();
+            // Shorthands have already expanded and declaration priority has
+            // been applied. Only the winning value on each axis can clip.
+            for declaration in block.declarations() {
+                if let Decl::OverflowX(value) | Decl::OverflowY(value) = declaration {
+                    facts.overflow_clips |= *value != OverflowValue::Visible;
+                }
+                facts.has_vertical_geometry_hint |= matches!(
+                    declaration.id(),
+                    Longhand(
+                        Id::Position
+                            | Id::Top
+                            | Id::Bottom
+                            | Id::InsetBlockStart
+                            | Id::InsetBlockEnd
+                            | Id::MarginTop
+                            | Id::MarginBottom
+                            | Id::MarginBlockStart
+                            | Id::MarginBlockEnd
+                            | Id::Height
+                            | Id::MinHeight
+                            | Id::MaxHeight
+                            | Id::Transform
+                            | Id::Translate
+                    )
+                );
+            }
+            facts
+        })
+    }
+}
+
 struct CachedRootlessInlineStyleFacts {
-    source: String,
+    // CSSOM edits copy a shared attribute before modifying it.
+    source: Arc<CssomStyleAttribute>,
     facts: RootlessInlineStyleFacts,
 }
 
@@ -154,7 +171,7 @@ struct RootlessIntersectionGeometryCache {
     preceding_flow_counts: HashMap<NativeNodeId, usize>,
     prefix_cursors: HashMap<NativeNodeId, (Option<NativeNodeId>, usize)>,
     #[cfg(test)]
-    inline_style_parse_count: usize,
+    inline_style_read_count: usize,
 }
 
 impl RootlessIntersectionGeometryCache {
@@ -173,56 +190,25 @@ impl RootlessIntersectionGeometryCache {
         let Some(source) = dom_host
             .node(handle)
             .and_then(|node| node.as_element())
-            .and_then(|element| {
-                let name = element.normalized_attribute_name("style");
-                element.attribute(&name)
-            })
+            .and_then(|element| element.find_attribute("style"))
+            .and_then(|attribute| attribute.shared_style_value())
         else {
             self.inline_style_facts.remove(&handle);
             return RootlessInlineStyleFacts::default();
         };
         if let Some(cached) = self.inline_style_facts.get(&handle)
-            && cached.source == source
+            && Arc::ptr_eq(&cached.source, &source)
         {
             return cached.facts;
         }
 
-        let declarations = parse_css_declaration_list(source);
+        let facts = source.with_detached_declarations(RootlessInlineStyleFacts::from_block);
         #[cfg(test)]
         {
-            self.inline_style_parse_count += 1;
+            self.inline_style_read_count += 1;
         }
-        let property_clips = |property: &str| {
-            declarations
-                .iter()
-                .find_map(|entry| {
-                    entry
-                        .name
-                        .trim()
-                        .eq_ignore_ascii_case(property)
-                        .then(|| entry.value.trim().to_ascii_lowercase())
-                })
-                .filter(|value| !value.is_empty())
-                .as_deref()
-                .is_some_and(overflow_value_clips)
-        };
-        let facts = RootlessInlineStyleFacts {
-            overflow_clips: property_clips("overflow"),
-            overflow_x_clips: property_clips("overflow-x"),
-            overflow_y_clips: property_clips("overflow-y"),
-            has_vertical_geometry_hint: declarations.iter().any(|entry| {
-                ROOTLESS_IO_VERTICAL_GEOMETRY_PROPERTIES
-                    .iter()
-                    .any(|property| entry.name.trim().eq_ignore_ascii_case(property))
-            }),
-        };
-        self.inline_style_facts.insert(
-            handle,
-            CachedRootlessInlineStyleFacts {
-                source: source.to_owned(),
-                facts,
-            },
-        );
+        self.inline_style_facts
+            .insert(handle, CachedRootlessInlineStyleFacts { source, facts });
         facts
     }
 }
@@ -291,8 +277,8 @@ struct IntersectionObserverState {
 #[derive(Clone)]
 pub(super) struct IntersectionObserverOptions {
     root: Option<NativeNodeId>,
-    root_margin: String,
-    scroll_margin: String,
+    root_margin: ObserverMargin,
+    scroll_margin: ObserverMargin,
     thresholds: Vec<f64>,
     delay: i32,
     track_visibility: bool,
@@ -342,8 +328,8 @@ impl Default for IntersectionObserverOptions {
     fn default() -> Self {
         Self {
             root: None,
-            root_margin: "0px 0px 0px 0px".to_owned(),
-            scroll_margin: "0px 0px 0px 0px".to_owned(),
+            root_margin: ObserverMargin::default(),
+            scroll_margin: ObserverMargin::default(),
             thresholds: vec![0.0],
             delay: 0,
             track_visibility: false,
@@ -1009,6 +995,7 @@ pub(super) fn mutation_observer_constructor_callback<'s>(
 
 pub(super) fn mutation_observer_observe_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1022,9 +1009,7 @@ pub(super) fn mutation_observer_observe_callback<'s>(
             return;
         }
     };
-    let raw_target = moli_webapi_declare::web_api_object_target(scope, parsed.target)
-        .unwrap_or(parsed.target)
-        .into();
+    let raw_target = parsed.target.into();
     let Some(target) = callback_value_dom_handle(scope, raw_target)
         .or_else(|| detached_native_target_handle(scope, raw_target))
     else {
@@ -1042,7 +1027,7 @@ pub(super) fn mutation_observer_observe_callback<'s>(
         rv.set_undefined();
         return;
     };
-    dom_access::observe_mutation_target(scope, host_ptr, args.this(), target, options);
+    dom_access::observe_mutation_target(scope, host_ptr, instance.target(), target, options);
     rv.set_undefined();
 }
 
@@ -1069,27 +1054,34 @@ fn is_detached_node_value<'s>(
 
 pub(super) fn mutation_observer_disconnect_callback(
     scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+    instance: moli_webapi_declare::WebApiInstance<'_>,
+    _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         rv.set_undefined();
         return;
     };
-    dom_access::disconnect_mutation_observer(scope, host_ptr, args.this());
+    dom_access::disconnect_mutation_observer(scope, host_ptr, instance.target());
     rv.set_undefined();
 }
 
-pub(super) fn mutation_observer_take_records_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+pub(super) fn mutation_observer_take_records_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };
-    let Some(records) = dom_access::take_mutation_records(scope, host_ptr, args.this()) else {
+    let Some(records) = dom_access::take_mutation_records(scope, host_ptr, instance.target())
+    else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };
@@ -1140,6 +1132,7 @@ pub(super) fn intersection_observer_constructor_callback<'s>(
 
 pub(super) fn intersection_observer_observe_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1158,7 +1151,7 @@ pub(super) fn intersection_observer_observe_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if !dom_access::observe_intersection_target(scope, host_ptr, args.this(), target) {
+    if !dom_access::observe_intersection_target(scope, host_ptr, instance.target(), target) {
         throw_type_error(
             scope,
             "Failed to execute 'observe' on 'IntersectionObserver': parameter 1 is not of type 'Element'.",
@@ -1170,6 +1163,7 @@ pub(super) fn intersection_observer_observe_callback<'s>(
 
 pub(super) fn intersection_observer_unobserve_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1188,7 +1182,7 @@ pub(super) fn intersection_observer_unobserve_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if !dom_access::unobserve_intersection_target(scope, host_ptr, args.this(), target) {
+    if !dom_access::unobserve_intersection_target(scope, host_ptr, instance.target(), target) {
         throw_type_error(
             scope,
             "Failed to execute 'unobserve' on 'IntersectionObserver': parameter 1 is not of type 'Element'.",
@@ -1200,27 +1194,34 @@ pub(super) fn intersection_observer_unobserve_callback<'s>(
 
 pub(super) fn intersection_observer_disconnect_callback(
     scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+    instance: moli_webapi_declare::WebApiInstance<'_>,
+    _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         rv.set_undefined();
         return;
     };
-    dom_access::disconnect_intersection_observer(scope, host_ptr, args.this());
+    dom_access::disconnect_intersection_observer(scope, host_ptr, instance.target());
     rv.set_undefined();
 }
 
-pub(super) fn intersection_observer_take_records_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+pub(super) fn intersection_observer_take_records_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(context) = instance.target().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };
-    let Some(entries) = dom_access::take_intersection_records(scope, host_ptr, args.this()) else {
+    let Some(entries) = dom_access::take_intersection_records(scope, host_ptr, instance.target())
+    else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };
@@ -1376,12 +1377,12 @@ fn parse_intersection_observer_options<'s>(
         ..IntersectionObserverOptions::default()
     };
 
-    options.root_margin = normalize_root_margin(&init.root_margin).ok_or(
+    options.root_margin = ObserverMargin::parse(&init.root_margin).ok_or(
         IntersectionObserverOptionsError::Syntax(
             "Failed to construct 'IntersectionObserver': rootMargin must contain 1 to 4 px or percentage values.",
         ),
     )?;
-    options.scroll_margin = normalize_root_margin(&init.scroll_margin).ok_or(
+    options.scroll_margin = ObserverMargin::parse(&init.scroll_margin).ok_or(
         IntersectionObserverOptionsError::Syntax(
             "Failed to construct 'IntersectionObserver': scrollMargin must contain 1 to 4 px or percentage values.",
         ),
@@ -1428,7 +1429,7 @@ fn define_intersection_observer_slots(
         .map(v8::Local::<v8::Value>::from)
         .unwrap_or_else(|| v8::null(scope).into());
     set_private_value(scope, observer, INTERSECTION_OBSERVER_ROOT_SLOT, root_value);
-    if let Some(root_margin) = v8_string(scope, &options.root_margin) {
+    if let Some(root_margin) = v8_string(scope, &options.root_margin.to_string()) {
         set_private_value(
             scope,
             observer,
@@ -1436,7 +1437,7 @@ fn define_intersection_observer_slots(
             root_margin.into(),
         );
     }
-    if let Some(scroll_margin) = v8_string(scope, &options.scroll_margin) {
+    if let Some(scroll_margin) = v8_string(scope, &options.scroll_margin.to_string()) {
         set_private_value(
             scope,
             observer,
@@ -1611,17 +1612,12 @@ fn scrollport_rect(runtime: &PageScriptHost, handle: NativeNodeId) -> Intersecti
     IntersectionRectData::new(rect.left, rect.top, rect.width, rect.height)
 }
 
-fn overflow_value_clips(value: &str) -> bool {
-    matches!(value, "hidden" | "clip" | "scroll" | "auto" | "overlay")
-}
-
 fn node_establishes_scroll_clip(
     cache: &mut RootlessIntersectionGeometryCache,
     dom_host: &DomHost,
     handle: NativeNodeId,
 ) -> bool {
-    let facts = cache.inline_style_facts(dom_host, handle);
-    facts.overflow_clips || facts.overflow_x_clips || facts.overflow_y_clips
+    cache.inline_style_facts(dom_host, handle).overflow_clips
 }
 
 fn clip_intersection_by_scroll_ancestors(
@@ -1640,10 +1636,8 @@ fn clip_intersection_by_scroll_ancestors(
         }
         if node_establishes_scroll_clip(cache, dom_host, ancestor) {
             let clip_rect = rect_from_intersection_geometry(runtime, ancestor);
-            let clip_rect = clip_rect.expand_by_margin(root_margin_components(
-                &options.scroll_margin,
-                clip_rect.width,
-            ));
+            let clip_rect =
+                clip_rect.expand_by_margin(options.scroll_margin.resolve(clip_rect.width));
             intersection_rect = intersection_rect.intersection(clip_rect);
         }
         current = dom_host.node(ancestor).and_then(|node| node.parent_node());
@@ -1667,10 +1661,8 @@ fn clip_bounds_by_scroll_ancestors(
         }
         if node_establishes_scroll_clip(cache, dom_host, ancestor) {
             let ancestor_rect = rect_from_intersection_geometry(runtime, ancestor);
-            let ancestor_rect = ancestor_rect.expand_by_margin(root_margin_components(
-                &options.scroll_margin,
-                ancestor_rect.width,
-            ));
+            let ancestor_rect =
+                ancestor_rect.expand_by_margin(options.scroll_margin.resolve(ancestor_rect.width));
             clip_rect = clip_rect.intersection_bounds(ancestor_rect);
         }
         current = dom_host.node(ancestor).and_then(|node| node.parent_node());
@@ -1978,15 +1970,9 @@ fn mock_intersection_entry_metrics(
         } else {
             rect_from_intersection_geometry(runtime, root)
         };
-        let root_rect = root_rect.expand_by_margin(root_margin_components(
-            &options.root_margin,
-            root_rect.width,
-        ));
+        let root_rect = root_rect.expand_by_margin(options.root_margin.resolve(root_rect.width));
         let root_rect = if root_clips {
-            root_rect.expand_by_margin(root_margin_components(
-                &options.scroll_margin,
-                root_rect.width,
-            ))
+            root_rect.expand_by_margin(options.scroll_margin.resolve(root_rect.width))
         } else {
             root_rect
         };
@@ -2041,7 +2027,7 @@ fn mock_intersection_entry_metrics(
             .and_then(|node| node.parent_node())
             .is_some();
     let root_rect = IntersectionRectData::new(0.0, 0.0, 1920.0, 1080.0)
-        .expand_by_margin(root_margin_components(&options.root_margin, 1920.0));
+        .expand_by_margin(options.root_margin.resolve(1920.0));
     let target_rect = if dom_host.is_connected(target) {
         // Rootless IO is part of the lazy-load surface. Use bounded mock
         // geometry for connected targets, but avoid trusting deep DOM flow
@@ -2147,6 +2133,7 @@ fn observer_id_from_private_slot(
 
 fn intersection_observer_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -2172,7 +2159,8 @@ fn intersection_observer_attribute_getter_callback<'s>(
         }
     };
     rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
+        get_private_value(scope, instance.target(), slot)
+            .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
 
@@ -2200,7 +2188,7 @@ mod tests {
         rootless_previous_flow_unit_count, thresholds_crossed,
     };
     use crate::dom::native::{DomHost, NativeDom};
-    use moli_css_parse::{normalize_root_margin, root_margin_components};
+    use moli_css_parse::ObserverMargin;
 
     fn test_host() -> DomHost {
         DomHost::from_dom(NativeDom::new_html(
@@ -2209,15 +2197,11 @@ mod tests {
     }
 
     #[test]
-    fn root_margin_helpers_are_available_to_observer_runtime() {
-        assert_eq!(
-            normalize_root_margin("10px /*comment*/ 5% 0px -2.5px").as_deref(),
-            Some("10px 5% 0px -2.5px")
-        );
-        assert_eq!(
-            root_margin_components("10px 5% 0px -2.5px", 200.0),
-            [10.0, 10.0, 0.0, -2.5]
-        );
+    fn observer_margins_keep_percentages_when_the_root_changes() {
+        let margin = ObserverMargin::parse("10px /*comment*/ 5% 0px -2.5px").unwrap();
+        assert_eq!(margin.to_string(), "10px 5% 0px -2.5px");
+        assert_eq!(margin.resolve(200.0), [10.0, 10.0, 0.0, -2.5]);
+        assert_eq!(margin.resolve(400.0), [10.0, 20.0, 0.0, -2.5]);
     }
 
     #[test]
@@ -2293,7 +2277,7 @@ mod tests {
         assert!(first.overflow_clips);
         assert!(first.has_vertical_geometry_hint);
         assert_eq!(cache.inline_style_facts.len(), 1);
-        assert_eq!(cache.inline_style_parse_count, 1);
+        assert_eq!(cache.inline_style_read_count, 1);
         assert_eq!(first.overflow_clips, second.overflow_clips);
 
         assert!(host.set_attribute(target, "style", "overflow: visible; color: blue"));
@@ -2301,7 +2285,47 @@ mod tests {
         assert!(!changed.overflow_clips);
         assert!(!changed.has_vertical_geometry_hint);
         assert_eq!(cache.inline_style_facts.len(), 1);
-        assert_eq!(cache.inline_style_parse_count, 2);
+        assert_eq!(cache.inline_style_read_count, 2);
+    }
+
+    #[test]
+    fn rootless_style_facts_follow_winning_axes_without_serializing_cssom() {
+        use crate::css_style::{CssInlineStyleDeclarationState, CssomStyleAttribute};
+
+        let mut host = test_host();
+        let target = host.create_element("div");
+        let mut cache = RootlessIntersectionGeometryCache::default();
+        let state = CssInlineStyleDeclarationState {
+            block: moli_css_parse::parse_declaration_block(
+                "overflow: visible hidden; overflow-y: visible !important; inset-block: 1px",
+            ),
+            ..Default::default()
+        };
+        host.set_cssom_style_attribute(target, Box::new(CssomStyleAttribute::new(state)), None);
+        let first = cache.inline_style_facts(&host, target);
+        assert!(!first.overflow_clips);
+        assert!(first.has_vertical_geometry_hint);
+        assert!(!cache.inline_style_facts[&target].source.is_serialized());
+
+        let parsed = style::moli_declaration_block::with_detached_style_context(|context| {
+            crate::css_style::CssPropertyInput::cssom("overflow", "clip visible", false)
+                .parse(context, None)
+                .unwrap()
+        });
+        host.edit_cssom_style_attribute(target, |state| {
+            state.block.set_parsed_property(parsed)
+                == moli_css_parse::CssSetResult::ModifiedExisting
+        });
+        assert!(cache.inline_style_facts(&host, target).overflow_clips);
+        assert!(!cache.inline_style_facts[&target].source.is_serialized());
+        assert!(host.set_attribute(
+            target,
+            "style",
+            "overflow: hidden; overflow: visible; top: bogus"
+        ));
+        let last = cache.inline_style_facts(&host, target);
+        assert!(!last.overflow_clips);
+        assert!(!last.has_vertical_geometry_hint);
     }
 
     #[test]

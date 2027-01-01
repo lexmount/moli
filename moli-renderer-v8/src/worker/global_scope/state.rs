@@ -41,9 +41,9 @@ impl WorkerGlobalState {
                 .clone()
                 .expect("Worker resource loads own a native interception context"),
             connect_policy: DocumentConnectPolicySnapshot::from_worker_policies(
-                self.content_security_policies.clone(),
-                self.content_security_report_only_policies.clone(),
-                self.content_security_reporting_endpoints.clone(),
+                self.script_csp.enforce.clone(),
+                self.script_csp.report_only.clone(),
+                self.script_csp.endpoints.clone(),
             ),
         }
     }
@@ -106,13 +106,8 @@ pub(crate) struct WorkerGlobalState {
     /// CSP policies from outside settings used for module static imports.
     pub(in crate::worker) module_static_import_content_security_policies:
         Vec<ContentSecurityPolicy>,
-    /// Enforce CSP policies parsed from the top-level worker script response.
-    pub(in crate::worker) content_security_policies: Vec<ContentSecurityPolicy>,
-    /// Report-only CSP policies parsed from the top-level worker script response.
-    pub(in crate::worker) content_security_report_only_policies: Vec<ContentSecurityPolicy>,
-    /// Reporting API endpoints parsed from the top-level worker script response.
-    pub(in crate::worker) content_security_reporting_endpoints:
-        ContentSecurityPolicyReportingEndpoints,
+    /// Local workers inherit this snapshot. Network workers use the script response.
+    pub(in crate::worker) script_csp: crate::worker::WorkerScriptCsp,
     /// Whether this worker global is a secure context for `[SecureContext]` APIs.
     pub(in crate::worker) secure_context: bool,
     /// Network.setExtraHTTPHeaders headers inherited from the owning page/CDP session.
@@ -255,9 +250,7 @@ pub(crate) fn get_worker_state<'s>(
 ) -> Option<Rc<RefCell<WorkerGlobalState>>> {
     // Cleanup may run with an exception pending. Native lookup must not enter
     // V8 property APIs, including when this Context has no Worker owner.
-    scope
-        .get_current_context()
-        .get_slot::<crate::common_runtime::CommonRuntimeBinding>()?
+    crate::common_runtime::CommonRuntimeBinding::installed(scope.get_current_context())?
         .worker_state()
 }
 

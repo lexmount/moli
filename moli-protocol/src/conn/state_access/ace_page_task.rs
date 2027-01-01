@@ -111,7 +111,8 @@ impl ProtocolWorkflowState<'_> {
         let result: TaskResultSlot = Default::default();
         let workflow_result = result.clone();
         let prepared = (|| {
-            conn.ensure_default_target_live(target_id);
+            conn.ensure_default_target_live(target_id)
+                .map_err(|error| AcePageTaskError::new(500, error))?;
             let route = conn
                 .target_session_route_for_target_id(target_id)
                 .filter(|route| matches!(route, CdpSessionRoute::PageTarget { .. }))

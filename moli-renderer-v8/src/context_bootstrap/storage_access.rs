@@ -71,6 +71,7 @@ struct StorageAccessHandleObjectDeclaration {
 #[webapi(interface = web_api_interfaces::StorageAccessHandle, enumerable)]
 struct StorageAccessHandlePrototypeDeclaration {
     #[webapi(
+        returns_promise,
         method,
         length = 0,
         callback = storage_access_handle_get_directory_callback
@@ -158,7 +159,7 @@ pub(crate) fn request_storage_access_with_types<'s>(
             .bind(scope);
     match handle {
         Ok(handle) => {
-            let _ = resolver.resolve(scope, handle.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, handle.into());
         }
         Err(_) => reject_dom_exception(
             scope,
@@ -224,10 +225,6 @@ fn storage_access_handle_get_directory_callback<'s>(
         return;
     };
     rv.set(resolver.get_promise(scope).into());
-    if !web_api_interfaces::StorageAccessHandle::is_instance(scope, args.this()) {
-        reject_type_error(scope, resolver, "Illegal invocation");
-        return;
-    }
     if !get_private_value(scope, args.this(), STORAGE_ACCESS_HANDLE_GET_DIRECTORY_SLOT)
         .is_some_and(|value| value.boolean_value(scope))
     {
@@ -310,7 +307,7 @@ fn reject_dom_exception<'s>(
     message: &str,
 ) {
     let error = crate::context_bootstrap::new_dom_exception_value(scope, message, name);
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 #[cfg(test)]

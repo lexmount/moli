@@ -1,28 +1,20 @@
 use crate::interfaces as web_api_interfaces;
-use cssparser::{Parser, Token};
 use moli_v8_util::{
-    get_private_object, get_private_value, set_private_value, throw_type_error, v8_string,
+    CachedPrivateSlot, get_private_object, get_private_value, throw_type_error, v8_string, v8str,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 
-const CSS_STYLE_VALUE_TEXT_SLOT: &str = "__moliCssStyleValueText";
 const CSS_KEYWORD_VALUE_VALUE_SLOT: &str = "__moliCssKeywordValueValue";
 const CSS_UNIT_VALUE_VALUE_SLOT: &str = "__moliCssUnitValueValue";
 const CSS_UNIT_VALUE_UNIT_SLOT: &str = "__moliCssUnitValueUnit";
 
-const VALID_UNIT_NAMES: &[&str] = &[
-    "number", "percent", "em", "ex", "ch", "ic", "rem", "lh", "rlh", "vw", "vh", "vi", "vb",
-    "vmin", "vmax", "cm", "mm", "q", "in", "pt", "pc", "px", "deg", "grad", "rad", "turn", "s",
-    "ms", "hz", "khz", "dpi", "dpcm", "dppx", "fr",
-];
+mod numeric_array;
+pub use numeric_array::new as new_numeric_array;
 
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::CSSStyleValue)]
-struct CssStyleValueObjectDeclaration {
-    #[webapi(slot = CSS_STYLE_VALUE_TEXT_SLOT)]
-    text: String,
-}
+mod factories;
+use factories::VALID_UNIT_NAMES;
+pub use factories::{install as install_numeric_factories, worker_css_namespace_getter};
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSKeywordValue)]
@@ -31,13 +23,44 @@ struct CssKeywordValueObjectDeclaration {
     value: String,
 }
 
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::CSSUnitValue)]
-struct CssUnitValueObjectDeclaration {
-    #[webapi(slot = CSS_UNIT_VALUE_VALUE_SLOT)]
-    value: f64,
-    #[webapi(slot = CSS_UNIT_VALUE_UNIT_SLOT)]
-    unit: String,
+struct UnitNumber;
+impl CachedPrivateSlot for UnitNumber {
+    const NAME: &'static str = CSS_UNIT_VALUE_VALUE_SLOT;
+}
+
+struct UnitName;
+impl CachedPrivateSlot for UnitName {
+    const NAME: &'static str = CSS_UNIT_VALUE_UNIT_SLOT;
+}
+
+/// Private names shared only within the current handle scope. Lists and color
+/// channels allocate independent CSSUnitValues with the same two slots.
+#[derive(Clone, Copy)]
+pub struct UnitValueSlots<'s> {
+    value: v8::Local<'s, v8::Private>,
+    unit: v8::Local<'s, v8::Private>,
+}
+
+impl<'s> UnitValueSlots<'s> {
+    pub fn new(scope: &mut v8::PinScope<'s, '_>) -> Self {
+        Self {
+            value: UnitNumber::key(scope).expect("value slot"),
+            unit: UnitName::key(scope).expect("unit slot"),
+        }
+    }
+
+    /// Fill the slots of an instance already branded as a CSSUnitValue.
+    pub fn write(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        value: f64,
+        unit: v8::Local<'s, v8::String>,
+    ) -> v8::Local<'s, v8::Object> {
+        let _ = object.set_private(scope, self.value, v8::Number::new(scope, value).into());
+        let _ = object.set_private(scope, self.unit, unit.into());
+        object
+    }
 }
 
 const STYLE_PROPERTY_MAP_STYLE_SLOT: &str = "__moliStylePropertyMapStyle";
@@ -49,41 +72,49 @@ struct ComputedStylePropertyMapDeclaration<'s> {
     style: v8::Local<'s, v8::Object>,
 }
 
+#[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::StylePropertyMap)]
+struct DeclaredStylePropertyMapDeclaration<'s> {
+    #[webapi(slot = STYLE_PROPERTY_MAP_STYLE_SLOT)]
+    owner: v8::Local<'s, v8::Object>,
+}
+
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSKeywordValue, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSKeywordValue, enumerable, signature)]
 struct CssKeywordValuePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_keyword_value_value_getter_callback,
-        setter = css_keyword_value_value_setter_callback
+        resolved_getter = css_value_getter,
+        resolved_setter = css_keyword_value_value_setter_callback,
+        data = v8str(scope, CSS_KEYWORD_VALUE_VALUE_SLOT)
     )]
     value: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSStyleValue, enumerable, signature)]
 struct CssStyleValuePrototypeDeclaration {
-    #[webapi(method = "toString", callback = css_style_value_to_string_callback, length = 0)]
+    #[webapi(method = "toString", resolved_callback = css_style_value_to_string_callback, length = 0)]
     to_string: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSUnitValue, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSUnitValue, enumerable, signature)]
 struct CssUnitValuePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_unit_value_value_getter_callback,
-        setter = css_unit_value_value_setter_callback
+        resolved_getter = unit_value_getter::<UnitNumber>,
+        resolved_setter = css_unit_value_value_setter_callback
     )]
     value: (),
-    #[webapi(accessor_property, getter = css_unit_value_unit_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = unit_value_getter::<UnitName>)]
     unit: (),
 }
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CSSUnitValue")]
 struct CssUnitValueConstructorArgs {
-    #[webidl(required)]
+    #[webidl(required, converter = "double")]
     value: f64,
     #[webidl(required)]
     unit: String,
@@ -103,6 +134,15 @@ pub fn new_style_property_map_read_only<'s>(
     ComputedStylePropertyMapDeclaration::new(style)
         .bind(scope)
         .expect("computed StylePropertyMap declaration should bind")
+}
+
+pub fn new_declared_style_property_map<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+    DeclaredStylePropertyMapDeclaration::new(owner)
+        .bind(scope)
+        .expect("declared StylePropertyMap should bind")
 }
 
 pub fn style_property_map_style<'s>(
@@ -125,6 +165,7 @@ pub fn install_typed_value_template_bindings<'s>(
         "CSSKeywordValue" => {
             CssKeywordValuePrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
+        "CSSNumericArray" => numeric_array::install(scope, template),
         "CSSUnitValue" => {
             CssUnitValuePrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
@@ -176,126 +217,159 @@ pub fn css_unit_value_constructor_callback<'s>(
         throw_type_error(scope, &format!("Invalid unit: {}", parsed.unit));
         return;
     };
-    CssUnitValueObjectDeclaration::new(parsed.value, unit)
-        .initialize(scope, args.this())
-        .expect("CSSUnitValue declaration should initialize");
+    let unit = v8_string(scope, &unit).expect("validated CSS unit");
+    bind_unit_value(scope, Some(args.this()), parsed.value, unit);
     rv.set(args.this().into());
 }
 
-pub fn style_value_from_text<'s>(
+pub fn new_keyword_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    text: &str,
-    allow_keyword: bool,
+    value: String,
 ) -> v8::Local<'s, v8::Object> {
-    if let Some((value, unit)) = parse_single_unit_value(text) {
-        return CssUnitValueObjectDeclaration::new(value, unit)
-            .bind(scope)
-            .expect("CSSUnitValue declaration should bind");
-    }
-    if allow_keyword && let Some(keyword) = parse_single_keyword_value(text) {
-        return CssKeywordValueObjectDeclaration::new(keyword)
-            .bind(scope)
-            .expect("CSSKeywordValue declaration should bind");
-    }
-    CssStyleValueObjectDeclaration::new(text.to_owned())
+    CssKeywordValueObjectDeclaration::new(value)
         .bind(scope)
-        .expect("CSSStyleValue declaration should bind")
+        .expect("CSSKeywordValue declaration should bind")
 }
 
-fn parse_single_keyword_value(text: &str) -> Option<String> {
-    let input = text;
-    let mut parser = Parser::new(input);
-    parser
-        .parse_entirely(|input| match input.next()?.clone() {
-            Token::Ident(keyword) => Ok(keyword.to_string()),
-            _ => Err(cssparser::ParseError::<()>::custom(())),
-        })
-        .ok()
-}
-
-fn parse_single_unit_value(text: &str) -> Option<(f64, String)> {
-    let input = text;
-    let mut parser = Parser::new(input);
-    parser
-        .parse_entirely(|input| {
-            let token = input.next()?.clone();
-            match token {
-                Token::Number { value, .. } => Ok((f64::from(value), "number".to_owned())),
-                Token::Percentage { unit_value, .. } => {
-                    Ok((f64::from(unit_value) * 100.0, "percent".to_owned()))
-                }
-                Token::Dimension { value, unit, .. } => {
-                    let unit = unit.to_ascii_lowercase();
-                    if normalize_unit_name(&unit).is_none() {
-                        return Err(cssparser::ParseError::<()>::custom(()));
-                    }
-                    Ok((f64::from(value), unit))
-                }
-                _ => Err(cssparser::ParseError::<()>::custom(())),
-            }
-        })
-        .ok()
-}
-
-fn normalize_unit_name(unit: &str) -> Option<String> {
+pub fn normalize_unit_name(unit: &str) -> Option<String> {
+    if unit == "%" {
+        return Some("percent".to_owned());
+    }
     let unit = unit.to_ascii_lowercase();
     VALID_UNIT_NAMES.contains(&unit.as_str()).then_some(unit)
 }
 
-fn css_style_value_to_string_callback<'s>(
+pub fn new_unit_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if let Some(unit) = css_unit_value_unit(scope, args.this()) {
-        let value = css_unit_value_number(scope, args.this()).unwrap_or(0.0);
-        let number = v8::Number::new(scope, value)
-            .to_string(scope)
-            .map(|value| value.to_rust_string_lossy(scope))
-            .unwrap_or_else(|| value.to_string());
-        let text = match unit.as_str() {
-            "number" => number,
-            "percent" => format!("{number}%"),
-            _ => format!("{number}{unit}"),
-        };
-        if let Some(text) = v8_string(scope, &text) {
-            rv.set(text.into());
-        }
-        return;
-    }
-    if let Some(keyword) = css_keyword_value(scope, args.this()) {
-        if let Some(keyword) = v8_string(scope, &keyword) {
-            rv.set(keyword.into());
-        }
-        return;
-    }
-    let text = get_private_value(scope, args.this(), CSS_STYLE_VALUE_TEXT_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .unwrap_or_else(|| v8::String::empty(scope));
-    rv.set(text.into());
+    value: f64,
+    unit: &str,
+) -> v8::Local<'s, v8::Object> {
+    let unit = v8_string(scope, unit).expect("CSS numeric unit");
+    bind_unit_value(scope, None, value, unit)
 }
 
-fn css_keyword_value_value_getter_callback<'s>(
+/// Initialize a known receiver or bind the unit in the current realm.
+pub fn bind_unit_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: Option<v8::Local<'s, v8::Object>>,
+    value: f64,
+    unit: v8::Local<'s, v8::String>,
+) -> v8::Local<'s, v8::Object> {
+    let object = receiver.unwrap_or_else(|| {
+        web_api_interfaces::CSSUnitValue::DESCRIPTOR
+            .allocate(scope, false)
+            .expect("CSSUnitValue allocation")
+            .0
+    });
+    web_api_interfaces::CSSUnitValue::DESCRIPTOR
+        .initialize(scope, object)
+        .expect("CSSUnitValue declaration should bind");
+    UnitValueSlots::new(scope).write(scope, object, value, unit)
+}
+
+pub fn serialize_unit_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    let unit = css_unit_value_unit(scope, object)?;
+    let value = css_unit_value_number(scope, object)?;
+    Some(serialize_unit(value, &unit))
+}
+
+pub fn unit_suffix(unit: &str) -> &str {
+    match unit {
+        "number" => "",
+        "percent" => "%",
+        other => other,
+    }
+}
+
+pub fn serialize_unit(value: f64, unit: &str) -> String {
+    let number = match value {
+        f64::INFINITY => "infinity".to_owned(),
+        f64::NEG_INFINITY => "-infinity".to_owned(),
+        _ => moli_css_parse::format_css_numeric_literal(value),
+    };
+    let suffix = unit_suffix(unit);
+    if value.is_finite() {
+        format!("{number}{suffix}")
+    } else if suffix.is_empty() {
+        number
+    } else {
+        format!("{number} * 1{suffix}")
+    }
+}
+
+/// Read an internal numeric or keyword value without calling author code.
+pub fn serialize_style_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    if let Some(text) = serialize_unit_value(scope, object) {
+        return Some(text);
+    }
+    let keyword = css_keyword_value(scope, object)?;
+    let mut text = String::with_capacity(keyword.len());
+    cssparser::serialize_identifier(&keyword, &mut text).expect("writing to a String cannot fail");
+    Some(text)
+}
+
+fn css_style_value_to_string_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if let Some(text) = serialize_style_value(scope, instance.target())
+        && let Some(text) = v8_string(scope, &text)
+    {
+        rv.set(text.into());
+    }
+}
+
+fn css_value_key<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> v8::Local<'s, v8::Private> {
+    let name = v8::Local::<v8::String>::try_from(args.data()).expect("CSS value slot");
+    v8::Private::for_api(scope, Some(name))
+}
+
+// Validate the slot before converting an argument that can run author code.
+fn css_value_slot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    key: v8::Local<'s, v8::Private>,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let value = instance.target().get_private(scope, key)?;
+    if value.is_undefined() {
+        throw_type_error(scope, "Illegal invocation");
+        return None;
+    }
+    Some(value)
+}
+
+/// Return the resolved receiver's declared CSS slot without converting through Rust.
+pub fn css_value_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(keyword) = css_keyword_value(scope, args.this()) else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    if let Some(keyword) = v8_string(scope, &keyword) {
-        rv.set(keyword.into());
+    let key = css_value_key(scope, &args);
+    if let Some(value) = css_value_slot(scope, instance, key) {
+        rv.set(value);
     }
 }
 
 fn css_keyword_value_value_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if css_keyword_value(scope, args.this()).is_none() {
-        throw_type_error(scope, "Illegal invocation");
+    let key = css_value_key(scope, &args);
+    if css_value_slot(scope, instance, key).is_none() {
         return;
     }
     let keyword = match webidl::convert::<webidl::DomString>(
@@ -314,35 +388,34 @@ fn css_keyword_value_value_setter_callback<'s>(
         return;
     }
     if let Some(keyword) = v8_string(scope, &keyword) {
-        set_private_value(
-            scope,
-            args.this(),
-            CSS_KEYWORD_VALUE_VALUE_SLOT,
-            keyword.into(),
-        );
+        let _ = instance.target().set_private(scope, key, keyword.into());
     }
     rv.set_undefined();
 }
 
-fn css_unit_value_value_getter_callback<'s>(
+fn unit_value_getter<'s, Slot: CachedPrivateSlot>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(value) = css_unit_value_number(scope, args.this()) else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    rv.set(v8::Number::new(scope, value).into());
+    if let Some(key) = Slot::key(scope)
+        && let Some(value) = css_value_slot(scope, instance, key)
+    {
+        rv.set(value);
+    }
 }
 
 fn css_unit_value_value_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if css_unit_value_unit(scope, args.this()).is_none() {
-        throw_type_error(scope, "Illegal invocation");
+    let Some(key) = UnitNumber::key(scope) else {
+        return;
+    };
+    if css_value_slot(scope, instance, key).is_none() {
         return;
     }
     let value = match webidl::convert::<webidl::Double>(
@@ -356,38 +429,20 @@ fn css_unit_value_value_setter_callback<'s>(
             return;
         }
     };
-    set_private_value(
-        scope,
-        args.this(),
-        CSS_UNIT_VALUE_VALUE_SLOT,
-        v8::Number::new(scope, value).into(),
-    );
+    let _ = instance
+        .target()
+        .set_private(scope, key, v8::Number::new(scope, value).into());
     rv.set_undefined();
 }
 
-fn css_unit_value_unit_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(unit) = css_unit_value_unit(scope, args.this()) else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    if let Some(unit) = v8_string(scope, &unit) {
-        rv.set(unit.into());
-    }
-}
-
-fn css_unit_value_number<'s>(
+pub fn css_unit_value_number<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<f64> {
-    get_private_value(scope, receiver, CSS_UNIT_VALUE_VALUE_SLOT)
-        .and_then(|value| value.number_value(scope))
+    UnitNumber::get(scope, receiver).and_then(|value| value.number_value(scope))
 }
 
-fn css_keyword_value<'s>(
+pub fn css_keyword_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
@@ -396,11 +451,11 @@ fn css_keyword_value<'s>(
         .map(|value| value.to_rust_string_lossy(scope))
 }
 
-fn css_unit_value_unit<'s>(
+pub fn css_unit_value_unit<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    get_private_value(scope, receiver, CSS_UNIT_VALUE_UNIT_SLOT)
+    UnitName::get(scope, receiver)
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
 }

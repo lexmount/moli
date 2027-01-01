@@ -12,7 +12,7 @@ pub(in crate::worker) struct PreparedWorkerXhrSendRequest {
     resolved_url: Url,
     method: String,
     request_headers: moli_fetch::RequestHeaders,
-    send_body: Option<bytes::Bytes>,
+    send_body: Option<moli_fetch::RequestBody>,
     credentials_mode: RequestCredentialsMode,
 }
 
@@ -331,7 +331,11 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
     // A rejected fetch still completes in a networking task. Keep the pending
     // XHR and its load lease until delivery so abort/open can cancel that task.
     let local_response = request_error.map(Err).or_else(|| {
-        local_url_response_result(&prepared.resolved_url, &prepared.method)
+        state
+            .borrow()
+            .loader
+            .request_client()
+            .local_url_response_result(&prepared.resolved_url, &prepared.method)
             .map(|response| response.map_err(|error| error.to_string()))
     });
     if !async_request && let Some(result) = local_response {
@@ -344,7 +348,7 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
                     prepared.resolved_url,
                     prepared.method,
                     prepared.request_headers,
-                    request_body_text(&prepared.send_body),
+                    prepared.send_body,
                     SubresourceResourceType::Xhr,
                     error,
                 );
@@ -443,7 +447,7 @@ fn worker_xhr_request(
     let mut request = Request::new_bytes(
         &prepared.method,
         prepared.resolved_url.as_str(),
-        prepared.send_body.clone(),
+        None,
         prepared.request_headers.clone(),
     )
     .expect("worker XHR URL was already resolved")
@@ -461,7 +465,7 @@ fn worker_xhr_request(
             ..Default::default()
         });
     }
-    request
+    request.with_body(prepared.send_body.clone())
 }
 
 fn worker_xhr_info(prepared: &PreparedWorkerXhrSendRequest) -> PendingSubresourceFetchInfo {
@@ -477,8 +481,7 @@ fn worker_xhr_info(prepared: &PreparedWorkerXhrSendRequest) -> PendingSubresourc
         websocket_socket_id: None,
         method: prepared.method.clone(),
         request_headers: prepared.request_headers.clone(),
-        request_body: request_body_text(&prepared.send_body),
-        request_body_bytes: prepared.send_body.clone(),
+        request_body: prepared.send_body.clone(),
         resource_type: SubresourceResourceType::Xhr,
         request_cookie_report: None,
     }
@@ -625,7 +628,8 @@ pub(in crate::worker) fn drain_worker_xhr_completion(
             info.url.clone(),
             info.method.clone(),
             info.request_headers.clone(),
-            info.request_body_bytes.clone(),
+            info.request_body.clone(),
+            info.load_metadata,
             info.resource_type,
             error.clone(),
         );

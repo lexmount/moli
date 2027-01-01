@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn svg_transform_list_copies_attached_items_and_detaches_replacements() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-transform-list-copies-attached-items.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const svg = tag => document.createElementNS("http://www.w3.org/2000/svg", tag);
+                const source = svg("g"), target = svg("g");
+                source.setAttribute("transform", "translate(2 3) scale(4 5)");
+                target.setAttribute("transform", "translate(1 1)");
+                const list = target.transform.baseVal;
+                const original = source.transform.baseVal.getItem(0);
+                const copy = list.appendItem(original);
+                check(copy !== original && list[1] === copy, "copy an attached item");
+                original.setTranslate(20, 30);
+                check(copy.matrix.e === 2 && source.transform.baseVal.length === 2, "independent values");
+                const replacement = svg("svg").createSVGTransform();
+                replacement.setTranslate(7, 8);
+                check(list.replaceItem(replacement, 1) === replacement, "reuse a detached item");
+                copy.setTranslate(50, 60);
+                check(list.length === 2 && list[1] === replacement && list[1].matrix.e === 7,
+                      "a replaced item no longer updates its former list");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn svg_transform_list_native_receivers_reject_forgery_before_conversion_in_the_callee_realm() {
     let mut vm = new_storage_html_test_vm("https://svg-transform-list-native-receivers.test/");
     let result = vm.eval(r#"

@@ -3,10 +3,11 @@ use crate::util::throw_type_error;
 
 pub(in crate::native_bridge::collections) fn radio_node_list_value_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     if collection_kind_from_object(scope, object) != Some(CollectionKind::RadioNodeList) {
         throw_type_error(scope, "Illegal invocation");
         return;
@@ -21,7 +22,7 @@ pub(in crate::native_bridge::collections) fn radio_node_list_value_getter<'s>(
         return;
     }
     let runtime = unsafe { &*runtime_ptr };
-    for handle in descriptor.resolve(runtime).iter().copied() {
+    for handle in descriptor.iter(runtime) {
         let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
             continue;
         };
@@ -41,10 +42,11 @@ pub(in crate::native_bridge::collections) fn radio_node_list_value_getter<'s>(
 
 pub(in crate::native_bridge::collections) fn radio_node_list_value_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     if collection_kind_from_object(scope, object) != Some(CollectionKind::RadioNodeList) {
         throw_type_error(scope, "Illegal invocation");
         return;
@@ -65,7 +67,7 @@ pub(in crate::native_bridge::collections) fn radio_node_list_value_setter<'s>(
     }
     let matching_handle = {
         let runtime = unsafe { &*runtime_ptr };
-        descriptor.resolve(runtime).iter().copied().find(|handle| {
+        descriptor.iter(runtime).find(|handle| {
             runtime
                 .dom_host()
                 .node(*handle)

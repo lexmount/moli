@@ -63,3 +63,62 @@ fn event_target_retained_target_dispatch_uses_callback_realm_lifetime() {
         assert_eq!(result["retiredCalls"], 0);
     }
 }
+
+#[test]
+fn media_query_listener_registration_shares_callback_identity() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-query-listener-registration-shares.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const query = matchMedia('all');
+  const seen = [];
+  function listener(e) { seen.push(this === query && e.currentTarget === query); }
+  const fire = () => query.dispatchEvent(new MediaQueryListEvent('change', {matches: true}));
+  query.addListener(listener);
+  query.addEventListener('change', listener);
+  fire();
+  query.removeEventListener('change', listener);
+  fire();
+  query.addEventListener('change', listener);
+  query.addListener(listener);
+  fire();
+  query.removeListener(listener);
+  fire();
+  return seen.join('|');
+})()
+"#,
+        )
+        .expect("share listener identity across legacy media query methods");
+    assert_eq!(result, "true|true");
+}
+
+#[test]
+fn borrowed_media_query_lists_share_legacy_listener_identity() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const list = matchMedia('all');
+        const proto = Object.getPrototypeOf(list);
+        if (Reflect.get(proto, 'media', list) !== list.media || Reflect.get(proto, 'matches', list) !== true) return 'metadata';
+        const calls = [];
+        const callback = () => calls.push('callback');
+        const handler = () => calls.push('handler');
+        proto.addListener.call(list, callback);
+        Reflect.set(proto, 'onchange', handler, list);
+        if (list.onchange !== handler || Reflect.get(proto, 'onchange', list) !== handler) return 'identity';
+        list.dispatchEvent(new Event('change'));
+        if (calls.join() !== 'callback,handler') return calls.join();
+        list.removeListener(callback);
+        Reflect.set(proto, 'onchange', null, list);
+        list.addListener(callback);
+        proto.removeListener.call(list, callback);
+        list.dispatchEvent(new Event('change'));
+        if (calls.length !== 2 || list.onchange !== null) return 'remove';
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
+}

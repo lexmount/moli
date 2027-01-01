@@ -111,6 +111,27 @@ fn fixture_response(request: &IncomingRequest) -> (u16, String, String) {
             "<!doctype html><body>fetch security</body>".to_owned(),
         );
     }
+    if url.path() == "/frame-owner" {
+        return (
+            200,
+            "Content-Type: text/html\r\n".to_owned(),
+            r#"<!doctype html><iframe src="/nested"></iframe>
+               <script>
+                 onload = async () => {
+                   const response = await fetch('/frame-fetch', {credentials: 'include'});
+                   parent.postMessage(await response.text(), '*');
+                 };
+               </script>"#
+                .to_owned(),
+        );
+    }
+    if url.path() == "/frame-fetch" {
+        return (
+            200,
+            format!("{cors}{cache}Set-Cookie: frameReply=1; Path=/; SameSite=Lax\r\n"),
+            "ok".to_owned(),
+        );
+    }
     if url.path() == "/blob-creator" {
         return (
             200,
@@ -121,6 +142,22 @@ fn fixture_response(request: &IncomingRequest) -> (u16, String, String) {
                 parent.postMessage({blob, text}, '*'));
         </script>"#
                 .to_owned(),
+        );
+    }
+    if url.path() == "/sandbox-origin" {
+        let policy = match url.query() {
+            Some("same-origin") => {
+                "Content-Security-Policy: sandbox allow-scripts allow-same-origin"
+            }
+            Some("report") => "Content-Security-Policy-Report-Only: sandbox allow-scripts",
+            _ => "Content-Security-Policy: sandbox allow-scripts",
+        };
+        return (
+            200,
+            format!(
+                "Content-Type: text/html\r\n{policy}\r\nSet-Cookie: theme=dark; Path=/; SameSite=Lax\r\n"
+            ),
+            "<!doctype html><title>Origin test</title>".to_owned(),
         );
     }
     if url.path() == "/sandboxed-preload" {
@@ -922,6 +959,154 @@ async fn srcdoc_subresources_share_committed_origin_and_track_mode_gate() -> Res
             .iter()
             .any(|request| request.path == "/subresource-origin/inherited/track-home")
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_navigation_stores_and_sends_lax_cookies_for_get_and_new() -> Result<()> {
+    use moli_fetch::Request;
+
+    let server = SecurityServers::spawn().await?;
+    let url = format!("{}/page", server.origin);
+    for request in [
+        Request::get(&url)?,
+        Request::new("GET", &url, None, vec![])?,
+    ] {
+        let browser = Browser::new(BrowserConfig::default())?;
+        browser.fetch_request(request.clone()).await?;
+        assert!(
+            browser
+                .cookies()?
+                .iter()
+                .any(|cookie| cookie.name == "originSession")
+        );
+        for (navigation, expected) in [
+            (request.clone(), Some("originSession=present")),
+            (request.with_cross_site_cookie_context(), None),
+        ] {
+            server.requests.lock().clear();
+            browser.fetch_request(navigation).await?;
+            let requests = server.requests.lock();
+            let page = requests
+                .iter()
+                .find(|r| r.path == "/page")
+                .expect("navigation");
+            assert_eq!(page.cookie.as_deref(), expected);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sandboxed_frame_uses_its_committed_origin_for_fetch_and_nested_navigation() -> Result<()> {
+    let server = SecurityServers::spawn().await?;
+    let browser = Browser::new(BrowserConfig::default())?;
+    let mut page = browser.fetch(&format!("{}/page", server.origin)).await?;
+    for (sandbox, expected) in [
+        ("allow-scripts", None),
+        (
+            "allow-scripts allow-same-origin",
+            Some("originSession=present"),
+        ),
+    ] {
+        server.requests.lock().clear();
+        let expression = format!(
+            r#"new Promise(resolve => {{
+                const frame = document.createElement('iframe');
+                addEventListener('message', function received(event) {{
+                    if (event.source !== frame.contentWindow) return;
+                    removeEventListener('message', received);
+                    frame.remove();
+                    resolve(event.data);
+                }});
+                frame.sandbox = '{sandbox}';
+                frame.src = '/frame-owner';
+                document.body.append(frame);
+            }})"#
+        );
+        let result = page
+            .evaluate_runtime_expression_with_await_async(&expression, true)
+            .await?;
+        assert_eq!(result["value"], "ok", "{result}");
+        assert_eq!(
+            browser
+                .cookies()?
+                .iter()
+                .any(|cookie| cookie.name == "frameReply"),
+            expected.is_some(),
+            "{sandbox}"
+        );
+        let requests = server.requests.lock();
+        for path in ["/frame-fetch", "/nested"] {
+            let request = requests
+                .iter()
+                .find(|r| r.path == path)
+                .expect("frame request");
+            assert_eq!(
+                request.cookie.as_deref(),
+                expected,
+                "{sandbox}: {request:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn top_level_csp_sandbox_applies_to_document_and_fetch_origins() -> Result<()> {
+    let server = SecurityServers::spawn().await?;
+    let browser = Browser::new(BrowserConfig::default())?;
+    for (mode, opaque) in [("opaque", true), ("same-origin", false), ("report", false)] {
+        server.requests.lock().clear();
+        let url = format!("{}/sandbox-origin?{mode}", server.origin);
+        let mut page = browser.fetch(&url).await?;
+        let stored = browser.cookies()?;
+        assert!(stored.iter().any(|cookie| cookie.name == "theme"));
+        let result = page
+            .evaluate_runtime_expression_with_await_async(
+                r#"(async () => {
+                    const get = (path, init) => fetch(path, init).then(r => r.text(), e => e.name);
+                    return JSON.stringify([self.origin, location.origin, document.URL,
+                        await get('/xhr-origin/top-blocked'),
+                        await get('/xhr-origin/top-allowed'),
+                        await get('/top-include', {credentials: 'include'})]);
+                })()"#,
+                true,
+            )
+            .await?;
+        let origin = if opaque { "null" } else { &server.origin };
+        let blocked = if opaque { "TypeError" } else { "ok" };
+        assert_eq!(
+            result["value"],
+            json!([origin, server.origin, url, blocked, "ok", "ok"]).to_string(),
+            "{mode}"
+        );
+        let requests = server.requests.lock();
+        let observed = requests
+            .iter()
+            .filter(|request| {
+                request.path.starts_with("/xhr-origin/") || request.path == "/top-include"
+            })
+            .map(|request| {
+                (
+                    request.path.as_str(),
+                    request.origin.as_deref(),
+                    request.cookie.as_deref(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let expected_origin = opaque.then_some("null");
+        let expected_cookie = (!opaque).then_some("theme=dark");
+        assert_eq!(
+            observed,
+            [
+                ("/xhr-origin/top-blocked", expected_origin, expected_cookie),
+                ("/xhr-origin/top-allowed", expected_origin, expected_cookie),
+                ("/top-include", expected_origin, expected_cookie),
+            ],
+            "{mode}"
+        );
+    }
     Ok(())
 }
 

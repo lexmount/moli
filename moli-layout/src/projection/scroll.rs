@@ -26,7 +26,7 @@ pub(crate) struct ScrollProjection<N> {
     pub(crate) allocation_bytes: std::sync::OnceLock<usize>,
     pub(super) layout_origins: Vec<LayoutPoint>,
     pub(super) sticky: HashMap<usize, StickyConstraints>,
-    pub(super) scroll_sources: Vec<(LayoutOutputBoxId, N)>,
+    pub(crate) scroll_sources: Vec<(LayoutOutputBoxId, N)>,
     local: Option<LocalScrollSpaces>,
 }
 

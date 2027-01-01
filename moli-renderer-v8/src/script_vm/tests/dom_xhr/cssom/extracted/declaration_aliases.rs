@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn named_style_accessors_keep_their_spelling_and_follow_live_aliases() {
+    let mut vm = new_parsed_test_vm(
+        "https://cssom-accessor.test/",
+        "<!doctype html><style>div { margin-left: 7px }</style><body><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.querySelector('div');
+  const rule = document.styleSheets[0].cssRules[0].style;
+  const live = getComputedStyle(el);
+  const {get, set} = Object.getOwnPropertyDescriptor(CSSStyleProperties.prototype, 'marginLeft');
+  const values = [get.name, set.name, get.call(rule), get.call(live)];
+  set.call(rule, '12px');
+  values.push(live['margin-left']);
+  set.call(el.style, '15px');
+  values.push(get.call(live), live.getPropertyValue('MARGIN-LEFT'));
+  el.style.webkitUserSelect = 'none';
+  values.push(live.userSelect, live.getPropertyValue('-webkit-user-select'));
+  el.remove();
+  values.push(get.call(live));
+  document.body.appendChild(el);
+  values.push(get.call(live));
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("named CSS accessors should retain the live declaration");
+    assert_eq!(
+        result,
+        "get marginLeft|set marginLeft|7px|7px|12px|15px|15px|none|none||15px"
+    );
+}
+
+#[test]
 fn unsupported_css_properties_are_not_exposed_as_declarations() {
     let mut vm = new_parsed_test_vm(
         "https://unsupported-css-properties.test/",
@@ -11,6 +47,41 @@ fn unsupported_css_properties_are_not_exposed_as_declarations() {
             .unwrap(),
         "true"
     );
+}
+
+#[test]
+fn font_width_accessors_and_property_methods_share_the_stretch_declaration() {
+    let mut vm = new_parsed_test_vm(
+        "https://cssom-font-width-alias.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.body.appendChild(document.createElement('p'));
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('p {}');
+  for (const style of [element.style, sheet.cssRules[0].style]) {
+    style.setProperty('FONT-WIDTH', 'condensed', 'important');
+    if (style.fontWidth !== 'condensed' || style.fontStretch !== style.fontWidth ||
+        style['font-width'] !== style.fontWidth) return 'read ' + style.cssText;
+    if (style.getPropertyPriority('font-stretch') !== 'important' ||
+        style.getPropertyPriority('font-width') !== 'important') return 'priority';
+    style.fontWidth = '90%';
+    style.fontStretch = '-1%';
+    if (style.length !== 1 || style.getPropertyValue('font-width') !== '90%') return 'write';
+    if (style.removeProperty('font-width') !== '90%' || style.length) return 'remove';
+    style.fontStretch = 'expanded';
+    if (style.fontWidth !== 'expanded') return 'reverse';
+  }
+  const computed = getComputedStyle(element);
+  return [computed.fontWidth, computed.fontStretch, computed.getPropertyValue('font-width')].join('|');
+})()
+"#,
+        )
+        .expect("share font width and stretch across CSSOM property accessors");
+    assert_eq!(result, "125%|125%|125%");
 }
 
 #[test]
@@ -45,6 +116,80 @@ fn authored_declarations_share_the_public_property_name_boundary() {
         )
         .expect("inline and rule declarations should share the public property namespace");
     assert_eq!(result, "true");
+}
+
+#[test]
+fn user_select_aliases_replace_one_prioritized_declaration() {
+    let mut vm = new_parsed_test_vm(
+        "https://user-select-aliases-replace-one.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.createElement('div').style;
+  for (const [first, last] of [['-webkit-user-select', 'user-select'],
+                               ['user-select', '-webkit-user-select']]) {
+    style.cssText = first + ': text !important; ' + last + ': none';
+    if (style.length !== 1 || style.getPropertyValue(last) !== 'text' ||
+        style.getPropertyPriority(last) !== 'important') return 'parse ' + first;
+    if (style.removeProperty(last) !== 'text' || style.getPropertyValue(first) ||
+        style.getPropertyPriority(first) || style.length !== 0) return 'remove ' + first;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("share priority and removal between user-select aliases");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn font_stretch_and_font_width_share_one_declaration() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-width-alias.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.body.appendChild(document.createElement('p'));
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('p { font-stretch: condensed; }');
+  element.setAttribute('style', 'font-width: condensed');
+  for (const style of [element.style, sheet.cssRules[0].style]) {
+    if (style.fontWidth !== 'condensed' || style.fontStretch !== 'condensed')
+      return 'parsed ' + style.cssText;
+    style.setProperty('FONT-STRETCH', 'var(--w)', 'important');
+    if (style.length !== 1 || style.item(0) !== 'font-width' ||
+        style.getPropertyValue('font-width') !== 'var(--w)' ||
+        style.getPropertyPriority('font-width') !== 'important' ||
+        style.cssText !== 'font-width: var(--w) !important;')
+      return 'alias ' + style.cssText;
+    style.fontWidth = '90%';
+    style.fontStretch = '-1%';
+    if (style.removeProperty('font-stretch') !== '90%' || style.length)
+      return 'remove ' + style.cssText;
+    style.fontStretch = 'expanded';
+    if (style.fontWidth !== 'expanded') return 'write ' + style.cssText;
+  }
+  const computed = getComputedStyle(element);
+  if (computed.fontWidth !== '125%' || computed.fontStretch !== computed.fontWidth)
+    return 'computed ' + computed.fontWidth + ' ' + computed.fontStretch;
+  for (const name of ['font-width', 'font-stretch']) {
+    if (!CSS.supports(name, '90%') || !CSS.supports('(' + name + ': 90%)') ||
+        CSS.supports(name, '-1%')) return 'support ' + name;
+    if (String(element.attributeStyleMap.get(name)) !== 'expanded' ||
+        String(element.computedStyleMap().get(name)) !== 'expanded') return 'map ' + name;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -386,6 +531,145 @@ fn css_style_declaration_webkit_mask_aliases_use_native_declarations() {
         .expect("-webkit-mask compat CSSOM writes should evaluate");
 
     assert_eq!(result, "PASS");
+}
+
+#[test]
+fn cssom_mask_position_aliases_share_native_declarations_across_sources() {
+    let mut vm = new_storage_html_test_vm("https://mask-position-contract.test/");
+    let result = vm.eval(r#"
+(() => {
+  let checks = 0; const failures = [];
+  const equal = (actual, expected, label) => { checks++; if (actual !== expected) failures.push({label, actual, expected}); };
+  const x = '-webkit-mask-position-x', y = '-webkit-mask-position-y';
+  const sources = ['method', 'cssText', 'attribute', 'detached-document', 'rule'];
+  const make = source => {
+    const doc = source === 'detached-document' ? document.implementation.createHTMLDocument('') : document;
+    const element = doc.createElement('div');
+    const sheet = new CSSStyleSheet(); sheet.replaceSync('div {}');
+    const style = source === 'rule' ? sheet.cssRules[0].style : element.style;
+    return {style, seed(property, value, priority) {
+      const text = property + ':' + value + (priority ? ' !important' : '') + ';';
+      if (source === 'attribute') element.setAttribute('style', text);
+      else if (source === 'cssText' || source === 'rule') style.cssText = text;
+      else style.setProperty(property, value, priority);
+    }};
+  };
+  for (const source of sources) {
+    for (const property of ['mask', 'mask-position', '-webkit-mask-position']) {
+      for (const priority of ['', 'important']) {
+        const base = make(source); base.seed(property, 'initial', priority);
+        const style = base.style, actualNames = [...style], names = property === 'mask' ? ['mask-image', x, y, 'mask-size', 'mask-repeat', 'mask-origin', 'mask-clip', 'mask-composite', 'mask-mode'] : [x, y], label = [source, property, priority].join(':');
+        equal(actualNames.length, property === 'mask' ? 9 : 2, label + ': longhand count');
+        equal(actualNames.includes(x), true, label + ': public horizontal name');
+        equal(actualNames.includes(y), true, label + ': public vertical name');
+        equal(actualNames.includes('mask-position-x'), false, label + ': hidden horizontal name');
+        equal(actualNames.includes('mask-position-y'), false, label + ': hidden vertical name');
+        equal(style.getPropertyValue(property), 'initial', label + ': initial shorthand');
+        equal(style.getPropertyValue('-webkit-mask-position'), style.getPropertyValue('mask-position'), label + ': shorthand alias value');
+        equal(style.getPropertyPriority('-webkit-mask-position'), priority, label + ': shorthand alias priority');
+        const restored = make(source).style;
+        for (const name of actualNames) restored.setProperty(name, 'initial', priority);
+        for (const name of names) {
+          equal(CSS.supports(name, 'initial'), true, label + ': writable ' + name);
+          equal(style.getPropertyValue(name), 'initial', label + ': initial ' + name);
+          equal(style.getPropertyPriority(name), priority, label + ': priority ' + name);
+          const changed = make(source).style; changed.cssText = style.cssText;
+          changed.setProperty(name, 'inherit', priority);
+          equal(changed.getPropertyValue(property), '', label + ': mixed keyword ' + name);
+          changed.cssText = style.cssText;
+          changed.setProperty(name, 'initial', priority ? '' : 'important');
+          equal(changed.getPropertyValue(property), '', label + ': mixed priority ' + name);
+          changed.cssText = style.cssText;
+          equal(changed.removeProperty(name), 'initial', label + ': removed value ' + name);
+          equal(changed.getPropertyValue(property), '', label + ': missing longhand ' + name);
+        }
+        equal(restored.getPropertyValue(property), 'initial', label + ': restore from public names');
+        equal(restored.getPropertyPriority(property), priority, label + ': restore priority');
+      }
+    }
+    for (const property of ['mask-position', '-webkit-mask-position']) {
+      const item = make(source); item.seed(property, '10px 20px, right bottom', 'important');
+      const style = item.style, label = source + ':' + property + ':layers';
+      equal(style.getPropertyValue('mask-position'), '10px 20px, right bottom', label + ': standard value');
+      equal(style.getPropertyValue('-webkit-mask-position'), '10px 20px, right bottom', label + ': alias value');
+      equal(style.getPropertyValue(x), '10px, right', label + ': horizontal list');
+      equal(style.getPropertyValue(y), '20px, bottom', label + ': vertical list');
+      equal(style.getPropertyPriority(x), 'important', label + ': horizontal priority');
+      equal(style.getPropertyPriority(y), 'important', label + ': vertical priority');
+    }
+    const partial = make(source).style, literal = '"mask-position-x: keep; mask-position-y: keep"';
+    partial.setProperty(x, '10px', 'important'); partial.setProperty('--text', literal);
+    equal(partial.item(0), x, source + ': partial item');
+    equal(partial.cssText.startsWith(x + ': 10px !important;'), true, source + ': partial cssText name');
+    equal(partial.getPropertyValue('--text'), literal, source + ': custom tokens retained');
+    const copy = make(source).style; copy.cssText = partial.cssText;
+    equal(copy.getPropertyValue(x), '10px', source + ': partial roundtrip value');
+    equal(copy.getPropertyPriority(x), 'important', source + ': partial roundtrip priority');
+    equal(copy.getPropertyValue('--text'), literal, source + ': custom tokens roundtrip');
+    copy.setProperty(y, '20px', 'important');
+    equal(copy.getPropertyValue('mask-position'), '10px 20px', source + ': completed position');
+    copy.setProperty('-webkit-mask-position', '30px 40px');
+    equal(copy.getPropertyValue('mask-position'), '30px 40px', source + ': alias replaces axes');
+    equal(copy.getPropertyPriority('mask-position'), '', source + ': alias replaces priority');
+    equal(copy.removeProperty('-webkit-mask-position'), '30px 40px', source + ': alias removes both axes');
+    equal(copy.length, 1, source + ': only custom property remains');
+    for (const property of ['mask', 'mask-position', '-webkit-mask-position']) {
+      for (const value of ['var(--pending)', 'env(test)']) {
+        for (const priority of ['', 'important']) {
+          const item = make(source); item.seed(property, value, priority);
+          const style = item.style, label = [source, property, value, priority].join(':');
+          equal(style.getPropertyValue(property), value, label + ': pending shorthand');
+          equal(style.getPropertyValue(x), '', label + ': pending horizontal value');
+          equal(style.getPropertyValue(y), '', label + ': pending vertical value');
+          equal(style.getPropertyPriority(x), priority, label + ': pending horizontal priority');
+          equal(style.getPropertyPriority(y), priority, label + ': pending vertical priority');
+          style.setProperty('--side', 'kept');
+          equal(style.getPropertyValue(property), value, label + ': unrelated mutation');
+          const copy = make(source).style; copy.cssText = style.cssText;
+          equal(copy.getPropertyValue(property), value, label + ': pending roundtrip');
+          equal(copy.getPropertyPriority(property), priority, label + ': pending roundtrip priority');
+          copy.setProperty(x, '12px', priority);
+          equal(copy.getPropertyValue(property), '', label + ': override horizontal pending node');
+          equal(copy.getPropertyValue(x), '12px', label + ': replaced horizontal value');
+        }
+      }
+    }
+    const style = make(source).style;
+    for (const name of ['mask-position-x', 'mask-position-y']) {
+      equal(CSS.supports(name, 'initial'), false, source + ': unsupported internal name ' + name);
+      equal(name in style, false, source + ': no internal accessor ' + name);
+      style.setProperty(name, '12px');
+      equal(style.getPropertyValue(name), '', source + ': no internal value ' + name);
+      equal(style.length, 0, source + ': no internal declaration ' + name);
+    }
+  }
+  for (const keyframes of [false, true]) {
+    const body = '-webkit-mask-position-x: 10px' + (keyframes ? '' : ' !important') + '; --text: "mask-position-y: keep";';
+    const sheet = new CSSStyleSheet(); sheet.replaceSync(keyframes ? '@keyframes spin { from {' + body + '}}' : 'div {' + body + '}');
+    const rule = keyframes ? sheet.cssRules[0].cssRules[0] : sheet.cssRules[0];
+    const text = rule.cssText;
+    equal(text.includes('-webkit-mask-position-x: 10px'), true, 'unmaterialized rule public name:' + keyframes);
+    equal(rule.style.item(0), x, 'rule public first item:' + keyframes);
+    equal(rule.style.getPropertyValue(x), '10px', 'rule axis value:' + keyframes);
+    equal(rule.style.getPropertyValue('--text'), '"mask-position-y: keep"', 'rule custom tokens:' + keyframes);
+  }
+  {
+    const sheet = new CSSStyleSheet(); sheet.replaceSync('.a { & .b { } }');
+    const parent = sheet.cssRules[0];
+    const index = parent.insertRule('-webkit-mask-position-x: 10px !important; --text: "mask-position-y: keep";', 1);
+    const rule = parent.cssRules[index];
+    const text = rule.cssText;
+    equal(text.includes('-webkit-mask-position-x: 10px'), true, 'nested declaration public name');
+    equal(rule.style.item(0), x, 'nested declaration public item');
+    equal(rule.style.getPropertyValue(x), '10px', 'nested declaration axis value');
+    equal(rule.style.getPropertyValue('--text'), '"mask-position-y: keep"', 'nested declaration custom tokens');
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#).expect("mask position contract should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 1977, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
 #[test]
 fn css_style_declaration_webkit_appearance_and_user_select_aliases_use_pdb_projection() {

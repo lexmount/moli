@@ -5,9 +5,8 @@ use super::storage::{
 };
 use super::*;
 use crate::callbacks::invoke_synchronous_webidl_callback_function;
-use moli_url::search_params::{
-    SearchParams, SearchParamsIteratorKind, serialize_search_params_pairs,
-};
+use crate::webidl_iterator::MaplikeWebIdlIteratorMethod as IteratorMethod;
+use moli_url::search_params::{SearchParams, serialize_search_params_pairs};
 use moli_webidl as webidl;
 
 #[derive(webidl::WebIdlArgs)]
@@ -49,10 +48,11 @@ struct UrlSearchParamsForEachArgs<'s> {
 
 pub(super) fn url_search_params_get_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsNameArgs>(scope, &args) else {
         return;
     };
@@ -70,16 +70,21 @@ pub(super) fn url_search_params_get_callback<'s>(
 
 pub(super) fn url_search_params_get_all_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsNameArgs>(scope, &args) else {
         return;
     };
     let values =
         SearchParams::from_pairs(url_search_params_pairs(scope, object)).get_all(&parsed.name);
     use moli_webapi_declare::WebApiValue;
+    let Some(context) = object.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let array = values
         .as_slice()
         .to_v8_value(scope)
@@ -90,10 +95,11 @@ pub(super) fn url_search_params_get_all_callback<'s>(
 
 pub(super) fn url_search_params_append_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsNameValueArgs>(scope, &args) else {
         return;
     };
@@ -105,10 +111,11 @@ pub(super) fn url_search_params_append_callback<'s>(
 
 pub(super) fn url_search_params_set_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsNameValueArgs>(scope, &args) else {
         return;
     };
@@ -120,10 +127,11 @@ pub(super) fn url_search_params_set_callback<'s>(
 
 pub(super) fn url_search_params_delete_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsNameOptionalValueArgs>(scope, &args)
     else {
         return;
@@ -136,10 +144,11 @@ pub(super) fn url_search_params_delete_callback<'s>(
 
 pub(super) fn url_search_params_size_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let size = url_search_params_pairs(scope, object).len() as f64;
     rv.set(v8::Number::new(scope, size).into());
 }
@@ -166,10 +175,11 @@ pub(super) fn url_search_params_constructor_callback<'s>(
 
 pub(super) fn url_search_params_has_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsNameOptionalValueArgs>(scope, &args)
     else {
         return;
@@ -181,13 +191,12 @@ pub(super) fn url_search_params_has_callback<'s>(
 
 pub(super) fn url_search_params_keys_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
-    if let Some(iter) =
-        live_url_search_params_iterator(scope, object, SearchParamsIteratorKind::Keys)
-    {
+    let object = instance.target();
+    if let Some(iter) = live_url_search_params_iterator(scope, object, IteratorMethod::Keys) {
         rv.set(iter);
     } else {
         rv.set(v8::undefined(scope).into());
@@ -196,13 +205,12 @@ pub(super) fn url_search_params_keys_callback<'s>(
 
 pub(super) fn url_search_params_values_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
-    if let Some(iter) =
-        live_url_search_params_iterator(scope, object, SearchParamsIteratorKind::Values)
-    {
+    let object = instance.target();
+    if let Some(iter) = live_url_search_params_iterator(scope, object, IteratorMethod::Values) {
         rv.set(iter);
     } else {
         rv.set(v8::undefined(scope).into());
@@ -211,13 +219,12 @@ pub(super) fn url_search_params_values_callback<'s>(
 
 pub(super) fn url_search_params_entries_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
-    if let Some(iter) =
-        live_url_search_params_iterator(scope, object, SearchParamsIteratorKind::Entries)
-    {
+    let object = instance.target();
+    if let Some(iter) = live_url_search_params_iterator(scope, object, IteratorMethod::Entries) {
         rv.set(iter);
     } else {
         rv.set(v8::undefined(scope).into());
@@ -226,10 +233,11 @@ pub(super) fn url_search_params_entries_callback<'s>(
 
 pub(super) fn url_search_params_for_each_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<UrlSearchParamsForEachArgs>(scope, &args) else {
         return;
     };
@@ -256,7 +264,7 @@ pub(super) fn url_search_params_for_each_callback<'s>(
             this_arg,
             &[value.into(), key.into(), object.into()],
         )
-        .is_none()
+        .is_err()
         {
             return;
         }
@@ -266,10 +274,11 @@ pub(super) fn url_search_params_for_each_callback<'s>(
 
 pub(super) fn url_search_params_sort_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let mut params = SearchParams::from_pairs(url_search_params_pairs(scope, object));
     params.sort();
     set_url_search_params_pairs(scope, object, params.as_pairs());
@@ -278,10 +287,11 @@ pub(super) fn url_search_params_sort_callback<'s>(
 
 pub(super) fn url_search_params_to_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let pairs = url_search_params_pairs(scope, object);
     let serialized = serialize_search_params_pairs(&pairs).unwrap_or_default();
     if let Some(value) = v8_string(scope, &serialized) {

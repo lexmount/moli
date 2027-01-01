@@ -54,6 +54,34 @@ globalThis.offlineRetirementResult = 'pending';
 }
 
 #[test]
+fn borrowed_offline_rendering_uses_the_original_graph_and_clock() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        globalThis.audio = new OfflineAudioContext(1, 270, 8192);
+        const source = audio.createBufferSource();
+        const data = audio.createBuffer(1, 270, 8192);
+        data.getChannelData(0).fill(0.25);
+        source.buffer = data;
+        source.connect(audio.destination);
+        source.start();
+        const proto = Object.getPrototypeOf(audio);
+        if (Reflect.get(proto, 'length', audio) !== 270) return 'length';
+        globalThis.done = 'pending';
+        proto.startRendering.call(audio).then(buffer => {
+            done = [buffer.length, buffer.sampleRate, buffer.getChannelData(0)[269],
+                audio.currentTime === 384 / 8192, audio.state].join(':');
+        }, error => { done = String(error); });
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+    assert_eq!(vm.eval("done").unwrap(), "270:8192:0.25:true:closed");
+}
+
+#[test]
 fn base_audio_context_getters_report_the_whole_last_render_quantum() {
     let mut vm = new_storage_test_vm("https://audio-context-clock.test/");
     vm.exec(
@@ -92,6 +120,23 @@ fn base_audio_context_getters_report_the_whole_last_render_quantum() {
 }
 
 #[test]
+fn borrowed_audio_contexts_keep_their_rates_destinations_and_quantum() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const a = new OfflineAudioContext(1, 256, 8192);
+        const b = new OfflineAudioContext(2, 128, 48000);
+        const aProto = Object.getPrototypeOf(a);
+        const bProto = Object.getPrototypeOf(b);
+        if (Reflect.get(aProto, 'sampleRate', a) !== 8192 || Reflect.get(bProto, 'sampleRate', b) !== 48000) return 'rates';
+        if (Reflect.get(aProto, 'destination', a) !== a.destination || Reflect.get(bProto, 'destination', b) !== b.destination) return 'destination';
+        if (Reflect.get(aProto, 'destination', a).context !== a || Reflect.get(bProto, 'destination', b).context !== b) return 'context';
+        if (Reflect.get(aProto, 'renderQuantumSize', a) !== 128 || Reflect.get(aProto, 'renderQuantumSize', a) !== a.renderQuantumSize) return 'quantum';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn audio_context_metadata_is_readonly_and_shared_on_the_owner_prototype() {
     let mut vm = new_storage_test_vm("https://audio-context-readonly-metadata.test/");
     let result = vm.eval(r##"
@@ -117,4 +162,23 @@ fn audio_context_metadata_is_readonly_and_shared_on_the_owner_prototype() {
         })()
     "##).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn borrowed_audio_context_close_only_transitions_the_owner() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        globalThis.audio = new AudioContext();
+        globalThis.other = new AudioContext();
+        const proto = Object.getPrototypeOf(audio);
+        globalThis.result = 'pending';
+        proto.close.call(audio).then(() => {
+            result = [audio.state, Reflect.get(proto, 'state', audio), other.state !== 'closed'].join(':');
+            other.close();
+        }, error => { result = error.name; });
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
+    assert_eq!(vm.eval("result").unwrap(), "closed:closed:true");
 }

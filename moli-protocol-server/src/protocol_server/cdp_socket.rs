@@ -1,13 +1,9 @@
-use std::time::Duration;
-
-use axum::extract::ws::{Message, WebSocket};
+use axum_tws::{Message, WebSocket, WebSocketError};
 use futures_util::{SinkExt, StreamExt};
 use moli_protocol_cdp::CdpFrontendRequest;
 
-use super::BrowserInstanceControl;
+use super::{BrowserInstanceControl, websocket};
 use crate::{cdp_frontend::CdpFrontendEndpoint, cdp_writer::spawn_socket_sink};
-
-const PEER_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(super) enum CdpFrontendSocketKind {
     Browser,
@@ -24,7 +20,9 @@ pub(super) async fn run_cdp_frontend_socket(
         return false;
     };
     let (socket_tx, mut socket_rx) = socket.split();
-    let (sink, mut writer_finished_rx) = spawn_socket_sink(socket_tx);
+    let writer =
+        socket_tx.with(|bytes| std::future::ready(Ok::<_, WebSocketError>(Message::text(bytes))));
+    let (sink, mut writer_finished_rx) = spawn_socket_sink(writer);
     let socket_sink = sink.clone();
     let frontend_id = match &kind {
         CdpFrontendSocketKind::Browser => endpoint.attach_browser(sink).await,
@@ -56,15 +54,14 @@ pub(super) async fn run_cdp_frontend_socket(
         _ = endpoint.wait_for_shutdown() => CdpSocketExit::TransportClose,
         exit = async {
             while let Some(Ok(message)) = socket_rx.next().await {
-                match message {
-                    Message::Text(text) => {
-                        let command = CdpFrontendRequest::parse_str(text.as_str());
-                        if !endpoint.command(frontend_id, command).await {
-                            break;
-                        }
+                if message.is_close() {
+                    return CdpSocketExit::PeerClose;
+                }
+                if let Some(text) = message.as_text() {
+                    let command = CdpFrontendRequest::parse_str(text);
+                    if !endpoint.command(frontend_id, command).await {
+                        break;
                     }
-                    Message::Close(_) => return CdpSocketExit::PeerClose,
-                    _ => {}
                 }
             }
             CdpSocketExit::TransportClose
@@ -77,12 +74,13 @@ pub(super) async fn run_cdp_frontend_socket(
     detach_guard.detach();
     // Chromium releases the transport on server-initiated closure.
     // On peer close, reuniting discards any unsent SplitSink slot so the
-    // socket can flush tungstenite's queued reply.
+    // socket can flush the queued reply.
     if let (CdpSocketExit::PeerClose, Ok(socket_tx)) = (exit, writer_finished_rx.await) {
         let mut socket = socket_tx
+            .into_inner()
             .reunite(socket_rx)
             .expect("matching CDP socket halves");
-        let _ = tokio::time::timeout(PEER_CLOSE_TIMEOUT, socket.flush()).await;
+        websocket::flush_close_reply(&mut socket).await;
     }
     true
 }

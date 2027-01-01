@@ -1,4 +1,4 @@
-use crate::{document_runtime::DomHandle, dom::native::Node, native_bridge::PageScriptHost};
+use crate::{document_runtime::DomHandle, native_bridge::PageScriptHost};
 
 #[cfg(feature = "devtools")]
 mod input;
@@ -12,12 +12,7 @@ pub(crate) use input::{
 use super::super::{queue_revealed_lazy_image_loads, queue_revealed_lazy_media_loads};
 
 pub(super) fn node_scroll_position(runtime: &PageScriptHost, handle: DomHandle) -> (f64, f64) {
-    runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .map(|element| (element.scroll_left(), element.scroll_top()))
-        .unwrap_or((0.0, 0.0))
+    runtime.scroll_position(handle)
 }
 
 pub(super) fn resolve_scroll_target(
@@ -42,17 +37,7 @@ pub(super) fn set_node_scroll_position(
     let (changed, document) = {
         let runtime = unsafe { &mut *runtime_ptr };
         let document = runtime.dom_host().owner_document_handle(handle);
-        let Some(element) = runtime
-            .dom_host_mut()
-            .node_mut(handle)
-            .and_then(|node| node.data_mut().as_element_mut())
-        else {
-            return false;
-        };
-        (
-            element.set_scroll_left(left) | element.set_scroll_top(top),
-            document,
-        )
+        (runtime.set_scroll_position(handle, left, top), document)
     };
     if changed {
         // Freshness must be visible even while ActionBatch defers events and
@@ -80,20 +65,21 @@ pub(super) fn apply_observable_window_scroll(
     if !changed {
         return false;
     }
-    set_node_scroll_position(
-        scope,
-        runtime_ptr,
-        scrolling_element,
-        target_x,
-        target_y,
-        false,
-    );
     let endpoint = unsafe { &*runtime_ptr }
         .dom_host()
         .owner_document_handle(scrolling_element)
         .and_then(|document| unsafe { &*runtime_ptr }.window_endpoint_for_document(document));
-    if let Some(endpoint) = endpoint {
-        unsafe { &mut *runtime_ptr }.scroll_window_endpoint_to(scope, endpoint, target_x, target_y);
+    if !endpoint.is_some_and(|endpoint| {
+        unsafe { &mut *runtime_ptr }.scroll_window_endpoint_to(scope, endpoint, target_x, target_y)
+    }) {
+        set_node_scroll_position(
+            scope,
+            runtime_ptr,
+            scrolling_element,
+            target_x,
+            target_y,
+            false,
+        );
     }
     true
 }

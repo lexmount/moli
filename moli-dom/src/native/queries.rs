@@ -44,7 +44,11 @@ impl NativeDom {
         if !option.is_html_option() {
             return false;
         }
-        if let Some(select_id) = self.option_nearest_ancestor_select(option_id) {
+        if let Some(select_id) = self.option_nearest_ancestor_select(option_id)
+            && !self
+                .element(select_id)
+                .is_some_and(|select| select.has_attribute("multiple"))
+        {
             return self
                 .select_selected_option_elements(select_id)
                 .contains(&option_id);
@@ -52,18 +56,35 @@ impl NativeDom {
         option.selected()
     }
 
-    pub fn select_option_elements(&self, select_id: NativeNodeId) -> Vec<NativeNodeId> {
-        if !self
-            .node(select_id)
-            .and_then(Node::as_element)
-            .is_some_and(Element::is_html_select)
-        {
-            return Vec::new();
-        }
-        self.elements_by_tag_name(select_id, "option", false)
+    /// Iterate in tree order without collecting the rest of the options for
+    /// a single indexed or named lookup. Mutation callers can take a snapshot.
+    pub fn select_options(
+        &self,
+        select_id: NativeNodeId,
+    ) -> impl Iterator<Item = NativeNodeId> + '_ {
+        let select = self.element(select_id).filter(|el| el.is_html_select());
+        let html = self
+            .node_document_is_html_document(select_id)
+            .unwrap_or(false);
+        select
             .into_iter()
-            .filter(|option_id| self.option_nearest_ancestor_select(*option_id) == Some(select_id))
-            .collect()
+            .flat_map(move |_| self.light_subtree_handles(select_id, false))
+            .filter(move |&id| {
+                self.element(id)
+                    .is_some_and(|el| el.matches_tag_name_in_html_document("option", html))
+                    && self.option_nearest_ancestor_select(id) == Some(select_id)
+            })
+    }
+
+    pub fn select_option_count(&self, select_id: NativeNodeId) -> usize {
+        if self.first_child(select_id).is_none() {
+            return 0;
+        }
+        self.select_options(select_id).count()
+    }
+
+    pub fn select_option_elements(&self, select_id: NativeNodeId) -> Vec<NativeNodeId> {
+        self.select_options(select_id).collect()
     }
 
     pub fn option_nearest_ancestor_select(&self, option_id: NativeNodeId) -> Option<NativeNodeId> {
@@ -234,9 +255,7 @@ impl NativeDom {
                     .and_then(Node::as_document)
             })
         });
-        let case_sensitivity = if document.is_some_and(|document| {
-            document.quirks_mode() == selectors::matching::QuirksMode::Quirks
-        }) {
+        let case_sensitivity = if document.is_some_and(|document| document.is_quirks_mode()) {
             CaseSensitivity::AsciiCaseInsensitive
         } else {
             CaseSensitivity::CaseSensitive
@@ -312,7 +331,8 @@ impl NativeDom {
     }
 }
 
-pub(crate) fn select_display_size(select: &Element) -> u32 {
+/// HTML display size, including the default for a missing or invalid size attribute.
+pub fn select_display_size(select: &Element) -> u32 {
     select
         .attribute("size")
         .and_then(parse_html_non_negative_integer)

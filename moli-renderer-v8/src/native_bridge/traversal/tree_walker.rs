@@ -42,10 +42,11 @@ fn tree_walker_end(snapshot: &TraversalSnapshot<TreeWalkerSnapshot>) {
 
 pub(super) fn tree_walker_root_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
+    let holder = instance.target();
     let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
         rv.set_null();
         return;
@@ -61,10 +62,11 @@ pub(super) fn tree_walker_root_getter<'s>(
 
 pub(super) fn tree_walker_what_to_show_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
+    let holder = instance.target();
     let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
         rv.set_null();
         return;
@@ -74,10 +76,11 @@ pub(super) fn tree_walker_what_to_show_getter<'s>(
 
 pub(super) fn tree_walker_filter_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
+    let holder = instance.target();
     let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
         rv.set_null();
         return;
@@ -91,10 +94,11 @@ pub(super) fn tree_walker_filter_getter<'s>(
 
 pub(super) fn tree_walker_current_node_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
+    let holder = instance.target();
     let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
         rv.set_null();
         return;
@@ -110,10 +114,11 @@ pub(super) fn tree_walker_current_node_getter<'s>(
 
 pub(super) fn tree_walker_current_node_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
+    let holder = instance.target();
     let Some((runtime_ptr, traversal_id)) = traversal_identity(scope, holder) else {
         return;
     };
@@ -170,18 +175,20 @@ fn navigate_tree_walker<'s>(
 
 pub(super) fn tree_walker_parent_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, args.this(), rv, tree_walker_parent_node);
+    navigate_tree_walker(scope, instance.target(), rv, tree_walker_parent_node);
 }
 
 pub(super) fn tree_walker_first_child_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, args.this(), rv, |scope, runtime_ptr, state| {
+    navigate_tree_walker(scope, instance.target(), rv, |scope, runtime_ptr, state| {
         first_accepted_descendant(
             scope,
             runtime_ptr,
@@ -194,10 +201,11 @@ pub(super) fn tree_walker_first_child_callback<'s>(
 
 pub(super) fn tree_walker_last_child_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, args.this(), rv, |scope, runtime_ptr, state| {
+    navigate_tree_walker(scope, instance.target(), rv, |scope, runtime_ptr, state| {
         last_accepted_descendant(
             scope,
             runtime_ptr,
@@ -210,32 +218,36 @@ pub(super) fn tree_walker_last_child_callback<'s>(
 
 pub(super) fn tree_walker_next_sibling_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, args.this(), rv, tree_walker_next_sibling);
+    navigate_tree_walker(scope, instance.target(), rv, tree_walker_next_sibling);
 }
 
 pub(super) fn tree_walker_previous_sibling_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, args.this(), rv, tree_walker_previous_sibling);
+    navigate_tree_walker(scope, instance.target(), rv, tree_walker_previous_sibling);
 }
 
 pub(super) fn tree_walker_next_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, args.this(), rv, tree_walker_next_node);
+    navigate_tree_walker(scope, instance.target(), rv, tree_walker_next_node);
 }
 
 pub(super) fn tree_walker_previous_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, args.this(), rv, tree_walker_previous_node);
+    navigate_tree_walker(scope, instance.target(), rv, tree_walker_previous_node);
 }

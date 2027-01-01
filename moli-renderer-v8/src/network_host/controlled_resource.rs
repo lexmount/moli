@@ -306,13 +306,8 @@ impl ControlledResourceLoad {
         self.info.request_headers = self.request.interception_request_headers_with_web_security(
             self.load.request_client().web_security_disabled(),
         );
-        self.info.request_body_bytes = self.request.body.clone();
+        self.info.request_body = self.request.body.clone();
         self.info.load_metadata = Some(self.request.load_metadata());
-        self.info.request_body = self
-            .request
-            .body
-            .as_ref()
-            .map(|body| String::from_utf8_lossy(body).into_owned());
     }
 
     fn apply_request_overrides(&mut self, overrides: moli_fetch::RequestOverrides) {
@@ -368,7 +363,6 @@ impl ControlledResourceLoad {
             method: self.request.method.clone(),
             headers: self.request.request_headers.clone(),
             body: self.info.request_body.clone(),
-            body_bytes: None,
             load_metadata: Some(self.request.load_metadata()),
             cookie_report: head.request_cookie_report.clone(),
         }
@@ -590,14 +584,13 @@ impl ControlledResourceLoad {
             if synthetic.is_none() {
                 self.check_request()?;
             }
-            if synthetic.is_none() && matches!(self.request.url.scheme(), "blob" | "data") {
+            let loader: ResourceRequestClient = self.load.request_client();
+            if synthetic.is_none()
+                && let Some(response) =
+                    loader.local_url_response_result(&self.request.url, &self.request.method)
+            {
                 synthetic = Some(LoadedResponse::from_response(
-                    crate::network_host::local_url_response_result(
-                        &self.request.url,
-                        &self.request.method,
-                    )
-                    .expect("local resource routing")
-                    .map_err(|error| error.to_string())?,
+                    response.map_err(|error| error.to_string())?,
                 ));
             }
             self.response_source = crate::network::ResourceResponseSource::Network;
@@ -607,7 +600,6 @@ impl ControlledResourceLoad {
             {
                 synthetic = Some(LoadedResponse::from_response(response));
             }
-            let loader: ResourceRequestClient = self.load.request_client();
             let hop_cancel = self.cancel.child_for_subrequest();
             let (response, is_synthetic, observations) = match synthetic.take() {
                 Some(response) => (response, true, NetworkObservationJournal::default()),

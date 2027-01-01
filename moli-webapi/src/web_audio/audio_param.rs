@@ -9,6 +9,10 @@ const MIN_VALUE: &str = "__moliAudioParamMinValue";
 const MAX_VALUE: &str = "__moliAudioParamMaxValue";
 const SCHEDULE: &str = "__moliAudioParamSchedule";
 const HAS_VALUE_CURVES: &str = "__moliAudioParamHasValueCurves";
+const SET_VALUE_EVENT: i32 = 0;
+const LINEAR_RAMP_EVENT: i32 = 1;
+const EXPONENTIAL_RAMP_EVENT: i32 = 2;
+const SET_TARGET_EVENT: i32 = 3;
 const VALUE_CURVE_EVENT: i32 = 4;
 const AUTOMATION_RATE: &str = "__moliAudioParamAutomationRate";
 const FIXED_AUTOMATION_RATE: &str = "__moliAudioParamFixedAutomationRate";
@@ -27,31 +31,31 @@ struct AudioParamObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AudioParam, enumerable)]
+#[webapi(interface = web_api_interfaces::AudioParam, enumerable, signature)]
 struct AudioParamPrototypeDeclaration {
-    #[webapi(accessor_property, getter = value_getter, setter = value_setter)]
+    #[webapi(accessor_property, resolved_getter = value_getter, resolved_setter = value_setter)]
     value: (),
-    #[webapi(accessor_property, getter = default_value)]
+    #[webapi(accessor_property, resolved_getter = default_value)]
     default_value: (),
-    #[webapi(accessor_property, getter = min_value)]
+    #[webapi(accessor_property, resolved_getter = min_value)]
     min_value: (),
-    #[webapi(accessor_property, getter = max_value)]
+    #[webapi(accessor_property, resolved_getter = max_value)]
     max_value: (),
-    #[webapi(accessor_property, getter = automation_rate_getter, setter = automation_rate_setter)]
+    #[webapi(accessor_property, resolved_getter = automation_rate_getter, resolved_setter = automation_rate_setter)]
     automation_rate: (),
-    #[webapi(method, length = 2, callback = set_value_at_time)]
+    #[webapi(method, length = 2, resolved_callback = set_value_at_time)]
     set_value_at_time: (),
-    #[webapi(method, length = 2, callback = linear_ramp_to_value_at_time)]
+    #[webapi(method, length = 2, resolved_callback = linear_ramp_to_value_at_time)]
     linear_ramp_to_value_at_time: (),
-    #[webapi(method, length = 2, callback = exponential_ramp_to_value_at_time)]
+    #[webapi(method, length = 2, resolved_callback = exponential_ramp_to_value_at_time)]
     exponential_ramp_to_value_at_time: (),
-    #[webapi(method, length = 3, callback = set_target_at_time)]
+    #[webapi(method, length = 3, resolved_callback = set_target_at_time)]
     set_target_at_time: (),
-    #[webapi(method, length = 3, callback = set_value_curve_at_time)]
+    #[webapi(method, length = 3, resolved_callback = set_value_curve_at_time)]
     set_value_curve_at_time: (),
-    #[webapi(method, length = 1, callback = cancel_scheduled_values)]
+    #[webapi(method, length = 1, resolved_callback = cancel_scheduled_values)]
     cancel_scheduled_values: (),
-    #[webapi(method, length = 1, callback = cancel_and_hold_at_time)]
+    #[webapi(method, length = 1, resolved_callback = cancel_and_hold_at_time)]
     cancel_and_hold_at_time: (),
 }
 
@@ -67,6 +71,7 @@ pub fn install<'s>(
 
 pub fn audio_param<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
     value: f64,
     min: f64,
     max: f64,
@@ -76,6 +81,7 @@ pub fn audio_param<'s>(
         AudioParamObjectDeclaration::new(value, value, min as f32 as f64, max as f32 as f64)
             .bind(scope)
             .expect("AudioParam declaration should bind");
+    graph::set_context(scope, param, context);
     initialize_rate(scope, param, "a-rate", false);
     param
 }
@@ -92,14 +98,26 @@ pub fn initialize_rate<'s>(
     set_private_value(scope, param, FIXED_AUTOMATION_RATE, fixed.into());
 }
 
+fn parameter_limits<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
+) -> (f64, f64) {
+    let min = web_audio_number_slot(scope, param, MIN_VALUE).expect("AudioParam minimum");
+    let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
+    (min, max)
+}
+
 pub(super) fn set_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     param: v8::Local<'s, v8::Object>,
     value: f32,
 ) {
-    let min = web_audio_number_slot(scope, param, MIN_VALUE).expect("AudioParam minimum");
-    let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
-    set_web_audio_number_slot(scope, param, VALUE, f64::from(value).clamp(min, max));
+    let (min, max) = parameter_limits(scope, param);
+    write_value(scope, param, f64::from(value).clamp(min, max));
+}
+
+fn write_value<'s>(scope: &mut v8::PinScope<'s, '_>, param: v8::Local<'s, v8::Object>, value: f64) {
+    set_web_audio_number_slot(scope, param, VALUE, value);
     // A write between startRendering() and completion wins over the snapshot.
     if get_private_value(scope, param, PENDING_RENDER_VALUE).is_some() {
         set_private_value(
@@ -129,7 +147,8 @@ pub(super) fn publish_render_value<'s>(
     param: v8::Local<'s, v8::Object>,
 ) {
     if let Some(value) = web_audio_number_slot(scope, param, PENDING_RENDER_VALUE) {
-        set_value(scope, param, value as f32);
+        // The DSP applies the parameter limits before staging this sample.
+        write_value(scope, param, value);
     }
 }
 
@@ -142,19 +161,21 @@ struct ValueArgs {
 
 fn value_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
-    read_metadata(scope, args, rv, VALUE);
+    read_metadata(scope, instance.target(), rv, VALUE);
 }
 
 fn value_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
     if let Some(parsed) = webidl::parse_args::<ValueArgs>(scope, &args) {
-        schedule_value(scope, args.this(), parsed.value, 0.0);
+        schedule_value(scope, instance.target(), parsed.value, 0.0);
     }
 }
 
@@ -169,13 +190,14 @@ struct SetValueAtTimeArgs {
 
 fn set_value_at_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<SetValueAtTimeArgs>(scope, &args) else {
         return;
     };
-    let param = args.this();
+    let param = instance.target();
     if parsed.start_time < 0.0 {
         throw_range_error(scope, "AudioParam start time must not be negative.");
         return;
@@ -197,8 +219,7 @@ pub(super) fn render_value<'s>(
     rate: f64,
 ) -> dsp::Param {
     let value = intrinsic_value(scope, param) as f32;
-    let min = web_audio_number_slot(scope, param, MIN_VALUE).expect("AudioParam minimum");
-    let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
+    let (min, max) = parameter_limits(scope, param);
     let k_rate = get_private_value(scope, param, AUTOMATION_RATE)
         .is_some_and(|value| value.strict_equals(v8str(scope, "k-rate").into()));
     let events = web_audio_array_slot(scope, param, SCHEDULE)
@@ -214,16 +235,18 @@ fn read_events<'s>(
     (0..schedule.length())
         .map(|index| {
             let event = stored_event(scope, schedule, index);
-            let kind = match read_event_number(scope, event, 2) as i32 {
-                0 => AutomationKind::SetValue,
-                1 => AutomationKind::LinearRamp {
-                    initial_value: read_event_number(scope, event, 3),
+            let tag = read_event_number(scope, event, 2) as i32;
+            let detail = read_event_number(scope, event, 3);
+            let kind = match tag {
+                SET_VALUE_EVENT => AutomationKind::SetValue,
+                LINEAR_RAMP_EVENT => AutomationKind::LinearRamp {
+                    initial_value: detail,
                 },
-                2 => AutomationKind::ExponentialRamp {
-                    initial_value: read_event_number(scope, event, 3),
+                EXPONENTIAL_RAMP_EVENT => AutomationKind::ExponentialRamp {
+                    initial_value: detail,
                 },
-                3 => AutomationKind::SetTarget {
-                    time_constant: read_event_number(scope, event, 3) as f32,
+                SET_TARGET_EVENT => AutomationKind::SetTarget {
+                    time_constant: detail as f32,
                 },
                 VALUE_CURVE_EVENT => {
                     let samples = event
@@ -238,7 +261,7 @@ fn read_events<'s>(
                         .collect();
                     AutomationKind::ValueCurve {
                         values,
-                        duration: read_event_number(scope, event, 3),
+                        duration: detail,
                         end_time: read_event_number(scope, event, 4),
                     }
                 }
@@ -255,10 +278,11 @@ fn read_events<'s>(
 
 fn automation_rate_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    if let Some(value) = get_private_value(scope, args.this(), AUTOMATION_RATE) {
+    if let Some(value) = get_private_value(scope, instance.target(), AUTOMATION_RATE) {
         rv.set(value);
     }
 }
@@ -272,6 +296,7 @@ struct AutomationRateArgs {
 
 fn automation_rate_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -283,7 +308,7 @@ fn automation_rate_setter<'s>(
         "k-rate" => "k-rate",
         _ => return,
     };
-    let param = args.this();
+    let param = instance.target();
     let fixed = get_private_value(scope, param, FIXED_AUTOMATION_RATE)
         .is_some_and(|value| value.boolean_value(scope));
     let current = get_private_value(scope, param, AUTOMATION_RATE)
@@ -307,6 +332,9 @@ fn schedule_value<'s>(
     value: f32,
     time: f64,
 ) {
+    // A running context can advance between reading currentTime and this call.
+    let current_time = graph::current_time(scope, param);
+    let time = time.max(current_time);
     if schedule_event(
         scope,
         param,
@@ -315,7 +343,7 @@ fn schedule_value<'s>(
             value: f64::from(value),
             kind: AutomationKind::SetValue,
         },
-    ) && time == 0.0
+    ) && time == current_time
     {
         set_value(scope, param, value);
     }
@@ -333,11 +361,12 @@ pub(super) fn set_spatial_values<'s, const N: usize>(
         {
             continue;
         }
+        let time = graph::current_time(scope, param);
         let schedule = web_audio_array_slot(scope, param, SCHEDULE).expect("AudioParam schedule");
         for index in 0..schedule.length() {
             let event = stored_event(scope, schedule, index);
             let start = read_event_number(scope, event, 0);
-            if curve_contains_time(scope, event, start, 0.0) {
+            if curve_contains_time(scope, event, start, time) {
                 throw_curve_overlap(scope);
                 return;
             }
@@ -359,14 +388,21 @@ struct LinearRampArgs {
 
 fn linear_ramp_to_value_at_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<LinearRampArgs>(scope, &args) else {
         return;
     };
-    if schedule_ramp(scope, args.this(), parsed.value, parsed.end_time, false) {
-        rv.set(args.this().into());
+    if schedule_ramp(
+        scope,
+        instance.target(),
+        parsed.value,
+        parsed.end_time,
+        false,
+    ) {
+        rv.set(instance.target().into());
     }
 }
 
@@ -381,14 +417,21 @@ struct ExponentialRampArgs {
 
 fn exponential_ramp_to_value_at_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<ExponentialRampArgs>(scope, &args) else {
         return;
     };
-    if schedule_ramp(scope, args.this(), parsed.value, parsed.end_time, true) {
-        rv.set(args.this().into());
+    if schedule_ramp(
+        scope,
+        instance.target(),
+        parsed.value,
+        parsed.end_time,
+        true,
+    ) {
+        rv.set(instance.target().into());
     }
 }
 
@@ -437,6 +480,7 @@ struct SetTargetArgs {
 
 fn set_target_at_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
@@ -450,7 +494,7 @@ fn set_target_at_time<'s>(
         );
         return;
     }
-    let param = args.this();
+    let param = instance.target();
     if schedule_event(
         scope,
         param,
@@ -479,6 +523,7 @@ struct SetValueCurveArgs {
 
 fn set_value_curve_at_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
@@ -502,7 +547,7 @@ fn set_value_curve_at_time<'s>(
         return;
     }
     let values = parsed.values.0.into_iter().map(|sample| sample.0).collect();
-    let param = args.this();
+    let param = instance.target();
     let start_time = parsed.start_time;
     if schedule_event(
         scope,
@@ -530,26 +575,29 @@ struct CancelTimeArgs {
 
 fn cancel_scheduled_values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    if let Some(param) = cancel_events(scope, &args, false) {
+    if let Some(param) = cancel_events(scope, instance.target(), &args, false) {
         rv.set(param.into());
     }
 }
 
 fn cancel_and_hold_at_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    if let Some(param) = cancel_events(scope, &args, true) {
+    if let Some(param) = cancel_events(scope, instance.target(), &args, true) {
         rv.set(param.into());
     }
 }
 
 fn cancel_events<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
     args: &v8::FunctionCallbackArguments<'s>,
     hold: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
@@ -558,7 +606,6 @@ fn cancel_events<'s>(
         throw_range_error(scope, "AudioParam cancellation time must not be negative.");
         return None;
     }
-    let param = args.this();
     let Some(schedule) = web_audio_array_slot(scope, param, SCHEDULE) else {
         return Some(param);
     };
@@ -590,6 +637,8 @@ fn cancel_events<'s>(
         .collect();
     let schedule = v8::Array::new_with_elements(scope, &entries);
     set_private_value(scope, param, SCHEDULE, schedule.into());
+    #[cfg(feature = "audio-ext")]
+    graph::realtime::gain_changed(scope, param);
     Some(param)
 }
 
@@ -628,7 +677,7 @@ fn schedule_event<'s>(
     {
         let last = stored_event(scope, schedule, last_index);
         if read_event_number(scope, last, 0) == event.time
-            && read_event_number(scope, last, 2) == 0.0
+            && read_event_number(scope, last, 2) as i32 == SET_VALUE_EVENT
         {
             // Adjacent steps at the same time collapse to the most recent value.
             index = last_index;
@@ -647,6 +696,8 @@ fn schedule_event<'s>(
             v8::Boolean::new(scope, true).into(),
         );
     }
+    #[cfg(feature = "audio-ext")]
+    graph::realtime::gain_changed(scope, param);
     true
 }
 
@@ -675,10 +726,14 @@ fn store_event<'s>(
     event: AutomationEvent,
 ) -> v8::Local<'s, v8::Array> {
     let (kind, detail) = match &event.kind {
-        AutomationKind::SetValue => (0, 0.0),
-        AutomationKind::LinearRamp { initial_value } => (1, *initial_value),
-        AutomationKind::SetTarget { time_constant } => (3, f64::from(*time_constant)),
-        AutomationKind::ExponentialRamp { initial_value } => (2, *initial_value),
+        AutomationKind::SetValue => (SET_VALUE_EVENT, 0.0),
+        AutomationKind::LinearRamp { initial_value } => (LINEAR_RAMP_EVENT, *initial_value),
+        AutomationKind::SetTarget { time_constant } => {
+            (SET_TARGET_EVENT, f64::from(*time_constant))
+        }
+        AutomationKind::ExponentialRamp { initial_value } => {
+            (EXPONENTIAL_RAMP_EVENT, *initial_value)
+        }
         AutomationKind::ValueCurve { duration, .. } => (VALUE_CURVE_EVENT, *duration),
     };
     let fields = [
@@ -729,18 +784,21 @@ fn read_event_number<'s>(
         .expect("AudioParam automation event field")
 }
 
-pub fn detune_param<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+pub fn detune_param<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
     let limit = (1200.0_f32 * f32::MAX.log2()) as f64;
-    audio_param(scope, 0.0, -limit, limit)
+    audio_param(scope, context, 0.0, -limit, limit)
 }
 
 fn read_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    param: v8::Local<'s, v8::Object>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
     slot: &'static str,
 ) {
-    let Some(value) = web_audio_number_slot(scope, args.this(), slot) else {
+    let Some(value) = web_audio_number_slot(scope, param, slot) else {
         throw_type_error(scope, "Illegal invocation: expected an AudioParam.");
         return;
     };
@@ -749,24 +807,27 @@ fn read_metadata<'s>(
 
 fn default_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    read_metadata(scope, args, rv, DEFAULT_VALUE);
+    read_metadata(scope, instance.target(), rv, DEFAULT_VALUE);
 }
 
 fn min_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    read_metadata(scope, args, rv, MIN_VALUE);
+    read_metadata(scope, instance.target(), rv, MIN_VALUE);
 }
 
 fn max_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    read_metadata(scope, args, rv, MAX_VALUE);
+    read_metadata(scope, instance.target(), rv, MAX_VALUE);
 }

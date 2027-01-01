@@ -19,6 +19,8 @@ pub(in crate::native_bridge) use attributes::{
     media_loop_setter_function, media_plays_inline_getter_function,
     media_plays_inline_setter_function, media_preload_getter_function,
     media_preload_setter_function, media_src_getter_function, media_src_setter_function,
+    video_disable_picture_in_picture_getter_function,
+    video_disable_picture_in_picture_setter_function,
 };
 pub(in crate::native_bridge::element) use attributes::{
     media_disable_remote_playback_getter, media_disable_remote_playback_setter,
@@ -27,15 +29,17 @@ pub(in crate::native_bridge) use methods::{
     media_can_play_type_callback, media_load_callback, media_pause_callback, media_play_callback,
 };
 pub(crate) use state::{
-    dispatch_media_seek_completion, dispatch_media_seeking_event, dispatch_media_volume_change,
+    dispatch_media_seek_completion, dispatch_media_seeking_event, dispatch_media_state_change,
 };
 pub(in crate::native_bridge) use state::{
     media_current_time_getter_function, media_current_time_setter_function,
+    media_default_playback_rate_getter_function, media_default_playback_rate_setter_function,
     media_duration_getter_function, media_ended_getter_function, media_error_getter_function,
     media_muted_getter_function, media_muted_setter_function, media_network_state_getter_function,
     media_paused_getter_function, media_playback_rate_getter_function,
-    media_playback_rate_setter_function, media_ready_state_getter_function,
-    media_seeking_getter_function, media_volume_getter_function, media_volume_setter_function,
+    media_playback_rate_setter_function, media_preserves_pitch_getter,
+    media_preserves_pitch_setter, media_ready_state_getter_function, media_seeking_getter_function,
+    media_volume_getter_function, media_volume_setter_function,
 };
 pub(crate) use text_tracks::{
     apply_default_text_track_mode_for_track, apply_text_track_load_task,

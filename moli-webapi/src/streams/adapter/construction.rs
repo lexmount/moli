@@ -154,6 +154,8 @@ struct TransformStreamObjectDeclaration<'scope> {
     writable: v8::Local<'scope, v8::Object>,
 }
 
+// Built-in transforms share the endpoint slots. Their individual factories
+// assign the interface, which also determines whether the object can transfer.
 pub(in crate::streams) fn initialize_transform_stream_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
@@ -202,7 +204,7 @@ pub(in crate::streams) fn initialize_transform_stream_object<'s>(
         match call_named_method_result(scope, transformer, "start", &[controller.into()]) {
             Ok(result) => result,
             Err(error) => {
-                scope.throw_exception(error);
+                error.propagate(scope);
                 return;
             }
         }
@@ -210,17 +212,7 @@ pub(in crate::streams) fn initialize_transform_stream_object<'s>(
         None
     };
     set_transform_stream_start_result(scope, writable, readable, start_result);
-    TransformStreamObjectDeclaration::new(readable, writable)
-        .initialize(scope, stream)
-        .expect("TransformStream declaration should initialize object");
-    // Encoding wrappers share endpoint storage, but are separate interfaces.
-    let interface = match mode {
-        Some("text-encoder") => "TextEncoderStream",
-        Some("text-decoder") => "TextDecoderStream",
-        _ => "TransformStream",
-    };
-    web_api_interfaces::initialize(scope, stream, interface)
-        .expect("stream identity should initialize");
+    initialize_transform_stream_endpoints(scope, stream, readable, writable);
 }
 
 pub(in crate::streams) fn initialize_webidl_transform_stream_object<'s>(
@@ -311,16 +303,14 @@ pub(in crate::streams) fn initialize_webidl_transform_stream_object<'s>(
         ) {
             Ok(result) => result,
             Err(error) => {
-                scope.throw_exception(error);
+                error.propagate(scope);
                 return;
             }
         },
         _ => None,
     };
     set_transform_stream_start_result(scope, writable, readable, start_result);
-    TransformStreamObjectDeclaration::new(readable, writable)
-        .initialize(scope, stream)
-        .expect("TransformStream declaration should initialize object");
+    initialize_transform_stream_endpoints(scope, stream, readable, writable);
     web_api_interfaces::TransformStream::DESCRIPTOR
         .initialize(scope, stream)
         .expect("TransformStream identity should initialize");
@@ -339,14 +329,14 @@ fn install_transform_stream_readable_pull_algorithm<'s>(
     else {
         return;
     };
-    let StreamOwnerPublication::Published(pull_algorithm) = build_required_stream_callback(
+    let Ok(pull_algorithm) = build_required_stream_callback(
         scope,
         v8::Function::builder(transform_stream_readable_pull_callback),
         "transform readable pull algorithm",
     ) else {
         return;
     };
-    let StreamOwnerPublication::Published(cancel_algorithm) = build_required_stream_callback(
+    let Ok(cancel_algorithm) = build_required_stream_callback(
         scope,
         v8::Function::builder(transform_stream_readable_cancel_callback),
         "transform readable cancel algorithm",
@@ -428,14 +418,20 @@ fn new_lazy_readable_stream_object_with_kind<'s>(
     byte_stream: bool,
 ) -> v8::Local<'s, v8::Object> {
     let stream = new_readable_stream_shell_object(scope);
-    let pull_algorithm = resolve_callable_property_result(scope, source, "pull")
-        .ok()
-        .flatten()
+    let algorithms = resolve_callable_property_result(scope, source, "pull").and_then(|pull| {
+        resolve_callable_property_result(scope, source, "cancel").map(|cancel| (pull, cancel))
+    });
+    let (pull, cancel) = match algorithms {
+        Ok(algorithms) => algorithms,
+        Err(error) => {
+            error.propagate(scope);
+            return stream;
+        }
+    };
+    let pull_algorithm = pull
         .map(Into::into)
         .unwrap_or_else(|| v8::undefined(scope).into());
-    let cancel_algorithm = resolve_callable_property_result(scope, source, "cancel")
-        .ok()
-        .flatten()
+    let cancel_algorithm = cancel
         .map(Into::into)
         .unwrap_or_else(|| v8::undefined(scope).into());
     let size_algorithm = size_algorithm
@@ -461,10 +457,10 @@ pub fn new_writable_stream_object<'s>(
     sink: Option<v8::Local<'s, v8::Object>>,
     high_water_mark: f64,
     size_algorithm: Option<v8::Local<'s, v8::Function>>,
-) -> v8::Local<'s, v8::Object> {
+) -> js::PendingResult<v8::Local<'s, v8::Object>> {
     let stream = new_writable_stream_shell_object(scope);
-    initialize_writable_stream_object(scope, stream, sink, high_water_mark, size_algorithm);
-    stream
+    initialize_writable_stream_object(scope, stream, sink, high_water_mark, size_algorithm)?;
+    Ok(stream)
 }
 
 /// Create only the Web-visible WritableStream identity. Structured-clone host
@@ -514,7 +510,7 @@ pub fn initialize_readable_stream_object<'s>(
                     .map(|function| function.into())
                     .unwrap_or_else(|| v8::undefined(scope).into()),
                 Err(error) => {
-                    scope.throw_exception(error);
+                    error.propagate(scope);
                     return;
                 }
             };
@@ -523,7 +519,7 @@ pub fn initialize_readable_stream_object<'s>(
                     .map(|function| function.into())
                     .unwrap_or_else(|| v8::undefined(scope).into()),
                 Err(error) => {
-                    scope.throw_exception(error);
+                    error.propagate(scope);
                     return;
                 }
             };
@@ -669,7 +665,7 @@ fn finish_browser_readable_stream_start<'s>(
                 mark_readable_stream_started(scope, stream);
             }
             Err(error) => {
-                scope.throw_exception(error);
+                error.propagate(scope);
             }
         }
     } else {
@@ -703,7 +699,7 @@ fn finish_webidl_readable_stream_start<'s>(
             match invoke_stream_webidl_callback(scope, start, source.into(), &[controller.into()]) {
                 Ok(result) => result.unwrap_or_else(|| v8::undefined(scope).into()),
                 Err(error) => {
-                    scope.throw_exception(error);
+                    error.propagate(scope);
                     return;
                 }
             }
@@ -724,7 +720,7 @@ fn attach_readable_stream_start_reaction_handlers<'s>(
     start_result: v8::Local<'s, v8::Value>,
     pull_after_start: bool,
 ) {
-    let Some(start_promise) = readable_stream_start_result_promise(scope, start_result) else {
+    let Ok(start_promise) = readable_stream_start_result_promise(scope, start_result) else {
         return;
     };
     let fulfilled_data = ReadableStreamStartFulfilledDataDeclaration::new(stream, pull_after_start)
@@ -733,7 +729,7 @@ fn attach_readable_stream_start_reaction_handlers<'s>(
     let rejected_data = ReadableStreamStartRejectedDataDeclaration::new(stream)
         .bind(scope)
         .expect("ReadableStream start rejection data should bind");
-    publish_required_stream_promise_reactions(
+    let _ = publish_required_stream_promise_reactions(
         scope,
         start_promise,
         v8::Function::builder(readable_stream_start_fulfilled_callback).data(fulfilled_data.into()),
@@ -741,23 +737,18 @@ fn attach_readable_stream_start_reaction_handlers<'s>(
         v8::Function::builder(readable_stream_start_rejected_callback).data(rejected_data.into()),
         "readable start rejection",
         "readable start",
-    )
-    .finish_at_owner_boundary();
+    );
 }
 
 fn readable_stream_start_result_promise<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Promise>> {
+) -> moli_v8_util::js::PendingResult<v8::Local<'s, v8::Promise>> {
+    use moli_v8_util::js;
     if let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) {
-        return Some(promise);
+        return Ok(promise);
     }
-    let resolver = v8::PromiseResolver::new(scope)?;
-    let promise = resolver.get_promise(scope);
-    if resolver.resolve(scope, value) != Some(true) {
-        return None;
-    }
-    Some(promise)
+    js::pending::new_promise(scope, Ok(value))
 }
 
 fn readable_stream_start_fulfilled_callback<'s>(
@@ -810,8 +801,8 @@ pub fn initialize_writable_stream_object<'s>(
     sink: Option<v8::Local<'s, v8::Object>>,
     high_water_mark: f64,
     size_algorithm: Option<v8::Local<'s, v8::Function>>,
-) {
-    let controller = super::objects::new_writable_stream_controller_object(scope, stream);
+) -> js::PendingResult<()> {
+    let controller = super::objects::new_writable_stream_controller_object(scope, stream)?;
     let sink = sink.unwrap_or_else(|| v8::Object::new(scope));
     let size_algorithm = size_algorithm
         .map(Into::into)
@@ -828,7 +819,9 @@ pub fn initialize_writable_stream_object<'s>(
         high_water_mark,
         size_algorithm,
     );
-    let _ = call_named_method(scope, sink, "start", &[controller.into()]);
+    let result = call_named_method_result(scope, sink, "start", &[controller.into()]);
+    js::forward(scope, result)?;
+    Ok(())
 }
 
 pub(in crate::streams) fn initialize_webidl_writable_stream_object<'s>(
@@ -837,8 +830,8 @@ pub(in crate::streams) fn initialize_webidl_writable_stream_object<'s>(
     sink: Option<WebIdlWritableStreamSink<'s>>,
     high_water_mark: f64,
     size_algorithm: Option<webidl::WebIdlCallbackFunction>,
-) {
-    let controller = super::objects::new_writable_stream_controller_object(scope, stream);
+) -> js::PendingResult<()> {
+    let controller = super::objects::new_writable_stream_controller_object(scope, stream)?;
     let size_algorithm = callback_carrier_value(scope, size_algorithm);
     let Some(sink) = sink else {
         let sink = v8::Object::new(scope);
@@ -856,8 +849,7 @@ pub(in crate::streams) fn initialize_webidl_writable_stream_object<'s>(
             size_algorithm,
         );
         begin_writable_stream_start(scope, stream);
-        set_writable_stream_start_result(scope, stream, None);
-        return;
+        return set_writable_stream_start_result(scope, stream, None);
     };
     let WebIdlWritableStreamSink {
         object,
@@ -902,17 +894,13 @@ pub(in crate::streams) fn initialize_webidl_writable_stream_object<'s>(
     begin_writable_stream_start(scope, stream);
     let start_result = match start {
         Some(start) => {
-            match invoke_stream_webidl_callback(scope, start, object.into(), &[controller.into()]) {
-                Ok(result) => result,
-                Err(error) => {
-                    scope.throw_exception(error);
-                    return;
-                }
-            }
+            let result =
+                invoke_stream_webidl_callback(scope, start, object.into(), &[controller.into()]);
+            js::forward(scope, result)?
         }
         None => None,
     };
-    set_writable_stream_start_result(scope, stream, start_result);
+    set_writable_stream_start_result(scope, stream, start_result)
 }
 
 fn initialize_writable_stream_object_fields<'s>(
@@ -930,73 +918,30 @@ fn initialize_writable_stream_object_fields<'s>(
     let sink_value = sink
         .map(|value| value.into())
         .unwrap_or_else(|| v8::null(scope).into());
-    let strategy = v8::Array::new(scope, 13);
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_HIGH_WATER_MARK_INDEX,
-        v8::Number::new(scope, high_water_mark).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_SIZE_ALGORITHM_INDEX,
-        size_algorithm,
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_TOTAL_SIZE_INDEX,
-        v8::Number::new(scope, 0.0).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_STORED_ERROR_INDEX,
-        v8::undefined(scope).into(),
-    );
-    let pending_writes = v8::Array::new(scope, 0);
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_PENDING_WRITES_INDEX,
-        pending_writes.into(),
-    );
-    let _ = strategy.set_index(
-        scope,
+    // Populate every private slot before exposing the stream. A hole would
+    // allow a page's indexed Array.prototype setter to consume a write.
+    let mut slots = [v8::undefined(scope).into(); 13];
+    slots[WRITABLE_STREAM_STRATEGY_HIGH_WATER_MARK_INDEX as usize] =
+        v8::Number::new(scope, high_water_mark).into();
+    slots[WRITABLE_STREAM_STRATEGY_SIZE_ALGORITHM_INDEX as usize] = size_algorithm;
+    slots[WRITABLE_STREAM_STRATEGY_TOTAL_SIZE_INDEX as usize] = v8::Number::new(scope, 0.0).into();
+    slots[WRITABLE_STREAM_STRATEGY_PENDING_WRITES_INDEX as usize] =
+        new_pending_write_queue(scope).into();
+    for index in [
         WRITABLE_STREAM_STRATEGY_START_PENDING_INDEX,
-        v8::Boolean::new(scope, false).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
         WRITABLE_STREAM_STRATEGY_ERRORED_INDEX,
-        v8::Boolean::new(scope, false).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_QUEUE_PUMP_STATE_INDEX,
-        v8::Integer::new_from_unsigned(scope, 0).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_PENDING_WRITES_HEAD_INDEX,
-        v8::Integer::new_from_unsigned(scope, 0).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
         WRITABLE_STREAM_STRATEGY_CLOSE_REQUESTED_INDEX,
-        v8::Boolean::new(scope, false).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
         WRITABLE_STREAM_STRATEGY_ERRORING_INDEX,
-        v8::Boolean::new(scope, false).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_PENDING_ABORT_INDEX,
-        v8::undefined(scope).into(),
-    );
-    let _ = strategy.set_index(
-        scope,
-        WRITABLE_STREAM_STRATEGY_PENDING_CLOSE_INDEX,
-        v8::undefined(scope).into(),
-    );
+    ] {
+        slots[index as usize] = v8::Boolean::new(scope, false).into();
+    }
+    for index in [
+        WRITABLE_STREAM_STRATEGY_QUEUE_PUMP_STATE_INDEX,
+        WRITABLE_STREAM_STRATEGY_PENDING_WRITES_HEAD_INDEX,
+    ] {
+        slots[index as usize] = v8::Integer::new_from_unsigned(scope, 0).into();
+    }
+    let strategy = v8::Array::new_with_elements(scope, &slots);
     WritableStreamObjectDeclaration::new(
         false,
         sink_value,
@@ -1014,11 +959,7 @@ fn initialize_writable_stream_object_fields<'s>(
 fn new_writable_stream_algorithms<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Array> {
-    let algorithms = v8::Array::new(scope, 6);
-    for index in 0..6 {
-        let _ = algorithms.set_index(scope, index, v8::undefined(scope).into());
-    }
-    algorithms
+    v8::Array::new_with_elements(scope, &[v8::undefined(scope).into(); 6])
 }
 
 fn set_callback_algorithm<'s>(

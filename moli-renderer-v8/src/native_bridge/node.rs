@@ -5,6 +5,7 @@ use crate::{
     webidl,
 };
 use anyhow::{Context, bail};
+use moli_v8_util::CachedPrivateSlot;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 use super::super::{
@@ -47,84 +48,86 @@ pub(crate) use self::mutation::validate_pre_insert_handles;
 pub(super) use self::mutation::*;
 pub(super) use self::tree::*;
 
+// A named interceptor can shadow these properties on documents and forms.
+// A miss must continue to the prototype with the original receiver.
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Node, enumerable)]
+#[webapi(interface = web_api_interfaces::Node, enumerable, signature)]
 struct NodePrototypeReflectionDeclaration {
-    #[webapi(accessor_property = "nodeType", resolved_getter = node_node_type_getter_function)]
+    #[webapi(accessor_property = "nodeType", getter = node_node_type_getter_function)]
     node_type: (),
-    #[webapi(accessor_property = "nodeName", resolved_getter = node_node_name_getter_function)]
+    #[webapi(accessor_property = "nodeName", getter = node_node_name_getter_function)]
     node_name: (),
     #[webapi(
         accessor_property = "nodeValue",
-        resolved_getter = node_node_value_getter_function,
+        getter = node_node_value_getter_function,
         setter = node_node_value_setter_function
     )]
     node_value: (),
-    #[webapi(accessor_property = "isConnected", resolved_getter = node_is_connected_getter_function)]
+    #[webapi(accessor_property = "isConnected", getter = node_is_connected_getter_function)]
     is_connected: (),
     #[webapi(
         accessor_property = "ownerDocument",
-        resolved_getter = node_owner_document_getter_function
+        getter = node_owner_document_getter_function
     )]
     owner_document: (),
-    #[webapi(accessor_property = "baseURI", resolved_getter = node_base_uri_getter_function)]
+    #[webapi(accessor_property = "baseURI", getter = node_base_uri_getter_function)]
     base_uri: (),
-    #[webapi(accessor_property, resolved_getter = node_parent_node_getter_function)]
+    #[webapi(accessor_property, getter = node_parent_node_getter_function)]
     parent_node: (),
-    #[webapi(accessor_property, resolved_getter = node_parent_element_getter_function)]
+    #[webapi(accessor_property, getter = node_parent_element_getter_function)]
     parent_element: (),
-    #[webapi(accessor_property, resolved_getter = node_child_nodes_getter_function)]
+    #[webapi(accessor_property, getter = node_child_nodes_getter_function)]
     child_nodes: (),
-    #[webapi(accessor_property, resolved_getter = node_first_child_getter_function)]
+    #[webapi(accessor_property, getter = node_first_child_getter_function)]
     first_child: (),
-    #[webapi(accessor_property, resolved_getter = node_last_child_getter_function)]
+    #[webapi(accessor_property, getter = node_last_child_getter_function)]
     last_child: (),
-    #[webapi(accessor_property, resolved_getter = node_previous_sibling_getter_function)]
+    #[webapi(accessor_property, getter = node_previous_sibling_getter_function)]
     previous_sibling: (),
-    #[webapi(accessor_property, resolved_getter = node_next_sibling_getter_function)]
+    #[webapi(accessor_property, getter = node_next_sibling_getter_function)]
     next_sibling: (),
     #[webapi(
         accessor_property,
-        resolved_getter = node_text_content_getter_function,
+        getter = node_text_content_getter_function,
         setter = node_text_content_setter_function
     )]
     text_content: (),
-    #[webapi(method, length = 1, resolved_callback = node_append_child_callback)]
+    #[webapi(method, length = 1, callback = node_append_child_callback)]
     append_child: (),
-    #[webapi(method, length = 2, resolved_callback = node_insert_before_callback)]
+    #[webapi(method, length = 2, callback = node_insert_before_callback)]
     insert_before: (),
-    #[webapi(method, length = 1, resolved_callback = node_remove_child_callback)]
+    #[webapi(method, length = 1, callback = node_remove_child_callback)]
     remove_child: (),
-    #[webapi(method, length = 2, resolved_callback = node_replace_child_callback)]
+    #[webapi(method, length = 2, callback = node_replace_child_callback)]
     replace_child: (),
-    #[webapi(method, length = 0, resolved_callback = node_clone_node_callback)]
+    #[webapi(method, length = 0, callback = node_clone_node_callback)]
     clone_node: (),
-    #[webapi(method, length = 1, resolved_callback = node_contains_callback)]
+    #[webapi(method, length = 1, callback = node_contains_callback)]
     contains: (),
-    #[webapi(method, length = 0, resolved_callback = node_has_child_nodes_callback)]
+    #[webapi(method, length = 0, callback = node_has_child_nodes_callback)]
     has_child_nodes: (),
-    #[webapi(method, length = 1, resolved_callback = node_is_same_node_callback)]
+    #[webapi(method, length = 1, callback = node_is_same_node_callback)]
     is_same_node: (),
-    #[webapi(method, length = 1, resolved_callback = node_is_equal_node_callback)]
+    #[webapi(method, length = 1, callback = node_is_equal_node_callback)]
     is_equal_node: (),
-    #[webapi(method, length = 1, resolved_callback = node_compare_document_position_callback)]
+    #[webapi(method, length = 1, callback = node_compare_document_position_callback)]
     compare_document_position: (),
-    #[webapi(method, length = 0, resolved_callback = node_get_root_node_callback)]
+    #[webapi(method, length = 0, callback = node_get_root_node_callback)]
     get_root_node: (),
-    #[webapi(method, length = 1, resolved_callback = node_lookup_prefix_callback)]
+    #[webapi(method, length = 1, callback = node_lookup_prefix_callback)]
     lookup_prefix: (),
-    #[webapi(method = "lookupNamespaceURI", length = 1, resolved_callback = node_lookup_namespace_uri_callback)]
+    #[webapi(method = "lookupNamespaceURI", length = 1, callback = node_lookup_namespace_uri_callback)]
     lookup_namespace_uri: (),
-    #[webapi(method, length = 1, resolved_callback = node_is_default_namespace_callback)]
+    #[webapi(method, length = 1, callback = node_is_default_namespace_callback)]
     is_default_namespace: (),
-    #[webapi(method, length = 0, resolved_callback = node_normalize_callback)]
+    #[webapi(method, length = 0, callback = node_normalize_callback)]
     normalize: (),
 }
 
 macro_rules! declare_parent_node_prototype {
-    ($declaration:ident, $($binding:tt)*) => {
+    ($declaration:ident, $owner:ident) => {
         #[derive(WebApiFunctionTemplate)]
-        #[webapi($($binding)*)]
+        #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
         struct $declaration {
             #[webapi(accessor_property, getter = parent_node_children_getter_function)]
             children: (),
@@ -150,42 +153,61 @@ macro_rules! declare_parent_node_prototype {
     };
 }
 
+// The mixin shares callbacks. Each prototype requires its own receiver.
+declare_parent_node_prototype!(DocumentParentNodePrototypeDeclaration, Document);
 declare_parent_node_prototype!(
-    ParentNodePrototypeDeclaration,
-    name = "ParentNode",
-    enumerable
+    DocumentFragmentParentNodePrototypeDeclaration,
+    DocumentFragment
 );
-// A mixin member must validate the interface whose prototype owns it.
-declare_parent_node_prototype!(
-    DocumentParentNodePrototypeDeclaration,
-    interface = web_api_interfaces::Document,
-    enumerable
-);
+declare_parent_node_prototype!(ElementParentNodePrototypeDeclaration, Element);
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "ChildNode", enumerable)]
-struct ChildNodePrototypeDeclaration {
-    #[webapi(method, length = 0, callback = node_before_callback)]
-    before: (),
-    #[webapi(method, length = 0, callback = node_after_callback)]
-    after: (),
-    #[webapi(method, length = 0, callback = node_replace_with_callback)]
-    replace_with: (),
-    #[webapi(method, length = 0, callback = node_remove_callback)]
-    remove: (),
+macro_rules! declare_child_node {
+    ($($declaration:ident => $owner:ident),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
+            struct $declaration {
+                #[webapi(method, length = 0, callback = node_before_callback)]
+                before: (),
+                #[webapi(method, length = 0, callback = node_after_callback)]
+                after: (),
+                #[webapi(method, length = 0, callback = node_replace_with_callback)]
+                replace_with: (),
+                #[webapi(method, length = 0, callback = node_remove_callback)]
+                remove: (),
+            }
+        )+
+    };
+}
+
+declare_child_node! {
+    DocumentTypeChildNodeDeclaration => DocumentType,
+    ElementChildNodeDeclaration => Element,
+    CharacterDataChildNodeDeclaration => CharacterData,
+}
+
+macro_rules! declare_sibling_accessors {
+    ($($declaration:ident => $owner:ident),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
+            struct $declaration {
+                #[webapi(accessor_property, getter = non_document_type_child_node_previous_element_sibling_getter_function)]
+                previous_element_sibling: (),
+                #[webapi(accessor_property, getter = non_document_type_child_node_next_element_sibling_getter_function)]
+                next_element_sibling: (),
+            }
+        )+
+    };
+}
+
+declare_sibling_accessors! {
+    ElementSiblingDeclaration => Element,
+    CharacterDataSiblingDeclaration => CharacterData,
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(name = "NonDocumentTypeChildNode", enumerable)]
-struct NonDocumentTypeChildNodePrototypeDeclaration {
-    #[webapi(accessor_property, getter = non_document_type_child_node_previous_element_sibling_getter_function)]
-    previous_element_sibling: (),
-    #[webapi(accessor_property, getter = non_document_type_child_node_next_element_sibling_getter_function)]
-    next_element_sibling: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DocumentType, enumerable)]
+#[webapi(interface = web_api_interfaces::DocumentType, enumerable, signature)]
 struct DocumentTypePrototypeDeclaration {
     #[webapi(accessor_property, getter = document_type_name_getter_function)]
     name: (),
@@ -217,14 +239,14 @@ fn detached_bridge_value_for_this<'s>(
     method: &str,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let receiver = detached_node_backing_object(scope, receiver)?;
-    call_global_bridge_method(scope, method, &[receiver.into()])
+    call_global_bridge_method(scope, method, &[receiver.into()]).ok()
 }
 
 fn detached_node_backing_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let receiver = node_backing_object(scope, receiver)?;
+    let receiver = node_backing_object(receiver)?;
     get_private_value(scope, receiver, super::document::DETACHED_STATE_SLOT)?;
     Some(receiver)
 }
@@ -691,38 +713,43 @@ pub(crate) fn install_node_template_bindings<'s>(
     interface_name: &str,
 ) {
     let prototype = template.prototype_template(scope);
-    if interface_name == "Node" {
-        NodePrototypeReflectionDeclaration::initialize_prototype_template(scope, prototype);
-    }
-    if interface_name == "Document" {
-        DocumentParentNodePrototypeDeclaration::initialize_prototype_template(scope, prototype);
-    } else if matches!(interface_name, "DocumentFragment" | "Element") {
-        ParentNodePrototypeDeclaration::initialize_prototype_template(scope, prototype);
-    }
-    if matches!(interface_name, "DocumentType" | "Element" | "CharacterData") {
-        ChildNodePrototypeDeclaration::initialize_prototype_template(scope, prototype);
-    }
-    if matches!(interface_name, "Element" | "CharacterData") {
-        NonDocumentTypeChildNodePrototypeDeclaration::initialize_prototype_template(
-            scope, prototype,
-        );
+    match interface_name {
+        "Node" => {
+            NodePrototypeReflectionDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "Document" => {
+            DocumentParentNodePrototypeDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "DocumentFragment" => {
+            DocumentFragmentParentNodePrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
+        "DocumentType" => {
+            DocumentTypeChildNodeDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "Element" => {
+            ElementParentNodePrototypeDeclaration::initialize_prototype_template(scope, prototype);
+            ElementChildNodeDeclaration::initialize_prototype_template(scope, prototype);
+            ElementSiblingDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "CharacterData" => {
+            CharacterDataChildNodeDeclaration::initialize_prototype_template(scope, prototype);
+            CharacterDataSiblingDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        _ => {}
     }
     if interface_name == "DocumentType" {
         DocumentTypePrototypeDeclaration::initialize_prototype_template(scope, prototype);
     }
 }
 
-// Native factories read regular wrappers before branding is complete. Proxy
-// state comes only from a backing object admitted by the shared brand registry.
-pub(super) fn node_backing_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if !object.is_proxy() {
-        return Some(object);
-    }
-    let instance = web_api_interfaces::Node::DESCRIPTOR.resolve_instance(scope, object)?;
-    Some(instance.target())
+// Factories may access a native wrapper while its brand is still being
+// installed. Never consult a proxy or its target for private node state.
+pub(super) fn node_backing_object(
+    object: v8::Local<'_, v8::Object>,
+) -> Option<v8::Local<'_, v8::Object>> {
+    (!object.is_proxy()).then_some(object)
 }
 
 pub(crate) fn node_runtime_and_handle_from_object(
@@ -730,8 +757,7 @@ pub(crate) fn node_runtime_and_handle_from_object(
     object: v8::Local<'_, v8::Object>,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
     let object = v8::Local::new(scope, object);
-    let object =
-        node_backing_object(scope, object).context("Node receiver has no native backing")?;
+    let object = node_backing_object(object).context("Node receiver has no native backing")?;
     live_node_from_target(scope, object)
 }
 
@@ -739,9 +765,7 @@ fn live_node_from_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
-    if let Some(delegate) =
-        crate::util::get_private_object(scope, object, super::document::DETACHED_LIVE_DELEGATE_SLOT)
-    {
+    if let Some(delegate) = super::document::DetachedLiveDelegate::get_object(scope, object) {
         return node_runtime_and_handle_from_object(scope, delegate);
     }
     let (runtime_ptr, handle) = super::bridge_handle_from_object(scope, object)
@@ -762,13 +786,11 @@ pub(crate) fn node_runtime_and_handle_from_object_or_detached<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
-    let object =
-        node_backing_object(scope, object).context("Node receiver has no native backing")?;
+    let object = node_backing_object(object).context("Node receiver has no native backing")?;
     node_runtime_and_handle_from_target_or_detached(scope, object)
 }
 
-// Web IDL has already unwrapped registered native proxies. Identity reads use
-// private slots and the producer's context directly, without entering its realm.
+// Read private slots and the producer's context without entering its realm.
 fn node_runtime_and_handle_from_target_or_detached<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -789,7 +811,7 @@ fn node_runtime_and_handle_from_target_or_detached<'s>(
 }
 
 /// Resolve a DOM interface argument using native identity, without consulting
-/// author properties. Only registered native proxies can expose a backing node.
+/// author properties.
 pub(crate) fn branded_node_handle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
@@ -826,8 +848,7 @@ pub(super) fn node_runtime_and_handle_from_args_or_detached(
     scope: &mut v8::PinScope<'_, '_>,
     args: &v8::FunctionCallbackArguments<'_>,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
-    let this = v8::Global::new(scope, args.this());
-    let this = v8::Local::new(scope, this);
+    let this = v8::Local::new(scope, args.this());
     node_runtime_and_handle_from_object_or_detached(scope, this)
 }
 

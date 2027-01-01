@@ -60,7 +60,11 @@ impl<'vm> ChildModuleScriptTerminalOwner<'vm> {
         } else {
             crate::module_runtime::next_inline_module_url(self.vm, client.base_url())
         };
-        let request_key = ModuleMapKey::java_script(source_url.clone());
+        let request_key = if client.source_is_external() {
+            ModuleMapKey::from_script_url(source_url.clone())
+        } else {
+            ModuleMapKey::java_script(source_url.clone())
+        };
         self.handle_parser_root_terminal_result(
             task_owner,
             realm_id,
@@ -94,7 +98,7 @@ impl<'vm> ChildModuleScriptTerminalOwner<'vm> {
             client.script().clone(),
             client.script_handle(),
             request_key,
-            client.load_delay_token(),
+            client.load_delay(),
             error,
         );
         self.notify_graph_terminal_work(FrameDocumentModuleScriptGraphNotification::failed(work))
@@ -355,7 +359,7 @@ impl<'vm> ChildModuleScriptTerminalOwner<'vm> {
                             parent_key,
                             requests,
                             fetch_metadata,
-                            client.load_delay_token(),
+                            client.load_delay(),
                         );
                         self.advance_tree_job(
                             task_owner.document_owner(),
@@ -379,7 +383,7 @@ impl<'vm> ChildModuleScriptTerminalOwner<'vm> {
                             client.script().clone(),
                             client.script_handle(),
                             request_key,
-                            client.load_delay_token(),
+                            client.load_delay(),
                             error,
                         );
                         self.notify_graph_terminal_work(
@@ -405,7 +409,7 @@ impl<'vm> ChildModuleScriptTerminalOwner<'vm> {
                     client.script().clone(),
                     client.script_handle(),
                     request_key,
-                    client.load_delay_token(),
+                    client.load_delay(),
                     error,
                 );
                 self.notify_graph_terminal_work(FrameDocumentModuleScriptGraphNotification::failed(

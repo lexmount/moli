@@ -987,7 +987,7 @@ async fn nested_worker_script_load_failure_is_async_error_event() {
         .expect("channel closed");
     assert_eq!(
         expect_post_json(msg),
-        r#"{"constructed":true,"type":"error","intrinsicEvent":true,"target":true,"trusted":true,"flags":[false,false,false,false],"hasErrorDetails":false,"globalErrors":0}"#
+        r#"{"constructed":true,"type":"error","intrinsicEvent":true,"target":true,"trusted":true,"flags":[false,true,false,true],"hasErrorDetails":false,"globalErrors":0}"#
     );
     timeout(TIMEOUT, server)
         .await
@@ -1031,7 +1031,7 @@ async fn nested_worker_parse_errors_use_intrinsic_events_without_global_propagat
         );
         assert_eq!(
             recv_post_json(&mut handle).await,
-            r#"{"type":"error","intrinsicEvent":true,"target":true,"trusted":true,"flags":[false,false,false,false],"hasErrorDetails":false,"globalErrors":0,"authorReads":0}"#,
+            r#"{"type":"error","intrinsicEvent":true,"target":true,"trusted":true,"flags":[false,true,false,true],"hasErrorDetails":false,"globalErrors":0,"authorReads":0}"#,
             "{child_type} child bootstrap must not invoke author hooks or parent onerror"
         );
     }
@@ -1644,4 +1644,28 @@ async fn worker_drop_terminates() {
 
     drop(handle);
     // If we reach here without hanging, the test passes.
+}
+
+#[tokio::test]
+async fn nested_worker_rejects_cross_origin_scripts_during_construction() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        postMessage(['classic', 'module'].map(type => {
+            try {
+                new Worker('https://other.test/child.js', {type});
+                return 'started';
+            } catch (e) {
+                return [e.name, e.code];
+            }
+        }));
+        close();
+        "#
+        .into(),
+        "https://worker.test/parent.js".into(),
+    );
+    assert_eq!(
+        recv_post_json(&mut handle).await,
+        r#"[["SecurityError",18],["SecurityError",18]]"#
+    );
 }

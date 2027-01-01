@@ -14,10 +14,8 @@ const DOCUMENT_SLOT: &str = "__moliModelContextDocument";
 const MODEL_CONTEXT_SLOT: &str = "__moliDocumentModelContext";
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::ModelContext, prototype = "Object")]
+#[webapi(interface = web_api_interfaces::ModelContext, require_prototype)]
 struct ModelContextObject<'s> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'s, v8::Object>,
     #[webapi(slot = DOCUMENT_SLOT)]
     document: v8::Local<'s, v8::Object>,
     #[webapi(slot = crate::context_bootstrap::SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
@@ -25,7 +23,7 @@ struct ModelContextObject<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ModelContext, enumerable)]
+#[webapi(interface = web_api_interfaces::ModelContext, enumerable, signature)]
 struct ModelContextPrototype {
     #[webapi(returns_promise, method = "registerTool", length = 1, callback = api::register_tool_callback)]
     register_tool: (),
@@ -42,7 +40,7 @@ struct ModelContextPrototype {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentModelContextPrototype {
     #[webapi(accessor_property = "modelContext", getter = model_context_getter)]
     model_context: (),
@@ -94,24 +92,14 @@ pub(super) fn model_context_for_document<'s>(
     if let Some(context) = get_private_object(scope, document, MODEL_CONTEXT_SLOT) {
         return Some(context);
     }
-    let Ok((_, handle)) =
+    let (host_ptr, handle) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, document)
-    else {
-        return None;
-    };
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    let prototype =
-        crate::context_bootstrap::ensure_intrinsic_interface_prototype(scope, "ModelContext")
             .ok()?;
-    let Ok(target) = ModelContextObject {
-        prototype,
-        document,
-        event_listeners: (),
-    }
-    .bind(scope) else {
-        return None;
-    };
-
+    // A borrowed getter can run in a different Window. The document owns
+    // both the cached wrapper and the native tool registry.
+    let context = document.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let target = ModelContextObject::new(document).bind(scope).ok()?;
     set_private_value(scope, document, MODEL_CONTEXT_SLOT, target.into());
     if let Some(owner) = document_owner(unsafe { &*host_ptr }, handle) {
         bind_document_target(scope, host_ptr, handle, target, owner);

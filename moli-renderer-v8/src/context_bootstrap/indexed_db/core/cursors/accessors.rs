@@ -112,7 +112,7 @@ fn cached_attribute_getter<'s>(
         rv.set(value);
         Some(())
     })();
-    if scope.is_execution_terminating() || !scope.can_continue() {
+    if moli_v8_util::js::is_stopping(scope) || !scope.can_continue() {
         if scope.has_caught() {
             scope.rethrow();
         }
@@ -160,8 +160,9 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_primary_key_getter<'s
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_value_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let _ = cached_attribute_getter(scope, args.this(), CachedAttribute::Value, rv);
+    let _ = cached_attribute_getter(scope, instance.target(), CachedAttribute::Value, rv);
 }

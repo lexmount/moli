@@ -38,7 +38,7 @@ fn subresource_request_paused_payload(
             request.url.as_str(),
             &request.method,
             &request.headers.to_byte_strings(),
-            request.body.as_deref(),
+            request.body.as_ref(),
             request.cookie_report.as_ref(),
             pending.resource_type.into(),
             request.load_metadata,
@@ -482,15 +482,22 @@ pub(crate) fn emit_subresource_fetch_pause_outputs(
                 conn,
                 owner,
                 &network_request_id,
-                output.network_output().request().body_bytes.as_ref(),
+                output
+                    .network_output()
+                    .request()
+                    .body
+                    .as_ref()
+                    .map(moli_fetch::RequestBody::bytes),
                 network_session_ids,
             );
         }
+        let limits = network::PostDataLimits::for_owner(conn, owner);
         let network_events = network_session_ids
             .iter()
             .flat_map(|session_id| {
                 network::fetch_subresource_initial_request_network_events(
                     session_id.as_deref(),
+                    limits.get(session_id.as_deref()),
                     output.network_output(),
                 )
             })
@@ -559,6 +566,9 @@ fn subresource_request_paused_event(
     blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
 ) -> BackgroundProtocolEvent {
     let event_payload = payload;
+    let request = pending
+        .request_stage_pause_state()
+        .map(|stage| &stage.request);
     let network_event = NetworkRequestEvent {
         document_url: Some(pending.document_url.as_str().to_owned()),
         method: event_payload
@@ -566,13 +576,10 @@ fn subresource_request_paused_event(
             .and_then(Value::as_str)
             .map(str::to_owned),
         request_headers: request_headers_from_fetch_payload(&event_payload),
-        request_body: event_payload
-            .pointer("/request/postData")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        load_metadata: pending
-            .request_stage_pause_state()
-            .and_then(|stage| stage.request.load_metadata),
+        // The wire text field can be absent even for a real upload, e.g.
+        // an empty Blob. Both views come from the same intercepted request.
+        request_body: request.and_then(|request| request.body.clone()),
+        load_metadata: request.and_then(|request| request.load_metadata),
         blocked_intercepts,
         ..fetch_pause_network_request(
             &pending.frame_id,
@@ -941,7 +948,6 @@ mod tests {
             method: "GET".to_owned(),
             request_headers: Vec::new().into(),
             request_body: None,
-            request_body_bytes: None,
             resource_type: SubresourceResourceType::Fetch,
             request_cookie_report: None,
         }

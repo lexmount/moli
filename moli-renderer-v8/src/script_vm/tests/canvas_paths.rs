@@ -147,6 +147,31 @@ fn canvas_arc_to_does_not_clamp_radius_to_segment_lengths() {
 }
 
 #[test]
+fn hit_testing_implicitly_closes_subpaths_without_moving_the_current_point() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-open-subpath-hit.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.moveTo(0, 0);
+  ctx.lineTo(10, 0);
+  ctx.lineTo(10, 10);
+  const query = () => [[3, 3], [2, 8], [8, 2]].map(([x, y]) => ctx.isPointInPath(x, y)).join();
+  const before = query();
+  ctx.lineTo(0, 10);
+  return before + '|' + query();
+})()
+"#,
+        )
+        .expect("keep implicit closure local to fill hit tests");
+    assert_eq!(result, "true,false,true|true,true,true");
+}
+
+#[test]
 fn canvas_empty_path_commands_establish_the_required_start_point() {
     for command in [
         "ctx.lineTo(10,10);",
@@ -361,6 +386,41 @@ fn canvas_continuing_a_closed_subpath_does_not_transform_its_start_again() {
 }
 
 #[test]
+fn round_rect_converts_the_entire_sequence_before_rejecting_its_size() {
+    let mut vm = new_parsed_test_vm(
+        "https://round-rect-converts-the-entire.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const path = new Path2D();
+  path.rect(0, 0, 2, 2);
+  const sentinel = {};
+  const order = [];
+  const last = {
+    get x() { order.push('x'); return 1; },
+    get z() { order.push('z'); throw sentinel; }
+  };
+  try {
+    path.roundRect(3, 0, 4, 4, [1, 1, 1, 1, last]);
+    return 'accepted';
+  } catch (error) {
+    if (error !== sentinel) return error.name;
+  }
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.fill(path);
+  const alpha = (x, y) => ctx.getImageData(x, y, 1, 1).data[3];
+  return [order.join(), alpha(0, 0), alpha(4, 1)].join('|');
+})()
+"#,
+        )
+        .expect("preserve conversion errors in overlong roundRect sequences");
+    assert_eq!(result, "x,z|255|0");
+}
+
+#[test]
 fn canvas_clear_rect_clears_the_entire_scaled_frame() {
     canvas_pixels(
         "ctx.setTransform(2,0,0,2,0,0);ctx.fillRect(0,0,48,48);ctx.globalAlpha=0;ctx.clearRect(0,0,48,48);",
@@ -404,12 +464,114 @@ fn canvas_clear_rect_ignores_empty_nonfinite_and_singular_rectangles() {
 }
 
 #[test]
+fn canvas_hit_testing_rejects_boundaries_cancelled_by_the_fill_rule() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-cancelled-boundaries.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  const rect = new Path2D();
+  rect.rect(1, 1, 10, 10);
+  const doubled = new Path2D(rect);
+  doubled.addPath(rect);
+  const reversed = new Path2D(rect);
+  reversed.rect(11, 1, -10, 10);
+  const query = (p, rule) => [1, 4].map(x => ctx.isPointInPath(p, x, 5, rule)).join();
+  return [
+    query(doubled, 'nonzero'), query(doubled, 'evenodd'),
+    query(reversed, 'nonzero'), query(rect, 'evenodd')
+  ].join('|');
+})()
+"#,
+        )
+        .expect("distinguish filled edges from coincident paths with no interior");
+    assert_eq!(result, "true,true|false,false|false,false|true,true");
+}
+
+#[test]
+fn fill_hit_testing_uses_the_supplied_path_and_winding_rule() {
+    let mut vm = new_parsed_test_vm(
+        "https://fill-hit-testing-uses-the.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.rect(60, 60, 12, 12);
+  const p = new Path2D();
+  p.rect(0, 0, 40, 40);
+  p.rect(10, 10, 20, 20);
+  const hits = [
+    ctx.isPointInPath(p, 20, 20),
+    ctx.isPointInPath(p, 20, 20, 'evenodd'),
+    ctx.isPointInPath(p, 0, 10, 'evenodd'),
+    ctx.isPointInPath(p, Infinity, 1),
+    ctx.isPointInPath(20, 20),
+    ctx.isPointInPath(65, 65)
+  ];
+  const order = [];
+  const x = {valueOf() { order.push('x'); return 105; }};
+  const y = {valueOf() { order.push('y'); return 5; }};
+  const rule = {toString() {
+    order.push('rule');
+    ctx.translate(100, 0);
+    return 'nonzero';
+  }};
+  hits.push(ctx.isPointInPath(p, x, y, rule), ctx.isPointInPath(p, 5, 5));
+  hits.push(ctx.isPointInPath(65, 65), order.join());
+  return hits.join('|');
+})()
+"#,
+        )
+        .expect("keep explicit fill hit tests separate from the current path");
+    assert_eq!(
+        result,
+        "true|false|true|false|false|true|true|false|true|x,y,rule"
+    );
+}
+
+#[test]
 fn canvas_stroke_rect_uses_current_transform_without_changing_default_path() {
     canvas_pixels(
         "ctx.rect(5,5,10,10);ctx.translate(20,0);ctx.strokeRect(0,30,10,10);ctx.resetTransform();ctx.fill();",
         &[(10, 10), (25, 35), (20, 35)],
         &[255, 0, 255],
     );
+}
+
+#[test]
+fn a_singular_hit_transform_leaves_the_source_path_reusable() {
+    let mut vm = new_parsed_test_vm(
+        "https://path2d-singular-hit-recovery.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = new OffscreenCanvas(16, 16).getContext('2d');
+  const path = new Path2D();
+  path.rect(0, 0, 10, 10);
+  ctx.rect(1, 1, 2, 2);
+  ctx.save();
+  ctx.setTransform(0, 0, 0, 1, 4, 0);
+  const line = ctx.isPointInPath(path, 4, 5);
+  ctx.setTransform(0, 0, 0, 0, 4, 5);
+  const point = ctx.isPointInPath(path, 4, 5);
+  ctx.restore();
+  const current = ctx.isPointInPath(2, 2);
+  return [line, point, current, ctx.isPointInPath(path, 4, 5)].join('|');
+})()
+"#,
+        )
+        .expect("restore explicit hit geometry after singular transforms");
+    assert_eq!(result, "false|false|true|true");
 }
 
 #[test]
@@ -436,6 +598,31 @@ fn canvas_small_invertible_scale_is_not_treated_as_singular() {
 }
 
 #[test]
+fn canvas_empty_curves_and_reopened_subpaths_map_the_start_exactly_once() {
+    for curve in [
+        "ctx.quadraticCurveTo(0,0,20,0)",
+        "ctx.bezierCurveTo(0,0,10,0,20,0)",
+    ] {
+        canvas_pixels(
+            &format!(
+                r#"
+                ctx.translate(16, 12);
+                {curve};
+                ctx.lineTo(0, 20);
+                ctx.closePath();
+                ctx.translate(32, 32);
+                ctx.lineTo(0, -32);
+                ctx.resetTransform();
+                ctx.stroke();
+            "#
+            ),
+            &[(16, 24), (38, 12), (32, 24), (48, 44)],
+            &[255, 255, 0, 0],
+        );
+    }
+}
+
+#[test]
 fn canvas_curves_are_transformed_when_recorded() {
     for curve in [
         "ctx.quadraticCurveTo(5,0,10,0)",
@@ -453,6 +640,65 @@ fn canvas_curves_are_transformed_when_recorded() {
         "ctx.translate(20,20);ctx.arc(12,12,10,0,2*Math.PI);ctx.resetTransform();ctx.fill();",
         &[(32, 32), (12, 12)],
         &[255, 0],
+    );
+}
+
+#[test]
+fn path2d_add_path_snapshots_the_source_when_appending_to_itself() {
+    let mut vm = new_parsed_test_vm(
+        "https://path2d-add-path-snapshots-the.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const path = new Path2D();
+  path.rect(0, 0, 2, 2);
+  path.addPath(path, {e: 4});
+  path.addPath(path, {f: 4});
+  const ctx = document.createElement('canvas').getContext('2d');
+  ctx.fill(path);
+  const alpha = (x, y) => ctx.getImageData(x, y, 1, 1).data[3];
+  return [0, 2, 4, 8].map(y => [0, 2, 4, 8].map(x => alpha(x, y)).join()).join('|');
+})()
+"#,
+        )
+        .expect("cover transformed Path2D self-appends");
+    assert_eq!(result, "255,0,255,0|0,0,0,0|255,0,255,0|0,0,0,0");
+}
+
+#[test]
+fn path2d_add_path_rejects_conflicting_aliases_atomically() {
+    let mut vm = new_parsed_test_vm(
+        "https://path2d-add-path-rejects-conflicting-aliases.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const ctx = new OffscreenCanvas(12, 4).getContext("2d");
+                const src = new Path2D(), dest = new Path2D();
+                src.rect(4, 0, 4, 4);
+                dest.rect(0, 0, 4, 4);
+                const sentinel = {};
+                check(caught(() => dest.addPath(src, {a: 1, m11: 2})) instanceof TypeError, "aliases");
+                check(caught(() => dest.addPath(src, {get e() { throw sentinel; }})) === sentinel, "getter");
+                const alpha = x => ctx.getImageData(x, 2, 1, 1).data[3];
+                ctx.fill(dest);
+                check(alpha(2) === 255 && alpha(6) === 0, "unchanged after failure");
+                dest.addPath(src, {e: 4, m41: 4});
+                ctx.fill(dest);
+                check(alpha(2) === 255 && alpha(6) === 0 && alpha(10) === 255, "translated append");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
     );
 }
 
@@ -511,6 +757,30 @@ fn canvas_path_rasterization_clips_to_the_bitmap_with_transformed_caps() {
             (90, 92),
         ],
         &[255, 255, 0, 0, 255, 0, 0],
+    );
+}
+
+#[test]
+fn canvas_stroke_crop_preserves_overlapping_subpaths_and_acute_miters() {
+    canvas_pixels(
+        r#"
+        ctx.fillRect(0,0,96,96);
+        ctx.globalCompositeOperation = 'copy';
+        ctx.globalAlpha = 0.5;
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.translate(0,20);
+        for (const x of [8,8,104]) {
+            ctx.moveTo(x,0);
+            ctx.quadraticCurveTo(x+10,20,x+20,0);
+        }
+        ctx.moveTo(44,20);
+        ctx.lineTo(50,-10);
+        ctx.lineTo(56,20);
+        ctx.stroke();
+        "#,
+        &[(6, 20), (18, 30), (18, 24), (50, 5), (85, 50)],
+        &[128, 128, 0, 128, 0],
     );
 }
 
@@ -588,6 +858,38 @@ fn canvas_path2d_copies_svg_paths_and_appends_with_a_matrix() {
         ],
         &[255, 255, 0, 0, 0, 255, 255],
     );
+}
+
+#[test]
+fn line_dash_snapshots_are_private_across_save_and_restore() {
+    let mut vm = new_parsed_test_vm(
+        "https://line-dash-snapshots-are-private.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  const source = [2, 3, 4];
+  ctx.setLineDash(source);
+  ctx.lineDashOffset = 5;
+  ctx.save();
+  source[0] = 50;
+  ctx.getLineDash().fill(0);
+  ctx.setLineDash([8, 1]);
+  ctx.lineDashOffset = -1;
+  ctx.restore();
+  const snapshot = ctx.getLineDash();
+  const saved = snapshot.join(',');
+  snapshot.reverse();
+  ctx.restore();
+  return [saved, ctx.getLineDash().join(','), ctx.lineDashOffset].join('|');
+})()
+"#,
+        )
+        .expect("isolate dash arrays across saved drawing states");
+    assert_eq!(result, "2,3,4,2,3,4|2,3,4,2,3,4|5");
 }
 
 #[test]
@@ -758,6 +1060,63 @@ fn canvas_nested_save_restores_drawing_state_without_restoring_the_path_or_bitma
         &[(5, 5), (5, 32), (5, 52), (20, 32), (35, 5), (35, 32)],
         &[0, 255, 255, 255, 255, 0],
     );
+}
+
+#[test]
+fn canvas_paint_state_preserves_precision_and_handles_reentrant_setters() {
+    let mut vm = new_storage_html_test_vm("https://canvas-state.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(256,256)]) {
+                const ctx = canvas.getContext('2d');
+                const read = () => JSON.stringify([ctx.lineWidth, ctx.lineCap, ctx.lineJoin,
+                    ctx.miterLimit, ctx.lineDashOffset, ctx.getLineDash(),
+                    ctx.globalAlpha, ctx.globalCompositeOperation]);
+                const defaults = [1,'butt','miter',10,0,[],1,'source-over'];
+                if (read() !== JSON.stringify(defaults)) return 'defaults';
+                const x = 1 + 2 ** -40;
+                ctx.lineWidth = x;
+                ctx.lineCap = 'square';
+                ctx.lineJoin = 'bevel';
+                ctx.miterLimit = x;
+                ctx.lineDashOffset = -x;
+                ctx.setLineDash([x]);
+                ctx.globalAlpha = x / 2;
+                ctx.globalCompositeOperation = 'destination-over';
+                const expected = [x,'square','bevel',x,-x,[x,x],x/2,'destination-over'];
+                ctx.save();
+                ctx.setLineDash([4,2]);
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'miter';
+                ctx.miterLimit = 3;
+                ctx.lineDashOffset = 0;
+                ctx.globalAlpha = 0;
+                ctx.globalCompositeOperation = 'copy';
+                ctx.lineWidth = {valueOf() { ctx.restore(); return 3.5; }};
+                expected[0] = 3.5;
+                ctx.lineWidth = -1;
+                ctx.miterLimit = 0;
+                ctx.globalAlpha = Infinity;
+                ctx.globalCompositeOperation = 'COPY';
+                ctx.lineDashOffset = NaN;
+                ctx.lineJoin = 'Round';
+                ctx.getLineDash()[0] = 10;
+                if (read() !== JSON.stringify(expected)) return read();
+                ctx.lineCap = {toString() { ctx.lineJoin = 'round'; return 'butt'; }};
+                if (ctx.lineCap !== 'butt' || ctx.lineJoin !== 'round') return 'conversion';
+                ctx.save();
+                canvas.width = canvas.width;
+                ctx.restore();
+                if (read() !== JSON.stringify(defaults)) return 'resize';
+            }
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]

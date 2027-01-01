@@ -167,8 +167,24 @@ pub fn install_trusted_script_code_like_constructor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
-    let template = v8::FunctionTemplate::new(scope, trusted_script_code_like_constructor_callback);
-    template.instance_template(scope).set_code_like();
+    // Keep one registered template per isolate. get_function still creates
+    // a separate constructor and prototype in each realm.
+    struct ScriptTemplate(v8::Global<v8::FunctionTemplate>);
+    let template = if let Some(cached) = scope.get_slot::<ScriptTemplate>() {
+        v8::Local::new(scope, &cached.0)
+    } else {
+        let template =
+            v8::FunctionTemplate::new(scope, trusted_script_code_like_constructor_callback);
+        template.instance_template(scope).set_code_like();
+        moli_webapi_declare::register_web_api_constructor(
+            scope,
+            TrustedTypeKind::Script.interface(),
+            template,
+        )?;
+        let cached = ScriptTemplate(v8::Global::new(scope, template));
+        scope.set_slot(cached);
+        template
+    };
     let constructor = template
         .get_function(scope)
         .ok_or_else(|| anyhow!("failed to create TrustedScript code-like constructor"))?;
@@ -190,11 +206,12 @@ pub fn build_trusted_type_object<'s>(
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
     let value = moli_v8_util::v8_string_from_utf16_units(scope, value)?;
     let object = if kind == TrustedTypeKind::Script {
-        get_private_value(scope, global, TRUSTED_SCRIPT_CODE_LIKE_CONSTRUCTOR_SLOT)
-            .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?
-            .new_instance(scope, &[])?
+        let constructor =
+            get_private_value(scope, global, TRUSTED_SCRIPT_CODE_LIKE_CONSTRUCTOR_SLOT)
+                .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
+        moli_v8_util::js::pending::construct(scope, constructor, &[]).ok()?
     } else {
-        v8::Object::new(scope)
+        moli_webapi_declare::web_api_object(scope)
     };
     TrustedTypeObjectDeclaration::new(value)
         .initialize(scope, object)

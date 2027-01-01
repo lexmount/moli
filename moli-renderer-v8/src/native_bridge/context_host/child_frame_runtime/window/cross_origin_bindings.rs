@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::context_bootstrap;
-use moli_webapi_declare::{WebApiCrossOrigin, WebApiCrossOriginDeclaration};
+use moli_webapi_declare::{CrossOriginProperty, WebApiCrossOrigin, WebApiCrossOriginDeclaration};
+use std::{borrow::Cow, mem::MaybeUninit};
 
 // Fields are declaration metadata; no runtime object carries this state.
 #[allow(dead_code)]
@@ -161,18 +162,36 @@ impl<'s> WindowTarget<'s> {
             .child_browsing_context_window_proxy_for_accessing_context(scope, handle)
     }
 
+    fn named_handle(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        name: &str,
+        reader: Option<v8::Local<'s, v8::Context>>,
+    ) -> Option<DomHandle> {
+        if self.closed || name.is_empty() {
+            return None;
+        }
+        self.sync_children(scope);
+        let host = unsafe { &*self.host };
+        let reader = reader
+            .filter(|context| {
+                crate::util::context_host_ptr_from_context_slot(*context) == Some(self.host)
+            })
+            .and_then(|context| host.window_execution_context_identity_for_access_check(context))
+            .filter(|identity| host.window_execution_context_identity_is_current(*identity))
+            .and_then(|identity| identity.dispatch_scope().child_window());
+        host.child_browsing_context_named_child_handle(self.child, name, reader)
+    }
+
     fn named(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         name: &str,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        if self.closed || name.is_empty() {
-            return None;
-        }
-        self.sync_children(scope);
-        let host = unsafe { &mut *self.host };
-        let handle = host.child_browsing_context_named_child_handle(self.child, name)?;
-        host.child_browsing_context_window_proxy_for_accessing_context(scope, handle)
+        let reader = cross_origin_accessing_context(scope);
+        let handle = self.named_handle(scope, name, Some(reader))?;
+        unsafe { &mut *self.host }
+            .child_browsing_context_window_proxy_for_accessing_context(scope, handle)
     }
 }
 
@@ -246,24 +265,39 @@ fn top_value<'s>(
     parent_top_value(scope, receiver, true)
 }
 
-fn member_name(scope: &mut v8::PinScope<'_, '_>, key: v8::Local<'_, v8::Name>) -> Option<String> {
-    v8::Local::<v8::String>::try_from(key)
-        .ok()
-        .map(|key| key.to_rust_string_lossy(scope))
+// Decode a string key once for the static member, named child and fallback
+// lookups. A child named "then" still takes precedence over the fallback.
+pub(super) struct CrossOriginKey<'a> {
+    name: Option<Cow<'a, str>>,
+    pub(super) fallback: bool,
 }
 
-pub(super) fn is_fallback_key(
-    scope: &mut v8::PinScope<'_, '_>,
-    key: v8::Local<'_, v8::Name>,
-) -> bool {
-    member_name(scope, key).as_deref() == Some("then")
-        || [
-            v8::Symbol::get_to_string_tag(scope),
-            v8::Symbol::get_has_instance(scope),
-            v8::Symbol::get_is_concat_spreadable(scope),
-        ]
-        .into_iter()
-        .any(|symbol| key.strict_equals(symbol.into()))
+impl<'a> CrossOriginKey<'a> {
+    pub(super) fn read(
+        scope: &mut v8::PinScope<'_, '_>,
+        key: v8::Local<'_, v8::Name>,
+        buffer: &'a mut [MaybeUninit<u8>; 64],
+    ) -> Self {
+        if let Ok(key) = v8::Local::<v8::String>::try_from(key) {
+            let name = key.to_rust_cow_lossy(scope, buffer);
+            return Self {
+                fallback: name == "then",
+                name: Some(name),
+            };
+        }
+        Self {
+            name: None,
+            fallback: key.strict_equals(v8::Symbol::get_to_string_tag(scope).into())
+                || key.strict_equals(v8::Symbol::get_has_instance(scope).into())
+                || key.strict_equals(v8::Symbol::get_is_concat_spreadable(scope).into()),
+        }
+    }
+
+    pub(super) fn member<D: WebApiCrossOriginDeclaration>(
+        &self,
+    ) -> Option<&'static CrossOriginProperty> {
+        self.name.as_deref().and_then(D::cross_origin_property)
+    }
 }
 
 fn value_descriptor<'s>(
@@ -286,11 +320,9 @@ pub(super) fn child_window_cross_origin_named_getter<'s>(
     let Some(target) = WindowTarget::resolve(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
-    let name = member_name(scope, key);
-    if let Some(member) = name
-        .as_deref()
-        .and_then(WindowMembers::cross_origin_property)
-    {
+    let mut buffer = [MaybeUninit::uninit(); 64];
+    let key = CrossOriginKey::read(scope, key, &mut buffer);
+    if let Some(member) = key.member::<WindowMembers>() {
         let context = cross_origin_accessing_context(scope);
         let scope = &mut v8::ContextScope::new(scope, context);
         if let Some(value) = member.get(scope, target.window) {
@@ -298,11 +330,15 @@ pub(super) fn child_window_cross_origin_named_getter<'s>(
         }
         return v8::Intercepted::kYes;
     }
-    if let Some(value) = name.as_deref().and_then(|name| target.named(scope, name)) {
+    if let Some(value) = key
+        .name
+        .as_deref()
+        .and_then(|name| target.named(scope, name))
+    {
         rv.set(value.into());
         return v8::Intercepted::kYes;
     }
-    if is_fallback_key(scope, key) {
+    if key.fallback {
         rv.set_undefined();
         return v8::Intercepted::kYes;
     }
@@ -316,9 +352,10 @@ pub(super) fn child_window_cross_origin_named_setter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
-    let Some(member) = member_name(scope, key)
-        .as_deref()
-        .and_then(WindowMembers::cross_origin_property)
+    let mut buffer = [MaybeUninit::uninit(); 64];
+    let key = CrossOriginKey::read(scope, key, &mut buffer);
+    let Some(member) = key
+        .member::<WindowMembers>()
         .filter(|member| member.has_setter())
     else {
         return v8::Intercepted::kNo;
@@ -339,13 +376,14 @@ pub(super) fn child_window_cross_origin_named_query<'s>(
     let Some(target) = WindowTarget::resolve(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
-    let name = member_name(scope, key);
-    if name
-        .as_deref()
-        .and_then(WindowMembers::cross_origin_property)
+    let mut buffer = [MaybeUninit::uninit(); 64];
+    let key = CrossOriginKey::read(scope, key, &mut buffer);
+    if key.member::<WindowMembers>()
         .is_some()
-        || is_fallback_key(scope, key)
-        || name.and_then(|name| target.named(scope, &name)).is_some()
+        || key.fallback
+        // The sibling compatibility lookup applies to reads and descriptors,
+        // not to the cross-origin property set queried by `in`.
+        || key.name.as_deref().and_then(|name| target.named_handle(scope, name, None)).is_some()
     {
         rv.set_int32(v8::PropertyAttribute::DONT_ENUM.as_u32() as i32);
         return v8::Intercepted::kYes;
@@ -389,23 +427,22 @@ pub(super) fn child_window_cross_origin_named_descriptor<'s>(
     let Some(target) = WindowTarget::resolve(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
-    let name = member_name(scope, key);
+    let mut buffer = [MaybeUninit::uninit(); 64];
+    let key = CrossOriginKey::read(scope, key, &mut buffer);
     let context = cross_origin_accessing_context(scope);
     let scope = &mut v8::ContextScope::new(scope, context);
-    if let Some(member) = name
-        .as_deref()
-        .and_then(WindowMembers::cross_origin_property)
-    {
+    if let Some(member) = key.member::<WindowMembers>() {
         if let Some(descriptor) = member.descriptor(scope) {
             rv.set(descriptor.into());
         }
         return v8::Intercepted::kYes;
     }
-    let value = name
+    let value = key
+        .name
         .as_deref()
         .and_then(|name| target.named(scope, name))
         .map(Into::into)
-        .or_else(|| is_fallback_key(scope, key).then(|| v8::undefined(scope).into()));
+        .or_else(|| key.fallback.then(|| v8::undefined(scope).into()));
     if let Some(value) = value {
         if let Some(descriptor) = value_descriptor(scope, value, false) {
             rv.set(descriptor);

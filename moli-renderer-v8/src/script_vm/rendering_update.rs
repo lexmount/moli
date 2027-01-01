@@ -17,8 +17,7 @@ impl ScriptVm {
     // still stop the current batch before we enter any more author code.
     pub(crate) fn ensure_rendering_dispatch_active(scope: &v8::PinScope<'_, '_>) -> Result<()> {
         ensure!(
-            !V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
-                && !scope.is_execution_terminating(),
+            !moli_v8_util::js::is_stopping(scope),
             "environment event dispatch was terminated"
         );
         Ok(())

@@ -9,6 +9,7 @@ mod indexed_db_gc;
 
 mod exception_constructor_strings;
 mod native_exception_data;
+mod nested_worker_csp;
 
 mod event_target_prototype;
 mod module_csp;
@@ -246,7 +247,7 @@ fn serialize_test_crypto_value(expression: &str) -> V8StructuredClonePayload {
             if promise.state() != v8::PromiseState::Pending {
                 break;
             }
-            scope.perform_microtask_checkpoint();
+            moli_v8_util::js::pending::checkpoint(scope).unwrap();
             crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
         }
         match promise.state() {
@@ -951,7 +952,10 @@ fn pending_worker_fetch_continue(
         fetch_id,
         url: info.url.clone(),
         method: info.method.clone(),
-        body: info.request_body_bytes.clone(),
+        body: info
+            .request_body
+            .clone()
+            .map(moli_fetch::RequestBody::into_bytes),
         headers: info.request_headers.clone(),
         intercept_response,
         handle_auth_requests: false,
@@ -968,7 +972,10 @@ fn pending_worker_xhr_continue(
         xhr_id,
         url: info.url.clone(),
         method: info.method.clone(),
-        body: info.request_body_bytes.clone(),
+        body: info
+            .request_body
+            .clone()
+            .map(moli_fetch::RequestBody::into_bytes),
         headers: info.request_headers.clone(),
         intercept_response,
         handle_auth_requests: false,

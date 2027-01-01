@@ -26,14 +26,14 @@ struct ReadableStreamAsyncIteratorPrototypeDeclaration {
     #[webapi(
         method,
         name = "next",
-        callback = readable_stream_async_iterator_next_callback,
+        resolved_callback = readable_stream_async_iterator_next_callback,
         length = 0
     )]
     next: (),
     #[webapi(
         method,
         name = "return",
-        callback = readable_stream_async_iterator_return_callback,
+        resolved_callback = readable_stream_async_iterator_return_callback,
         length = 1
     )]
     return_method: (),
@@ -64,12 +64,13 @@ pub(in crate::streams) fn readable_stream_async_iterator_prototype<'s>(
 
 pub(in crate::streams) fn readable_stream_async_iterator_next_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     enqueue_iterator_operation(
         scope,
-        args.this(),
+        instance.target(),
         IteratorOperationKind::Next,
         v8::undefined(scope).into(),
         &mut rv,
@@ -88,8 +89,14 @@ fn enqueue_iterator_operation<'s>(
         reject_iterator_method(scope, rv);
         return;
     };
-    let (promise, pending) =
-        new_pending_read_promise(scope).expect("async iterator operation promise must be created");
+    let Ok((promise, pending)) = require_internal_stream_value(
+        scope,
+        "promise creation",
+        "async iterator operation",
+        new_pending_read_promise,
+    ) else {
+        return;
+    };
     let operation = v8::Array::new(scope, 4);
     let kind = match kind {
         IteratorOperationKind::Next => ITERATOR_OPERATION_NEXT,
@@ -315,22 +322,26 @@ fn start_iterator_next<'s>(
         .expect("an active async iterator must retain its reader");
     let stream = stream_slot_object(scope, reader, READABLE_STREAM_READER_STREAM_SLOT)
         .expect("an active async iterator reader must retain its stream");
-    let prepared = prepare_read_from_stream_as_promise(scope, stream)
-        .expect("async iterator internal read promise must be created");
-    if matches!(
-        publish_required_stream_promise_reactions(
-            scope,
-            prepared.promise(),
-            v8::Function::builder(readable_stream_async_iterator_next_fulfilled_callback)
-                .data(operation.into()),
-            "readable async iterator next fulfillment",
-            v8::Function::builder(readable_stream_async_iterator_next_rejected_callback)
-                .data(operation.into()),
-            "readable async iterator next rejection",
-            "readable async iterator next",
-        ),
-        StreamOwnerPublication::OwnerTerminating
-    ) {
+    let Ok(prepared) =
+        require_internal_stream_value(scope, "promise creation", "async iterator read", |scope| {
+            prepare_read_from_stream_as_promise(scope, stream)
+        })
+    else {
+        return;
+    };
+    if publish_required_stream_promise_reactions(
+        scope,
+        prepared.promise(),
+        v8::Function::builder(readable_stream_async_iterator_next_fulfilled_callback)
+            .data(operation.into()),
+        "readable async iterator next fulfillment",
+        v8::Function::builder(readable_stream_async_iterator_next_rejected_callback)
+            .data(operation.into()),
+        "readable async iterator next rejection",
+        "readable async iterator next",
+    )
+    .is_err()
+    {
         return;
     }
     if prepared.pull_after_attach() {
@@ -443,6 +454,7 @@ fn release_readable_stream_async_iterator_reader<'s>(
 
 pub(in crate::streams) fn readable_stream_async_iterator_return_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -453,7 +465,7 @@ pub(in crate::streams) fn readable_stream_async_iterator_return_callback<'s>(
     };
     enqueue_iterator_operation(
         scope,
-        args.this(),
+        instance.target(),
         IteratorOperationKind::Return,
         value,
         &mut rv,
@@ -481,12 +493,13 @@ fn start_iterator_return<'s>(
     let stream = stream_slot_object(scope, reader, READABLE_STREAM_READER_STREAM_SLOT)
         .expect("a returning async iterator reader must retain its stream");
     let reason = iterator_operation_value(scope, operation);
-    let cancel_result = cancel_readable_stream(scope, stream, reason)
-        .expect("async iterator cancel must return a promise");
+    let Ok(cancel_result) = cancel_readable_stream(scope, stream, reason) else {
+        return;
+    };
     release_readable_stream_async_iterator_reader(scope, iterator);
     let cancel_promise = v8::Local::<v8::Promise>::try_from(cancel_result)
         .expect("async iterator cancel result must be a promise");
-    publish_required_stream_promise_reactions(
+    let _ = publish_required_stream_promise_reactions(
         scope,
         cancel_promise,
         v8::Function::builder(readable_stream_async_iterator_return_fulfilled_callback)
@@ -496,8 +509,7 @@ fn start_iterator_return<'s>(
             .data(operation.into()),
         "readable async iterator return rejection",
         "readable async iterator return",
-    )
-    .finish_at_owner_boundary();
+    );
 }
 
 fn readable_stream_async_iterator_return_fulfilled_callback<'s>(
@@ -552,7 +564,7 @@ fn schedule_readable_stream_async_iterator_pump<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     iterator: v8::Local<'s, v8::Object>,
 ) {
-    let StreamOwnerPublication::Published(callback) = build_required_stream_callback(
+    let Ok(callback) = build_required_stream_callback(
         scope,
         v8::Function::builder(readable_stream_async_iterator_pump_callback).data(iterator.into()),
         "readable async iterator operation continuation",

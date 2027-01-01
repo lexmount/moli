@@ -1,4 +1,4 @@
-use super::super::input::ParsedWindowFetchInput;
+use super::super::input::FetchInput;
 use super::super::*;
 use anyhow::Context as _;
 
@@ -18,7 +18,7 @@ pub(super) struct PreparedWindowFetchRequest {
     pub(super) method: String,
     pub(super) request_headers: moli_fetch::RequestHeaders,
     pub(super) cors_preflight_request_headers: Vec<(String, String)>,
-    pub(super) body: Option<bytes::Bytes>,
+    pub(super) body: Option<moli_fetch::RequestBody>,
     pub(super) request_mode: moli_fetch::RequestMode,
     pub(super) credentials_mode: moli_fetch::RequestCredentialsMode,
     pub(super) redirect_mode: moli_fetch::RequestRedirectMode,
@@ -56,15 +56,28 @@ impl PreparedWindowFetchRequest {
     }
 }
 
+pub(super) struct WindowFetch {
+    pub(super) request: PreparedWindowFetchRequest,
+    pub(super) signal: Option<v8::Global<v8::Object>>,
+}
+
+pub(super) enum WindowFetchError {
+    Receiver(anyhow::Error),
+    Argument(FetchArgumentError),
+}
+
+impl From<anyhow::Error> for WindowFetchError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Receiver(error)
+    }
+}
+
 pub(super) fn prepare_window_fetch_request<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    parsed: ParsedWindowFetchInput,
+    input: FetchInput<'s>,
     fetch_context: crate::native_bridge::WindowFetchContext,
     host: &PageScriptHost,
-) -> anyhow::Result<PreparedWindowFetchRequest> {
-    // Combine duplicate values before preflight and context overrides while
-    // preserving the first field spelling for native network serialization.
-    let request_headers = combined_headers_entries(&parsed.headers);
+) -> Result<WindowFetch, WindowFetchError> {
     // Receiver capture and WebIDL conversion are complete before this pure
     // preparation stage. Never inspect `args.this()` here: doing so could bind
     // the operation to a replacement LocalWindow after an author getter
@@ -85,6 +98,12 @@ pub(super) fn prepare_window_fetch_request<'s>(
         request_origin,
         frame_id,
     } = environment;
+    let input = input
+        .resolve(scope, &base_url, None)
+        .map_err(|error| match error {
+            FetchArgumentError::Url(error) => WindowFetchError::Receiver(error.into()),
+            error => WindowFetchError::Argument(error),
+        })?;
     let connect_policy = host
         .document_connect_policy_snapshot_for_owner(request_scope)
         .context("fetch: document policy context is unavailable")?;
@@ -94,13 +113,15 @@ pub(super) fn prepare_window_fetch_request<'s>(
     let document_referrer_policy = effective_subresource_referrer_policy(host, request_scope);
     let policy_context = effective_subresource_policy_context(scope, host, request_scope);
     let network_partition_key = active_subresource_network_partition_key(host, request_scope);
-    let cors_preflight_request_headers = request_headers.clone();
-    let request_headers =
-        merge_byte_string_request_headers(host.extra_http_headers(), &request_headers);
-    let resolved_url = resolve_context_url(&base_url, parsed.url.as_str(), None)?;
-    parsed.url.validate_credentials(&resolved_url)?;
+    let (resolved_url, parsed) = input.into_request(scope);
+    let cache = parsed.cache_label().to_owned();
+    let cors_preflight_request_headers = combined_headers_entries(&parsed.headers);
+    let request_headers = merge_byte_string_request_headers(
+        host.extra_http_headers(),
+        &cors_preflight_request_headers,
+    );
 
-    Ok(PreparedWindowFetchRequest {
+    let request = PreparedWindowFetchRequest {
         resource_timing: crate::context_bootstrap::FetchResourceTiming::capture(
             scope,
             &request_origin,
@@ -120,14 +141,18 @@ pub(super) fn prepare_window_fetch_request<'s>(
         request_headers,
         cors_preflight_request_headers,
         body: parsed.body,
-        request_mode: parsed.request_mode,
-        credentials_mode: parsed.credentials_mode,
-        redirect_mode: parsed.redirect_mode,
+        request_mode: parsed.mode,
+        credentials_mode: parsed.credentials,
+        redirect_mode: parsed.redirect,
         priority: parsed.priority,
-        cache: parsed.cache,
+        cache,
         referrer: parsed.referrer,
         referrer_policy: parsed.referrer_policy,
         integrity: parsed.integrity,
         keepalive: parsed.keepalive,
+    };
+    Ok(WindowFetch {
+        request,
+        signal: parsed.signal,
     })
 }

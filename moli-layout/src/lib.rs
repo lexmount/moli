@@ -67,8 +67,8 @@ pub use layout_tree::{
     LayoutResizeObserverSize, LayoutResolvedGridTrackList, LayoutResolvedGridTracks,
     LayoutScrollContainerMetrics, LayoutScrollExtent, LayoutScrollInput,
     LayoutScrollIntoViewGeometry, LayoutScrollbarControls, LayoutSize, LayoutSourceView,
-    LayoutTextControlCaret, LayoutTransform2D, LayoutTreeRetentionMetrics, LayoutUsedSize,
-    LayoutViewport, MAX_RETAINED_LAYOUT_BOXES, MAX_RETAINED_LAYOUT_FRAGMENTS,
+    LayoutTextControlCaret, LayoutTransform2D, LayoutTreeRetentionMetrics, LayoutUsedInsets,
+    LayoutUsedSize, LayoutViewport, MAX_RETAINED_LAYOUT_BOXES, MAX_RETAINED_LAYOUT_FRAGMENTS,
     MAX_RETAINED_LAYOUT_TREE_BYTES, ScrollProjectionRefresh, text_caret_offset,
 };
 pub use list::{ListCounter, list_marker_text};
@@ -107,14 +107,14 @@ pub use snapshot::{
     PaintViewport,
 };
 pub use source::{
-    ChildBoxPolicy, InlineSvgConsumers, InlineSvgEmbeddedLayout, InlineSvgImageLookup,
-    InlineSvgReuse, InlineSvgSolveOptions, LayoutCssImageState, LayoutDetailsSlots,
-    LayoutElementCategory, LayoutElementMetadata, LayoutElementSemantics, LayoutElementStyleUpdate,
-    LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink, LayoutImageContent,
-    LayoutImageFallback, LayoutImageResource, LayoutInputControlKind, LayoutListData,
-    LayoutListRole, LayoutListboxScope, LayoutNamespace, LayoutPseudo, LayoutReplacedKind,
-    LayoutSource, LayoutSourceKind, LayoutSourceUpdate, LayoutSourceUpdates, LayoutStyleResolver,
-    LayoutTableData, LayoutTableRole, LayoutTextSelection, ReplacedMetrics,
+    ChildBoxPolicy, InlineSvgConsumers, InlineSvgDemand, InlineSvgEmbeddedLayout,
+    InlineSvgImageLookup, InlineSvgReuse, InlineSvgSolveOptions, LayoutCssImageState,
+    LayoutDetailsSlots, LayoutElementCategory, LayoutElementMetadata, LayoutElementSemantics,
+    LayoutElementStyleUpdate, LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink,
+    LayoutImageContent, LayoutImageFallback, LayoutImageResource, LayoutInputControlKind,
+    LayoutListData, LayoutListRole, LayoutListboxScope, LayoutNamespace, LayoutPseudo,
+    LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutSourceUpdate, LayoutSourceUpdates,
+    LayoutStyleResolver, LayoutTableData, LayoutTableRole, LayoutTextSelection, ReplacedMetrics,
     ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, SvgDomMetrics, SvgIdLookup,
     SvgLayoutLookup, SvgLayoutResult, SvgLayoutUpdate, SvgReferenceDependencies,
     html_display_contents_is_none,

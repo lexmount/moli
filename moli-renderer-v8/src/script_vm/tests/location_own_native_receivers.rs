@@ -57,3 +57,36 @@ fn location_own_native_receivers_reject_forgery_before_conversion_in_the_callee_
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn location_put_forwards_preserves_null_and_undefined_for_href_conversion() {
+    for family in ["window", "document", "constructed", "href"] {
+        for value in ["null", "undefined"] {
+            let mut vm = new_storage_test_vm("https://location-forwarding.test/folder/page.html");
+            let result = vm
+                .eval(&format!(
+                    r#"
+(() => {{
+  const source = {family:?} === 'window' ? window :
+    {family:?} === 'href' ? location :
+    {family:?} === 'document' ? document : document.implementation.createHTMLDocument('');
+  const receiver = {family:?} === 'window' ? window : {family:?} === 'href' ? location : document;
+  const property = {family:?} === 'href' ? 'href' : 'location';
+  const setter = Object.getOwnPropertyDescriptor(source, property).set;
+  return setter.call(receiver, {value}) === undefined;
+}})()
+"#,
+                ))
+                .expect("forwarded Location assignment should evaluate");
+            assert_eq!(result, "true", "{family} assignment of {value}");
+            assert_eq!(
+                vm.take_pending_location_navigation_with_seed()
+                    .expect("forwarded Location assignment should queue navigation")
+                    .url
+                    .as_str(),
+                format!("https://location-forwarding.test/folder/{value}"),
+                "{family} must pass {value} unchanged to the href setter",
+            );
+        }
+    }
+}

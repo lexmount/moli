@@ -1,3 +1,4 @@
+use super::super::reflection::ElementReflectionInterface;
 use super::*;
 use crate::dom::native::DomStringValue;
 use crate::native_bridge::document::{
@@ -8,7 +9,8 @@ use crate::native_bridge::element::{html_element_getter_receiver, html_element_s
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
 use crate::util::v8_string_from_utf16_units;
 use moli_dom::forms::{
-    MeterElementValues, ProgressElementValues, meter_element_values, progress_element_values,
+    InputStepDirection, MeterElementValues, ProgressElementValues, meter_element_values,
+    progress_element_values,
 };
 
 fn button_getter_receiver<'s>(
@@ -125,6 +127,11 @@ pub(in crate::native_bridge) fn datalist_options_getter_function<'s>(
         rv.set_null();
         return;
     };
+    let Some(context) = args.this().get_creation_context(scope) else {
+        rv.set_null();
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let collection = collections::build_live_collection_for_node(
         scope,
         runtime_ptr,
@@ -181,17 +188,16 @@ fn detached_legend_fieldset_object<'s>(
 pub(in crate::native_bridge) fn fieldset_disabled_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = fieldset_getter_receiver(scope, args.this(), "disabled")
-    else {
-        rv.set_bool(false);
-        return;
-    };
-    rv.set_bool(
-        unsafe { &*runtime_ptr }
-            .dom_host()
-            .has_attribute(handle, "disabled"),
+    crate::native_bridge::element::global_attributes::html_boolean_attribute_getter(
+        scope,
+        args.this(),
+        "HTMLFieldSetElement",
+        "disabled",
+        "fieldset",
+        "disabled",
+        rv,
     );
 }
 
@@ -213,14 +219,10 @@ pub(in crate::native_bridge) fn fieldset_disabled_setter_function<'s>(
         args.get(0).boolean_value(scope),
     );
     let runtime = unsafe { &*runtime_ptr };
-    if runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .is_some_and(|element| element.has_attribute("disabled"))
-        && runtime
-            .active_element_handle()
-            .is_some_and(|active| node_contains(runtime, handle, active))
+    if runtime.dom_host().has_attribute(handle, "disabled")
+        && let Some(active) = runtime.active_element_handle()
+        && node_contains(runtime, handle, active)
+        && super::owner::form_control_is_effectively_disabled(runtime, active)
     {
         update_focus(scope, runtime_ptr, None);
     }
@@ -762,18 +764,13 @@ pub(in crate::native_bridge) fn button_form_enctype_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .dom()
-        .element(handle)
-        .and_then(|element| element.attribute("formenctype"))
-        .map(normalized_form_enctype)
-        .unwrap_or("");
-    if let Some(value) = v8_string(scope, value) {
-        rv.set(value.into());
-    } else {
-        rv.set_empty_string();
-    }
+    let value = submitter_keyword(
+        unsafe { &*runtime_ptr },
+        handle,
+        "formenctype",
+        normalized_form_enctype,
+    );
+    rv.set(crate::util::v8str(scope, value).into());
 }
 
 pub(in crate::native_bridge) fn button_form_enctype_setter_function<'s>(
@@ -801,18 +798,13 @@ pub(in crate::native_bridge) fn button_form_method_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let method = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .dom()
-        .element(handle)
-        .and_then(|element| element.attribute("formmethod"))
-        .map(normalized_form_method)
-        .unwrap_or("");
-    if let Some(value) = v8_string(scope, method) {
-        rv.set(value.into());
-    } else {
-        rv.set_empty_string();
-    }
+    let value = submitter_keyword(
+        unsafe { &*runtime_ptr },
+        handle,
+        "formmethod",
+        normalized_form_method,
+    );
+    rv.set(crate::util::v8str(scope, value).into());
 }
 
 pub(in crate::native_bridge) fn button_form_method_setter_function<'s>(
@@ -940,16 +932,19 @@ fn element_reflection_handle_for_owner(
         .or_else(|| (reference.runtime_ptr == owner_runtime_ptr).then_some(reference.handle))
 }
 
-fn set_button_element_reflection<'s>(
+fn set_element_reference<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    source: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
+    args: v8::FunctionCallbackArguments<'s>,
+    interface: &'static str,
     property: &'static str,
     attribute: &'static str,
 ) {
-    let Some((runtime_ptr, owner)) = button_setter_receiver(scope, source, property) else {
+    let Ok((runtime_ptr, owner)) =
+        node_runtime_and_handle_from_object_or_detached(scope, args.this())
+    else {
         return;
     };
+    let value = args.get(0);
     if value.is_null_or_undefined() {
         custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
             let _ = unsafe { &mut *runtime_ptr }
@@ -965,7 +960,7 @@ fn set_button_element_reflection<'s>(
     let reference = match webidl::convert::<ElementReflectionValue<'_>>(
         scope,
         value,
-        webidl::Context::member("HTMLButtonElement", property),
+        webidl::Context::member(interface, property),
     ) {
         Ok(reference) => reference,
         Err(error) => {
@@ -991,7 +986,7 @@ fn set_button_element_reflection<'s>(
     });
 }
 
-fn set_wrapped_button_element_or_null<'s>(
+fn set_wrapped_reflected_element_or_null<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
     runtime_ptr: *mut PageScriptHost,
@@ -1011,71 +1006,73 @@ fn set_wrapped_button_element_or_null<'s>(
     set_wrapped_handle_or_null_for_receiver(scope, rv, runtime_ptr, source, Some(target));
 }
 
-pub(in crate::native_bridge) fn button_interest_for_element_getter_function<'s>(
+pub(in crate::native_bridge) fn interest_for_element_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let source = args.this();
-    let Some((runtime_ptr, source_handle)) =
-        button_getter_receiver(scope, source, "interestForElement")
+    let Ok((runtime_ptr, source_handle)) =
+        node_runtime_and_handle_from_object_or_detached(scope, source)
     else {
         rv.set_null();
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
     let target = reflected_element_attribute_handle(runtime, source_handle, "interestfor");
-    set_wrapped_button_element_or_null(scope, &mut rv, runtime_ptr, source, target);
+    set_wrapped_reflected_element_or_null(scope, &mut rv, runtime_ptr, source, target);
 }
 
-pub(in crate::native_bridge) fn button_interest_for_element_setter_function<'s>(
+pub(in crate::native_bridge) fn interest_for_element_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_button_element_reflection(
+    set_element_reference(
         scope,
-        args.this(),
-        args.get(0),
+        args,
+        "InterestInvokerElement",
         "interestForElement",
         "interestfor",
     );
     rv.set_undefined();
 }
 
-pub(in crate::native_bridge) fn button_popover_target_element_getter_function<'s>(
+pub(in crate::native_bridge) fn popover_target_element_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let source = args.this();
-    let Some((runtime_ptr, source_handle)) =
-        button_getter_receiver(scope, source, "popoverTargetElement")
+    let Ok((runtime_ptr, source_handle)) =
+        node_runtime_and_handle_from_object_or_detached(scope, source)
     else {
         rv.set_null();
         return;
     };
-    let runtime = unsafe { &mut *runtime_ptr };
+    let runtime = unsafe { &*runtime_ptr };
     let target = reflected_element_attribute_handle(runtime, source_handle, "popovertarget");
-    set_wrapped_button_element_or_null(scope, &mut rv, runtime_ptr, source, target);
+    set_wrapped_reflected_element_or_null(scope, &mut rv, runtime_ptr, source, target);
 }
 
-pub(in crate::native_bridge) fn button_popover_target_element_setter_function<'s>(
+pub(in crate::native_bridge) fn popover_target_element_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_button_element_reflection(
-        scope,
-        args.this(),
-        args.get(0),
-        "popoverTargetElement",
-        "popovertarget",
-    );
+    if let Some(interface) = ElementReflectionInterface::from_callback_data(scope, args.data()) {
+        set_element_reference(
+            scope,
+            args,
+            interface.name(),
+            "popoverTargetElement",
+            "popovertarget",
+        );
+    }
     rv.set_undefined();
 }
 
-pub(in crate::native_bridge) fn button_popover_target_action_getter_function<'s>(
+pub(in crate::native_bridge) fn popover_target_action_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
@@ -1094,17 +1091,21 @@ pub(in crate::native_bridge) fn button_popover_target_action_getter_function<'s>
     rv.set(action.into());
 }
 
-pub(in crate::native_bridge) fn button_popover_target_action_setter_function<'s>(
+pub(in crate::native_bridge) fn popover_target_action_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_attribute_property_on_object_or_detached(
-        scope,
-        args.this(),
-        "popovertargetaction",
-        args.get(0),
-    );
+    if let Some(interface) = ElementReflectionInterface::from_callback_data(scope, args.data()) {
+        set_dom_string_attribute_property_on_object(
+            scope,
+            args.this(),
+            "popovertargetaction",
+            args.get(0),
+            interface.name(),
+            "popoverTargetAction",
+        );
+    }
     rv.set_undefined();
 }
 
@@ -1122,7 +1123,7 @@ pub(in crate::native_bridge) fn button_command_for_element_getter_function<'s>(
     };
     let runtime = unsafe { &mut *runtime_ptr };
     let target = reflected_element_attribute_handle(runtime, source_handle, "commandfor");
-    set_wrapped_button_element_or_null(scope, &mut rv, runtime_ptr, source, target);
+    set_wrapped_reflected_element_or_null(scope, &mut rv, runtime_ptr, source, target);
 }
 
 pub(in crate::native_bridge::element) fn popover_command_action(
@@ -1140,6 +1141,16 @@ pub(in crate::native_bridge::element) fn is_dialog_command(command: &str) -> boo
     matches!(command, "close" | "request-close" | "show-modal")
 }
 
+pub(in crate::native_bridge::element) fn number_step_direction(
+    command: &str,
+) -> Option<InputStepDirection> {
+    match command {
+        "step-up" => Some(InputStepDirection::Up),
+        "step-down" => Some(InputStepDirection::Down),
+        _ => None,
+    }
+}
+
 pub(in crate::native_bridge::element) fn normalized_button_command(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -1151,7 +1162,10 @@ pub(in crate::native_bridge::element) fn normalized_button_command(
         return value;
     }
     value.make_ascii_lowercase();
-    if popover_command_action(&value).is_some() || is_dialog_command(&value) {
+    if popover_command_action(&value).is_some()
+        || is_dialog_command(&value)
+        || number_step_direction(&value).is_some()
+    {
         return value;
     }
     String::new()
@@ -1194,10 +1208,10 @@ pub(in crate::native_bridge) fn button_command_for_element_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_button_element_reflection(
+    set_element_reference(
         scope,
-        args.this(),
-        args.get(0),
+        args,
+        "HTMLButtonElement",
         "commandForElement",
         "commandfor",
     );

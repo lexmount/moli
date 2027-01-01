@@ -9,15 +9,14 @@ use parley::{AlignmentOptions, PositionedLayoutItem, YieldData};
 use style::Atom;
 use taffy::{
     AbsoluteAxis, AlignContent, AlignContentKeyword, AlignmentSafety, AutoSizeBehavior,
-    AvailableSpace, AxisStaticPosition, BlockContainerStyle, BlockContext, BlockFormattingContext,
-    BlockItemStyle, BoxSizing, CacheTree, Clear, CoreStyle, DetailedGridInfo, Dimension, Display,
-    FloatDirection, Layout, LayoutBlockContainer, LayoutFlexboxContainer, LayoutGridContainer,
-    LayoutInput, LayoutOutput, LayoutPartialTree, LeafLayoutContext, Line, MaybeMath, MaybeResolve,
-    NodeId, Point, ResolveOrZero, RoundTree, RunMode, Size, SizingMode, SizingPurpose, Style,
-    TraversePartialTree, TraverseTree, compute_block_layout, compute_cached_layout,
-    compute_flexbox_layout, compute_grid_layout, compute_hidden_layout,
-    compute_leaf_layout_with_context, compute_leaf_layout_with_definiteness, compute_root_layout,
-    round_layout_with_scale_factor,
+    AvailableSpace, BlockContext, BlockFormattingContext, BlockItemStyle, BoxSizing, CacheTree,
+    Clear, CoreStyle, DetailedGridInfo, Dimension, Display, FloatDirection, Layout,
+    LayoutBlockContainer, LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput,
+    LayoutPartialTree, LeafLayoutContext, Line, MaybeMath, MaybeResolve, NodeId, Point,
+    ResolveOrZero, RoundTree, RunMode, Size, SizingMode, SizingPurpose, Style, TraversePartialTree,
+    TraverseTree, compute_block_layout, compute_cached_layout, compute_flexbox_layout,
+    compute_grid_layout, compute_hidden_layout, compute_leaf_layout_with_context,
+    compute_leaf_layout_with_definiteness, compute_root_layout, round_layout_with_scale_factor,
 };
 
 use crate::{
@@ -30,7 +29,6 @@ use crate::{
         measure_inline_lines, position_inline_edges, relative_atomic_inset_offset,
         reset_inline_layout_for_probe,
     },
-    positioned::{LogicalStaticEdge, StaticSelfAlignment},
     replaced::{AvailableSpaceMargins, ReplacedContext, measure_replaced},
     style::{InlineDirection, LayoutStyleView, resolve_stylo_calc_value},
     table::{compute_table_layout, is_table_root, is_table_structural, prepare_tables},
@@ -183,14 +181,15 @@ impl PreparedWorldLayout {
         N: Copy + Debug + Eq + Hash,
     {
         let tree = world.numeric_tree.as_ref().expect("prepared numeric tree");
-        if changed_boxes.is_empty() && tree.grid_roots.is_empty() && self.reused_tree {
+        if changed_boxes.is_empty() && self.reused_tree {
             return;
         }
-        // Native track details are solve-local, including for outside grids.
         let mut visited = vec![false; world.boxes.len()];
         let mut worklist = changed_boxes.to_vec();
-        worklist.extend_from_slice(&tree.grid_roots);
         if !self.reused_tree {
+            // A new owner graph can change grid item placement even if
+            // the grid container's style and constraint space are unchanged.
+            worklist.extend_from_slice(&tree.grid_roots);
             // Rebuilt block probes have no cached static position, even
             // when the formatting container that places them was untouched.
             worklist.extend(tree.positioned_static_placeholders());
@@ -236,6 +235,7 @@ where
     let tree = if let Some(tree) = retained_tree {
         tree
     } else {
+        world.grid_layout_outputs.clear();
         world.table_structures.clear();
         rebuild_numeric_tree(world, separate_fixed_viewport)?
     };
@@ -253,9 +253,12 @@ fn reset_numeric_caches<N: Copy + Debug + Eq + Hash>(
         world.inline_static_positions.clear();
         world.inline_containing_edges.clear();
     }
-    world.grid_layout_outputs.clear();
+    // A cache hit also reuses the previous tracks and overflow bounds.
+    // Taffy produces native line positions when it solves the grid and
+    // consumes them in the same pass to place its positioned children.
     world.native_grid_details.clear();
     if !reuse_numeric_layout {
+        world.grid_layout_outputs.clear();
         world.clear_all_layout_caches();
     }
     for viewport in std::iter::once(&mut world.viewport_layout)
@@ -269,6 +272,7 @@ fn reset_numeric_caches<N: Copy + Debug + Eq + Hash>(
 fn reset_box_geometry<N>(layout_box: &mut crate::LayoutBox<N>, preserve_unrounded: bool) {
     if !preserve_unrounded {
         layout_box.unrounded_layout = Layout::with_order(0);
+        layout_box.positioning_area.set(None);
     }
     layout_box.final_layout = Layout::with_order(0);
 }
@@ -448,153 +452,6 @@ fn finish_numeric_layout<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>
     let tree = world.numeric_tree.as_mut().expect("prepared numeric tree");
     tree.control_contents = controls;
     tree.outside_list_markers = markers;
-}
-
-impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
-    /// Resolve physical block-flow positions before they are used as OOF anchors.
-    fn physicalize_vertical_block_children(
-        &mut self,
-        parent: LayoutBoxId,
-        inputs: LayoutInput,
-        output: &mut LayoutOutput,
-    ) {
-        let parent_box = &self.boxes[parent];
-        let Some(block_start_is_right) = parent_box.style.vertical_block_start_is_right() else {
-            return;
-        };
-        if !original_parent_uses_block_layout(self, parent) {
-            return;
-        }
-        let style = parent_box.style.numeric();
-        let basis = inputs
-            .constraint_space(parent_box.style.writing_mode())
-            .margin_padding_percentage_basis();
-        let insets = style
-            .padding()
-            .resolve_or_zero(basis, resolve_stylo_calc_value)
-            + style
-                .border()
-                .resolve_or_zero(basis, resolve_stylo_calc_value);
-        let content_left = insets.left;
-        let content_right = output.size.width - insets.right;
-        let content_top = insets.top;
-        let content_bottom = output.size.height - insets.bottom;
-        let mut adjusted_locations = Vec::new();
-        let direction = parent_box.style.direction();
-        let numeric_direction = style.direction();
-        let taffy_anchored_right = numeric_direction.is_rtl();
-        let mut block_start = if block_start_is_right {
-            content_right
-        } else {
-            content_left
-        };
-        let mut candidates = output.oof_candidates.as_mut_slice().iter_mut().peekable();
-        let writing_mode = parent_box.style.writing_mode();
-
-        for &child in &parent_box.layout_children {
-            let child_box = &self.boxes[child];
-            let child_style = child_box.style.numeric();
-            if child_style.position().is_out_of_flow() {
-                if let Some(candidate) = candidates.next_if(|item| item.node == child.to_taffy())
-                    && child_box.parent.is_none_or(|source| source == parent)
-                {
-                    // This is a direct child or its static-position probe.
-                    // The preceding margin box supplies the block-axis
-                    // position in the physical writing mode.
-                    let position = |physical_axis, area, align_self, align_items| {
-                        let start = LogicalStaticEdge::Start.physical(
-                            writing_mode.is_axis_flow_reversed(physical_axis, numeric_direction),
-                        );
-                        let align = StaticSelfAlignment {
-                            align_self,
-                            align_items,
-                            flex_wrap: taffy::FlexWrap::NoWrap,
-                            child_writing_mode: child_box.style.writing_mode(),
-                            child_direction: child_style.direction(),
-                            container_writing_mode: writing_mode,
-                            container_direction: numeric_direction,
-                            physical_axis,
-                        }
-                        .resolve(start);
-                        AxisStaticPosition { area, align }
-                    };
-                    candidate.static_position = Some(Point {
-                        x: position(
-                            AbsoluteAxis::Horizontal,
-                            Line {
-                                start: block_start,
-                                end: block_start,
-                            },
-                            child_style.align_self(),
-                            None,
-                        ),
-                        y: position(
-                            AbsoluteAxis::Vertical,
-                            Line {
-                                start: content_top,
-                                end: content_bottom,
-                            },
-                            child_style.justify_self(),
-                            Some(style.justify_items()),
-                        ),
-                    });
-                }
-                continue;
-            }
-            if child_style.display() == Display::None || box_is_effectively_floated(self, child) {
-                continue;
-            }
-
-            let layout = child_box.unrounded_layout;
-            let left_anchor = content_left + layout.margin.left;
-            let right_anchor = content_right - layout.size.width - layout.margin.right;
-            let taffy_anchor = if taffy_anchored_right {
-                right_anchor
-            } else {
-                left_anchor
-            };
-            let physical_anchor = if block_start_is_right {
-                right_anchor
-            } else {
-                left_anchor
-            };
-            let relative = if child_box.style.position() == crate::LayoutPosition::Relative {
-                relative_atomic_inset_offset(
-                    child_box.style.numeric().inset(),
-                    Size {
-                        width: Some(content_right - content_left),
-                        height: Some(content_bottom - content_top),
-                    },
-                    direction,
-                )
-            } else {
-                Point::ZERO
-            };
-            let y = if direction == InlineDirection::Rtl {
-                // Mirror the normal-flow inline anchor, while physical top /
-                // bottom margins and relative insets retain their own edges.
-                content_top + content_bottom + layout.margin.top
-                    - layout.margin.bottom
-                    - layout.location.y
-                    - layout.size.height
-                    + 2.0 * relative.y
-            } else {
-                layout.location.y
-            };
-            let x = physical_anchor + (layout.location.x - taffy_anchor);
-            block_start = if block_start_is_right {
-                x - relative.x - layout.margin.left
-            } else {
-                x - relative.x + layout.size.width + layout.margin.right
-            };
-            adjusted_locations.push((child, Point { x, y }));
-        }
-        for (child, location) in adjusted_locations {
-            let mut layout = self.boxes[child].unrounded_layout;
-            layout.location = location;
-            self.set_unrounded_layout(child.to_taffy(), &layout);
-        }
-    }
 }
 
 /// Quantize final browser geometry to CSS layout subpixels.
@@ -1051,9 +908,7 @@ where
             tree.outside_list_markers
                 .push(world.boxes.id_at(parent_index));
         }
-        if item.anonymous_reason == Some(crate::LayoutAnonymousReason::FormControlContent)
-            && item.kind == LayoutBoxKind::AnonymousBlock
-        {
+        if item.is_form_control_content() && item.kind == LayoutBoxKind::AnonymousBlock {
             tree.control_contents.push(world.boxes.id_at(parent_index));
         }
         order_numeric_children(world, tree, world.boxes.id_at(parent_index));
@@ -1283,12 +1138,14 @@ where
         };
         let control_layout = world.boxes[control].unrounded_layout;
         let parent_writing_mode = world.boxes[control].style.writing_mode();
-        let x = control_layout.border.left + control_layout.padding.left;
-        let label_width = (control_layout.size.width
-            - x
-            - control_layout.border.right
-            - control_layout.padding.right)
-            .max(0.0);
+        let left = control_layout.border.left + control_layout.padding.left;
+        let top = control_layout.border.top + control_layout.padding.top;
+        let width = control_layout.content_box_width().max(0.0);
+        let height = control_layout.content_box_height().max(0.0);
+        // Shape a single line in inline coordinates. A vertical field
+        // maps the same line to its physical inline axis in project_box.
+        let vertical = world.boxes[content].is_vertical_text_field_content();
+        let label_width = if vertical { height } else { width };
         let inputs = LayoutInput {
             known_dimensions: Size::NONE,
             known_dimensions_are_definite: Size {
@@ -1313,11 +1170,34 @@ where
             vertical_margins_are_collapsible: Line::FALSE,
         };
         let output = world.compute_child_layout(content.to_taffy(), inputs);
-        let y = ((control_layout.size.height - output.size.height) * 0.5)
-            .max(control_layout.border.top + control_layout.padding.top);
+        let location = if world.boxes[content].is_text_field_content() {
+            let offset = world.boxes[content]
+                .inline_layout
+                .as_ref()
+                .and_then(|context| context.offset_from_editor_center())
+                .unwrap_or(-output.size.height * 0.5);
+            if vertical {
+                Point {
+                    x: left + width * 0.5 - offset,
+                    y: top,
+                }
+            } else {
+                Point {
+                    x: left,
+                    y: top + height * 0.5 + offset,
+                }
+            }
+        } else {
+            let y = if world.boxes[control].is_text_area() {
+                top
+            } else {
+                ((control_layout.size.height - output.size.height) * 0.5).max(top)
+            };
+            Point { x: left, y }
+        };
         world.set_inline_child_layout(
             content,
-            Point { x, y },
+            location,
             &output,
             world.boxes.index_of(content),
             Some(label_width),
@@ -1532,7 +1412,7 @@ where
         } else {
             let id = LayoutBoxId::from_taffy(node_id);
             if self.boxes[id].unrounded_layout != *layout {
-                self.record_numeric_layout_touch(id);
+                self.record_numeric_layout_touch(id, crate::world::NumericWrite::Unrounded);
             }
             self.boxes[id].unrounded_layout = *layout;
         }
@@ -1662,7 +1542,7 @@ where
             viewport.cache.get(inputs)
         } else {
             let id = LayoutBoxId::from_taffy(node_id);
-            let cached = self.numeric_cache(id).and_then(|cache| cache.get(inputs));
+            let cached = self.cached_numeric_layout(id, *inputs);
             if inputs.run_mode == RunMode::PerformLayout && cached.is_some() {
                 self.note_retained_cache_access(id, true);
             }
@@ -1684,10 +1564,11 @@ where
                 // A cache miss may rebuild inline fragments without changing
                 // the outer numeric rectangle, so final-layout stores are also
                 // first-class overflow dependencies.
-                self.record_numeric_layout_touch(id);
+                self.record_numeric_layout_touch(id, crate::world::NumericWrite::Cache);
                 relayout_scope::observe_boundary_layout(self, id, inputs, &output);
             }
-            self.numeric_cache_mut(id).store(inputs, output);
+            let key = self.numeric_cache_key(id, *inputs);
+            self.numeric_cache_mut(id).store(&key, output);
         }
     }
 
@@ -1747,6 +1628,63 @@ where
     }
 }
 
+fn block_ignores_parent_width<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    id: LayoutBoxId,
+) -> bool {
+    let item = &world.boxes[id];
+    if item.inline_formatting_context
+        || item.is_replaced()
+        || item.style.has_deferred_intrinsic_sizing()
+        || !item.style.uses_horizontal_writing_mode()
+        || item.style.is_out_of_flow()
+        || item.style.is_floated()
+        || !matches!(
+            item.kind,
+            LayoutBoxKind::PrincipalBlock
+                | LayoutBoxKind::PrincipalFlowRoot
+                | LayoutBoxKind::PrincipalFlex
+                | LayoutBoxKind::PrincipalGrid
+        )
+        || !item
+            .layout_parent
+            .is_some_and(|parent| original_parent_uses_block_layout(world, parent))
+    {
+        return false;
+    }
+    // Descendants resolve percentages against this block's own content box.
+    // Shared floats can also consume or modify the ancestor's block context.
+    // Only retained trees collect float and writing-mode information. Avoid
+    // inspecting individual children here, including on a cache hit.
+    if (!item.children.is_empty() || !item.layout_children.is_empty())
+        && !(world.inline_numeric_reuse.is_some()
+            && world.numeric_tree.as_ref().is_some_and(|tree| {
+                tree.covers(world.boxes.len())
+                    && tree.floats.is_empty()
+                    && !tree.has_vertical
+                    && tree.static_sources.is_empty()
+                    && tree.table_roots.is_empty()
+            }))
+    {
+        return false;
+    }
+    let style = item.style.numeric();
+    // Only the inline basis is redundant. The block's own height can
+    // depend on its contents or on the parent height, which stays in the key.
+    relayout_scope::has_fixed_width(&style)
+        && [
+            style.padding().map(Dimension::from),
+            style.border().map(Dimension::from),
+            style.margin().map(Dimension::from),
+        ]
+        .into_iter()
+        .all(|edges| {
+            [edges.left, edges.right, edges.top, edges.bottom]
+                .into_iter()
+                .all(|value| !value.may_have_percentage_dependence())
+        })
+}
+
 impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
     fn compute_block_child_layout_with_measurements(
         &mut self,
@@ -1776,6 +1714,32 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
         compute_cached_layout(self, node_id, inputs, |world, node_id, inputs| {
             world.compute_child_layout_uncached(node_id, inputs, block_context, None)
         })
+    }
+
+    fn cached_numeric_layout(
+        &mut self,
+        id: LayoutBoxId,
+        inputs: LayoutInput,
+    ) -> Option<LayoutOutput> {
+        // A discarded box or a first visit has no slot. Check this before
+        // consulting the box's style or its layout parent.
+        let slot = self.numeric_cache_index(id)?;
+        let key = self.numeric_cache_key(id, inputs);
+        self.box_caches.get_mut(slot)?.get(&key)
+    }
+
+    // A block parent positions both ordinary blocks and independent formatting
+    // contexts. Normalize only Taffy's final cache key so sizing, layout and
+    // relayout boundary snapshots all receive the original constraints.
+    fn numeric_cache_key(&self, id: LayoutBoxId, mut inputs: LayoutInput) -> LayoutInput {
+        if inputs.run_mode == RunMode::PerformLayout
+            && inputs.parent_writing_mode.is_horizontal()
+            && inputs.known_dimensions.width.is_some()
+            && block_ignores_parent_width(self, id)
+        {
+            inputs.parent_size.width = None;
+        }
+        inputs
     }
 }
 
@@ -1818,6 +1782,13 @@ where
         self.get_core_container_style(node_id)
     }
 
+    fn uses_central_baseline(&self, node_id: NodeId) -> bool {
+        !self.is_viewport_taffy_node(node_id)
+            && self.boxes[LayoutBoxId::from_taffy(node_id)]
+                .style
+                .uses_central_baseline()
+    }
+
     fn get_grid_child_style(&self, child_node_id: NodeId) -> Self::GridItemStyle<'_> {
         self.get_core_container_style(child_node_id)
     }
@@ -1831,20 +1802,13 @@ where
         let layout_box = &self.boxes[id];
         let expose_to_cssom = !layout_box
             .capability_diagnostics
-            .contains(&LayoutCapabilityDiagnostic::GridTemplateModeDeferred)
-            // The current backend reports detailed Grid tracks in physical
-            // axes. Publishing them for a vertical container would expose its
-            // width as the used `grid-template-columns` inline size. Keep the
-            // computed value until logical Grid constraints land in Taffy.
-            && layout_box.style.uses_horizontal_writing_mode();
+            .contains(&LayoutCapabilityDiagnostic::GridTemplateModeDeferred);
         let output = crate::grid::GridLayoutOutput::new(
             &layout_box.style.numeric(),
             &detailed_grid_info,
             expose_to_cssom,
         );
         self.grid_layout_outputs.insert(id, output);
-        // The native OOF pass needs these positions even when the browser's
-        // CSSOM projection deliberately retains the computed track value.
         self.native_grid_details.insert(
             id,
             taffy::DetailedLayoutInfo::Grid(Box::new(detailed_grid_info)),
@@ -1880,10 +1844,19 @@ where
             return;
         }
         let id = LayoutBoxId::from_taffy(node_id);
-        if self.boxes[id].final_layout != *layout {
-            self.record_numeric_layout_touch(id);
+        let old = self.boxes[id].final_layout;
+        if old != *layout {
+            self.record_numeric_layout_touch(id, crate::world::NumericWrite::Final);
+            self.boxes[id].final_layout = *layout;
+            if self.boxes[id].element_semantics().and_then(|s| s.replaced)
+                == Some(crate::LayoutReplacedKind::Svg)
+                && (old.size != layout.size
+                    || old.border != layout.border
+                    || old.padding != layout.padding)
+            {
+                self.svg_viewport_changed(id);
+            }
         }
-        self.boxes[id].final_layout = *layout;
     }
 }
 
@@ -2043,10 +2016,8 @@ where
             };
         }
 
-        // Pseudo origins retain a pseudo-specific box kind, so their computed
-        // display cannot be recovered from the kind. Dispatch their formatting
-        // context exactly like a principal box. Table remains the explicit
-        // conservative block fallback until its dedicated numeric phase.
+        // Pseudo elements retain their own box kind. Dispatch by computed
+        // display so they use the same algorithm as principal boxes.
         if display.is_flex_container() {
             return compute_flexbox_layout(self, node_id, inputs);
         }
@@ -2299,6 +2270,7 @@ where
             .inline_layout
             .take()
             .unwrap_or_else(|| Box::new(empty_inline_context(id)));
+        let text_mode = inline_context.text_mode;
         // Reuse one mutable Parley paragraph throughout the ordinary
         // intrinsic -> final sequence. A later intrinsic probe clones lazily
         // from the accepted result, and only if Taffy actually invokes the
@@ -2334,6 +2306,7 @@ where
                     known_dimensions,
                     available_space,
                     definite_content_size,
+                    text_mode,
                     alignment,
                     &inline_context,
                     text_layout,
@@ -2353,42 +2326,60 @@ where
             let text_layout = text_layout
                 .as_ref()
                 .expect("an inline measurement must retain its Parley layout");
+            let basis = inputs
+                .constraint_space(writing_mode)
+                .margin_padding_percentage_basis();
             let padding = style
                 .padding()
-                .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
+                .resolve_or_zero(basis, resolve_stylo_calc_value);
             let border = style
                 .border()
-                .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
-            let content_box_height =
-                (output.size.height - padding.top - padding.bottom - border.top - border.bottom)
-                    .max(0.0);
+                .resolve_or_zero(basis, resolve_stylo_calc_value);
+            let inset = padding + border;
+            let content_size = (output.size - inset.sum_axes()).map(|size| size.max(0.0));
             let relative_height_is_definite = !writing_mode.is_horizontal() || definite_size.height;
             let containing_block_size = Size {
-                width: Some(
-                    (output.size.width - padding.left - padding.right - border.left - border.right)
-                        .max(0.0),
-                ),
-                height: relative_height_is_definite.then_some(content_box_height),
+                width: Some(content_size.width),
+                height: relative_height_is_definite.then_some(content_size.height),
             };
             let block_offset = single_subject_block_alignment_offset(
                 Some(style.align_content()),
-                content_box_height - measurement.alignment_block_size,
+                content_size.get_abs(text_mode.block_axis()) - measurement.alignment_block_size,
             );
             measurement.translate_block_axis(block_offset);
+            let block_start = match text_mode {
+                taffy::WritingMode::VerticalRl => inset.right,
+                taffy::WritingMode::VerticalLr => inset.left,
+                _ => inset.top,
+            };
             output.block_content_end =
-                Some(measurement.alignment_block_size + padding.top + border.top + block_offset);
-            output.scrollable_overflow_rect.bottom = output.scrollable_overflow_rect.bottom.max(
-                measurement.scrollable_block_size
-                    + padding.top
-                    + padding.bottom
-                    + block_offset.max(0.0),
+                Some(measurement.alignment_block_size + block_start + block_offset);
+            let block_padding = padding.sum_axes().get_abs(text_mode.block_axis());
+            let overflow_end = if text_mode.is_horizontal() {
+                &mut output.scrollable_overflow_rect.bottom
+            } else {
+                &mut output.scrollable_overflow_rect.right
+            };
+            *overflow_end = overflow_end
+                .max(measurement.scrollable_block_size + block_padding + block_offset.max(0.0));
+
+            // Inline measurement counts from block-start. Taffy stores the
+            // physical offset from the left or top border, before positioning.
+            let physical = |block: f32| {
+                if text_mode.is_block_flow_reversed() {
+                    inset.left + content_size.width - block
+                } else {
+                    block_start + block
+                }
+            };
+            output.set_line_baselines(
+                text_mode,
+                style.contain(),
+                taffy::Baselines {
+                    first: measurement.first_baseline.map(physical),
+                    last: measurement.last_baseline.map(physical),
+                },
             );
-            output.baselines.first = measurement
-                .first_baseline
-                .map(|baseline| baseline + padding.top + border.top);
-            output.baselines.last = measurement
-                .last_baseline
-                .map(|baseline| baseline + padding.top + border.top);
             if measurement.has_non_phantom_line {
                 output.margins_can_collapse_through = false;
             }
@@ -2403,13 +2394,22 @@ where
                 // accepted layout has received its final block alignment.
                 let line_placements = measurement
                     .line_placements
-                    .as_ref()
+                    .as_mut()
                     .expect("final inline layout must retain line placements");
                 if let Some(clamp) = inline_context.line_clamp.as_mut() {
                     clamp.show_marker = measurement.show_clamp_marker;
                 }
-                let fragments =
-                    build_inline_fragments(&inline_context, text_layout, line_placements);
+                let coordinates = crate::inline::InlineCoordinates::for_lines(
+                    text_mode,
+                    content_size.width,
+                    line_placements,
+                );
+                let fragments = build_inline_fragments(
+                    &inline_context,
+                    text_layout,
+                    line_placements,
+                    coordinates,
+                );
                 let content_offset = Point {
                     x: padding.left + border.left,
                     y: padding.top + border.top,
@@ -2419,7 +2419,7 @@ where
                     &fragments,
                     line_placements,
                     content_offset,
-                    containing_block_size.width,
+                    containing_block_size.get_abs(text_mode.inline_axis()),
                 );
                 self.position_inline_objects(
                     &inline_context,
@@ -2427,7 +2427,7 @@ where
                     &measurement,
                     content_offset,
                     containing_block_size,
-                    self.boxes[id].style.direction(),
+                    coordinates,
                 );
                 inline_context.fragments = fragments;
                 inline_context.relative_height_is_definite = relative_height_is_definite;
@@ -2474,6 +2474,7 @@ where
         known_dimensions: Size<Option<f32>>,
         available_space: Size<AvailableSpace>,
         definite_content_size: Size<Option<f32>>,
+        text_mode: taffy::WritingMode,
         alignment: parley::Alignment,
         context: &InlineFormattingContext,
         layout: &mut parley::Layout<crate::stylo_to_parley::TextBrush>,
@@ -2507,9 +2508,13 @@ where
             block_auto_behavior: AutoSizeBehavior::FitContent,
             vertical_margins_are_collapsible: Line::FALSE,
         };
-        child_inputs.parent_size.height = definite_content_size
-            .height
-            .or_else(|| self.inherited_percentage_height_for_children(owner.to_taffy(), inputs));
+        if text_mode.is_horizontal() {
+            child_inputs.parent_size.height = definite_content_size.height.or_else(|| {
+                self.inherited_percentage_height_for_children(owner.to_taffy(), inputs)
+            });
+        } else {
+            child_inputs.parent_size.width = definite_content_size.width;
+        }
         // A float's max-content contribution is measured independently from
         // the finite line slot it will eventually occupy. Final fit-content
         // layout still uses the IFC owner's content width; it must not use
@@ -2528,8 +2533,10 @@ where
         // entire calc expression, including its absolute term (for example
         // `calc(0% + 30px)`). A final definite-width layout still supplies its
         // actual basis here.
-        let percentage_basis =
-            inline_percentage_basis(available_space.width, inputs.sizing_purpose);
+        let percentage_basis = inline_percentage_basis(
+            available_space.get_abs(text_mode.inline_axis()),
+            inputs.sizing_purpose,
+        );
         let mut atomic = vec![None; context.objects.len()];
         let mut atomic_baseline_ascents = vec![None; context.objects.len()];
         let mut structural_edge_contributions =
@@ -2548,7 +2555,7 @@ where
                     let child_output = self.compute_atomic_inline_layout(
                         object.box_id,
                         child_inputs,
-                        margins.left + margins.right,
+                        margins,
                         baseline.is_some()
                             && object.vertical_align.kind == crate::LayoutInlineAlignment::Baseline,
                         measured_sizes.as_deref_mut(),
@@ -2556,22 +2563,18 @@ where
                     if let Some(sizes) = &mut measured_sizes {
                         sizes.insert(object.box_id, child_output.size);
                     }
-                    inline_box.width =
-                        (margins.left + margins.right + child_output.size.width).max(0.0);
-                    inline_box.height =
-                        (margins.top + margins.bottom + child_output.size.height).max(0.0);
+                    let margin_size = text_mode.to_logical(margins.sum_axes() + child_output.size);
+                    inline_box.width = margin_size.inline_size.max(0.0);
+                    inline_box.height = margin_size.block_size.max(0.0);
                     let object_index = usize::try_from(inline_box.id)
                         .expect("Parley returned an inline object id outside usize");
-                    atomic_baseline_ascents[object_index] = baseline
-                        .and_then(|baseline| match baseline {
-                            AtomicInlineBaseline::First => child_output.baselines.first,
-                            AtomicInlineBaseline::Last => child_output.baselines.last,
-                        })
-                        .map(|baseline| margins.top + baseline);
-                    atomic[object_index] = Some(AtomicMeasurement {
+                    let measurement = AtomicMeasurement {
                         output: child_output,
                         margins,
-                    });
+                    };
+                    atomic_baseline_ascents[object_index] =
+                        measurement.baseline_ascent(text_mode, baseline);
+                    atomic[object_index] = Some(measurement);
                 }
                 InlineObjectRole::OutOfFlow => {
                     inline_box.width = 0.0;
@@ -2608,13 +2611,25 @@ where
                     } else {
                         inline_padding_border.1 != 0.0
                     };
-                    let (margin, padding, border) = if physical_left {
-                        (margins.left, padding.left, border.left)
-                    } else {
-                        (margins.right, padding.right, border.right)
+                    let (margin, padding, border) = match (text_mode.is_horizontal(), physical_left)
+                    {
+                        (true, true) => (margins.left, padding.left, border.left),
+                        (true, false) => (margins.right, padding.right, border.right),
+                        (false, true) => (margins.top, padding.top, border.top),
+                        (false, false) => (margins.bottom, padding.bottom, border.bottom),
                     };
                     inline_box.width = (margin + padding + border).max(0.0);
                     inline_box.height = 0.0;
+                    // An opening tag with no advance is a structural marker.
+                    // Giving it its own soft break would strand it after a
+                    // wrapping atom and create an empty fragment on that line.
+                    if logical_start {
+                        inline_box.kind = if inline_box.width == 0.0 {
+                            parley::InlineBoxKind::OutOfFlow
+                        } else {
+                            parley::InlineBoxKind::InFlow
+                        };
+                    }
                     let object_index = usize::try_from(inline_box.id)
                         .expect("Parley returned an inline object id outside usize");
                     structural_edge_contributions[object_index] = InlineEdgeContribution {
@@ -2625,9 +2640,14 @@ where
             }
         }
 
-        let containing_width = known_dimensions
-            .width
-            .or_else(|| available_space.width.into_option())
+        // Parley always consumes an inline advance and returns a stack of
+        // lines. Keep Taffy's constraints physical up to this boundary.
+        let axis = text_mode.inline_axis();
+        let known = text_mode.to_logical(known_dimensions);
+        let available_inline = available_space.get_abs(axis);
+        let containing_width = known
+            .inline_size
+            .or_else(|| available_inline.into_option())
             .unwrap_or_default();
         let (indent, indent_options) = self.boxes[owner].style.text_indent(containing_width);
         layout.set_text_indent(indent, indent_options);
@@ -2636,17 +2656,17 @@ where
         // can be shared by all intrinsic and final probes in this fresh pass.
         let content_widths =
             content_widths_memo.content_widths_for_probe(layout, indent, indent_options);
-        let has_definite_width = known_dimensions.width.is_some()
-            || inputs.known_dimensions.width.is_some()
+        let has_definite_inline = known.inline_size.is_some()
+            || inputs.known_dimensions.get_abs(axis).is_some()
             || self.boxes[owner]
                 .style
                 .numeric()
                 .size()
-                .width
-                .maybe_resolve(inputs.parent_size.width, resolve_stylo_calc_value)
+                .get_abs(axis)
+                .maybe_resolve(inputs.parent_size.get_abs(axis), resolve_stylo_calc_value)
                 .is_some();
         let is_unstretched_flex_or_grid_item = inputs.run_mode == RunMode::PerformLayout
-            && inputs.known_dimensions.width.is_none()
+            && inputs.known_dimensions.get_abs(axis).is_none()
             && self.boxes[owner].layout_parent.is_some_and(|parent| {
                 let display = self.boxes[parent].style.display();
                 display.is_flex_container() || display.is_grid_container()
@@ -2655,8 +2675,9 @@ where
             inputs.sizing_purpose,
             SizingPurpose::IntrinsicContribution | SizingPurpose::ContentProbe
         );
-        let shrink_to_fit = !has_definite_width
-            && (is_floated
+        let shrink_to_fit = !has_definite_inline
+            && (text_mode.is_orthogonal_to(inputs.parent_writing_mode) && !text_mode.is_horizontal()
+                || is_floated
                 // A content-based block parent can probe this IFC with a
                 // finite available width while its own content width is still
                 // unknown. That is an intrinsic contribution, so clamp the
@@ -2686,7 +2707,7 @@ where
         let mut float_max_width: f32 = 0.0;
         let mut left_band: f32 = 0.0;
         let mut right_band: f32 = 0.0;
-        if !matches!(available_space.width, AvailableSpace::Definite(_)) || shrink_to_fit {
+        if !matches!(available_inline, AvailableSpace::Definite(_)) || shrink_to_fit {
             for object in context
                 .objects
                 .iter()
@@ -2724,9 +2745,9 @@ where
         // exceed the containing block. Clamp both known and measured widths:
         // the float slots are nonnegative, and Parley requires each line's
         // available width to be no greater than the paragraph's width.
-        let mut width = known_dimensions
-            .width
-            .unwrap_or_else(|| match available_space.width {
+        let mut width = known
+            .inline_size
+            .unwrap_or_else(|| match available_inline {
                 AvailableSpace::MinContent => content_widths.min.max(float_min_width),
                 AvailableSpace::MaxContent => content_widths.max + float_max_width,
                 // Taffy has already resolved and clamped the content-box
@@ -2742,28 +2763,38 @@ where
             })
             .max(0.0);
         let owner_style = self.boxes[owner].style.numeric();
-        if shrink_to_fit
-            && inputs.sizing_mode == SizingMode::InherentSize
-            && let Some(mut minimum) = owner_style
-                .min_size()
-                .width
-                .maybe_resolve(inputs.parent_size.width, resolve_stylo_calc_value)
-        {
-            // The leaf adapter constrains the outer box after measuring. Its
-            // minimum must also constrain the paragraph before line alignment.
-            if owner_style.box_sizing() == BoxSizing::BorderBox {
-                let basis = inputs
-                    .constraint_space(parent_writing_mode)
-                    .margin_padding_percentage_basis();
-                let padding = owner_style
-                    .padding()
-                    .resolve_or_zero(basis, resolve_stylo_calc_value);
-                let border = owner_style
-                    .border()
-                    .resolve_or_zero(basis, resolve_stylo_calc_value);
-                minimum -= padding.horizontal_axis_sum() + border.horizontal_axis_sum();
+        if shrink_to_fit && inputs.sizing_mode == SizingMode::InherentSize {
+            // Intrinsic probes may have unbounded space even when min/max
+            // sizes constrain the paragraph. Break against the used size.
+            let resolve = |length: taffy::LengthPercentageAuto| {
+                length.maybe_resolve(inputs.parent_size.get_abs(axis), resolve_stylo_calc_value)
+            };
+            let minimum = resolve(owner_style.min_size().get_abs(axis));
+            let maximum = (!text_mode.is_horizontal())
+                .then(|| resolve(owner_style.max_size().get_abs(axis)))
+                .flatten();
+            if minimum.is_some() || maximum.is_some() {
+                let inset = if owner_style.box_sizing() == BoxSizing::BorderBox {
+                    let basis = inputs
+                        .constraint_space(parent_writing_mode)
+                        .margin_padding_percentage_basis();
+                    let padding = owner_style
+                        .padding()
+                        .resolve_or_zero(basis, resolve_stylo_calc_value);
+                    let border = owner_style
+                        .border()
+                        .resolve_or_zero(basis, resolve_stylo_calc_value);
+                    (padding + border).sum_axes().get_abs(axis)
+                } else {
+                    0.0
+                };
+                if let Some(maximum) = maximum {
+                    width = width.min((maximum - inset).max(0.0));
+                }
+                if let Some(minimum) = minimum {
+                    width = width.max((minimum - inset).max(0.0));
+                }
             }
-            width = width.max(minimum.max(0.0));
         }
         // Taffy may feed an intrinsic inline size back through a quantized
         // definite flex/grid constraint, while Parley's content-width and
@@ -2780,9 +2811,9 @@ where
         } else {
             width
         };
-        let max_advance = match available_space.width {
-            AvailableSpace::MaxContent => None,
-            AvailableSpace::MinContent | AvailableSpace::Definite(_) => Some(line_break_width),
+        let max_advance = match available_inline {
+            AvailableSpace::MaxContent if text_mode.is_horizontal() => None,
+            _ => Some(line_break_width),
         };
         let has_inline_float = context
             .objects
@@ -2793,9 +2824,10 @@ where
         let mut float_line_clearances = Vec::new();
         let mut show_clamp_marker = false;
         if has_inline_float
-            || block_context
-                .as_ref()
-                .is_some_and(|context| context.has_floats())
+            || (text_mode.is_horizontal()
+                && block_context
+                    .as_ref()
+                    .is_some_and(|context| context.has_floats()))
         {
             let container_style = self.boxes[owner].style.numeric();
             let padding = container_style
@@ -2895,10 +2927,10 @@ where
         }
         let alignment_block_size = height.max(alignment_float_height);
         InlineMeasurement {
-            size: Size {
-                width,
-                height: known_dimensions.height.unwrap_or(height),
-            },
+            size: text_mode.to_physical(taffy::geometry::LogicalSize {
+                inline_size: width,
+                block_size: known.block_size.unwrap_or(height),
+            }),
             alignment_block_size,
             scrollable_block_size: full_height.max(alignment_block_size),
             show_clamp_marker,
@@ -3102,13 +3134,14 @@ where
         measurement: &InlineMeasurement,
         content_offset: Point<f32>,
         containing_block_size: Size<Option<f32>>,
-        container_direction: InlineDirection,
+        coordinates: crate::inline::InlineCoordinates,
     ) {
-        let flow_start_x = if container_direction == InlineDirection::Rtl {
-            containing_block_size.width.unwrap_or_default()
-        } else {
-            0.0
-        };
+        let flow_start_x =
+            if self.boxes[context.root_style].style.direction() == InlineDirection::Rtl {
+                containing_block_size.width.unwrap_or_default()
+            } else {
+                0.0
+            };
         // Even an empty or clamped paragraph has a static flow start. A
         // positioned line fragment below supplies the more specific anchor.
         if self
@@ -3217,17 +3250,21 @@ where
                 let inset_offset = relative_atomic_inset_offset(
                     self.boxes[object.box_id].style.numeric().inset(),
                     containing_block_size,
-                    container_direction,
+                    &self.boxes[context.root_style].style,
                 );
+                // Project the margin box first. Physical margins and relative
+                // insets move the child without rotating its contents.
+                let rect = coordinates.rect(crate::LayoutRect::new(
+                    positioned.x,
+                    positioned.y + vertical_offset,
+                    positioned.width,
+                    positioned.height,
+                ));
                 self.set_inline_child_layout(
                     object.box_id,
                     Point {
-                        x: content_offset.x + positioned.x + atomic.margins.left + inset_offset.x,
-                        y: content_offset.y
-                            + positioned.y
-                            + atomic.margins.top
-                            + vertical_offset
-                            + inset_offset.y,
+                        x: content_offset.x + rect.x + atomic.margins.left + inset_offset.x,
+                        y: content_offset.y + rect.y + atomic.margins.top + inset_offset.y,
                     },
                     &atomic.output,
                     object_index,
@@ -3243,18 +3280,18 @@ where
         location: Point<f32>,
         output: &LayoutOutput,
         order: usize,
-        parent_width: Option<f32>,
+        percentage_basis: Option<f32>,
     ) {
         let style = self.boxes[child].style.numeric();
         let padding = style
             .padding()
-            .resolve_or_zero(parent_width, resolve_stylo_calc_value);
+            .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
         let border = style
             .border()
-            .resolve_or_zero(parent_width, resolve_stylo_calc_value);
+            .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
         let margin = style
             .margin()
-            .resolve_or_zero(parent_width, resolve_stylo_calc_value);
+            .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
         self.boxes[child].unrounded_layout = Layout {
             order: u32::try_from(order).unwrap_or(u32::MAX),
             location,
@@ -3301,6 +3338,28 @@ enum AtomicInlineBaseline {
 struct AtomicMeasurement {
     output: LayoutOutput,
     margins: taffy::Rect<f32>,
+}
+
+impl AtomicMeasurement {
+    /// Measure from line-over: the top margin edge in horizontal text and
+    /// the right margin edge in both vertical modes.
+    fn baseline_ascent(
+        &self,
+        mode: taffy::WritingMode,
+        kind: Option<AtomicInlineBaseline>,
+    ) -> Option<f32> {
+        let baselines = self.output.line_baselines(mode);
+        let offset = match kind {
+            Some(AtomicInlineBaseline::First) => baselines.first,
+            Some(AtomicInlineBaseline::Last) => baselines.last,
+            None => None,
+        };
+        if mode.is_horizontal() {
+            offset.map(|y| self.margins.top + y)
+        } else {
+            offset.map(|x| self.margins.right + self.output.size.width - x)
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -3398,6 +3457,8 @@ fn empty_inline_context(root_style: LayoutBoxId) -> InlineFormattingContext {
     InlineFormattingContext {
         text: "".into(),
         root_style,
+        text_mode: taffy::WritingMode::HorizontalTb,
+        central_baseline: false,
         measurement_layout: Some(parley::Layout::default()),
         laid_out: None,
         relative_height_is_definite: false,
@@ -3407,9 +3468,10 @@ fn empty_inline_context(root_style: LayoutBoxId) -> InlineFormattingContext {
         source_map: Vec::new(),
         selection: None,
         objects: Vec::new(),
-        font_metrics: Vec::new(),
+        style_struts: Vec::new(),
         parent_strut: None,
         uses_quirks_line_height: false,
+        suppress_box_wraps: false,
         root_includes_used_font_metrics: false,
         style_parents: Vec::new(),
         repaint_brushes: None,
@@ -3532,6 +3594,8 @@ mod measurement_tests;
 
 #[cfg(test)]
 mod tests {
+    mod block_subtree;
+
     use super::{inline_percentage_basis, round_layout_to_css_subpixels};
     use crate::{LayoutBoxKind, LayoutDisplay, LayoutWorld, PaintColor, ResolvedLayoutStyle};
     use style::Atom;

@@ -1,0 +1,311 @@
+use super::*;
+use crate::web_api_interfaces;
+use moli_geometry::DomMatrixComponents;
+use moli_webapi::geometry as geometry_runtime;
+
+mod arguments;
+use indexed::{ITEMS_SLOT, items as components};
+mod matrix;
+mod reification;
+mod serialization;
+
+pub(super) use reification::{from_native, from_native_component, from_specified, snapshot};
+pub(super) use serialization::serialize;
+
+const OPERANDS_SLOT: &str = "__moliCssTransformOperands";
+const KIND_SLOT: &str = "__moliCssTransformKind";
+const IS_2D_SLOT: &str = "__moliCssTransformIs2D";
+
+impl Kind {
+    fn fixed_dimension(self) -> Option<bool> {
+        match self {
+            Self::Skew | Self::SkewX | Self::SkewY => Some(true),
+            Self::Perspective => Some(false),
+            _ => None,
+        }
+    }
+}
+
+macro_rules! components {
+    ($($spec:ident: $kind:ident, $interface:ident, $object:ident, $prototype:ident, $length:literal,
+        { $($name:ident => $getter:ident, $setter:ident);+ });+ $(;)?) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub(in crate::context_bootstrap) enum Kind { $($kind,)+ }
+
+        class_templates!(stored CssTransform, $($spec: $kind, $interface, $object, $prototype, $length);+);
+        $(
+            #[derive(WebApiObject)]
+            #[webapi(interface = web_api_interfaces::$interface)]
+            struct $object<'s> {
+                #[webapi(slot = OPERANDS_SLOT)]
+                operands: v8::Local<'s, v8::Array>,
+                #[webapi(slot = IS_2D_SLOT)]
+                is_2d: bool,
+                #[webapi(slot = KIND_SLOT)]
+                kind: u32,
+            }
+            impl $object<'_> {
+                fn construct<'s>(
+                    scope: &mut v8::PinScope<'s, '_>,
+                    args: v8::FunctionCallbackArguments<'s>,
+                    mut rv: v8::ReturnValue<'_, v8::Value>,
+                ) {
+                    let Some((operands, is_2d)) = arguments::constructor(scope, &args, Kind::$kind) else { return; };
+                    $object::new(operands, is_2d, Kind::$kind as u32)
+                        .initialize(scope, args.this()).expect("CSS transform should initialize");
+                    rv.set(args.this().into());
+                }
+            }
+
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
+            struct $prototype {
+                $(#[webapi(accessor_property, getter = $getter, setter = $setter)] $name: (),)+
+            }
+        )+
+
+        fn bind_component<'s>(
+            scope: &mut v8::PinScope<'s, '_>,
+            kind: Kind,
+            items: v8::Local<'s, v8::Array>,
+            is_2d: bool,
+        ) -> v8::Local<'s, v8::Object> {
+            match kind {
+                $(Kind::$kind => $object::new(items, is_2d, kind as u32).bind(scope),)+
+            }.expect("CSS transform should bind")
+        }
+    };
+}
+
+components! {
+    TRANSLATE: Translate, CSSTranslate, TranslateDeclaration, TranslatePrototype, 2, {
+        x => first_getter, first_setter;
+        y => second_getter, second_setter;
+        z => third_getter, third_setter
+    };
+    ROTATE: Rotate, CSSRotate, RotateDeclaration, RotatePrototype, 1, {
+        x => first_getter, first_setter;
+        y => second_getter, second_setter;
+        z => third_getter, third_setter;
+        angle => fourth_getter, fourth_setter
+    };
+    SCALE: Scale, CSSScale, ScaleDeclaration, ScalePrototype, 2, {
+        x => first_getter, first_setter;
+        y => second_getter, second_setter;
+        z => third_getter, third_setter
+    };
+    SKEW: Skew, CSSSkew, SkewDeclaration, SkewPrototype, 2, {
+        ax => first_getter, first_setter;
+        ay => second_getter, second_setter
+    };
+    SKEW_X: SkewX, CSSSkewX, SkewXDeclaration, SkewXPrototype, 1, {
+        ax => first_getter, first_setter
+    };
+    SKEW_Y: SkewY, CSSSkewY, SkewYDeclaration, SkewYPrototype, 1, {
+        ay => first_getter, first_setter
+    };
+    PERSPECTIVE: Perspective, CSSPerspective, PerspectiveDeclaration, PerspectivePrototype, 1, {
+        length => first_getter, first_setter
+    };
+    MATRIX_COMPONENT: Matrix, CSSMatrixComponent, MatrixDeclaration, MatrixPrototype, 1, {
+        matrix => first_getter, first_setter
+    };
+}
+
+#[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::CSSTransformValue)]
+struct TransformValueDeclaration<'s> {
+    #[webapi(slot = ITEMS_SLOT)]
+    components: v8::Local<'s, v8::Array>,
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CSSTransformComponent, enumerable, signature)]
+struct ComponentPrototype {
+    #[webapi(name = "is2D", accessor_property, getter = is_2d_getter, setter = is_2d_setter)]
+    is_2d: (),
+    #[webapi(method = "toMatrix", callback = matrix::component_callback, length = 0)]
+    to_matrix: (),
+    #[webapi(method = "toString", callback = serialization::component_callback, length = 0)]
+    to_string: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CSSTransformValue, enumerable, signature)]
+struct ValuePrototype {
+    #[webapi(accessor_property, getter = length_getter)]
+    length: (),
+    #[webapi(name = "is2D", accessor_property, getter = value_is_2d_getter)]
+    is_2d: (),
+    #[webapi(method = "toMatrix", callback = matrix::value_callback, length = 0)]
+    to_matrix: (),
+    #[webapi(intrinsic_data_property = v8::Intrinsic::ArrayProtoEntries)]
+    entries: (),
+    #[webapi(intrinsic_data_property = v8::Intrinsic::ArrayProtoKeys)]
+    keys: (),
+    #[webapi(intrinsic_data_property = v8::Intrinsic::ArrayProtoValues)]
+    values: (),
+    #[webapi(intrinsic_data_property = v8::Intrinsic::ArrayProtoForEach)]
+    for_each: (),
+    #[webapi(intrinsic_data_property = v8::Intrinsic::ArrayProtoValues, symbol = "iterator")]
+    iterator: (),
+}
+
+pub(super) fn install<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+    name: &str,
+) {
+    let prototype = template.prototype_template(scope);
+    match name {
+        "CSSTransformValue" => {
+            ValuePrototype::initialize_prototype_template(scope, prototype);
+            indexed::install(template.instance_template(scope));
+        }
+        "CSSTransformComponent" => {
+            ComponentPrototype::initialize_prototype_template(scope, prototype)
+        }
+        _ => install_class(scope, prototype, name),
+    }
+}
+
+fn operands<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Array>> {
+    v8::Local::try_from(get_private_object(scope, object, OPERANDS_SLOT)?).ok()
+}
+
+fn item<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    items: v8::Local<'s, v8::Array>,
+    index: u32,
+) -> Option<v8::Local<'s, v8::Object>> {
+    v8::Local::try_from(items.get_index(scope, index)?).ok()
+}
+fn is_2d<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> bool {
+    get_private_value(scope, object, IS_2D_SLOT).is_some_and(|value| value.is_true())
+}
+
+fn is_2d_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    rv.set_bool(is_2d(scope, args.this()));
+}
+fn is_2d_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if kind(scope, args.this()).is_some_and(|kind| kind.fixed_dimension().is_none()) {
+        let value = v8::Boolean::new(scope, args.get(0).boolean_value(scope));
+        set_private_value(scope, args.this(), IS_2D_SLOT, value.into());
+    }
+}
+fn length_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if let Some(items) = components(scope, args.this()) {
+        rv.set_uint32(items.length());
+    }
+}
+fn value_is_2d_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if let Some(items) = components(scope, args.this()) {
+        rv.set_bool(
+            (0..items.length())
+                .all(|i| item(scope, items, i).is_some_and(|component| is_2d(scope, component))),
+        );
+    }
+}
+
+macro_rules! operand_callbacks {
+    ($getter:ident, $setter:ident, $index:expr) => {
+        fn $getter<'s>(
+            scope: &mut v8::PinScope<'s, '_>,
+            args: v8::FunctionCallbackArguments<'s>,
+            mut rv: v8::ReturnValue<'_, v8::Value>,
+        ) {
+            if let Some(value) =
+                operands(scope, args.this()).and_then(|items| items.get_index(scope, $index))
+            {
+                rv.set(value);
+            }
+        }
+        fn $setter<'s>(
+            scope: &mut v8::PinScope<'s, '_>,
+            args: v8::FunctionCallbackArguments<'s>,
+            _rv: v8::ReturnValue<'_, v8::Value>,
+        ) {
+            arguments::set_operand(scope, args.this(), $index, args.get(0));
+        }
+    };
+}
+operand_callbacks!(first_getter, first_setter, 0);
+operand_callbacks!(second_getter, second_setter, 1);
+operand_callbacks!(third_getter, third_setter, 2);
+operand_callbacks!(fourth_getter, fourth_setter, 3);
+
+pub(super) struct Component<'s>(pub(super) v8::Local<'s, v8::Object>);
+impl<'s> webidl::WebIdlConverter<'s> for Component<'s> {
+    type Options = ();
+    fn convert(
+        scope: &mut v8::PinScope<'s, '_>,
+        value: v8::Local<'s, v8::Value>,
+        context: webidl::Context,
+        _: &Self::Options,
+    ) -> Result<Self, webidl::WebIdlError> {
+        arguments::interface(
+            scope,
+            value,
+            web_api_interfaces::CSSTransformComponent::is_instance,
+            context,
+        )
+        .map(Self)
+    }
+}
+
+pub(in crate::context_bootstrap) fn css_transform_value_constructor_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !args.is_construct_call() || args.length() == 0 {
+        throw_type_error(
+            scope,
+            "CSSTransformValue requires new and a sequence of components",
+        );
+        return;
+    }
+    let items = match webidl::convert::<webidl::Sequence<Component<'s>>>(
+        scope,
+        args.get(0),
+        webidl::Context::argument("CSSTransformValue", 1),
+    ) {
+        Ok(values) => values.0,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    if items.is_empty() {
+        throw_type_error(scope, "CSSTransformValue requires at least one component");
+        return;
+    }
+    let items = items
+        .into_iter()
+        .map(|item| item.0.into())
+        .collect::<Vec<_>>();
+    let items = v8::Array::new_with_elements(scope, &items);
+    TransformValueDeclaration::new(items)
+        .initialize(scope, args.this())
+        .expect("CSSTransformValue should initialize");
+    rv.set(args.this().into());
+}

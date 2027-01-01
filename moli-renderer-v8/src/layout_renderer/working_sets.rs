@@ -23,6 +23,7 @@ pub(crate) struct DocumentLayout {
     pub(crate) published: Option<PublishedDocumentLayout>,
     work: Option<DocumentLayoutWork>,
     pub(crate) resource_revision: u64,
+    pub(crate) animation_revision: u64,
     /// Measurements from the current inputs for Lazy SVG DOM queries.
     pub(crate) svg_viewports: Option<Box<SvgViewportSample>>,
 }
@@ -376,6 +377,7 @@ impl DocumentLayoutRevisions {
 pub(crate) struct NativeLayoutWorkingSetMetrics {
     pub(crate) box_count: usize,
     pub(crate) retained_box_count: usize,
+    pub(crate) retained_numeric_layout_hits: usize,
     pub(crate) retained_inline_layout_hits: usize,
 }
 
@@ -385,6 +387,7 @@ impl NativeLayoutWorkingSetMetrics {
         Self {
             box_count: pass.metrics().box_count,
             retained_box_count: pass.metrics().retained_box_count,
+            retained_numeric_layout_hits: pass.metrics().retained_numeric_layout_hits,
             retained_inline_layout_hits: pass.retained_inline_layout_hits(),
         }
     }

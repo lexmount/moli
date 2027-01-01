@@ -1604,6 +1604,41 @@ fn custom_element_registry_initialize_overwrites_null_descendant_associations() 
 }
 
 #[test]
+fn document_factories_reject_another_windows_global_registry() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-factories-reject-another-windows-global.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                for (const [owner, other] of [[window, child], [child, window]]) {
+                    const doc = owner.document;
+                    const methods = other.Document.prototype;
+                    for (const create of [
+                        options => methods.createElement.call(doc, "div", options),
+                        options => methods.createElementNS.call(doc, "http://www.w3.org/1999/xhtml", "div", options),
+                    ]) {
+                        const error = caught(() => create({customElementRegistry: other.customElements}));
+                        check(error instanceof other.DOMException && error.name === "NotSupportedError", "foreign");
+                        const result = create({customElementRegistry: owner.customElements});
+                        check(result.customElementRegistry === owner.customElements, "owner registry");
+                    }
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn global_registry_options_reject_other_document_targets() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
@@ -1722,4 +1757,53 @@ fn fragment_adoption_keeps_nested_registry_boundaries_across_documents() {
         )
         .expect("fragment registry probe should evaluate");
     assert_eq!(result, "[[true,true,true,true],true,true,true]");
+}
+
+#[test]
+fn parsed_shadow_roots_keep_owner_document_registries_in_scoped_contexts() {
+    let mut vm = new_storage_test_vm("https://parser-registry-associations.test/");
+    let result = vm
+        .eval(include_str!("parser_registry_associations.js"))
+        .expect("parser-created registry associations should remain observable");
+    let result: serde_json::Value = serde_json::from_str(&result).expect("registry facts JSON");
+    let rows = result["rows"].as_array().expect("registry rows");
+    assert_eq!(rows.len(), 12);
+    for row in rows {
+        for fact in ["before", "nullElement", "contextRegistry", "retained"] {
+            assert_eq!(row[fact], true, "{fact}: {row}");
+        }
+    }
+}
+
+#[test]
+fn document_write_preserves_the_constructed_template_and_the_target_range() {
+    let mut vm = new_storage_test_vm("https://template-registry.test/");
+    let result = vm.eval(
+        r#"
+        (() => {
+          const frame = document.createElement('iframe');
+          (document.body || document.documentElement || document).appendChild(frame);
+          const win = frame.contentWindow;
+          const doc = frame.contentDocument;
+          let constructed;
+          class PreservedTemplate extends win.HTMLTemplateElement {
+            constructor() {
+              super();
+              constructed = this;
+            }
+          }
+          win.customElements.define('preserved-template', PreservedTemplate, { extends: 'template' });
+          doc.open();
+          doc.write('<!doctype html><body><svg><?start name="items"><g/><?end></svg>');
+          doc.write('<template is="preserved-template" for="items"><circle/></template>');
+          doc.close();
+          return JSON.stringify([
+            constructed === doc.querySelector('template'),
+            doc.querySelector('svg').firstElementChild.localName,
+            constructed.content.firstElementChild.namespaceURI === 'http://www.w3.org/1999/xhtml'
+          ]);
+        })()
+        "#,
+    ).expect("parse a customized template through document.write");
+    assert_eq!(result, r#"[true,"g",true]"#);
 }

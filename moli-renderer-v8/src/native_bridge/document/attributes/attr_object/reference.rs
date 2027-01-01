@@ -7,7 +7,6 @@ use crate::native_bridge::wrapped_handle_value_for_receiver;
 use crate::util::{v8_string_from_utf16_units, v8_string_to_u16_string};
 use crate::web_api_interfaces;
 use moli_v8_util::get_private_object;
-use moli_webapi_declare::WebApiInstance;
 
 /// Read an Attr's internal identity and value without invoking author methods
 /// on its owner. Attached values live in the native Element; detached values
@@ -80,15 +79,16 @@ impl<'s> AttrReference<'s> {
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
         let instance = web_api_interfaces::Attr::DESCRIPTOR.resolve_instance(scope, object)?;
-        Self::from_instance(scope, instance)
+        Self::from_node_target(scope, instance.target())
     }
 
-    pub(in crate::native_bridge) fn from_instance(
+    // The binding has already checked Node (or Attr). Only an actual Attr
+    // owns the private state installed by AttrObjectDeclaration.
+    pub(in crate::native_bridge) fn from_node_target(
         scope: &mut v8::PinScope<'s, '_>,
-        instance: WebApiInstance<'s>,
+        object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
-        let object = instance.target();
-        let state = attr_state_object(scope, object)?;
+        let state = get_private_object(scope, object, ATTR_STATE_SLOT)?;
         Some(Self {
             object,
             state,

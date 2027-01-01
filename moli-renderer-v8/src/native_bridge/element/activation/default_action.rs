@@ -9,7 +9,7 @@ pub(crate) use devtools::{
 use crate::context_bootstrap::selection_value_for_window;
 use crate::dom::{
     forms::{ButtonTypeState, InputType},
-    native::{Element, Node},
+    native::{Element, FragmentTarget, Node, select_display_size},
 };
 use crate::util::{
     call_object_method, node_wrapper_from_handle, object_number_property,
@@ -29,8 +29,9 @@ use moli_page_types::NavigationHistoryMutation;
 
 use super::super::super::PageScriptHost;
 use super::super::forms::{
-    FormAssociatedResetCallbackTiming, dispatch_form_reset_event, is_dialog_command,
-    normalized_button_command, popover_command_action, reset_form_default_action,
+    FormAssociatedResetCallbackTiming, apply_input_step, dispatch_form_reset_event,
+    is_dialog_command, normalized_button_command, number_step_direction, popover_command_action,
+    reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -41,8 +42,8 @@ use super::super::{
     form_associated_form_owner, is_disabled_form_control, is_focusable, is_valid_submit_button,
     label_activation_control_handle, perform_popover_invoker_default_action,
     perform_summary_click_default_action, resolved_reflected_element_attribute_handle,
-    scroll_node_into_view_at_start, set_reflected_boolean_attribute, submit_form_with_submit_event,
-    update_focus,
+    scroll_document_to_start, scroll_node_into_view_at_start, set_reflected_boolean_attribute,
+    submit_form_with_submit_event, update_focus,
 };
 use super::targets::{
     SpecialBrowsingContextTarget, browsing_context_window_for_dispatch_scope,
@@ -62,9 +63,8 @@ fn call_node_contains(
     let Ok(contains) = v8::Local::<v8::Function>::try_from(contains) else {
         return false;
     };
-    contains
-        .call(scope, target.into(), &[candidate.into()])
-        .is_some_and(|value| value.boolean_value(scope))
+    moli_v8_util::js::pending::call(scope, contains, target.into(), &[candidate.into()])
+        .is_ok_and(|value| value.boolean_value(scope))
 }
 
 fn window_selection<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
@@ -85,7 +85,12 @@ fn collapse_selection_to(
         return;
     };
     let offset = v8::Integer::new_from_unsigned(scope, offset);
-    let _ = collapse.call(scope, selection.into(), &[node.into(), offset.into()]);
+    let _ = moli_v8_util::js::pending::call(
+        scope,
+        collapse,
+        selection.into(),
+        &[node.into(), offset.into()],
+    );
 }
 
 fn selected_text_node_range<'s>(
@@ -684,7 +689,7 @@ fn click_handle_internal(
             coordinates.client_y,
             button,
             modifiers,
-            user_initiated,
+            source,
             &pending_child_navigations_before_default,
         );
         return input_dispatch_outcome_after_click(
@@ -745,7 +750,7 @@ fn click_handle_internal(
             coordinates.client_y,
             button,
             modifiers,
-            user_initiated,
+            source,
             &pending_child_navigations_before_default,
         );
         return input_dispatch_outcome_after_click(
@@ -793,7 +798,7 @@ fn click_handle_internal(
                         coordinates.client_y,
                         button,
                         modifiers,
-                        user_initiated,
+                        source,
                         &pending_child_navigations_before_click,
                     ),
                     ClickActivationDefaultAction::LabelControl(control) => {
@@ -920,6 +925,7 @@ pub(crate) fn dispatched_click_activation_target(
             }
             EventTargetHandle::Window
             | EventTargetHandle::ChildWindow(_)
+            | EventTargetHandle::PopupWindow(_)
             | EventTargetHandle::Node(_) => None,
         })
 }
@@ -1096,7 +1102,7 @@ pub(crate) fn perform_click_default_action_for_dispatched_event(
         y,
         button,
         modifiers,
-        false,
+        ClickEventSource::Script,
         &[],
     );
 }
@@ -1258,9 +1264,10 @@ fn perform_click_default_action(
     y: f64,
     button: i32,
     modifiers: u8,
-    user_initiated: bool,
+    source: ClickEventSource<'_>,
     pending_child_navigations_before_default: &[(DomHandle, ChildBrowsingContextBootstrap)],
 ) -> Option<RendererPendingDownloadActivation> {
+    let user_initiated = source.is_trusted();
     let runtime = unsafe { &*runtime_ptr };
     if element_is_anchor_with_href(runtime, handle) {
         return anchor_click_default_action(
@@ -1273,7 +1280,7 @@ fn perform_click_default_action(
             pending_child_navigations_before_default,
         );
     }
-    if perform_option_click_default_action(scope, runtime_ptr, handle, user_initiated) {
+    if perform_option_click_default_action(scope, runtime_ptr, handle, button, modifiers, source) {
         return None;
     }
     if perform_summary_click_default_action(scope, runtime_ptr, handle) {
@@ -1353,7 +1360,7 @@ fn perform_click_default_action(
     if dispatch_button_command_event_if_needed(scope, runtime_ptr, handle) {
         return None;
     }
-    if apply_button_popover_action_if_needed(scope, runtime_ptr, handle) {
+    if apply_form_control_popover_action_if_needed(scope, runtime_ptr, handle) {
         return None;
     }
     if perform_popover_invoker_default_action(scope, runtime_ptr, handle) {
@@ -1366,7 +1373,9 @@ fn perform_option_click_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    user_initiated: bool,
+    button: i32,
+    modifiers: u8,
+    source: ClickEventSource<'_>,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     let Some(select_handle) = runtime.dom_host().option_nearest_ancestor_select(handle) else {
@@ -1376,29 +1385,40 @@ fn perform_option_click_default_action(
     {
         return true;
     }
-    let was_selected = runtime
-        .dom_host()
-        .select_selected_option_elements(select_handle)
-        .contains(&handle);
-    let is_multiple = runtime.dom_host().has_attribute(select_handle, "multiple");
-    let mut changed = false;
-    {
+    let Some(select) = runtime.dom_host().dom().element(select_handle) else {
+        return false;
+    };
+    let is_multiple = select.has_attribute("multiple");
+    // A plain mouse click in a list box replaces the whole selection,
+    // even if the clicked option was already one of the selected options.
+    let replace_selection = is_multiple
+        && button == 0
+        && modifiers == 0
+        && matches!(
+            source,
+            ClickEventSource::Pointer {
+                pointer_type: "mouse",
+                ..
+            }
+        )
+        && select_display_size(select) != 1;
+    let changed = {
         let runtime = unsafe { &mut *runtime_ptr };
-        if is_multiple {
-            changed = runtime.set_selected_state(scope, runtime_ptr, handle, !was_selected);
-        } else if !was_selected {
-            let options = runtime.dom_host().select_option_elements(select_handle);
-            changed = runtime.apply_select_option_states(
-                scope,
-                runtime_ptr,
-                select_handle,
-                options.into_iter().map(|option| (option, option == handle)),
-            );
-        }
-        if user_initiated {
+        let changed = if is_multiple && !replace_selection {
+            let was_selected = runtime
+                .dom_host()
+                .dom()
+                .element(handle)
+                .is_some_and(Element::selected);
+            runtime.set_selected_state(scope, runtime_ptr, handle, !was_selected)
+        } else {
+            runtime.pick_select_option(scope, runtime_ptr, select_handle, handle)
+        };
+        if source.is_trusted() {
             runtime.set_user_validity(select_handle, true);
         }
-    }
+        changed
+    };
     if changed {
         if let Some(event) = construct_simple_event(scope, "input", true, false, true) {
             let _ = dispatch_public_event(scope, runtime_ptr, select_handle, event);
@@ -1446,6 +1466,19 @@ fn dispatch_button_command_event_if_needed(
     if is_dialog_command(&command) && !runtime.dom_host().is_html_element_named(target, "dialog") {
         return true;
     }
+    let step = number_step_direction(&command);
+    let is_number = |runtime: &PageScriptHost| {
+        runtime
+            .dom_host()
+            .node(target)
+            .and_then(Node::as_element)
+            .is_some_and(|element| {
+                element.is_html_input() && element.input_type() == InputType::Number
+            })
+    };
+    if step.is_some() && !is_number(runtime) {
+        return true;
+    }
     let popover_action = popover_command_action(&command);
     // A listener can add or remove the popover attribute during dispatch.
     // Only the default action needs a live popover.
@@ -1464,9 +1497,24 @@ fn dispatch_button_command_event_if_needed(
     let Some(event) = construct_command_event(scope, &command, source.into()) else {
         return popover_action.is_some();
     };
-    if dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
-        && let Some(action) = popover_action
-    {
+    if !dispatch_public_event(scope, runtime_ptr, target, event).allows_default() {
+        return true;
+    }
+    if let Some(direction) = step {
+        // Command listeners can change the target type, mutability, or step.
+        let runtime = unsafe { &mut *runtime_ptr };
+        if runtime.dom_host().is_connected(target)
+            && is_number(runtime)
+            && runtime
+                .dom_host()
+                .get_attribute(target, "readonly")
+                .is_none()
+            && !is_disabled_form_control(runtime, target)
+        {
+            // No allowed step means no default action.
+            let _ = apply_input_step(runtime, target, direction, 1.0);
+        }
+    } else if let Some(action) = popover_action {
         let runtime = unsafe { &*runtime_ptr };
         if runtime.dom_host().is_connected(target)
             && super::super::popover::effective_popover_state(runtime, target).is_some()
@@ -1485,13 +1533,24 @@ fn dispatch_button_command_event_if_needed(
     true
 }
 
-fn apply_button_popover_action_if_needed(
+fn apply_form_control_popover_action_if_needed(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    if !runtime.dom_host().is_html_element_named(handle, "button") {
+    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
+        return false;
+    };
+    if element.is_html_input() {
+        if !matches!(
+            element.input_type(),
+            InputType::Button | InputType::Submit | InputType::Reset | InputType::Image
+        ) {
+            // Other input types reflect the attributes but cannot invoke a popover.
+            return true;
+        }
+    } else if !element.is_html_button() {
         return false;
     }
     let Some(target) = popover_target_element_target(runtime_ptr, handle) else {
@@ -1730,6 +1789,13 @@ fn anchor_click_default_action(
                 .element(handle)
                 .and_then(|element| element.attribute("target"))
                 .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    let document = runtime.dom_host().owner_document_handle(handle)?;
+                    runtime
+                        .dom_host()
+                        .document_base_target_for_handle(document)
+                        .filter(|target| !target.is_empty())
+                })
                 .map(str::to_owned);
             (target, RendererPopupDisposition::Foreground)
         }
@@ -1785,7 +1851,7 @@ fn anchor_download_activation(
         .browser_context_runtime()
         .has_desktop_download_receiver();
     let navigation_initiator = if desktop && matches!(url.scheme(), "http" | "https") {
-        super::targets::hyperlink_download_initiator(scope, runtime_ptr, handle)
+        super::targets::hyperlink_download_initiator(runtime, handle)
     } else {
         None
     };
@@ -1960,7 +2026,9 @@ fn anchor_default_navigation_yields_to_pending_child_navigation(
     runtime
         .child_browsing_context_document_handle(target_handle)
         .map(|document| runtime.document_url_for_handle(document))
-        .is_some_and(|current| same_document_fragment_target(&current, &url))
+        .is_some_and(|current| {
+            url.fragment().is_some() && moli_url::equal_ignoring_fragment(&current, &url)
+        })
 }
 
 fn navigation_owner_window_for_handle<'s>(
@@ -1988,49 +2056,26 @@ fn navigation_owner_window_for_handle<'s>(
     runtime.existing_child_browsing_context_window_wrapper(scope, child_handle)
 }
 
-fn same_document_fragment_target(current: &url::Url, target: &url::Url) -> bool {
-    let mut current_without_fragment = current.clone();
-    current_without_fragment.set_fragment(None);
-    let mut target_without_fragment = target.clone();
-    target_without_fragment.set_fragment(None);
-    current_without_fragment == target_without_fragment && target.fragment().is_some()
-}
-
 pub(crate) fn scroll_to_url_fragment_or_top(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    target_url: &str,
+    document: DomHandle,
+    target_url: &url::Url,
 ) -> Result<(), moli_layout::LayoutError> {
-    let Ok(target_url) = url::Url::parse(target_url) else {
-        return Ok(());
-    };
-    if target_url.fragment().is_none() {
-        crate::window_host::scroll_window_to(scope, runtime_ptr, 0.0, 0.0);
-        return Ok(());
-    }
-    if !scroll_to_document_fragment_target(scope, runtime_ptr, &target_url)? {
-        crate::window_host::scroll_window_to(scope, runtime_ptr, 0.0, 0.0);
+    let fragment = target_url.fragment().unwrap_or_default();
+    let runtime = unsafe { &*runtime_ptr };
+    match runtime
+        .dom_host()
+        .resolve_fragment_target(document, fragment)
+    {
+        Some(FragmentTarget::Element(target)) => {
+            reveal_details_ancestors_for_fragment_target(scope, runtime_ptr, target);
+            scroll_node_into_view_at_start(scope, runtime_ptr, target)?;
+        }
+        Some(FragmentTarget::Top) => scroll_document_to_start(scope, runtime_ptr, document)?,
+        None => {}
     }
     Ok(())
-}
-
-pub(crate) fn scroll_to_document_fragment_target(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    target_url: &url::Url,
-) -> Result<bool, moli_layout::LayoutError> {
-    let Some(fragment) = target_url.fragment() else {
-        return Ok(false);
-    };
-    let fragment = percent_encoding::percent_decode_str(fragment)
-        .decode_utf8_lossy()
-        .into_owned();
-    let Some(target) = document_tree_fragment_target(unsafe { &*runtime_ptr }, &fragment) else {
-        return Ok(false);
-    };
-    reveal_details_ancestors_for_fragment_target(scope, runtime_ptr, target);
-    let _ = scroll_node_into_view_at_start(scope, runtime_ptr, target)?;
-    Ok(true)
 }
 
 fn reveal_details_ancestors_for_fragment_target(
@@ -2048,39 +2093,6 @@ fn reveal_details_ancestors_for_fragment_target(
         }
         set_reflected_boolean_attribute(scope, runtime_ptr, details, "open", true);
     }
-}
-
-fn document_tree_fragment_target(runtime: &PageScriptHost, fragment: &str) -> Option<DomHandle> {
-    let mut stack = Vec::new();
-    let mut current = Some(runtime.dom_host().document_handle());
-    while let Some(handle) = current {
-        if !runtime.dom_host().is_shadow_root(handle)
-            && runtime
-                .dom_host()
-                .node(handle)
-                .and_then(Node::as_element)
-                .is_some_and(|element| element_matches_fragment_target(element, fragment))
-        {
-            return Some(handle);
-        }
-        if let Some(sibling) = runtime.dom_host().next_sibling(handle) {
-            stack.push(sibling);
-        }
-        current = runtime
-            .dom_host()
-            .first_child(handle)
-            .filter(|child| !runtime.dom_host().is_shadow_root(*child))
-            .or_else(|| stack.pop());
-    }
-    None
-}
-
-fn element_matches_fragment_target(element: &Element, fragment: &str) -> bool {
-    element.id().is_some_and(|id| id == fragment)
-        || (element.is_html_element("a")
-            && element
-                .attribute("name")
-                .is_some_and(|name| name == fragment))
 }
 
 pub(in crate::native_bridge) fn navigate_form_target_browsing_context(

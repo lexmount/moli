@@ -26,8 +26,7 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
     // Capture the receiver's owner before conversion can run author code. Popup
     // Navigators share their opener's realm, so the private owner marker is also
     // needed; the ambient dispatch scope belongs to the caller.
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("binding validated Navigator receiver");
+    let receiver = args.this();
     let receiver_context = receiver.get_creation_context(scope);
     let execution_context = receiver_context.and_then(|context| {
         let host_ptr = crate::util::context_host_ptr_from_context_slot(context)?;
@@ -100,7 +99,6 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
     request_headers = filter_headers_for_guard(&request_headers, HeadersGuard::RequestNoCors);
     let request_headers =
         merge_subresource_request_headers(host.extra_http_headers(), &request_headers);
-    let request_body_text = request_body_text(&body);
     let request_cookie_report = observe_subresource_request_cookie_report(
         resource_loader.request_client(),
         &document_url,
@@ -120,8 +118,7 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
         websocket_socket_id: None,
         method: "POST".to_owned(),
         request_headers: request_headers.clone(),
-        request_body: request_body_text.clone(),
-        request_body_bytes: body.clone(),
+        request_body: body.clone(),
         resource_type: SubresourceResourceType::Ping,
         request_cookie_report,
     };
@@ -158,10 +155,11 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
 
     let loader = resource_loader.request_client().clone();
     let request =
-        match Request::new_bytes("POST", resolved_url.as_str(), body, request_headers.clone()) {
+        match Request::new_bytes("POST", resolved_url.as_str(), None, request_headers.clone()) {
             Ok(request) => request
                 .with_initiator_url(&document_url)
                 .with_request_origin(request_origin.clone())
+                .with_body(body)
                 .with_resource_type(RequestResourceType::Beacon)
                 .with_browser_request_metadata(moli_fetch::BrowserRequestMetadata::Beacon)
                 .with_request_mode(RequestMode::NoCors)
@@ -200,7 +198,6 @@ pub(crate) fn navigator_send_beacon_callback<'s>(
         resolved_url,
         "POST".to_owned(),
         request_headers,
-        request_body_text,
     );
     rv.set(v8::Boolean::new(scope, true).into());
 }
@@ -246,7 +243,9 @@ pub(crate) fn send_link_audit_ping(
     }
     let request_headers =
         merge_subresource_request_headers(host.extra_http_headers(), &request_headers);
-    let request_body = Some("PING".to_owned());
+    let request_body = Some(moli_fetch::RequestBody::from(bytes::Bytes::from_static(
+        b"PING",
+    )));
     let request_cookie_report = observe_subresource_request_cookie_report(
         resource_loader.request_client(),
         &document_url,
@@ -266,10 +265,7 @@ pub(crate) fn send_link_audit_ping(
         websocket_socket_id: None,
         method: "POST".to_owned(),
         request_headers: request_headers.clone(),
-        request_body: request_body.clone(),
-        request_body_bytes: request_body
-            .as_ref()
-            .map(|body| bytes::Bytes::copy_from_slice(body.as_bytes())),
+        request_body,
         resource_type: SubresourceResourceType::Ping,
         request_cookie_report,
     };
@@ -349,7 +345,6 @@ pub(crate) fn send_link_audit_ping(
         ping_url,
         "POST".to_owned(),
         request_headers,
-        request_body,
     );
 }
 
@@ -392,7 +387,7 @@ fn window_ping_request_context_for_execution_context(
 fn navigator_beacon_body<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<(Option<bytes::Bytes>, Option<String>)> {
+) -> Option<(Option<moli_fetch::RequestBody>, Option<String>)> {
     if args.length() < 2 || args.get(1).is_null_or_undefined() {
         return Some((None, None));
     }
@@ -409,7 +404,7 @@ fn navigator_beacon_body<'s>(
         webidl::Context::argument("Navigator.sendBeacon", 2),
     ) {
         Ok(Some(body)) => {
-            let bytes = match body.source.into_buffered_bytes(scope) {
+            let bytes = match body.source.into_request_body(scope) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     crate::util::throw_type_error(scope, &error.to_string());
@@ -426,24 +421,22 @@ fn navigator_beacon_body<'s>(
     }
 }
 
-fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
-    body.as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
-}
-
 fn record_beacon_failure(
     host: &mut PageScriptHost,
     info: PendingSubresourceFetchInfo,
     message: String,
 ) {
-    host.record_subresource_network(SubresourceNetworkRecord::failure(
-        info.frame_id,
-        info.document_url,
-        info.url,
-        info.method,
-        info.request_headers,
-        info.request_body,
-        info.resource_type,
-        message,
-    ));
+    host.record_subresource_network(
+        SubresourceNetworkRecord::failure(
+            info.frame_id,
+            info.document_url,
+            info.url,
+            info.method,
+            info.request_headers,
+            info.request_body,
+            info.resource_type,
+            message,
+        )
+        .with_load_metadata(info.load_metadata),
+    );
 }

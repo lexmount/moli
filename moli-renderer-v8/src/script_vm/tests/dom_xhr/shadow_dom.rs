@@ -1,5 +1,10 @@
+#[path = "shadow_dom/split30_cached_registry_serialization.rs"]
+mod split30_cached_registry_serialization;
+
 #[path = "shadow_dom/split30_gethtml_derived_options.rs"]
 mod split30_gethtml_derived_options;
+#[path = "shadow_dom/split30_shadow_related_target.rs"]
+mod split30_shadow_related_target;
 #[path = "shadow_dom/split30_slot_derived_options.rs"]
 mod split30_slot_derived_options;
 
@@ -644,6 +649,33 @@ fn detached_shadow_root_selectors_do_not_cross_nested_shadow_boundaries() {
         r#"{"documentS1Hidden":true,"documentS2Hidden":true,"s1SeesOwnDivs":"s1_id1,s1_id2","s2SeesOwnDivs":"s2_id1,s2_id2","s1S2Hidden":true,"s2S1Hidden":true,"s1All":"s1_id1,p,s1_id2","s1Attr":"p,s1_id2","s1FirstChild":"s1_id1,s1_id2","s1LastChild":"s1_id1,s1_id2","s1OnlyChild":"p","s1Empty":"s1_id2","s1Descendant":"s1_id2","s1Child":"s1_id2","s2Own":true}"#
     );
 }
+#[test]
+fn selector_queries_keep_element_branches_with_pseudo_elements() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const root = document.createElement('section');
+        root.innerHTML = '<span id="first"><b></b></span><i></i>';
+        const first = root.firstChild;
+        const last = root.lastChild;
+        for (const connected of [false, true]) {
+            if (connected) document.body.append(root);
+            const list = 'i, ::before, #first, ::part(label), span';
+            const results = root.querySelectorAll(list);
+            if (results.length !== 2 || results[0] !== first || results[1] !== last) return 'order';
+            if (root.querySelector(list) !== first || !first.matches('::after, #first')) return 'match';
+            if (first.firstChild.closest('::before, span') !== first) return 'closest';
+            if (root.querySelector('::before, i::after') !== null) return 'pseudo';
+            try { root.querySelector('span, ::unknown'); return 'syntax'; }
+            catch (e) { if (e.name !== 'SyntaxError') throw e; }
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn detached_selectors_handle_target_inside_not_pseudo_class() {
     let mut vm = new_storage_test_vm("https://detached-selector-target.test/#target");
@@ -2728,6 +2760,78 @@ async fn focused_display_none_blur_listener_sees_updated_focus_state() {
     assert_eq!(sync_state, "none|true|true");
     assert_eq!(blur_state, "block,true,true|block");
 }
+
+#[tokio::test]
+async fn focused_element_blurs_after_it_becomes_inert() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let url = url::Url::parse("https://dynamic-inert-focus-fixup.test/").unwrap();
+    let mut vm = PageVmTaskExecutorTestHarness::new(url, &loader);
+
+    let direct_sync_state = vm
+        .eval(
+            r#"
+(() => {
+  const html = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || html.appendChild(document.createElement('body'));
+  const wrapper = document.createElement('div');
+  const input = document.createElement('input');
+  wrapper.appendChild(input);
+  body.appendChild(wrapper);
+  globalThis.__dynamicInertFocus = { wrapper, input, blurCount: 0 };
+  input.addEventListener('blur', () => globalThis.__dynamicInertFocus.blurCount++);
+  input.focus();
+  input.inert = true;
+  return [document.activeElement === input, globalThis.__dynamicInertFocus.blurCount].join('|');
+})()
+"#,
+        )
+        .expect("direct inert focus setup should evaluate");
+
+    assert!(
+        vm.run_selected_task_executor_turn(PageSelectedTaskTestSelector::UserInteraction, &loader)
+            .await
+            .expect("direct inert focus-fixup task should run")
+    );
+    let direct_async_state = vm
+        .eval(
+            r#"
+[document.activeElement === document.body, globalThis.__dynamicInertFocus.blurCount].join('|')
+"#,
+        )
+        .expect("direct inert focus-fixup result should evaluate");
+
+    let ancestor_sync_state = vm
+        .eval(
+            r#"
+(() => {
+  const { wrapper, input } = globalThis.__dynamicInertFocus;
+  input.inert = false;
+  input.focus();
+  wrapper.setAttribute('inert', '');
+  return [document.activeElement === input, globalThis.__dynamicInertFocus.blurCount].join('|');
+})()
+"#,
+        )
+        .expect("ancestor inert focus setup should evaluate");
+
+    assert!(
+        vm.run_selected_task_executor_turn(PageSelectedTaskTestSelector::UserInteraction, &loader)
+            .await
+            .expect("ancestor inert focus-fixup task should run")
+    );
+    let ancestor_async_state = vm
+        .eval(
+            r#"
+[document.activeElement === document.body, globalThis.__dynamicInertFocus.blurCount].join('|')
+"#,
+        )
+        .expect("ancestor inert focus-fixup result should evaluate");
+
+    assert_eq!(direct_sync_state, "true|0");
+    assert_eq!(direct_async_state, "true|1");
+    assert_eq!(ancestor_sync_state, "true|1");
+    assert_eq!(ancestor_async_state, "true|2");
+}
 #[test]
 fn scroll_container_focusability_tracks_current_layout() {
     let mut vm = new_storage_test_vm("https://scroll-focusability.test/");
@@ -2820,7 +2924,7 @@ start.focus();
 }
 
 #[test]
-fn caret_position_get_client_rect_declared_prototype_method() {
+fn caret_position_get_client_rect_requires_a_caret_position() {
     let mut vm = new_storage_test_vm("https://caret-position-prototype.test/");
 
     let result = vm
@@ -2829,7 +2933,15 @@ fn caret_position_get_client_rect_declared_prototype_method() {
 (() => {
   const descriptor = Object.getOwnPropertyDescriptor(CaretPosition.prototype, "getClientRect");
   const value = descriptor && descriptor.value;
-  const rect = value.call({});
+  for (const receiver of [null, undefined, {}, document, CaretPosition.prototype,
+                          Object.create(CaretPosition.prototype)]) {
+    try {
+      value.call(receiver);
+      return "accepted an invalid receiver";
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+  }
   return [
     typeof value,
     value && value.name,
@@ -2837,22 +2949,14 @@ fn caret_position_get_client_rect_declared_prototype_method() {
     descriptor && descriptor.enumerable,
     descriptor && descriptor.configurable,
     descriptor && descriptor.writable,
-    /\[native code\]/.test(String(value)),
-    rect instanceof DOMRect,
-    Number.isNaN(rect.x),
-    Number.isNaN(rect.y),
-    Number.isNaN(rect.width),
-    Number.isNaN(rect.height)
+    /\[native code\]/.test(String(value))
   ].join("|");
 })()
 "#,
         )
         .expect("CaretPosition prototype method shape should evaluate");
 
-    assert_eq!(
-        result,
-        "function|getClientRect|0|true|true|true|true|true|true|true|true|true"
-    );
+    assert_eq!(result, "function|getClientRect|0|true|true|true|true");
 }
 
 #[test]
@@ -3155,6 +3259,15 @@ fn child_document_caret_position_uses_srcdoc_geometry() {
   const h1 = frameDoc.querySelector('h1');
   const rect = h1.getBoundingClientRect();
   const pos = frameDoc.caretPositionFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  const childRect = pos.getClientRect();
+  const Rect = window.DOMRect;
+  window.DOMRect = class { constructor() { throw new Error("unexpected global lookup"); } };
+  const borrowedRect = CaretPosition.prototype.getClientRect.call(pos);
+  const secondRect = CaretPosition.prototype.getClientRect.call(pos);
+  if (!(childRect instanceof frame.contentWindow.DOMRect) || !(borrowedRect instanceof Rect) ||
+      borrowedRect === secondRect || borrowedRect.x !== childRect.x ||
+      borrowedRect.y !== childRect.y || borrowedRect.width !== childRect.width ||
+      borrowedRect.height !== childRect.height) return "wrong caret rectangle";
   return [
     rect.width > 0,
     rect.height > 0,
@@ -4232,6 +4345,39 @@ fn declarative_shadow_adopted_stylesheet_placeholder_survives_later_css_module_f
     assert_eq!(after, "1|0");
 }
 #[test]
+fn attach_internals_is_an_html_element_method() {
+    let mut vm = new_parsed_test_vm(
+        "https://attach-internals.test/",
+        "<!doctype html><body><iframe></iframe><svg></svg><math></math>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector("iframe").contentWindow;
+  for (const realm of [window, child]) {
+    const descriptor = Object.getOwnPropertyDescriptor(realm.HTMLElement.prototype, "attachInternals");
+    if (!descriptor?.enumerable || !descriptor.writable || !descriptor.configurable)
+      return "wrong descriptor";
+    const attach = descriptor.value;
+    if (attach.length !== 0 || attach.name !== "attachInternals") return "wrong method";
+    for (const receiver of [realm.Element.prototype, document.querySelector("svg"), document.querySelector("math")]) {
+      if ("attachInternals" in receiver) return "exposed on non-HTML element";
+      try { attach.call(receiver); return "accepted non-HTML receiver"; }
+      catch (error) { if (!(error instanceof realm.TypeError)) throw error; }
+    }
+    try { attach.call(document.body); return "accepted ordinary HTML element"; }
+    catch (error) { if (error.name !== "NotSupportedError") throw error; }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("attachInternals must distinguish non-HTML receivers from unsupported elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn declarative_shadow_root_slot_assignment_reflects_template_attribute() {
     let mut vm = new_storage_test_vm("https://shadow-root-slot-assignment.test/");
 
@@ -4286,8 +4432,8 @@ fn declarative_shadow_root_slot_assignment_reflects_template_attribute() {
     defaultHost.shadowRoot.slotAssignment,
     invalidHost.shadowRoot.slotAssignment,
     closedHost.shadowRoot === null,
-    typeof Element.prototype.attachInternals,
-    Element.prototype.attachInternals.length
+    typeof HTMLElement.prototype.attachInternals,
+    HTMLElement.prototype.attachInternals.length
   ].join('|');
 })()
 "#,
@@ -4570,6 +4716,39 @@ fn child_document_snapshots_expose_declarative_shadow_roots() {
         "true|srcdoc|true||true|write|true||true|NoOpen|true|true|parser"
     );
 }
+
+#[test]
+fn template_shadow_root_reference_target_reflects_a_nullable_dom_string() {
+    let mut vm = new_storage_html_test_vm("https://template-reference-target.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const template = document.createElement('template');
+  const name = 'shadowrootreferencetarget';
+  template.setAttributeNS('urn:other', name, 'foreign');
+  if (template.shadowRootReferenceTarget !== null) return 'absent';
+  template.setAttributeNS(null, name, 'initial');
+  if (template.shadowRootReferenceTarget !== 'initial') return 'from attribute';
+  for (const value of ['', 'a&"雪']) {
+    template.shadowRootReferenceTarget = value;
+    if (template.getAttributeNS(null, name) !== value ||
+        template.shadowRootReferenceTarget !== value) return 'round trip';
+  }
+  for (const value of [null, undefined]) {
+    template.shadowRootReferenceTarget = 'target';
+    template.shadowRootReferenceTarget = value;
+    if (template.hasAttributeNS(null, name) ||
+        template.shadowRootReferenceTarget !== null) return 'removal';
+  }
+  return template.getAttributeNS('urn:other', name);
+})()
+"#,
+        )
+        .expect("template reference target should reflect only the unqualified attribute");
+    assert_eq!(result, "foreign");
+}
+
 #[test]
 fn declarative_shadow_root_reference_target_reflects_template_attribute() {
     let mut vm = new_streamed_parser_test_vm(
@@ -4906,6 +5085,58 @@ fn form_elements_include_face_and_shadow_reference_targets_in_tree_order() {
         "custom-button,owned-input,custom-button-in-shadow;reset-button,nested-input,button-in-shadow;reset-button,new-button-in-shadow,nested-input"
     );
 }
+
+#[test]
+fn button_invoker_properties_reflect_the_host_even_when_its_reference_target_is_missing() {
+    let mut vm = new_parsed_test_vm(
+        "https://shadow-invoker-reflection.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement('div');
+  host.id = 'host';
+  host.popover = 'auto';
+  const root = host.attachShadow({ mode: 'closed', referenceTarget: 'missing' });
+  const target = document.createElement('div');
+  target.id = 'target';
+  target.popover = 'auto';
+  root.append(target);
+  document.body.append(host);
+  const button = document.createElement('button');
+  document.body.append(button);
+
+  for (const [source, attr, prop] of [
+    [button, 'commandfor', 'commandForElement'],
+    [button, 'interestfor', 'interestForElement'],
+    [button, 'popovertarget', 'popoverTargetElement'],
+  ]) {
+    source.setAttribute(attr, host.id);
+    if (source[prop] !== host) return prop + ' via ID';
+    source[prop] = host;
+    if (source[prop] !== host) return prop + ' via setter';
+    host.remove();
+    if (source[prop] !== null) return prop + ' outside scope';
+    document.body.append(host);
+    if (source[prop] !== host) return prop + ' after reinsertion';
+  }
+
+  button.commandForElement = null;
+  button.click();
+  if (host.matches(':popover-open') || target.matches(':popover-open')) return 'invalid action';
+  root.referenceTarget = 'target';
+  button.click();
+  if (!target.matches(':popover-open') || button.popoverTargetElement !== host) return 'valid action';
+  return 'ok';
+})()
+"#,
+        )
+        .expect("invoker reflection and activation should resolve references separately");
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn command_events_follow_reference_target_source_path() {
     let mut vm = new_streamed_parser_test_vm(
@@ -5320,7 +5551,7 @@ fn interest_for_element_focus_popover_respects_reference_target_states() {
         )
         .expect("interestForElement focus popover should respect referenceTarget state");
 
-    assert_eq!(result, "false|1|1");
+    assert_eq!(result, "true|1|1");
 }
 #[test]
 fn tab_key_default_action_follows_shadow_slot_focus_order() {
@@ -6064,7 +6295,7 @@ fn command_for_element_popover_respects_reference_target_states() {
         )
         .expect("commandForElement popover should respect referenceTarget state");
 
-    assert_eq!(result, "true|popover|false||1|1");
+    assert_eq!(result, "true|popover|true||1|1");
 }
 #[test]
 fn popover_commands_share_cancelable_activation_steps() {
@@ -6705,4 +6936,120 @@ fn interaction_event_source_uses_the_current_tree_at_each_read() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn borrowed_shadow_roots_retain_one_observable_adopted_sheet_array() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const root = document.createElement('div').attachShadow({mode:'open'});
+        const other = document.createElement('div').attachShadow({mode:'open'});
+        const sheet = new CSSStyleSheet(), second = new CSSStyleSheet();
+        const list = root.adoptedStyleSheets;
+        const proto = Object.getPrototypeOf(root);
+        Reflect.set(proto, 'adoptedStyleSheets', [sheet], root);
+        if (Reflect.get(proto, 'adoptedStyleSheets', root) !== list || list.length !== 1 || list[0] !== sheet) return 'assignment';
+        Reflect.get(proto, 'adoptedStyleSheets', root).push(second);
+        if (root.adoptedStyleSheets[1] !== second || other.adoptedStyleSheets.length) return 'push';
+        root.adoptedStyleSheets = [];
+        if (list.length || Reflect.get(proto, 'adoptedStyleSheets', root) !== list) return 'clear';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn slot_attribute_mutation_apis_preserve_assignment_and_microtask_order() {
+    let mut vm = new_storage_test_vm("https://slot-attribute-apis.test/");
+    for api in ["property", "attribute", "namespace", "attr-node"] {
+        assert_eq!(
+            vm.eval(&format!(
+                r#"
+        (() => {{
+          if (!document.documentElement) document.appendChild(document.createElement('html'));
+          if (!document.body) document.documentElement.appendChild(document.createElement('body'));
+          const host=document.body.appendChild(document.createElement('div'));
+          const shadow=host.attachShadow({{mode:'open'}});
+          const named=document.createElement('slot');
+          named.name='title';
+          const fallback=document.createElement('slot');
+          shadow.append(named,fallback);
+          const child=host.appendChild(document.createElement('p'));
+          child.setAttribute('slot','');
+          globalThis.__slotApis={{api:'{api}',named,fallback,child,log:[]}};
+          named.addEventListener('slotchange',()=>__slotApis.log.push('title'));
+          fallback.addEventListener('slotchange',()=>__slotApis.log.push('default'));
+          return true;
+        }})()
+        "#
+            ))
+            .unwrap(),
+            "true"
+        );
+        vm.eval("__slotApis.log.length=0").unwrap();
+        assert_eq!(
+            vm.eval(
+                r#"
+        (() => {
+          const {api,child,log}=__slotApis;
+          if (api==='property') child.slot='title';
+          else if (api==='attribute') child.setAttribute('slot','title');
+          else if (api==='namespace') child.setAttributeNS(null,'slot','title');
+          else child.getAttributeNode('slot').value='title';
+          return log.length===0 && child.assignedSlot===__slotApis.named;
+        })()
+        "#
+            )
+            .unwrap(),
+            "true",
+            "{api} synchronous assignment"
+        );
+        assert_eq!(
+            vm.eval("__slotApis.log.join('|')").unwrap(),
+            "default|title",
+            "{api} deferred reassignment order"
+        );
+        vm.eval(
+            r#"
+        __slotApis.log.length=0;
+        __slotApis.child.setAttributeNS('urn:foreign','foreign:slot','other');
+        __slotApis.named.setAttributeNS('urn:foreign','foreign:name','other');
+        "#,
+        )
+        .unwrap();
+        assert_eq!(vm.eval("__slotApis.log.join('|')").unwrap(), "");
+        assert_eq!(
+            vm.eval(
+                r#"
+        __slotApis.child.removeAttributeNS(null,'slot');
+        __slotApis.log.length===0 && __slotApis.child.assignedSlot===__slotApis.fallback
+        "#
+            )
+            .unwrap(),
+            "true"
+        );
+        assert_eq!(
+            vm.eval("__slotApis.log.join('|')").unwrap(),
+            "title|default"
+        );
+        vm.eval(
+            r#"
+        __slotApis.log.length=0;
+        __slotApis.child.setAttributeNS(null,'slot','title');
+        "#,
+        )
+        .unwrap();
+        vm.eval("__slotApis.log.length=0").unwrap();
+        assert_eq!(
+            vm.eval(
+                r#"
+        __slotApis.named.setAttributeNS(null,'name','other');
+        __slotApis.log.length===0 && __slotApis.child.assignedSlot===null
+        "#
+            )
+            .unwrap(),
+            "true"
+        );
+        assert_eq!(vm.eval("__slotApis.log.join('|')").unwrap(), "title");
+    }
 }

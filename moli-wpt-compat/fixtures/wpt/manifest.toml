@@ -2181,7 +2181,7 @@ wait_until = "load"
 timeout_ms = 5000
 suite = "smoke"
 tags = ["fileapi", "drag-and-drop", "datatransfer", "file"]
-notes = "Manual compat port for DataTransferItemList mutation methods: add() rejects duplicate string item types with NotSupportedError while still allowing files of the same MIME type, add()/item()/remove() apply WebIDL conversion, remove() compacts indexed wrappers and synchronizes files/types, and clear() removes both file and string items and updates DataTransfer surface state."
+notes = "Manual compat port for DataTransferItemList mutation methods: add() rejects duplicate string item types with NotSupportedError while still allowing files of the same MIME type, add() and remove() apply WebIDL conversion, the anonymous indexed getter exposes read-only items, remove() compacts indexed wrappers and synchronizes files/types, and clear() removes both file and string items and updates DataTransfer surface state."
 
 [[test]]
 id = "data-transfer-entry-basic"
@@ -17096,18 +17096,18 @@ notes = "Imported upstream WPT Worker constructor URL argument conversion covera
 id = "upstream-workers-constructors-worker-same-origin"
 upstream = "web-platform-tests/workers/constructors/Worker/same-origin.html"
 upstream_commit = "59c8d70847593453e2e611b184d6e9072a527ba0"
-local_path = "upstream/workers/constructors/Worker/same-origin.html"
+local_path = "ported/worker/worker-constructor-same-origin.html"
 type = "testharness"
 global = "window"
 status = "pass"
 wait_until = "load"
 timeout_ms = 5000
 suite = "broad"
-source = "upstream-wpt"
+source = "manual"
 source_path = "workers/constructors/Worker/same-origin.html"
 source_commit = "59c8d70847593453e2e611b184d6e9072a527ba0"
 tags = ["worker", "constructor", "url"]
-notes = "Imported upstream WPT Worker constructor same-origin, data URL, unsupported scheme, and invalid URL rejection coverage."
+notes = "Local port of the pinned constructor test. Cross-origin HTTP(S) URLs throw SecurityError during construction in Chromium. The upstream copy expects an asynchronous event. Preserve the other URL cases and test classic and module workers."
 
 [[test]]
 id = "upstream-workers-constructors-worker-terminate"
@@ -20696,6 +20696,74 @@ source_path = "workers/semantics/xhr/006.html"
 source_commit = "a03603fe9af6230a12f1b2fb2c18a7d003a0d937"
 tags = ["sharedworker", "worker", "xhr", "sync-xhr", "baseurl"]
 notes = "Imported upstream WPT SharedWorker synchronous XMLHttpRequest coverage for resolving relative URLs against the shared worker script directory. Uses the long local timeout because full-workspace nextest can run many fixture servers and worker runtimes concurrently before this window/iframe/SharedWorker chain reports its first subtest."
+
+[[test]]
+id = "upstream-navigation-api-precommit-handler-precommithandler-push"
+upstream = "web-platform-tests/navigation-api/precommit-handler/precommitHandler-push.html"
+upstream_commit = "db95fafd1fcef8428805e41eb5705d444e8c67ce"
+local_path = "upstream/navigation-api/precommit-handler/precommitHandler-push.html"
+type = "testharness"
+global = "window"
+status = "pass"
+wait_until = "load"
+timeout_ms = 5000
+suite = "broad"
+source = "upstream-wpt"
+source_path = "navigation-api/precommit-handler/precommitHandler-push.html"
+source_commit = "db95fafd1fcef8428805e41eb5705d444e8c67ce"
+tags = ["navigation-api", "precommit-handler", "navigation", "history"]
+notes = "Imported upstream WPT test. Keep this in the broad suite until it is proven stable under the Moli harness."
+
+[[test]]
+id = "upstream-navigation-api-precommit-handler-precommithandler-reload"
+upstream = "web-platform-tests/navigation-api/precommit-handler/precommitHandler-reload.html"
+upstream_commit = "db95fafd1fcef8428805e41eb5705d444e8c67ce"
+local_path = "upstream/navigation-api/precommit-handler/precommitHandler-reload.html"
+type = "testharness"
+global = "window"
+status = "pass"
+wait_until = "load"
+timeout_ms = 5000
+suite = "broad"
+source = "upstream-wpt"
+source_path = "navigation-api/precommit-handler/precommitHandler-reload.html"
+source_commit = "db95fafd1fcef8428805e41eb5705d444e8c67ce"
+tags = ["navigation-api", "precommit-handler", "navigation", "history"]
+notes = "Imported upstream WPT test. Keep this in the broad suite until it is proven stable under the Moli harness."
+
+[[test]]
+id = "upstream-navigation-api-precommit-handler-precommithandler-replace"
+upstream = "web-platform-tests/navigation-api/precommit-handler/precommitHandler-replace.html"
+upstream_commit = "db95fafd1fcef8428805e41eb5705d444e8c67ce"
+local_path = "upstream/navigation-api/precommit-handler/precommitHandler-replace.html"
+type = "testharness"
+global = "window"
+status = "pass"
+wait_until = "load"
+timeout_ms = 5000
+suite = "broad"
+source = "upstream-wpt"
+source_path = "navigation-api/precommit-handler/precommitHandler-replace.html"
+source_commit = "db95fafd1fcef8428805e41eb5705d444e8c67ce"
+tags = ["navigation-api", "precommit-handler", "navigation", "history"]
+notes = "Imported upstream WPT test. Keep this in the broad suite until it is proven stable under the Moli harness."
+
+[[test]]
+id = "upstream-navigation-api-precommit-handler-precommithandler-traverse"
+upstream = "web-platform-tests/navigation-api/precommit-handler/precommitHandler-traverse.html"
+upstream_commit = "db95fafd1fcef8428805e41eb5705d444e8c67ce"
+local_path = "upstream/navigation-api/precommit-handler/precommitHandler-traverse.html"
+type = "testharness"
+global = "window"
+status = "pass"
+wait_until = "load"
+timeout_ms = 5000
+suite = "broad"
+source = "upstream-wpt"
+source_path = "navigation-api/precommit-handler/precommitHandler-traverse.html"
+source_commit = "db95fafd1fcef8428805e41eb5705d444e8c67ce"
+tags = ["navigation-api", "precommit-handler", "navigation", "history"]
+notes = "Imported upstream WPT test. Keep this in the broad suite until it is proven stable under the Moli harness."
 
 [[test]]
 id = "testharness-dom-exception-assertions"

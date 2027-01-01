@@ -21,7 +21,7 @@ use super::{
 /// The stable Page source owns ordering and exact authorization metadata. The
 /// V8/DOM payload remains in the PageVm that created this id and can only be
 /// claimed with the complete target below.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct RendererPageChildDocumentScriptReadyTaskId(u64);
 
 impl RendererPageChildDocumentScriptReadyTaskId {
@@ -560,25 +560,31 @@ impl RendererPageChildFrameTaskSender {
         &self,
         target: RendererPageChildRealmMaterializationTarget,
     ) -> Result<(), RendererPageChildFrameTaskRouteClosed> {
-        self.send(RendererPageChildFrameTaskTarget::RealmMaterialization(
-            target,
-        ))
+        self.send(
+            RendererPageChildFrameTaskTarget::RealmMaterialization(target),
+            None,
+        )
     }
 
     pub(crate) fn send_document_script_ready(
         &self,
         target: RendererPageChildDocumentScriptReadyTarget,
     ) -> Result<(), RendererPageChildFrameTaskRouteClosed> {
-        self.send(RendererPageChildFrameTaskTarget::DocumentScriptReady(
-            target,
-        ))
+        self.send(
+            RendererPageChildFrameTaskTarget::DocumentScriptReady(target),
+            None,
+        )
     }
 
     pub(crate) fn send_document_lifecycle(
         &self,
         target: RendererPageChildDocumentLifecycleTarget,
+        continuation: Option<RendererPageTaskReadyMetadata>,
     ) -> Result<(), RendererPageChildFrameTaskRouteClosed> {
-        self.send(RendererPageChildFrameTaskTarget::DocumentLifecycle(target))
+        self.send(
+            RendererPageChildFrameTaskTarget::DocumentLifecycle(target),
+            continuation,
+        )
     }
 
     pub(crate) fn send_host_load(
@@ -586,11 +592,10 @@ impl RendererPageChildFrameTaskSender {
         target: RendererPageChildHostLoadTarget,
         continuation: Option<RendererPageTaskReadyMetadata>,
     ) -> Result<(), RendererPageChildFrameTaskRouteClosed> {
-        let target = RendererPageChildFrameTaskTarget::HostLoad(target);
-        match continuation {
-            Some(ready) => self.send_ready(target, ready),
-            None => self.send(target),
-        }
+        self.send(
+            RendererPageChildFrameTaskTarget::HostLoad(target),
+            continuation,
+        )
     }
 
     pub(crate) fn send_parser_module_root_start(
@@ -634,18 +639,10 @@ impl RendererPageChildFrameTaskSender {
     fn send(
         &self,
         target: RendererPageChildFrameTaskTarget,
+        continuation: Option<RendererPageTaskReadyMetadata>,
     ) -> Result<(), RendererPageChildFrameTaskRouteClosed> {
-        self.send_ready(
-            target,
-            RendererPageTaskReadyMetadata::at(std::time::Instant::now()),
-        )
-    }
-
-    fn send_ready(
-        &self,
-        target: RendererPageChildFrameTaskTarget,
-        ready: RendererPageTaskReadyMetadata,
-    ) -> Result<(), RendererPageChildFrameTaskRouteClosed> {
+        let ready = continuation
+            .unwrap_or_else(|| RendererPageTaskReadyMetadata::at(std::time::Instant::now()));
         let owner = RendererPageChildFrameTaskOwner::new(self.root_document, target);
         self.task_route
             .send_and_signal_if_newly_ready(RendererPageChildFrameTask::new(owner, ready))
@@ -763,7 +760,7 @@ mod tests {
             pending_script_id,
             DomHandle::new(41),
             script,
-            DocumentLoadDelayTokenId(53),
+            crate::frame_owner_model::DocumentLoadDelay::Pending(DocumentLoadDelayTokenId(53)),
         )
     }
 
@@ -796,7 +793,7 @@ mod tests {
             pending_script_id,
             DomHandle::new(43),
             script,
-            DocumentLoadDelayTokenId(61),
+            crate::frame_owner_model::DocumentLoadDelay::Pending(DocumentLoadDelayTokenId(61)),
         )
     }
 

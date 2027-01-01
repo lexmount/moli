@@ -700,6 +700,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "axum-tws"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08bf5c1e7d60af9632c55c23bbfa208d0fe08aa59fcda87216c9119e30a9d6d4"
+dependencies = [
+ "axum-core",
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "http",
+ "hyper",
+ "hyper-util",
+ "sha1_smol",
+ "tokio",
+ "tokio-websockets",
+]
+
+[[package]]
 name = "backtrace"
 version = "0.3.77"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -754,6 +772,24 @@ dependencies = [
  "quote",
  "regex",
  "rustc-hash 1.1.0",
+ "shlex 1.3.0",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "bindgen"
+version = "0.71.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f58bf3d7db68cfbac37cfc485a8d711e87e064c3d0fe0435b92f7a407f9d6b3"
+dependencies = [
+ "bitflags",
+ "cexpr",
+ "clang-sys",
+ "itertools 0.13.0",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustc-hash 2.1.1",
  "shlex 1.3.0",
  "syn 2.0.117",
 ]
@@ -1147,14 +1183,14 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.2.57"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a0dd1ca384932ff3641c8718a02769f1698e7563dc6974ffd03346116310423"
+checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
  "libc",
- "shlex 1.3.0",
+ "shlex 2.0.1",
 ]
 
 [[package]]
@@ -1827,7 +1863,7 @@ dependencies = [
 [[package]]
 name = "curl"
 version = "0.4.51"
-source = "git+https://github.com/lexmount/curl-rust?rev=9001bf8ca19e78e7169af36d15a67d6321b40c57#9001bf8ca19e78e7169af36d15a67d6321b40c57"
+source = "git+https://github.com/lexmount/curl-rust?rev=9d81f73a6086973218ce12611c07e33fe3829dcd#9d81f73a6086973218ce12611c07e33fe3829dcd"
 dependencies = [
  "curl-sys",
  "libc",
@@ -1841,7 +1877,7 @@ dependencies = [
 [[package]]
 name = "curl-sys"
 version = "0.4.91+curl-8.23.0"
-source = "git+https://github.com/lexmount/curl-rust?rev=9001bf8ca19e78e7169af36d15a67d6321b40c57#9001bf8ca19e78e7169af36d15a67d6321b40c57"
+source = "git+https://github.com/lexmount/curl-rust?rev=9d81f73a6086973218ce12611c07e33fe3829dcd#9d81f73a6086973218ce12611c07e33fe3829dcd"
 dependencies = [
  "brotlic-sys",
  "cc",
@@ -2538,6 +2574,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "extended"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2598,6 +2640,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fft-convolver"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dc2475d152b174858819508db05e86ae8df4542aeb1b2b21ef5a0dda3e64bf6"
+dependencies = [
+ "realfft",
+ "rtsan-standalone",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "filedescriptor"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2610,9 +2663,9 @@ dependencies = [
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.9"
+version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
+checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fixedbitset"
@@ -2723,7 +2776,7 @@ dependencies = [
 [[package]]
 name = "fontique"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
+source = "git+https://github.com/lexmount/parley?rev=5366d3918273f239fa31bc3e776dcf7c612fa486#5366d3918273f239fa31bc3e776dcf7c612fa486"
 dependencies = [
  "hashbrown 0.17.1",
  "linebender_resource_handle",
@@ -3145,7 +3198,7 @@ dependencies = [
 [[package]]
 name = "gpui-ce"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -3222,7 +3275,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_apple"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "anyhow",
  "block",
@@ -3248,7 +3301,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_collections"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "gpui_ce_util",
  "indexmap",
@@ -3258,7 +3311,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_derive_refineable"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3268,7 +3321,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_linux"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -3317,7 +3370,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_macos"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -3369,7 +3422,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_macros"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -3380,7 +3433,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_media"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "anyhow",
  "bindgen 0.72.1",
@@ -3394,7 +3447,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_parley"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "anyhow",
  "fontique 0.12.0",
@@ -3408,7 +3461,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_platform"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "console_error_panic_hook",
  "gpui-ce",
@@ -3422,7 +3475,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_refineable"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "gpui_ce_derive_refineable",
 ]
@@ -3430,7 +3483,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_render"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "anyhow",
  "gpui-ce",
@@ -3447,7 +3500,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_scheduler"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "async-task",
  "backtrace",
@@ -3462,7 +3515,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_shared_string"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "schemars",
  "serde",
@@ -3472,7 +3525,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_sum_tree"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "heapless",
  "log",
@@ -3483,7 +3536,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_util"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "anyhow",
  "log",
@@ -3493,7 +3546,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_web"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -3518,7 +3571,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_wgpu"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "anyhow",
  "core-foundation",
@@ -3550,7 +3603,7 @@ dependencies = [
 [[package]]
 name = "gpui_ce_windows"
 version = "0.4.0"
-source = "git+https://github.com/lexmount/gpui-ce?rev=790b1ae36a798e722a3ecb9040e5725f2adbcef0#790b1ae36a798e722a3ecb9040e5725f2adbcef0"
+source = "git+https://github.com/lexmount/gpui-ce?rev=1a5060c37fc24556ef2f0dac9fb85fa8aa82c362#1a5060c37fc24556ef2f0dac9fb85fa8aa82c362"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -4945,9 +4998,9 @@ dependencies = [
 
 [[package]]
 name = "mio"
-version = "1.2.0"
+version = "1.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50b7e5b27aa02a74bac8c3f23f448f8d87ff11f92d3aac1a6ed369ee08cc56c1"
+checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
  "wasi",
@@ -4956,7 +5009,7 @@ dependencies = [
 
 [[package]]
 name = "moli"
-version = "1.1.35"
+version = "1.1.39"
 dependencies = [
  "anyhow",
  "axum",
@@ -4966,6 +5019,7 @@ dependencies = [
  "futures-util",
  "libc",
  "lopdf",
+ "moli-audio",
  "moli-base64",
  "moli-browser-profile",
  "moli-cookie-cache",
@@ -4979,6 +5033,7 @@ dependencies = [
  "moli-robots",
  "moli-system-locale",
  "moli-test-support",
+ "moli-v8-init",
  "moli-webgl",
  "parking_lot 0.13.0",
  "regex",
@@ -5020,7 +5075,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "coreaudio-rs",
+ "fft-convolver",
  "objc2-core-audio",
+ "om-fork-miniaudio",
  "parking_lot 0.13.0",
  "symphonia",
 ]
@@ -5071,6 +5128,7 @@ name = "moli-canvas"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "cssparser",
  "font8x8",
  "moli-base64",
  "moli-image",
@@ -5308,7 +5366,7 @@ dependencies = [
 name = "moli-dom"
 version = "0.1.0"
 dependencies = [
- "cssparser",
+ "compact_str",
  "hashbrown 0.17.1",
  "html5ever",
  "icu_properties",
@@ -5360,6 +5418,7 @@ dependencies = [
  "crossbeam-channel",
  "curl",
  "curl-sys",
+ "encoding_rs",
  "foreign-types 0.3.2",
  "h2",
  "http",
@@ -5569,6 +5628,7 @@ dependencies = [
  "brotlic",
  "cssparser",
  "euclid",
+ "hashbrown 0.17.1",
  "icu_properties",
  "kurbo",
  "moli-css-parse",
@@ -5835,6 +5895,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "axum-tws",
  "base64 0.23.1",
  "flate2",
  "futures-util",
@@ -5920,6 +5981,7 @@ dependencies = [
  "markup5ever",
  "moli-action-window",
  "moli-animation",
+ "moli-audio",
  "moli-base64",
  "moli-bounded-buffer",
  "moli-broadcast-channel",
@@ -6052,7 +6114,6 @@ dependencies = [
  "cssparser",
  "euclid",
  "indexmap",
- "moli-css-parse",
  "moli-dom",
  "moli-svg",
  "parking_lot 0.13.0",
@@ -6159,6 +6220,7 @@ dependencies = [
 name = "moli-svg"
 version = "0.1.0"
 dependencies = [
+ "cssparser",
  "kurbo",
  "moli-css-parse",
  "svgtypes",
@@ -6262,6 +6324,8 @@ dependencies = [
 name = "moli-v8-init"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "tokio",
  "v8",
 ]
 
@@ -6380,6 +6444,7 @@ dependencies = [
  "moli-fetch-types",
  "moli-file-api",
  "moli-geometry",
+ "moli-header-field",
  "moli-indexeddb-types",
  "moli-streams",
  "moli-svg",
@@ -6441,9 +6506,6 @@ version = "0.1.0"
 dependencies = [
  "khronos_api",
  "moli-angle",
- "postcard",
- "serde",
- "serde_bytes",
 ]
 
 [[package]]
@@ -6578,6 +6640,7 @@ dependencies = [
  "gpui_ce_platform",
  "image",
  "lopdf",
+ "moli-audio",
  "moli-core",
  "moli-fetch",
  "moli-image",
@@ -6585,6 +6648,8 @@ dependencies = [
  "moli-paint",
  "moli-protocol-server",
  "moli-svg-dom",
+ "moli-trace",
+ "moli-v8-init",
  "moli-web-mime",
  "moli-webgl",
  "objc2 0.6.5",
@@ -6597,6 +6662,8 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
  "unicode-segmentation",
  "url",
  "uuid",
@@ -6627,9 +6694,15 @@ name = "molio-ohos"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "libloading",
+ "moli-browser-profile",
  "moli-core",
  "moli-fetch",
+ "moli-image",
+ "moli-layout",
+ "moli-paint",
+ "moli-svg-dom",
  "moli-web-mime",
  "parking_lot 0.13.0",
  "serde",
@@ -7350,6 +7423,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "om-fork-ep-miniaudio-sys"
+version = "2.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b15275d28e354c1e3665940e8bd668817d6a6bafb6bdcb3860b49acf9358281f"
+dependencies = [
+ "bindgen 0.71.1",
+ "bitflags",
+ "cc",
+ "libc",
+]
+
+[[package]]
+name = "om-fork-miniaudio"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec79816e1fe9db8c435cb3efac5cf470c4e7bde239ebcac22742412878aaeff"
+dependencies = [
+ "bitflags",
+ "om-fork-ep-miniaudio-sys",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7782,7 +7877,7 @@ dependencies = [
 [[package]]
 name = "parlance"
 version = "0.1.0"
-source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
+source = "git+https://github.com/lexmount/parley?rev=5366d3918273f239fa31bc3e776dcf7c612fa486#5366d3918273f239fa31bc3e776dcf7c612fa486"
 
 [[package]]
 name = "parlance"
@@ -7793,7 +7888,7 @@ checksum = "73072a9470554c8e794778acece2312661218aaabb635600957d952cf01c716e"
 [[package]]
 name = "parley"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
+source = "git+https://github.com/lexmount/parley?rev=5366d3918273f239fa31bc3e776dcf7c612fa486#5366d3918273f239fa31bc3e776dcf7c612fa486"
 dependencies = [
  "fontique 0.11.0",
  "hashbrown 0.17.1",
@@ -7820,7 +7915,7 @@ dependencies = [
 [[package]]
 name = "parley_data"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
+source = "git+https://github.com/lexmount/parley?rev=5366d3918273f239fa31bc3e776dcf7c612fa486#5366d3918273f239fa31bc3e776dcf7c612fa486"
 dependencies = [
  "icu_collections",
  "icu_properties",
@@ -7839,7 +7934,7 @@ dependencies = [
 [[package]]
 name = "parley_emoji"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
+source = "git+https://github.com/lexmount/parley?rev=5366d3918273f239fa31bc3e776dcf7c612fa486#5366d3918273f239fa31bc3e776dcf7c612fa486"
 
 [[package]]
 name = "parley_emoji"
@@ -7850,7 +7945,7 @@ checksum = "9c4482d912d7671a7cd2089794f90ef3bb5f5f8c738230fb0fcd50fa020f0ed3"
 [[package]]
 name = "parley_engine"
 version = "0.11.0"
-source = "git+https://github.com/lexmount/parley?rev=4d65ba4b8de4c7bb815b683d3dd66e78ddd46731#4d65ba4b8de4c7bb815b683d3dd66e78ddd46731"
+source = "git+https://github.com/lexmount/parley?rev=5366d3918273f239fa31bc3e776dcf7c612fa486#5366d3918273f239fa31bc3e776dcf7c612fa486"
 dependencies = [
  "fontique 0.11.0",
  "harfrust",
@@ -8280,6 +8375,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "primal-check"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc0d895b311e3af9902528fbb8f928688abbd95872819320517cc24ca6b2bd08"
+dependencies = [
+ "num-integer",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8653,6 +8757,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "realfft"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "538895ccf2006b473aafbe8d72770e21038961ab67aae34f3c577485fc703a7d"
+dependencies = [
+ "rustfft",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8829,6 +8942,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtsan-standalone"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fd1b6d61d69481a68e555916d3a52213846f5c2d2140bdc74ebc308e2338fc3"
+dependencies = [
+ "rtsan-standalone-macros",
+ "rtsan-standalone-sys",
+]
+
+[[package]]
+name = "rtsan-standalone-macros"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8320af894782374141c8e0d4521ee613a8f24d7ab08b6ad359881311e37b9ef"
+dependencies = [
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "rtsan-standalone-sys"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "362a9c531f731e574a870cdb28ee7d81178ba7a87ed54380eb9b8d8f0c3b5301"
+dependencies = [
+ "num_cpus",
+ "tempfile",
+]
+
+[[package]]
 name = "rusqlite"
 version = "0.44.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8867,6 +9010,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rustfft"
+version = "6.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21db5f9893e91f41798c88680037dba611ca6674703c1a18601b01a72c8adb89"
+dependencies = [
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "primal-check",
+ "strength_reduce",
+ "transpose",
 ]
 
 [[package]]
@@ -8977,6 +9134,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9076,7 +9242,7 @@ dependencies = [
 [[package]]
 name = "selectors"
 version = "0.41.0"
-source = "git+https://github.com/lexmount/stylo?rev=b31423f16ee6d8e8ec9f43a9bcb081a37f219c37#b31423f16ee6d8e8ec9f43a9bcb081a37f219c37"
+source = "git+https://github.com/lexmount/stylo?rev=1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5#1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5"
 dependencies = [
  "bitflags",
  "cssparser",
@@ -9251,7 +9417,7 @@ dependencies = [
 [[package]]
 name = "servo_arc"
 version = "0.5.0"
-source = "git+https://github.com/lexmount/stylo?rev=b31423f16ee6d8e8ec9f43a9bcb081a37f219c37#b31423f16ee6d8e8ec9f43a9bcb081a37f219c37"
+source = "git+https://github.com/lexmount/stylo?rev=1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5#1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5"
 dependencies = [
  "serde",
  "stable_deref_trait",
@@ -9588,6 +9754,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "strength_reduce"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9714,7 +9886,7 @@ dependencies = [
 [[package]]
 name = "stylo"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=b31423f16ee6d8e8ec9f43a9bcb081a37f219c37#b31423f16ee6d8e8ec9f43a9bcb081a37f219c37"
+source = "git+https://github.com/lexmount/stylo?rev=1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5#1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5"
 dependencies = [
  "app_units",
  "arrayvec",
@@ -9770,7 +9942,7 @@ dependencies = [
 [[package]]
 name = "stylo_atoms"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=b31423f16ee6d8e8ec9f43a9bcb081a37f219c37#b31423f16ee6d8e8ec9f43a9bcb081a37f219c37"
+source = "git+https://github.com/lexmount/stylo?rev=1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5#1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5"
 dependencies = [
  "string_cache",
  "string_cache_codegen",
@@ -9779,7 +9951,7 @@ dependencies = [
 [[package]]
 name = "stylo_derive"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=b31423f16ee6d8e8ec9f43a9bcb081a37f219c37#b31423f16ee6d8e8ec9f43a9bcb081a37f219c37"
+source = "git+https://github.com/lexmount/stylo?rev=1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5#1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5"
 dependencies = [
  "darling 0.20.11",
  "proc-macro2",
@@ -9791,7 +9963,7 @@ dependencies = [
 [[package]]
 name = "stylo_dom"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=b31423f16ee6d8e8ec9f43a9bcb081a37f219c37#b31423f16ee6d8e8ec9f43a9bcb081a37f219c37"
+source = "git+https://github.com/lexmount/stylo?rev=1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5#1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5"
 dependencies = [
  "bitflags",
  "stylo_malloc_size_of",
@@ -9800,7 +9972,7 @@ dependencies = [
 [[package]]
 name = "stylo_malloc_size_of"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=b31423f16ee6d8e8ec9f43a9bcb081a37f219c37#b31423f16ee6d8e8ec9f43a9bcb081a37f219c37"
+source = "git+https://github.com/lexmount/stylo?rev=1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5#1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5"
 dependencies = [
  "app_units",
  "cssparser",
@@ -9818,7 +9990,7 @@ dependencies = [
 [[package]]
 name = "stylo_static_prefs"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=b31423f16ee6d8e8ec9f43a9bcb081a37f219c37#b31423f16ee6d8e8ec9f43a9bcb081a37f219c37"
+source = "git+https://github.com/lexmount/stylo?rev=1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5#1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5"
 dependencies = [
  "toml",
 ]
@@ -9837,7 +10009,7 @@ dependencies = [
 [[package]]
 name = "stylo_traits"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=b31423f16ee6d8e8ec9f43a9bcb081a37f219c37#b31423f16ee6d8e8ec9f43a9bcb081a37f219c37"
+source = "git+https://github.com/lexmount/stylo?rev=1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5#1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5"
 dependencies = [
  "app_units",
  "bitflags",
@@ -9986,7 +10158,10 @@ checksum = "a7edef6a96b696d4e0cab5ee9ebb7ca155ed95f30a6b45bbb8b97d2727f02424"
 dependencies = [
  "lazy_static",
  "symphonia-codec-aac",
+ "symphonia-codec-pcm",
  "symphonia-core",
+ "symphonia-format-isomp4",
+ "symphonia-format-riff",
  "symphonia-metadata",
 ]
 
@@ -9999,6 +10174,16 @@ dependencies = [
  "lazy_static",
  "log",
  "symphonia-common",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-codec-pcm"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e04ba75686acbe43542fdd374571195f0530c0b7785ca25cc6840e9c6c4b6eea"
+dependencies = [
+ "log",
  "symphonia-core",
 ]
 
@@ -10025,6 +10210,30 @@ dependencies = [
  "log",
  "num-complex",
  "smallvec",
+]
+
+[[package]]
+name = "symphonia-format-isomp4"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e681a70e1870d34e02abf1dbc51e4267c3f1827801474e8870be8c689fc4dc3"
+dependencies = [
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-format-riff"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ff70929083a8c1a5f6cd7c904b6071c7914ad04739b510c2f7239dfc9b7dabe"
+dependencies = [
+ "extended",
+ "log",
+ "symphonia-core",
+ "symphonia-metadata",
 ]
 
 [[package]]
@@ -10094,7 +10303,7 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.15.0"
-source = "git+https://github.com/lexmount/taffy?rev=a211088bdcc1558843a5f22f5138382eedff6e1b#a211088bdcc1558843a5f22f5138382eedff6e1b"
+source = "git+https://github.com/lexmount/taffy?rev=c7c68c9ba7a7ac2e4cf69fb6108f525754c139c6#c7c68c9ba7a7ac2e4cf69fb6108f525754c139c6"
 dependencies = [
  "serde",
  "slotmap",
@@ -10392,7 +10601,7 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 [[package]]
 name = "to_shmem"
 version = "0.6.0"
-source = "git+https://github.com/lexmount/stylo?rev=b31423f16ee6d8e8ec9f43a9bcb081a37f219c37#b31423f16ee6d8e8ec9f43a9bcb081a37f219c37"
+source = "git+https://github.com/lexmount/stylo?rev=1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5#1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5"
 dependencies = [
  "cssparser",
  "servo_arc",
@@ -10405,7 +10614,7 @@ dependencies = [
 [[package]]
 name = "to_shmem_derive"
 version = "0.2.0"
-source = "git+https://github.com/lexmount/stylo?rev=b31423f16ee6d8e8ec9f43a9bcb081a37f219c37#b31423f16ee6d8e8ec9f43a9bcb081a37f219c37"
+source = "git+https://github.com/lexmount/stylo?rev=1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5#1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5"
 dependencies = [
  "darling 0.20.11",
  "proc-macro2",
@@ -10416,9 +10625,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.2"
+version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
  "bytes",
  "libc",
@@ -10428,7 +10637,7 @@ dependencies = [
  "socket2",
  "tokio-macros",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -10490,6 +10699,24 @@ dependencies = [
  "futures-util",
  "pin-project-lite",
  "tokio",
+]
+
+[[package]]
+name = "tokio-websockets"
+version = "0.13.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c0b2bf81da5942ea4a3754b29770ad29a37c37b87de363977814d1c8773cee8"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures-core",
+ "futures-sink",
+ "http",
+ "httparse",
+ "sha1_smol",
+ "simdutf8",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -10634,6 +10861,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "transpose"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e"
+dependencies = [
+ "num-integer",
+ "strength_reduce",
+]
+
+[[package]]
 name = "tungstenite"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10651,6 +10888,12 @@ dependencies = [
  "thiserror 2.0.21",
  "utf-8",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typed-num"
@@ -10882,7 +11125,7 @@ dependencies = [
 [[package]]
 name = "v8"
 version = "158.1.0"
-source = "git+https://github.com/lexmount/moli_v8?rev=ccb36a867f5e67965b760a6d8cd8eea90a18ab37#ccb36a867f5e67965b760a6d8cd8eea90a18ab37"
+source = "git+https://github.com/lexmount/moli_v8?rev=60ad2337186b5c2a552f06bccac67c693f3409c8#60ad2337186b5c2a552f06bccac67c693f3409c8"
 dependencies = [
  "bindgen 0.72.1",
  "bitflags",
@@ -10892,6 +11135,7 @@ dependencies = [
  "home",
  "miniz_oxide 0.8.9",
  "paste",
+ "ruzstd",
  "temporal_capi",
  "which",
 ]
@@ -11951,6 +12195,12 @@ name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
 
 [[package]]
 name = "windows-numerics"

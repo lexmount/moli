@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, anyhow};
-use std::pin::pin;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::ScriptVm;
 use crate::context_bootstrap::project_document_lifecycle_timing;
@@ -14,11 +13,7 @@ use crate::native_bridge::element::queue_revealed_lazy_media_loads;
 use crate::page_task_queue::{PostParseLifecycleWork, PostParsePageOwnedWork};
 use crate::planning::PreparedScript;
 use crate::script_vm::ImmediateRuntimeScriptWorkSignal;
-use crate::v8_execution_watchdog::{
-    V8ExecutionWatchdog, V8ExecutionWatchdogKind, V8ExecutionWatchdogOutcome,
-};
-
-const LIFECYCLE_EVENT_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(8);
+use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 
 impl ScriptVm {
     /// The selected HTML task owns one sample through callback execution and
@@ -57,9 +52,15 @@ impl ScriptVm {
 
     fn dispatch_native_event_body(&mut self, event: NativeEventDispatch<'_>) -> Result<()> {
         self.with_main_world_document_scope(|scope, host_ptr, document| {
-            document
-                .dispatch_native_event_in_scope(scope, host_ptr, event)
-                .map_err(anyhow::Error::msg)
+            V8ExecutionWatchdog::with_lifecycle_budget(
+                scope,
+                &format!("document lifecycle event `{}`", event.event_type()),
+                |scope| {
+                    document
+                        .dispatch_native_event_in_scope(scope, host_ptr, event)
+                        .map_err(anyhow::Error::msg)
+                },
+            )
         })
     }
 
@@ -147,28 +148,7 @@ impl ScriptVm {
         let Some(event) = self.prepare_main_document_event(target, target, event_type) else {
             return Ok(());
         };
-        let watchdog = self
-            .renderer_document_isolate
-            .with_renderer_document_isolate_mut(|isolate| {
-                let scope = pin!(v8::HandleScope::new(isolate));
-                let scope = &mut scope.init();
-                V8ExecutionWatchdog::arm(
-                    V8ExecutionWatchdogKind::LifecycleEvent,
-                    scope.thread_safe_handle(),
-                    LIFECYCLE_EVENT_WATCHDOG_TIMEOUT,
-                )
-            });
-        let watchdog_timeout = watchdog.timeout();
-        let result = self.dispatch_native_event_body(event);
-        let timed_out = watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut;
-        result?;
-        if timed_out {
-            anyhow::bail!(
-                "document lifecycle event `{event_type}` exceeded {:?} and was terminated",
-                watchdog_timeout
-            );
-        }
-        Ok(())
+        self.dispatch_native_event_body(event)
     }
 
     /// Publish the event-end timing that is intentionally observable only

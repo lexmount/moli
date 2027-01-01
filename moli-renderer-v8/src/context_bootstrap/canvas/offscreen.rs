@@ -1,9 +1,7 @@
 use super::backing_store::{
     attach_canvas_like_context_object, canvas_like_dimensions, canvas_like_has_context,
-    canvas_like_origin_clean, reset_canvas_like_backing_store, set_canvas_like_origin_clean,
-    with_canvas_like_pixels_mut,
+    canvas_like_origin_clean, reset_canvas_like_backing_store, transfer_canvas_bitmap,
 };
-use super::image_bitmap::build_image_bitmap_object;
 use super::*;
 use crate::context_bootstrap::{
     simple_event_target_handler_getter_callback, simple_event_target_handler_setter_callback,
@@ -21,7 +19,7 @@ const OFFSCREEN_CANVAS_CONTEXT_SLOT: &str = "__moliOffscreenCanvasContext";
 const OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT: &str = "__moliOffscreenCanvasContextKind";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::OffscreenCanvas)]
+#[webapi(interface = web_api_interfaces::OffscreenCanvas, signature)]
 struct OffscreenCanvasPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
@@ -281,7 +279,7 @@ pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
         return;
     }
     if let Some(resolver) = v8::PromiseResolver::new(scope) {
-        let _ = resolver.resolve(scope, blob);
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, blob);
         rv.set(resolver.get_promise(scope).into());
     }
 }
@@ -319,7 +317,7 @@ pub(crate) fn offscreen_canvas_transfer_to_image_bitmap_callback<'s>(
             let store = v8::ArrayBuffer::new_backing_store_from_vec(data).make_shared();
             let buf = v8::ArrayBuffer::with_backing_store(scope, &store);
             if let Some(bitmap) =
-                moli_webapi::image_bitmap::build_image_bitmap_from_rgba(scope, w, h, buf)
+                moli_webapi::image_bitmap::build_image_bitmap_from_rgba(scope, w, h, buf, true)
             {
                 gl.reset(scope, canvas);
                 rv.set(bitmap.into());
@@ -331,11 +329,11 @@ pub(crate) fn offscreen_canvas_transfer_to_image_bitmap_callback<'s>(
     }
     #[cfg(feature = "webgpu")]
     if super::super::webgpu::canvas::active(scope, canvas) {
-        if let Some((bytes, w, h)) = super::canvas_like_pixels_copy(scope, canvas)
-            && let Some(data) = moli_v8_util::array_buffer_from_bytes(scope, bytes)
-            && let Some(bitmap) =
-                moli_webapi::image_bitmap::build_image_bitmap_from_rgba(scope, w, h, data)
-        {
+        if let Some(bitmap) = super::image_bitmap::bitmap_from_source(
+            scope,
+            canvas,
+            crate::native_bridge::CanvasImageSize::NaturalPixels,
+        ) {
             super::super::webgpu::canvas::reset(scope, canvas);
             rv.set(bitmap.into());
         } else {
@@ -343,16 +341,7 @@ pub(crate) fn offscreen_canvas_transfer_to_image_bitmap_callback<'s>(
         }
         return;
     }
-    let bitmap = match canvas_like_dimensions(scope, canvas) {
-        Some((width, height)) if width > 0 && height > 0 => {
-            build_image_bitmap_object(scope, width, height)
-        }
-        _ => None,
-    };
-    if let Some(bitmap) = bitmap
-        && with_canvas_like_pixels_mut(scope, canvas, true, |bytes, _width, _height| bytes.fill(0))
-    {
-        set_canvas_like_origin_clean(scope, canvas, true);
+    if let Some(bitmap) = transfer_canvas_bitmap(scope, canvas) {
         rv.set(bitmap.into());
         return;
     }

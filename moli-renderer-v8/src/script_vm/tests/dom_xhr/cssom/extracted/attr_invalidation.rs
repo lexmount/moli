@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn custom_property_priority_survives_css_text_reparse_and_substitution() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-property-priority-survives-css.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const node = document.body.appendChild(document.createElement('div'));
+  const style = node.style;
+  style.cssText = '--tone: red !important; --tone: green; --Tone: blue; color: var(--tone, var(--Tone))';
+  const computed = getComputedStyle(node);
+  style.cssText = style.cssText;
+  const log = [computed.color, style.getPropertyPriority('--tone'), style.getPropertyPriority('--Tone')];
+  style.removeProperty('--tone');
+  return [...log, computed.color, style.getPropertyValue('--Tone')].join('|');
+})()
+"#,
+        )
+        .expect("reparse case-sensitive custom properties without losing priority");
+    assert_eq!(result, "rgb(255, 0, 0)|important||rgb(0, 0, 255)|blue");
+}
+
+#[test]
 fn style_attribute_value_is_shared_by_dom_readers() {
     let mut vm = new_storage_html_test_vm("https://style-attribute-readers.test/");
     assert_eq!(
@@ -341,4 +366,313 @@ fn attr_mutations_refresh_cached_lazy_pseudos_with_html_name_folding() {
         result["svgMarker"],
         serde_json::json!([red, blue, blue, blue, red])
     );
+}
+
+#[test]
+fn attr_numeric_units_preserve_signs_exponents_and_precision() {
+    let mut vm = new_storage_html_test_vm("https://attr-number-units.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const value = (element, property, pseudo) =>
+    getComputedStyle(element, pseudo).getPropertyValue(property).trim();
+  const corpus = [
+    ['plain', '23', '23'],
+    ['fraction', '.5', '.5'], ['positive sign', '+23', '+23'],
+    ['negative number', '-23', '-23'], ['negative zero', '-0', '-0'],
+    ['exponent', '2.5e1', '2.5e1'],
+    ['large finite exponent', '1e30', '1e30'], ['small finite exponent', '1e-30', '1e-30'],
+    ['overflow', '1e1000', '3.4028235e38'],
+  ];
+  for (const [label, input, number] of corpus) {
+    for (const [unit, property] of [['px', 'margin-left'], ['%', 'opacity'],
+                                    ['s', 'transition-duration'], ['number', 'font-weight']]) {
+      const suffix = unit === 'number' ? '' : unit;
+      const element = document.createElement('div');
+      const reference = document.createElement('div');
+      document.body.append(element, reference);
+      element.setAttribute('data-num', input);
+      element.style.setProperty(property, 'attr(data-num ' + unit + ', 7' + suffix + ')');
+      reference.style.setProperty('--unit-reference', (number === null ? '7' : number) + suffix);
+      reference.style.setProperty(property, 'var(--unit-reference)');
+      const actual = value(element, property), expected = value(reference, property);
+      equal(actual, expected, label + ': ' + unit);
+      element.remove(); reference.remove();
+    }
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("attr numeric unit probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 36, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
+fn attr_numeric_units_fall_back_for_non_numeric_values() {
+    let mut vm = new_storage_html_test_vm("https://attr-number-units.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const value = (element, property, pseudo) =>
+    getComputedStyle(element, pseudo).getPropertyValue(property).trim();
+  const corpus = [
+    ['dimension', '23px', null],
+    ['empty', '', null], ['whitespace only', '\t\r\n\f', null],
+    ['calc', 'calc(1 + 2)', null], ['var', 'var(--number)', null],
+    ['NaN', 'NaN', null], ['infinity identifier', 'Infinity', null], ['NUL', '\u000023', null],
+  ];
+  for (const [label, input, number] of corpus) {
+    for (const [unit, property] of [['px', 'margin-left'], ['%', 'opacity'],
+                                    ['s', 'transition-duration'], ['number', 'font-weight']]) {
+      const suffix = unit === 'number' ? '' : unit;
+      const element = document.createElement('div');
+      const reference = document.createElement('div');
+      document.body.append(element, reference);
+      element.setAttribute('data-num', input);
+      element.style.setProperty(property, 'attr(data-num ' + unit + ', 7' + suffix + ')');
+      reference.style.setProperty('--unit-reference', (number === null ? '7' : number) + suffix);
+      reference.style.setProperty(property, 'var(--unit-reference)');
+      const actual = value(element, property), expected = value(reference, property);
+      equal(actual, expected, label + ': ' + unit);
+      element.remove(); reference.remove();
+    }
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("attr numeric unit probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 32, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
+fn attr_number_z_index_preserves_the_integer_token_flag() {
+    let mut vm = new_storage_html_test_vm("https://attr-number-units.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const value = (element, property, pseudo) =>
+    getComputedStyle(element, pseudo).getPropertyValue(property).trim();
+  for (const number of ['23', '23.0', '2.3e1']) {
+    const element = document.createElement('div'), reference = document.createElement('div');
+    document.body.append(element, reference);
+    element.setAttribute('data-num', number + ' /**/');
+    element.style.zIndex = 'attr(data-num number, 7)';
+    reference.style.zIndex = number;
+    equal(value(element, 'z-index'), value(reference, 'z-index'), 'integer token flag: ' + number);
+    element.remove(); reference.remove();
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("attr numeric unit probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 3, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
+fn custom_properties_resolve_attr_var_and_env_fallbacks() {
+    let mut vm = new_storage_html_test_vm("https://typed-attr-fallback.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const attributes = {
+    'data-number': '23', 'data-other': '31', 'data-present': '29', 'data-invalid': 'bad',
+  };
+  const make = () => {
+    const element = document.createElement('div');
+    for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+    document.body.appendChild(element);
+    return element;
+  };
+  const value = (element, property, pseudo) =>
+    getComputedStyle(element, pseudo).getPropertyValue(property);
+  for (const [label, expression, expected] of [
+    ['custom attr fallback', 'attr(data-missing type(<integer>), attr(data-number type(<integer>), 5))', '23'],
+    ['custom var fallback', 'var(--missing, attr(data-number type(<integer>), 5))', '23'],
+    ['custom env fallback', 'env(moli-unknown-environment, attr(data-number type(<integer>), 5))', '23'],
+    ['custom invalid fallback', 'attr(data-missing type(<integer>), attr(data-invalid type(<integer>), 7))', '7'],
+  ]) {
+    const element = make();
+    element.style.setProperty('--probe', expression);
+    equal(value(element, '--probe'), expected, label);
+    element.remove();
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("typed attr fallback probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 4, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
+fn typed_attr_cycles_depend_on_the_selected_fallback() {
+    let mut vm = new_storage_html_test_vm("https://typed-attr-fallback.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const attributes = {
+    'data-present': '29',
+    'data-cycle': 'attr(data-cycle type(*))', 'data-dead-var': 'var(--dead)',
+  };
+  const make = () => {
+    const element = document.createElement('div');
+    for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+    element.style.setProperty('--dead', 'var(--dead)');
+    document.body.appendChild(element);
+    return element;
+  };
+  const value = (element, property, pseudo) =>
+    getComputedStyle(element, pseudo).getPropertyValue(property);
+  for (const [label, expression, expected] of [
+    ['used attribute cycle', 'attr(data-missing type(<integer>), attr(data-cycle type(<integer>), 7))', '7'],
+    ['unused attribute cycle', 'attr(data-present type(<integer>), attr(data-cycle type(<integer>), 7))', '29'],
+    ['used cycle inside var fallback', 'var(--missing, attr(data-cycle type(<integer>), 7))', '7'],
+    ['invalid custom variable inside attribute', 'attr(data-missing type(<integer>), attr(data-dead-var type(<integer>), 7))', '7'],
+  ]) {
+    const element = make();
+    element.style.zIndex = expression;
+    equal(value(element, 'z-index'), expected, label);
+    element.remove();
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("typed attr fallback probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 4, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
+fn attr_custom_properties_serialize_typed_and_untyped_values() {
+    let mut vm = new_storage_html_test_vm("https://typed-attr-security.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const source = 'https://attribute-value.test/private.png';
+  const url = 'url(' + source + ')';
+  const valid = [
+    ['default string', '', url, JSON.stringify(url)],
+    ['raw string', ' raw-string', url, JSON.stringify(url)],
+    ['typed string', ' type(<string>)', JSON.stringify(source), JSON.stringify(source)],
+    ['number', ' type(<number>)', '12', '12'],
+    ['length', ' type(<length>)', '5px', '5px'],
+    ['percentage', ' type(<percentage>)', '25%', '25%'],
+    ['custom ident', ' type(<custom-ident>)', 'allowed', 'allowed'],
+    ['universal token stream', ' type(*)', url, url],
+    ['literal url keyword', ' type(url)', 'url', 'url'],
+  ];
+  for (const [label, type, value, expected] of valid) {
+    const element = document.createElement('div');
+    element.setAttribute('data-value', value);
+    element.style.setProperty('--probe', 'attr(data-value' + type + ')');
+    document.body.appendChild(element);
+    equal(getComputedStyle(element).getPropertyValue('--probe'), expected, label);
+    element.remove();
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("typed attr probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 9, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
+fn typed_attr_image_values_serialize_before_property_substitution() {
+    let mut vm = new_storage_html_test_vm("https://typed-attr-security.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  let checks = 0;
+  const failures = [];
+  const equal = (actual, expected, label) => {
+    checks++;
+    if (actual !== expected) failures.push({label, actual, expected});
+  };
+  const source = 'https://attribute-value.test/private.png';
+  const url = 'url(' + source + ')';
+  const images = [
+    ['image URL', '<image>', url, 'url("' + source + '")'],
+    ['image set URL', '<image>', 'image-set(' + url + ' 1x)', 'image-set(url("' + source + '") 1x)'],
+    ['image list', '<image>#', 'linear-gradient(black, white), ' + url,
+     'linear-gradient(black, white), url("' + source + '")'],
+  ];
+  for (const [label, syntax, value, expected] of images) {
+    const element = document.createElement('div');
+    element.setAttribute('data-value', value);
+    document.body.appendChild(element);
+    element.style.setProperty('--probe', 'attr(data-value type(' + syntax + '))');
+    equal(getComputedStyle(element).getPropertyValue('--probe'), expected, label + ': valid image syntax');
+    element.style.setProperty('--probe', 'attr(data-value type(' + syntax + '), SAFE)');
+    equal(getComputedStyle(element).getPropertyValue('--probe'), expected, label + ': fallback not selected');
+    element.style.backgroundImage = 'var(--probe)';
+    equal(getComputedStyle(element).backgroundImage, 'none', label + ': image URL stays attr tainted');
+    element.remove();
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#,
+        )
+        .expect("typed attr probe should evaluate");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 9, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }

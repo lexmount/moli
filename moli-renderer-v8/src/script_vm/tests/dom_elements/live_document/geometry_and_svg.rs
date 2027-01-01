@@ -94,9 +94,32 @@ fn svg_embedded_elements_have_empty_bounds_until_both_dimensions_are_positive() 
 }
 
 #[test]
-fn wrapped_transform_lists_keep_a_single_native_item_array() {
+fn svg_matrix_operations_read_updated_components_with_borrowed_methods() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        const baseMatrix = svg.createSVGTransform().matrix;
+        const offset = svg.createSVGTransform().matrix.translate(2, 3);
+        baseMatrix.a = 4;
+        baseMatrix.d = 5;
+        const proto = Object.getPrototypeOf(baseMatrix);
+        const product = proto.multiply.call(baseMatrix, offset);
+        if (product.e !== 8 || product.f !== 15) return 'order';
+        if (proto.inverse.call(baseMatrix).a !== 0.25 || proto.flipY.call(baseMatrix).d !== -5) return 'inverse';
+        baseMatrix.a = 2;
+        if (proto.scaleNonUniform.call(baseMatrix, 3, 4).a !== 6 || proto.translate.call(baseMatrix, 4, 0).e !== 8) return 'updated';
+        if (baseMatrix.e !== 0 || baseMatrix.d !== 5 || offset.e !== 2) return 'source';
+        try { proto.rotateFromVector.call(baseMatrix, 0, 1); return 'vector'; }
+        catch (e) { if (e.name !== 'InvalidAccessError') throw e; }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn borrowed_transform_list_methods_keep_a_single_native_item_array() {
     let mut vm = new_storage_html_test_vm(
-        "https://wrapped-transform-lists-keep-a-single-native-item-array.test/",
+        "https://borrowed-transform-list-methods-keep-a-single-native-item-array.test/",
     );
     vm.eval(
         r#"
@@ -107,44 +130,24 @@ globalThis.nativeItem = transformOwner.transform.baseVal;
 "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let target = global
-            .get(scope, crate::util::v8str(scope, "nativeItem").into())
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            .unwrap();
-        let handler = v8::Object::new(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(
-                scope,
-                crate::util::v8str(scope, "wrapped").into(),
-                proxy.into()
-            ),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     let result = vm
         .eval(
             r#"
         (() => {
-          if (wrapped.length !== 1 || wrapped.getItem(0) !== nativeItem.getItem(0)) return false;
+          const proto = Object.getPrototypeOf(nativeItem);
+          if (Reflect.get(proto, 'length', nativeItem) !== 1 || proto.getItem.call(nativeItem, 0) !== nativeItem.getItem(0)) return false;
           const next = svgRoot.createSVGTransform();
           next.setScale(2, 3);
-          if (wrapped.appendItem(next) !== next || nativeItem.length !== 2 ||
+          if (proto.appendItem.call(nativeItem, next) !== next || nativeItem.length !== 2 ||
               nativeItem.getItem(1) !== next) return false;
           const before = transformOwner.getAttribute('transform');
           next.setTranslate(7, 9);
           if (transformOwner.getAttribute('transform') === before) return false;
-          if (wrapped.removeItem(1) !== next || nativeItem.length !== 1) return false;
+          if (proto.removeItem.call(nativeItem, 1) !== next || nativeItem.length !== 1) return false;
           const after = transformOwner.getAttribute('transform');
           next.setTranslate(4, 5);
           if (transformOwner.getAttribute('transform') !== after) return false;
-          wrapped.clear();
+          proto.clear.call(nativeItem);
           return nativeItem.numberOfItems === 0;
         })()
     "#,
@@ -281,6 +284,134 @@ fn retained_svg_lengths_do_not_undo_list_attribute_replacement() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn retained_svg_transform_lists_follow_attribute_replacements() {
+    let mut vm = new_storage_html_test_vm("https://svg-transform-replacement.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          for (const [tag, attr] of [['g', 'transform'], ['clipPath', 'transform'], ['linearGradient', 'gradientTransform'],
+                                      ['pattern', 'patternTransform']]) {
+            const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            const {baseVal: list, animVal: anim} = node[attr];
+            for (const next of ['translate(1 2)', 'translate(4 5) scale(2 2)']) {
+              node.setAttribute(attr, 'translate(1 2)');
+              const old = list.getItem(0);
+              node.setAttribute(attr, next);
+              old.setScale(7, 8);
+              if (node.getAttribute(attr) !== next) return 'stale ' + attr;
+              const count = next.includes('scale') ? 2 : 1;
+              if (list.length !== count || anim.length !== count) return 'length ' + attr;
+              const current = list.getItem(0);
+              current.setTranslate(9, 10);
+              if (anim.getItem(0).matrix.e !== 9) return 'animation ' + attr;
+              current.matrix.e = {valueOf() { node.setAttribute(attr, 'scale(3 3)'); return 22; }};
+              if (node.getAttribute(attr) !== 'scale(3 3)' || list.getItem(0).matrix.a !== 3)
+                return 'reentry ' + attr;
+            }
+          }
+          return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn retained_svg_numbers_do_not_undo_list_attribute_replacement() {
+    let mut vm = new_storage_html_test_vm("https://svg-number-list-replacement.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          for (const [replacement, first, second] of [['40 50', 40, 50], ['10 20', 10, 20]]) {
+            text.setAttribute('rotate', '10 20');
+            const list = text.rotate.baseVal;
+            const old = list.getItem(0);
+            text.setAttribute('rotate', replacement);
+            old.value = 60;
+            if (old.value !== 60 || text.getAttribute('rotate') !== replacement)
+              return 'stale write ' + replacement;
+            const current = list.getItem(0);
+            if (current === old || current.value !== first) return 'stale item ' + replacement;
+            current.value = 70;
+            if (text.getAttribute('rotate') !== '70 ' + second) return 'live write';
+          }
+          const item = text.rotate.baseVal.getItem(0);
+          item.value = { valueOf() { text.setAttribute('rotate', '12'); return 3; } };
+          return text.getAttribute('rotate') === '12' && item.value === 3 ? 'ok' : 'reentry';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn writable_svg_lists_clone_detached_animated_items() {
+    let mut vm = new_storage_html_test_vm("https://svg-animated-list-copy.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const svg = name => document.createElementNS('http://www.w3.org/2000/svg', name);
+          const text = svg('text');
+          const polygon = svg('polygon');
+          for (const [node, attr, base, anim, field, initial, changed, tail] of [
+            [text, 'x', text.x.baseVal, text.x.animVal, 'value', '10 20', '30 40', '44'],
+            [text, 'rotate', text.rotate.baseVal, text.rotate.animVal, 'value', '10 20', '30 40', '44'],
+            [polygon, 'points', polygon.points, polygon.animatedPoints, 'x', '1 2 3 4', '5 6 7 8', '44 2'],
+          ]) {
+            for (const next of [initial, changed]) {
+              node.setAttribute(attr, initial);
+              const old = anim.getItem(0);
+              node.setAttribute(attr, next);
+              const copy = base.appendItem(old);
+              if (copy === old) return 'reused ' + attr;
+              copy[field] = 44;
+              if (node.getAttribute(attr) !== next + ' ' + tail) return 'write ' + attr;
+              try { old[field] = 55; return 'writable ' + attr; }
+              catch (e) { if (e.name !== 'NoModificationAllowedError') throw e; }
+            }
+          }
+          return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn svg_point_lists_accept_dom_points_and_reject_non_point_receivers() {
+    let mut vm = new_storage_html_test_vm("https://svg-point-list-brand.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+          polygon.setAttribute('points', '3 4');
+          const points = polygon.points;
+          for (const point of [new DOMPointReadOnly(1, 2), Object.create(DOMPoint.prototype)]) {
+            try { points.appendItem(point); return 'accepted'; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+            if (points.length !== 1 || points[0].x !== 3 || points[0].y !== 4 || polygon.getAttribute('points') !== '3 4')
+              return 'mutated';
+          }
+          const point = new DOMPoint(1, 2);
+          if (points.appendItem(point) !== point || points[1] !== point) return 'identity';
+          point.x = 5;
+          return polygon.getAttribute('points') === '3 4 5 2' ? 'ok' : 'reflection';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -552,7 +683,17 @@ fn svg_specialized_accessors_live_on_owner_prototypes() {
               assert(gradientTransform.call(linear) === linear.gradientTransform, "gradientTransform getter identity");
 
               assert(rect.x.baseVal.value === 13, "rect x reflects attribute");
-              assert(path.pathLength.baseVal === 7, "pathLength reflects attribute");
+              const liveLength = path.pathLength;
+              assert(liveLength.baseVal === 7, "pathLength reflects attribute");
+              liveLength.baseVal = 12.5;
+              assert(path.getAttribute("pathLength") === "12.5" && liveLength.animVal === 12.5,
+                "pathLength writes update both attribute and live number");
+              path.setAttribute("pathLength", "0.123456789");
+              assert(liveLength.baseVal === Math.fround(0.123456789), "pathLength rounds to float");
+              path.setAttribute("pathLength", "1e100");
+              assert(liveLength.animVal === 0, "overflowing pathLength uses the initial value");
+              path.removeAttribute("pathLength");
+              assert(liveLength.baseVal === 0, "removed pathLength resets the live value");
               assert(text.x.baseVal.numberOfItems === 2, "text x reflects list");
               assert(pattern.patternTransform.baseVal.numberOfItems === 1, "pattern transform reflects list");
               assert(linear.gradientTransform.baseVal.numberOfItems === 1, "linear gradient transform reflects list");
@@ -572,7 +713,7 @@ fn svg_specialized_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
-fn borrowed_point_list_getters_keep_items_in_the_owner_realm() {
+fn borrowed_svg_list_getters_keep_items_in_the_owner_realm() {
     let mut vm = new_storage_html_test_vm(
         "https://borrowed-point-list-getters-keep-items-in-the-owner-realm.test/",
     );
@@ -580,6 +721,14 @@ fn borrowed_point_list_getters_keep_items_in_the_owner_realm() {
         (() => {
           document.body.innerHTML = '<iframe></iframe>';
           const w = document.querySelector('iframe').contentWindow;
+          const text = w.document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          for (const [key, proto, ctor] of [['x', SVGLengthList.prototype, w.SVGLength],
+                                           ['rotate', SVGNumberList.prototype, w.SVGNumber]]) {
+            const list = text[key].baseVal;
+            text.setAttribute(key, '3 7');
+            const item = proto.getItem.call(list, 1);
+            if (!(item instanceof ctor) || item.value !== 7 || item !== list.getItem(1)) return false;
+          }
           for (const [tag, iface] of [['polygon', SVGPolygonElement], ['polyline', SVGPolylineElement]]) {
             for (const key of ['points', 'animatedPoints']) {
               const shape = w.document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -589,8 +738,9 @@ fn borrowed_point_list_getters_keep_items_in_the_owner_realm() {
               if (shape[key] !== list || !(list instanceof w.SVGPointList) ||
                   !(list.getItem(0) instanceof w.DOMPoint)) return false;
               shape.setAttribute('points', '5,6 7,8');
-              if (list !== get.call(shape) || !(list.getItem(1) instanceof w.DOMPoint) ||
-                  list.getItem(1).x !== 7) return false;
+              const second = SVGPointList.prototype.getItem.call(list, 1);
+              if (!(second instanceof w.DOMPoint) || second.x !== 7 ||
+                  list !== get.call(shape) || list.getItem(1) !== second) return false;
             }
           }
           return true;
@@ -661,6 +811,63 @@ fn svg_value_list_insertions_copy_attached_items_and_preserve_units() {
         })()
     "#).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn svg_length_copies_preserve_native_units_and_webidl_precision() {
+    let mut vm = new_storage_html_test_vm("https://svg-length-units.test/");
+    let result = vm.eval(r#"
+        (() => {
+          const create = name => document.createElementNS("http://www.w3.org/2000/svg", name);
+          const rect = create("rect"), text = create("text");
+          const source = rect.x.baseVal;
+          const list = text.x.baseVal;
+          for (const suffix of ["ch", "rem", "lh", "rlh", "cap", "ic", "q", "vw", "vh", "vmin", "vmax"]) {
+            source.valueAsString = "0.125" + suffix;
+            const copy = list.initialize(source);
+            if (source.unitType !== SVGLength.SVG_LENGTHTYPE_UNKNOWN ||
+                rect.getAttribute("x") !== "0.125" + suffix ||
+                copy === source || copy.valueAsString !== source.valueAsString ||
+                copy.unitType !== SVGLength.SVG_LENGTHTYPE_UNKNOWN)
+              return "copy " + suffix;
+            copy.valueInSpecifiedUnits = 0.1;
+            if (text.getAttribute("x") !== "0.1" + suffix ||
+                text.x.animVal.getItem(0).valueAsString !== "0.1" + suffix)
+              return "reflect " + suffix;
+          }
+          for (const code of [0, 11, 20]) {
+            try { source.newValueSpecifiedUnits(code, 3); return "accepted " + code; }
+            catch (e) { if (e.name !== "NotSupportedError") throw e; }
+          }
+          source.newValueSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PX, 0.1);
+          if (rect.getAttribute("x") !== "0.1px" || source.valueAsString !== "0.1px")
+            return "float reflection";
+
+          // Parsing the shortest float text 0.03in as a double before
+          // multiplying by 96 would round the user value one ULP higher.
+          const expected = Math.fround(Math.fround(0.03) * 96);
+          const unit = SVGLength.SVG_LENGTHTYPE_IN;
+          for (const el of [rect, text]) el.setAttribute("x", "0.03in");
+          const item = list.getItem(0);
+          const animated = text.x.animVal;
+          source.newValueSpecifiedUnits(unit, 0.03);
+          item.newValueSpecifiedUnits(unit, 0.03);
+          const copy = text.y.baseVal.appendItem(item);
+          for (const length of [source, rect.x.animVal, item, animated.getItem(0), copy, text.y.animVal.getItem(0)]) {
+            if (length.value !== expected || length.valueAsString !== "0.03in" || length.unitType !== unit)
+              return "numeric precision " + length.value;
+          }
+          if (text.getAttribute("y") !== "0.03in") return "copy reflection";
+          rect.setAttribute("x", "12ch");
+          if (source.valueAsString !== "12ch" || rect.x.animVal.valueAsString !== "12ch")
+            return "attribute replacement";
+          rect.removeAttribute("x");
+          if (source.valueAsString !== "0") return "restore descriptor default";
+          item.convertToSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PX);
+          return copy.valueAsString === "0.03in" ? "ok" : "aliased";
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -879,6 +1086,9 @@ fn borrowed_transform_list_methods_create_values_in_the_list_realm() {
             g.setAttribute('transform', 'translate(3 5) scale(2)');
             const list = g.transform.baseVal;
             const proto = caller.SVGTransformList.prototype;
+            const first = proto.getItem.call(list, 0);
+            if (!(first instanceof owner.SVGTransform) || !(first.matrix instanceof owner.SVGMatrix) ||
+                first.matrix.e !== 3 || first !== list.getItem(0)) return false;
             const svg = caller.document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             const matrix = svg.createSVGMatrix();
             matrix.e = 7;
@@ -931,9 +1141,9 @@ fn svg_transform_operations_update_the_same_matrix_object() {
 }
 
 #[test]
-fn wrapped_transform_mutations_reflect_on_the_original_owner() {
+fn borrowed_transform_mutations_reflect_on_the_original_owner() {
     let mut vm = new_storage_html_test_vm(
-        "https://wrapped-transform-mutations-reflect-on-the-original-owner.test/",
+        "https://borrowed-transform-mutations-reflect-on-the-original-owner.test/",
     );
     vm.eval(
         r#"
@@ -943,35 +1153,15 @@ globalThis.nativeItem = transformOwner.transform.baseVal.getItem(0);
 "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let target = global
-            .get(scope, crate::util::v8str(scope, "nativeItem").into())
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            .unwrap();
-        let handler = v8::Object::new(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(
-                scope,
-                crate::util::v8str(scope, "wrapped").into(),
-                proxy.into()
-            ),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     let result = vm
         .eval(
             r#"
         (() => {
-          wrapped.setTranslate(12, 14);
+          const proto = Object.getPrototypeOf(nativeItem);
+          proto.setTranslate.call(nativeItem, 12, 14);
           const copy = transformOwner.cloneNode(false);
           const result = copy.transform.baseVal.getItem(0);
-          return wrapped.matrix === nativeItem.matrix && result.matrix.e === 12 &&
+          return Reflect.get(proto, 'matrix', nativeItem) === nativeItem.matrix && result.matrix.e === 12 &&
             result.matrix.f === 14;
         })()
     "#,
@@ -1823,9 +2013,9 @@ fn svg_string_lists_reflect_conditional_processing_attributes() {
 }
 
 #[test]
-fn registered_svg_angle_wrappers_retain_the_marker_and_its_units() {
+fn borrowed_svg_angle_members_retain_the_marker_and_its_units() {
     let mut vm = new_storage_html_test_vm(
-        "https://registered-svg-angle-wrappers-retain-the-marker-and-its-units.test/",
+        "https://borrowed-svg-angle-members-retain-the-marker-and-its-units.test/",
     );
     vm.eval(
         r#"
@@ -1835,48 +2025,101 @@ globalThis.nativeItem = marker.orientAngle.baseVal;
 "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let target = global
-            .get(scope, crate::util::v8str(scope, "nativeItem").into())
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            .unwrap();
-        let handler = v8::Object::new(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(
-                scope,
-                crate::util::v8str(scope, "wrapped").into(),
-                proxy.into()
-            ),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     let result = vm
         .eval(
             r#"
         (() => {
-          if (wrapped.value !== 45 || wrapped.valueAsString !== "45deg") return false;
-          wrapped.valueInSpecifiedUnits = 90;
+          const proto = Object.getPrototypeOf(nativeItem);
+          if (Reflect.get(proto, 'value', nativeItem) !== 45 || Reflect.get(proto, 'valueAsString', nativeItem) !== "45deg") return false;
+          Reflect.set(proto, 'valueInSpecifiedUnits', 90, nativeItem);
           if (nativeItem.value !== 90 || marker.getAttribute("orient") !== "90deg") return false;
-          wrapped.newValueSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_DEG, 180);
-          wrapped.convertToSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD);
+          proto.newValueSpecifiedUnits.call(nativeItem, SVGAngle.SVG_ANGLETYPE_DEG, 180);
+          proto.convertToSpecifiedUnits.call(nativeItem, SVGAngle.SVG_ANGLETYPE_RAD);
           if (nativeItem.unitType !== SVGAngle.SVG_ANGLETYPE_RAD ||
               Math.abs(nativeItem.valueInSpecifiedUnits - Math.PI) > 0.00001) return false;
           marker.setAttribute("orient", "30deg");
-          if (wrapped.value !== 30) return false;
+          if (Reflect.get(proto, 'value', nativeItem) !== 30) return false;
           const copy = document.createElementNS("http://www.w3.org/2000/svg", "marker");
-          copy.setOrientToAngle(wrapped);
+          copy.setOrientToAngle(nativeItem);
           return copy.orientAngle.baseVal.value === 30 && marker.orientAngle.baseVal === nativeItem;
         })()
     "#,
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn svg_angle_conversions_preserve_finite_float_values_and_round_trip() {
+    let mut vm = new_storage_html_test_vm("https://svg-angle-conversions.test/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const ns = "http://www.w3.org/2000/svg";
+              const svg = document.createElementNS(ns, "svg");
+              const angle = svg.createSVGAngle();
+              const copy = svg.createSVGAngle();
+              const limit = Math.fround(3.4028234663852886e38);
+              const check = (condition, label) => {
+                if (!condition) throw new Error(label);
+              };
+              function roundTrip(source, value, unit) {
+                check(source.valueInSpecifiedUnits === value, "specified " + source.valueAsString);
+                check(source.unitType === unit, "unit");
+                check(Number.isFinite(source.value), "degree overflow");
+                // Serialization follows SVG's six significant digits. Re-parsing
+                // reads that text; the source retains its full specified float.
+                const text = source.valueAsString;
+                copy.valueAsString = text;
+                check(copy.unitType === unit &&
+                    copy.valueInSpecifiedUnits === Math.fround(parseFloat(text)), "parse");
+                check(source.valueInSpecifiedUnits === value, "serialization changed source");
+                check(copy.valueAsString === source.valueAsString, "serialize");
+              }
+
+              angle.newValueSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD, -0);
+              check(angle.valueAsString === "0rad", "negative zero");
+              angle.valueAsString = "-0grad";
+              check(angle.valueAsString === "0grad", "parsed zero");
+              angle.value = 3.4e38;
+              roundTrip(angle, limit, SVGAngle.SVG_ANGLETYPE_GRAD);
+
+              for (const sign of [-1, 1]) {
+                angle.newValueSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD, sign * 1e38);
+                check(angle.value === sign * limit, "clamped degrees");
+                angle.convertToSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD);
+                roundTrip(angle, Math.fround(sign * 1e38), SVGAngle.SVG_ANGLETYPE_RAD);
+                angle.convertToSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_DEG);
+                roundTrip(angle, sign * limit, SVGAngle.SVG_ANGLETYPE_DEG);
+              }
+
+              const marker = document.createElementNS(ns, "marker");
+              marker.setAttribute("orient", "1e38turn");
+              const live = marker.orientAngle.baseVal;
+              check(live.value === limit, "clamped marker");
+              live.convertToSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD);
+              roundTrip(live, limit, SVGAngle.SVG_ANGLETYPE_RAD);
+              check(marker.getAttribute("orient") === live.valueAsString, "reflected conversion");
+              live.valueInSpecifiedUnits = -0;
+              check(marker.getAttribute("orient") === "0rad", "reflected zero");
+
+              for (const set of [
+                () => { angle.value = 1e39; },
+                () => { angle.valueInSpecifiedUnits = 1e39; },
+                () => angle.newValueSpecifiedUnits(SVGAngle.SVG_ANGLETYPE_RAD, 1e39),
+              ]) {
+                const before = angle.valueAsString;
+                let rejected = false;
+                try { set(); } catch (error) { rejected = error instanceof TypeError; }
+                check(rejected && before === angle.valueAsString, "invalid float input");
+              }
+              return "ok";
+            })()
+            "#,
+        )
+        .expect("SVG angle conversion should stay within the WebIDL float range");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -1952,7 +2195,7 @@ fn svg_marker_orient_angle_is_a_live_animated_angle() {
               marker.setAttribute("orient", "1.5707963267948966rad");
               assert(close(base.value, 90), "content attribute converts to degrees");
               assert(base.unitType === SVGAngle.SVG_ANGLETYPE_RAD, "content attribute unit");
-              assert(close(base.valueInSpecifiedUnits, Math.PI / 2), "specified value");
+              assert(base.valueInSpecifiedUnits === Math.fround(Math.PI / 2), "specified float");
               assert(anim.unitType === SVGAngle.SVG_ANGLETYPE_RAD && close(anim.value, 90),
                 "animVal tracks content attribute");
               assert(marker.orientType.baseVal === SVGMarkerElement.SVG_MARKER_ORIENT_ANGLE,
@@ -2488,6 +2731,35 @@ fn svg_svg_element_value_factories_create_typed_objects() {
 }
 
 #[test]
+fn borrowed_svg_fit_to_view_box_getters_use_the_element_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-fit-to-view-box-realm.test/",
+        "<!doctype html><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector("iframe").contentWindow;
+  const svg = child.document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [member, iface] of [
+    ["viewBox", "SVGAnimatedRect"],
+    ["preserveAspectRatio", "SVGAnimatedPreserveAspectRatio"],
+  ]) {
+    const get = Object.getOwnPropertyDescriptor(SVGSVGElement.prototype, member).get;
+    const value = get.call(svg);
+    if (Object.getPrototypeOf(value) !== child[iface].prototype ||
+        value !== svg[member]) return member;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("borrowed viewBox accessors should evaluate");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_fit_to_view_box_attributes_are_live_and_reflected() {
     let mut vm = new_parsed_test_vm(
         "https://svg-fit-to-view-box.test/",
@@ -2642,11 +2914,36 @@ fn svg_fit_to_view_box_attributes_are_live_and_reflected() {
                 "animated aspect ratio align is read-only");
               throws(() => { animAspectRatio.meetOrSlice = 1; },
                 "NoModificationAllowedError", "animated aspect ratio meetOrSlice is read-only");
-              svg.setAttribute("preserveAspectRatio", "invalid");
-              assert(baseAspectRatio.align ===
-                SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID &&
-                animAspectRatio.meetOrSlice === SVGPreserveAspectRatio.SVG_MEETORSLICE_MEET,
-                "invalid preserveAspectRatio uses the initial value");
+              const alignments = [
+                "none", "xMinYMin", "xMidYMin", "xMaxYMin", "xMinYMid", "xMidYMid",
+                "xMaxYMid", "xMinYMax", "xMidYMax", "xMaxYMax",
+              ];
+              for (const [index, align] of alignments.entries()) {
+                svg.setAttribute("preserveAspectRatio", `${align} slice`);
+                const mode = align === "none" ? 1 : 2;
+                assert(baseAspectRatio.align === index + 1 && animAspectRatio.meetOrSlice === mode,
+                  `read alignment ${align}`);
+                baseAspectRatio.align = 6;
+                baseAspectRatio.meetOrSlice = 2;
+                baseAspectRatio.align = index + 1;
+                assert(svg.getAttribute("preserveAspectRatio") === `${align} slice` &&
+                  animAspectRatio.align === index + 1, `write alignment ${align}`);
+              }
+              svg.setAttribute("preserveAspectRatio", "none slice");
+              assert(baseAspectRatio.meetOrSlice === 1, "none ignores an authored slice mode");
+              baseAspectRatio.meetOrSlice = 2;
+              assert(svg.getAttribute("preserveAspectRatio") === "none slice" &&
+                baseAspectRatio.meetOrSlice === 2 && animAspectRatio.meetOrSlice === 2,
+                "a live slice mode survives identical reflected text");
+              svg.setAttribute("preserveAspectRatio", "none slice");
+              assert(baseAspectRatio.meetOrSlice === 1, "same-text attribute writes reparse the mode");
+              for (const invalid of ["invalid", "xMinYMin slice extra", "none,"]) {
+                svg.setAttribute("preserveAspectRatio", invalid);
+                assert(baseAspectRatio.align ===
+                  SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID &&
+                  animAspectRatio.meetOrSlice === SVGPreserveAspectRatio.SVG_MEETORSLICE_MEET,
+                  `invalid preserveAspectRatio uses the initial value for ${invalid}`);
+              }
               svg.removeAttribute("preserveAspectRatio");
               assert(baseAspectRatio.align ===
                 SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID,
@@ -2777,6 +3074,34 @@ fn svg_view_box_rects_preserve_native_float_and_reentrant_setter_semantics() {
 }
 
 #[test]
+fn replaced_svg_lists_mark_every_animated_item_read_only() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const ns = 'http://www.w3.org/2000/svg';
+        const text = document.createElementNS(ns, 'text');
+        const polygon = document.createElementNS(ns, 'polygon');
+        for (const [node, name, animated, writable, field, raw] of [
+            [text, 'x', text.x.animVal, text.x.baseVal, 'value', '2 4'],
+            [text, 'rotate', text.rotate.animVal, text.rotate.baseVal, 'value', '2 4'],
+            [polygon, 'points', polygon.animatedPoints, polygon.points, 'x', '2,3 4,5']
+        ]) {
+            node.setAttribute(name, raw);
+            for (let i = 0; i < 2; ++i) {
+                try { animated.getItem(i)[field] = 9; return name + ': writable'; }
+                catch (error) { if (error.name !== 'NoModificationAllowedError') return name + ':' + error.name; }
+            }
+            writable.getItem(1)[field] = 8;
+            if (animated.getItem(1)[field] !== 8 || animated.getItem(0)[field] !== 2) return name + ': owner';
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn retained_svg_animated_value_lists_track_edits_and_reject_item_writes() {
     let mut vm = new_storage_html_test_vm(
         "https://retained-svg-animated-value-lists-track-edits-and-reject-item-writes.test/",
@@ -2837,6 +3162,30 @@ fn svg_filter_pairs_and_stop_percentages_follow_their_numeric_grammar() {
     "###,
         )
         .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn svg_and_html_fetch_priority_share_keyword_and_namespace_rules() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+        const svg = 'http://www.w3.org/2000/svg';
+        for (const el of [document.createElementNS(svg, 'image'), document.createElementNS(svg, 'script'),
+                          document.createElement('img'), document.createElement('script')]) {
+            el.setAttributeNS('urn:other', 'fetchpriority', 'high');
+            if (el.fetchPriority !== 'auto') return el.localName + ' default';
+            for (const [raw, expected] of [['hIgH', 'high'], ['LOW', 'low'], [' low', 'auto']]) {
+                el.fetchPriority = raw;
+                if (el.getAttributeNS(null, 'fetchpriority') !== raw || el.fetchPriority !== expected)
+                    return el.localName + ' ' + raw;
+            }
+            el.removeAttributeNS(null, 'fetchpriority');
+            if (el.fetchPriority !== 'auto') return 'removed';
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -2992,6 +3341,17 @@ fn svg_animated_numbers_reflect_filter_and_stop_content_attributes() {
                 deviationX.baseVal === 3 && deviationY.animVal === 9,
                 "second pair component reflection");
 
+              const shadow = document.createElementNS(ns, "feDropShadow");
+              const x = shadow.stdDeviationX;
+              const y = shadow.stdDeviationY;
+              for (const raw of ["3,", "3, 4, ", "3,,4", "3 4 5", "3-4"]) {
+                shadow.setAttribute("stdDeviation", " 3\t4 ");
+                assert(x.baseVal === 3 && y.baseVal === 4, "space-separated pair");
+                shadow.setAttribute("stdDeviation", raw);
+                assert(x.baseVal === 2 && y.baseVal === 2 &&
+                  shadow.getAttribute("stdDeviation") === raw, "invalid pair: " + raw);
+              }
+
               const specular = document.createElementNS(ns, "feSpecularLighting");
               const surfaceScale = specular.surfaceScale;
               surfaceScale.baseVal = -1;
@@ -3011,7 +3371,15 @@ fn svg_animated_numbers_reflect_filter_and_stop_content_attributes() {
 
               const stop = document.createElementNS(ns, "stop");
               const stopOffset = stop.offset;
+              for (const raw of ["50 %", "50\t%", "50\n%"]) {
+                stop.setAttribute("offset", "0.5");
+                stop.setAttribute("offset", raw);
+                assert(stopOffset.baseVal === 0 && stop.getAttribute("offset") === raw,
+                  "invalid offset: " + raw);
+              }
               stop.setAttribute("offset", "50%");
+              assert(stopOffset.baseVal === 0.5, "percentage offset");
+              stop.setAttribute("offset", " 50% ");
               assert(stopOffset.baseVal === 0.5 && stopOffset.animVal === 0.5,
                 "stop percentage content value");
               stopOffset.baseVal = 0.25;
@@ -3046,9 +3414,9 @@ fn svg_animated_numbers_reflect_filter_and_stop_content_attributes() {
 }
 
 #[test]
-fn svg_length_wrappers_share_the_native_value_and_units() {
+fn borrowed_svg_length_members_share_the_value_and_units() {
     let mut vm = new_storage_html_test_vm(
-        "https://svg-length-wrappers-share-the-native-value-and-units.test/",
+        "https://borrowed-svg-length-members-share-the-value-and-units.test/",
     );
     vm.eval(
         r#"
@@ -3058,37 +3426,17 @@ globalThis.nativeItem = rectForLength.width.baseVal;
 "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let target = global
-            .get(scope, crate::util::v8str(scope, "nativeItem").into())
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            .unwrap();
-        let handler = v8::Object::new(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(
-                scope,
-                crate::util::v8str(scope, "wrapped").into(),
-                proxy.into()
-            ),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     let result = vm.eval(r#"
         (() => {
-          if (wrapped.value !== 12 || wrapped.valueAsString !== '12px') return false;
-          wrapped.newValueSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_IN, 1);
-          if (nativeItem.value !== 96 || wrapped.unitType !== SVGLength.SVG_LENGTHTYPE_IN) return false;
-          wrapped.convertToSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PX);
-          wrapped.valueInSpecifiedUnits = 25;
+          const proto = Object.getPrototypeOf(nativeItem);
+          if (Reflect.get(proto, 'value', nativeItem) !== 12 || Reflect.get(proto, 'valueAsString', nativeItem) !== '12px') return false;
+          proto.newValueSpecifiedUnits.call(nativeItem, SVGLength.SVG_LENGTHTYPE_IN, 1);
+          if (nativeItem.value !== 96 || Reflect.get(proto, 'unitType', nativeItem) !== SVGLength.SVG_LENGTHTYPE_IN) return false;
+          proto.convertToSpecifiedUnits.call(nativeItem, SVGLength.SVG_LENGTHTYPE_PX);
+          Reflect.set(proto, 'valueInSpecifiedUnits', 25, nativeItem);
           if (rectForLength.getAttribute('width') !== '25px') return false;
           rectForLength.setAttribute('width', '42px');
-          if (wrapped.value !== 42) return false;
+          if (Reflect.get(proto, 'value', nativeItem) !== 42) return false;
           try { rectForLength.width.animVal.value = 2; } catch (e) {
             return e.name === 'NoModificationAllowedError';
           }
@@ -3363,8 +3711,8 @@ fn svg_filter_enumerations_reflect_native_attributes_with_webidl_receiver_order(
 }
 
 #[test]
-fn svg_filter_enumerations_accept_registered_native_proxies_for_values_and_elements() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-enum-proxies.test/");
+fn svg_filter_enumerations_keep_reflected_values_when_the_prototype_is_removed() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-enum-borrowed.test/");
     vm.eval(
         r#"
         document.body.innerHTML = '<iframe></iframe>';
@@ -3386,33 +3734,6 @@ fn svg_filter_enumerations_accept_registered_native_proxies_for_values_and_eleme
         "#,
     )
     .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for tag in [
-            "feComposite",
-            "feGaussianBlur",
-            "feConvolveMatrix",
-            "feMorphology",
-            "feDisplacementMap",
-        ] {
-            for suffix in ["", "Value"] {
-                let name = format!("{tag}{suffix}");
-                let key = crate::util::v8_string(scope, &name).unwrap();
-                let object = global.get(scope, key.into()).unwrap();
-                let object = v8::Local::<v8::Object>::try_from(object).unwrap();
-                let handler = crate::util::new_null_prototype_object(scope);
-                let proxy = v8::Proxy::new(scope, object, handler).unwrap();
-                moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-                let key = crate::util::v8_string(scope, &format!("{name}Proxy")).unwrap();
-                assert_eq!(
-                    global.create_data_property(scope, key.into(), proxy.into()),
-                    Some(true)
-                );
-            }
-        }
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
@@ -3423,22 +3744,22 @@ fn svg_filter_enumerations_accept_registered_native_proxies_for_values_and_eleme
                 for (const [tag, iface, property, keyword, expected] of definitions) {
                     const element = globalThis[tag];
                     const value = globalThis[tag + 'Value'];
-                    const nativeValue = globalThis[tag + 'ValueProxy'];
+                    Object.setPrototypeOf(value, null);
                     const getter = Object.getOwnPropertyDescriptor(realm[iface].prototype, property).get;
-                    if (getter.call(globalThis[tag + 'Proxy']) !== value ||
-                        base.get.call(nativeValue) !== expected || anim.get.call(nativeValue) !== expected) {
-                        throw Error('registered proxy lost identity or reflected value');
+                    if (getter.call(element) !== value ||
+                        base.get.call(value) !== expected || anim.get.call(value) !== expected) {
+                        throw Error('lost identity or reflected value');
                     }
                     let conversions = 0;
-                    base.set.call(nativeValue, {valueOf() {conversions++; return expected + 65536;}});
+                    base.set.call(value, {valueOf() {conversions++; return expected + 65536;}});
                     if (conversions !== 1 || element.getAttribute(property) !== keyword ||
-                        value.baseVal !== expected || value.animVal !== expected) throw Error('native proxy writeback');
+                        base.get.call(value) !== expected || anim.get.call(value) !== expected) throw Error('borrowed setter writeback');
                     let traps = 0;
-                    const author = new Proxy(nativeValue, {
+                    const author = new Proxy(value, {
                         get() {traps++; throw 42;}, getPrototypeOf() {traps++; throw 42;}
                     });
-                    const revoked = Proxy.revocable(nativeValue, {}); revoked.revoke();
-                    for (const receiver of [author, revoked.proxy, Object.create(nativeValue)]) {
+                    const revoked = Proxy.revocable(value, {}); revoked.revoke();
+                    for (const receiver of [author, revoked.proxy, Object.create(value)]) {
                         for (const fn of [base.get, anim.get, base.set]) {
                             let error;
                             try {fn.call(receiver, {valueOf() {conversions++; return expected;}});}
@@ -3537,5 +3858,51 @@ fn svg_anchor_rel_list_forwards_to_the_live_rel_attribute() {
             return list.length === 0 && list === a.relList ? 'ok' : 'removed';
         })()
     "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn svg_values_inherit_their_interface_tag() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-value-tags.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ns = 'http://www.w3.org/2000/svg';
+  const tag = Symbol.toStringTag;
+  for (const doc of [document, document.querySelector('iframe').contentDocument,
+                     document.implementation.createDocument(ns, 'svg')]) {
+    const make = name => doc.createElementNS(ns, name);
+    const text = make('text'), svg = make('svg');
+    const transform = svg.createSVGTransform();
+    const values = {
+      SVGAnimatedBoolean: make('feConvolveMatrix').preserveAlpha,
+      SVGAnimatedInteger: make('feTurbulence').numOctaves,
+      SVGAnimatedEnumeration: make('linearGradient').spreadMethod,
+      SVGAnimatedNumber: make('feGaussianBlur').stdDeviationX,
+      SVGAnimatedString: text.className,
+      SVGAnimatedLengthList: text.x, SVGLengthList: text.x.baseVal,
+      SVGAnimatedNumberList: text.rotate, SVGNumberList: text.rotate.baseVal,
+      SVGAnimatedTransformList: text.transform, SVGTransformList: text.transform.baseVal,
+      SVGPointList: make('polyline').points, SVGStringList: text.systemLanguage,
+      SVGTransform: transform, SVGMatrix: transform.matrix, SVGNumber: svg.createSVGNumber()
+    };
+    for (const [name, value] of Object.entries(values)) {
+      const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(value), tag);
+      if (Object.hasOwn(value, tag) || desc?.value !== name || desc.enumerable ||
+          desc.writable || !desc.configurable) return 'owner ' + name;
+      if (Object.prototype.toString.call(value) !== '[object ' + name + ']') return 'tag ' + name;
+      Object.setPrototypeOf(value, null);
+      if (Object.prototype.toString.call(value) !== '[object Object]') return 'detached ' + name;
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("SVG interface tag ownership");
     assert_eq!(result, "ok");
 }

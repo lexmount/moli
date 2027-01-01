@@ -570,9 +570,9 @@ mod tests {
         let (first_started_tx, first_started_rx) = mpsc::channel();
         let (release_first_tx, release_first_rx) = mpsc::channel();
         let (second_started_tx, second_started_rx) = mpsc::channel();
-        let (completed_tx, completed_rx) = mpsc::channel();
+        let (first_completed_tx, first_completed_rx) = mpsc::channel();
+        let (second_completed_tx, second_completed_rx) = mpsc::channel();
 
-        let first_completed_tx = completed_tx.clone();
         service
             .dispatch_opfs(
                 move |_| {
@@ -583,38 +583,36 @@ mod tests {
                 move |result| first_completed_tx.send(result.unwrap()).unwrap(),
             )
             .unwrap();
-        let storage_thread = first_started_rx
+        let first_thread = first_started_rx
             .recv_timeout(Duration::from_secs(2))
             .unwrap();
-        assert_ne!(storage_thread, caller_thread);
+        assert_ne!(first_thread, caller_thread);
 
         service
             .dispatch_opfs(
                 move |_| {
-                    second_started_tx.send(thread::current().id()).unwrap();
+                    // FIFO turns may use different blocking pool threads. Take
+                    // a nonblocking snapshot at entry so overlapping work fails.
+                    let first = first_completed_rx.try_recv();
+                    second_started_tx
+                        .send((thread::current().id(), first))
+                        .unwrap();
                     "second"
                 },
-                move |result| completed_tx.send(result.unwrap()).unwrap(),
+                move |result| second_completed_tx.send(result.unwrap()).unwrap(),
             )
             .unwrap();
-        assert!(matches!(
-            second_started_rx.recv_timeout(Duration::from_millis(25)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
 
         release_first_tx.send(()).unwrap();
+        let (second_thread, first) = second_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        assert_ne!(second_thread, caller_thread);
+        assert_eq!(first, Ok("first"));
         assert_eq!(
-            completed_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            "first"
-        );
-        assert_eq!(
-            second_started_rx
+            second_completed_rx
                 .recv_timeout(Duration::from_secs(2))
                 .unwrap(),
-            storage_thread
-        );
-        assert_eq!(
-            completed_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             "second"
         );
     }

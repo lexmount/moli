@@ -29,8 +29,16 @@ pub(in crate::native_bridge) const BODY_LEGACY_PROTOTYPE_ACCESSORS: &[&str] = &[
 ];
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element)]
+#[webapi(interface = web_api_interfaces::Element, signature)]
 pub(super) struct ElementPrototypeReflectionDeclaration {
+    #[webapi(
+        accessor_property = "elementTiming",
+        enumerable,
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::ElementTiming
+    )]
+    element_timing: (),
     #[webapi(
         accessor_property,
         enumerable,
@@ -93,13 +101,13 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
         getter = element_custom_element_registry_getter_function
     )]
     custom_element_registry: (),
-    #[webapi(method, callback = node_scroll_to_callback)]
+    #[webapi(method, enumerable, resolved_callback = node_scroll_to_callback, returns_promise)]
     scroll: (),
-    #[webapi(method = "scrollTo", callback = node_scroll_to_callback)]
+    #[webapi(method = "scrollTo", enumerable, resolved_callback = node_scroll_to_callback, returns_promise)]
     scroll_to: (),
-    #[webapi(method = "scrollBy", callback = node_scroll_by_callback)]
+    #[webapi(method = "scrollBy", enumerable, resolved_callback = node_scroll_by_callback, returns_promise)]
     scroll_by: (),
-    #[webapi(method = "scrollIntoView", callback = node_scroll_into_view_callback)]
+    #[webapi(method = "scrollIntoView", enumerable, resolved_callback = node_scroll_into_view_callback, returns_promise)]
     scroll_into_view: (),
     #[webapi(method, length = 1, enumerable, callback = node_matches_callback)]
     matches: (),
@@ -135,7 +143,8 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
         method = "requestPointerLock",
         length = 0,
         enumerable,
-        callback = super::super::pointer_lock::element_request_pointer_lock_callback
+        callback = super::super::pointer_lock::element_request_pointer_lock_callback,
+        returns_promise
     )]
     request_pointer_lock: (),
     #[webapi(
@@ -164,11 +173,6 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
         callback = element_attach_shadow_callback
     )]
     attach_shadow: (),
-    #[webapi(
-        method = "attachInternals",
-        callback = element_attach_internals_callback
-    )]
-    attach_internals: (),
     #[webapi(method = "getHTML", enumerable, callback = node_get_html_callback)]
     get_html: (),
     #[webapi(method = "setHTMLUnsafe", enumerable, length = 1, callback = node_set_html_unsafe_callback)]
@@ -176,8 +180,16 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element)]
+#[webapi(interface = web_api_interfaces::Element, signature)]
 pub(super) struct ElementPrototypeQueryAndAttributeMethodsDeclaration {
+    #[webapi(
+        accessor_property = "onsearch",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onsearch")
+    )]
+    onsearch: (),
     #[webapi(
         method,
         length = 0,
@@ -274,8 +286,32 @@ pub(super) struct ElementPrototypeQueryAndAttributeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element, enumerable)]
+#[webapi(interface = web_api_interfaces::Element, enumerable, signature)]
 pub(super) struct ExtendedElementPrototypeMethodsDeclaration {
+    #[webapi(
+        accessor_property = "onbeforecopy",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onbeforecopy")
+    )]
+    onbeforecopy: (),
+    #[webapi(
+        accessor_property = "onbeforecut",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onbeforecut")
+    )]
+    onbeforecut: (),
+    #[webapi(
+        accessor_property = "onbeforepaste",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onbeforepaste")
+    )]
+    onbeforepaste: (),
     #[webapi(method, length = 1, callback = node_get_attribute_node_callback)]
     get_attribute_node: (),
     #[webapi(
@@ -307,7 +343,7 @@ pub(super) struct ExtendedElementPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element)]
+#[webapi(interface = web_api_interfaces::Element, signature)]
 pub(super) struct ElementGeometryPrototypeDeclaration {
     #[webapi(
         accessor_property = "currentCSSZoom",
@@ -368,7 +404,7 @@ pub(super) struct ElementGeometryPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLElement)]
+#[webapi(interface = web_api_interfaces::HTMLElement, signature)]
 pub(super) struct HtmlElementGeometryPrototypeDeclaration {
     #[webapi(
         accessor_property = "offsetWidth",
@@ -403,7 +439,7 @@ pub(super) struct HtmlElementGeometryPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element, enumerable)]
+#[webapi(interface = web_api_interfaces::Element, enumerable, signature)]
 pub(super) struct ElementAriaStringReflectionDeclaration {
     #[webapi(
         accessor_property,
@@ -716,7 +752,7 @@ pub(super) struct ElementAriaStringReflectionDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element, enumerable)]
+#[webapi(interface = web_api_interfaces::Element, enumerable, signature)]
 pub(super) struct ElementAriaElementReflectionDeclaration {
     #[webapi(
         accessor_property = "ariaActiveDescendantElement",
@@ -777,7 +813,7 @@ pub(super) struct ElementAriaElementReflectionDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document)]
+#[webapi(interface = web_api_interfaces::Document, signature)]
 pub(super) struct DocumentCustomElementRegistryPrototypeDeclaration {
     #[webapi(
         accessor_property = "customElementRegistry",
@@ -788,7 +824,7 @@ pub(super) struct DocumentCustomElementRegistryPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element)]
+#[webapi(interface = web_api_interfaces::Element, signature)]
 pub(super) struct ElementStylePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -800,7 +836,7 @@ pub(super) struct ElementStylePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLElement)]
+#[webapi(interface = web_api_interfaces::HTMLElement, signature)]
 pub(super) struct HtmlElementStandardPrototypeDeclaration {
     #[webapi(
         accessor_property = "htmlCustomElementRegistry",
@@ -867,6 +903,13 @@ pub(super) struct HtmlElementStandardPrototypeDeclaration {
     )]
     inert: (),
     #[webapi(
+        accessor_property = "focusGroupRow",
+        enumerable,
+        getter = global_attributes::focus_group_row_getter,
+        setter = global_attributes::focus_group_row_setter
+    )]
+    focus_group_row: (),
+    #[webapi(
         accessor_property = "accessKey",
         enumerable,
         getter = node_access_key_getter_function,
@@ -915,6 +958,13 @@ pub(super) struct HtmlElementStandardPrototypeDeclaration {
     )]
     enter_key_hint: (),
     #[webapi(
+        accessor_property = "virtualKeyboardPolicy",
+        enumerable,
+        getter = global_attributes::virtual_keyboard_policy_getter,
+        setter = global_attributes::virtual_keyboard_policy_setter
+    )]
+    virtual_keyboard_policy: (),
+    #[webapi(
         accessor_property = "isContentEditable",
         enumerable,
         getter = node_is_content_editable_getter_function
@@ -941,10 +991,12 @@ pub(super) struct HtmlElementStandardPrototypeDeclaration {
         setter = node_outer_text_setter_function
     )]
     outer_text: (),
+    #[webapi(method = "attachInternals", enumerable, callback = element_attach_internals_callback)]
+    attach_internals: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLElement)]
+#[webapi(interface = web_api_interfaces::HTMLElement, signature)]
 pub(super) struct HtmlElementActionPrototypeDeclaration {
     #[webapi(method, length = 0, enumerable, callback = node_focus_callback)]
     focus: (),
@@ -967,7 +1019,7 @@ pub(super) struct HtmlElementActionPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGElement)]
+#[webapi(interface = web_api_interfaces::SVGElement, signature)]
 pub(super) struct SvgElementFocusPrototypeDeclaration {
     #[webapi(method, length = 0, enumerable, callback = node_focus_callback)]
     focus: (),
@@ -976,7 +1028,7 @@ pub(super) struct SvgElementFocusPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MathMLElement)]
+#[webapi(interface = web_api_interfaces::MathMLElement, signature)]
 pub(super) struct MathMlElementFocusPrototypeDeclaration {
     #[webapi(method, length = 0, enumerable, callback = node_focus_callback)]
     focus: (),
@@ -984,50 +1036,69 @@ pub(super) struct MathMlElementFocusPrototypeDeclaration {
     blur: (),
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "HTMLOrForeignElement")]
-pub(super) struct HtmlOrForeignElementPrototypeDeclaration {
-    #[webapi(accessor_property, enumerable, getter = node_dataset_getter_function)]
-    dataset: (),
-    #[webapi(
-        accessor_property,
-        enumerable,
-        getter = node_nonce_getter_function,
-        setter = node_nonce_setter_function
-    )]
-    nonce: (),
-    #[webapi(
-        accessor_property = "focusGroup",
-        enumerable,
-        getter = node_focus_group_getter_function,
-        setter = node_focus_group_setter_function
-    )]
-    focus_group: (),
-    #[webapi(
-        accessor_property = "focusGroupStart",
-        enumerable,
-        getter = node_focus_group_start_getter_function,
-        setter = node_focus_group_start_setter_function
-    )]
-    focus_group_start: (),
-    #[webapi(
-        accessor_property,
-        enumerable,
-        getter = node_autofocus_getter_function,
-        setter = node_autofocus_setter_function
-    )]
-    autofocus: (),
-    #[webapi(
-        accessor_property = "tabIndex",
-        enumerable,
-        getter = node_tab_index_getter_function,
-        setter = node_tab_index_setter_function
-    )]
-    tab_index: (),
+macro_rules! declare_foreign_attributes {
+    ($($declaration:ident => $owner:ident),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$owner, signature)]
+            pub(super) struct $declaration {
+                #[webapi(
+                    accessor_property,
+                    enumerable,
+                    getter = node_style_getter_function,
+                    setter = node_style_setter_function
+                )]
+                style: (),
+                #[webapi(accessor_property, enumerable, getter = node_dataset_getter_function)]
+                dataset: (),
+                #[webapi(
+                    accessor_property,
+                    enumerable,
+                    getter = node_nonce_getter_function,
+                    setter = node_nonce_setter_function
+                )]
+                nonce: (),
+                #[webapi(
+                    accessor_property = "focusGroup",
+                    enumerable,
+                    getter = node_focus_group_getter_function,
+                    setter = node_focus_group_setter_function
+                )]
+                focus_group: (),
+                #[webapi(
+                    accessor_property = "focusGroupStart",
+                    enumerable,
+                    getter = node_focus_group_start_getter_function,
+                    setter = node_focus_group_start_setter_function
+                )]
+                focus_group_start: (),
+                #[webapi(
+                    accessor_property,
+                    enumerable,
+                    getter = node_autofocus_getter_function,
+                    setter = node_autofocus_setter_function
+                )]
+                autofocus: (),
+                #[webapi(
+                    accessor_property = "tabIndex",
+                    enumerable,
+                    getter = node_tab_index_getter_function,
+                    setter = node_tab_index_setter_function
+                )]
+                tab_index: (),
+            }
+        )+
+    };
+}
+
+declare_foreign_attributes! {
+    HtmlSharedAttributes => HTMLElement,
+    SvgSharedAttributes => SVGElement,
+    MathMlSharedAttributes => MathMLElement,
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLElement)]
+#[webapi(interface = web_api_interfaces::HTMLElement, signature)]
 pub(super) struct HtmlElementPopoverPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1038,73 +1109,101 @@ pub(super) struct HtmlElementPopoverPrototypeDeclaration {
     popover: (),
 }
 
-pub(super) fn install_html_align_template_binding<'s>(
+pub(super) fn install_shared_html_attributes<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     prototype: v8::Local<'s, v8::ObjectTemplate>,
-    interface: ElementReflectionInterface,
+    interface: &str,
 ) {
-    let getter = v8::FunctionTemplate::builder(html_align_getter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .length(0)
-        .build(scope);
-    getter.set_class_name(v8str(scope, "get align"));
-    let setter_data = interface
-        .to_v8_template_value(scope)
-        .expect("Element reflection interface must convert to V8 template data");
-    let setter = v8::FunctionTemplate::builder(html_align_setter_function)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .data(setter_data)
-        .length(1)
-        .build(scope);
-    setter.set_class_name(v8str(scope, "set align"));
-    prototype.set_accessor_property(
-        v8str(scope, "align").into(),
-        Some(getter),
-        Some(setter),
-        v8::PropertyAttribute::NONE,
+    macro_rules! bind_attribute {
+        ($prop:ident, $getter:ident, $setter:ident, $(($owner:ident, $data:ident)),+ $(,)?) => {
+            match interface {
+                $(stringify!($owner) => {
+                    #[derive(WebApiFunctionTemplate)]
+                    #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
+                    struct Reflection {
+                        #[webapi(
+                            accessor_property,
+                            getter = $getter,
+                            setter = $setter,
+                            setter_data = ElementReflectionInterface::$data
+                        )]
+                        $prop: (),
+                    }
+                    Reflection::initialize_prototype_template(scope, prototype);
+                })+
+                _ => {}
+            }
+        };
+    }
+    bind_attribute!(
+        align,
+        html_align_getter_function,
+        html_align_setter_function,
+        (HTMLDivElement, HtmlDivElement),
+        (HTMLHeadingElement, HtmlHeadingElement),
+        (HTMLParagraphElement, HtmlParagraphElement),
+        (HTMLHRElement, HtmlHrElement),
+        (HTMLImageElement, HtmlImageElement),
+        (HTMLObjectElement, HtmlObjectElement),
+        (HTMLIFrameElement, HtmlIFrameElement),
+        (HTMLEmbedElement, HtmlEmbedElement),
+        (HTMLLegendElement, HtmlLegendElement),
+        (HTMLTableCaptionElement, HtmlTableCaptionElement),
+        (HTMLTableElement, HtmlTableElement),
+        (HTMLTableSectionElement, HtmlTableSectionElement),
+        (HTMLTableRowElement, HtmlTableRowElement),
+        (HTMLTableColElement, HtmlTableColElement),
+        (HTMLTableCellElement, HtmlTableCellElement),
+        (HTMLInputElement, HtmlInputElement),
+    );
+    bind_attribute!(
+        name,
+        html_name_getter_function,
+        html_name_setter_function,
+        (HTMLAnchorElement, HtmlAnchorElement),
+        (HTMLButtonElement, HtmlButtonElement),
+        (HTMLDetailsElement, HtmlDetailsElement),
+        (HTMLEmbedElement, HtmlEmbedElement),
+        (HTMLFieldSetElement, HtmlFieldSetElement),
+        (HTMLFrameElement, HtmlFrameElement),
+        (HTMLIFrameElement, HtmlIFrameElement),
+        (HTMLImageElement, HtmlImageElement),
+        (HTMLInputElement, HtmlInputElement),
+        (HTMLMapElement, HtmlMapElement),
+        (HTMLMetaElement, HtmlMetaElement),
+        (HTMLObjectElement, HtmlObjectElement),
+        (HTMLOutputElement, HtmlOutputElement),
+        (HTMLParamElement, HtmlParamElement),
+        (HTMLSelectElement, HtmlSelectElement),
+        (HTMLTextAreaElement, HtmlTextAreaElement),
+    );
+    macro_rules! compact {
+        ($($owner:ident),+ $(,)?) => {
+            match interface {
+                $(stringify!($owner) => {
+                    #[derive(WebApiFunctionTemplate)]
+                    #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
+                    struct Compact {
+                        #[webapi(accessor_property, getter = html_compact_getter_function, setter = html_compact_setter_function)]
+                        compact: (),
+                    }
+                    Compact::initialize_prototype_template(scope, prototype);
+                })+
+                _ => {}
+            }
+        };
+    }
+    compact!(
+        HTMLDirectoryElement,
+        HTMLDListElement,
+        HTMLMenuElement,
+        HTMLOListElement,
+        HTMLUListElement
     );
 }
 
-pub(super) const HTML_ALIGN_REFLECTION_INTERFACES: &[ElementReflectionInterface] = &[
-    ElementReflectionInterface::HtmlDivElement,
-    ElementReflectionInterface::HtmlHeadingElement,
-    ElementReflectionInterface::HtmlParagraphElement,
-    ElementReflectionInterface::HtmlHrElement,
-    ElementReflectionInterface::HtmlImageElement,
-    ElementReflectionInterface::HtmlObjectElement,
-    ElementReflectionInterface::HtmlIFrameElement,
-    ElementReflectionInterface::HtmlEmbedElement,
-    ElementReflectionInterface::HtmlLegendElement,
-    ElementReflectionInterface::HtmlTableCaptionElement,
-    ElementReflectionInterface::HtmlTableElement,
-    ElementReflectionInterface::HtmlTableSectionElement,
-    ElementReflectionInterface::HtmlTableRowElement,
-    ElementReflectionInterface::HtmlTableColElement,
-    ElementReflectionInterface::HtmlTableCellElement,
-    ElementReflectionInterface::HtmlInputElement,
-];
-
 #[derive(WebApiFunctionTemplate)]
-#[webapi(name = "Object", enumerable)]
-pub(super) struct HtmlCompactPrototypeDeclaration {
-    #[webapi(
-        accessor_property,
-        getter = html_compact_getter_function,
-        setter = html_compact_setter_function
-    )]
-    compact: (),
-}
-
-pub(super) const HTML_COMPACT_REFLECTION_INTERFACES: &[&str] = &[
-    "HTMLDirectoryElement",
-    "HTMLDListElement",
-    "HTMLMenuElement",
-    "HTMLOListElement",
-    "HTMLUListElement",
-];
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLLIElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLLIElement, enumerable, signature)]
 pub(super) struct HtmlLiElementValuePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1122,7 +1221,7 @@ pub(super) struct HtmlLiElementValuePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLOListElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLOListElement, enumerable, signature)]
 pub(super) struct HtmlOListElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1146,7 +1245,7 @@ pub(super) struct HtmlOListElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLUListElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLUListElement, enumerable, signature)]
 pub(super) struct HtmlUListElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1158,7 +1257,7 @@ pub(super) struct HtmlUListElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLBodyElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLBodyElement, enumerable, signature)]
 pub(super) struct HtmlBodyElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1204,7 +1303,7 @@ pub(super) struct HtmlBodyElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLFrameSetElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLFrameSetElement, enumerable, signature)]
 pub(super) struct HtmlFrameSetElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1223,7 +1322,7 @@ pub(super) struct HtmlFrameSetElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLHRElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLHRElement, enumerable, signature)]
 pub(super) struct HtmlHrElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1255,7 +1354,7 @@ pub(super) struct HtmlHrElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLFontElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLFontElement, enumerable, signature)]
 pub(super) struct HtmlFontElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1281,8 +1380,29 @@ pub(super) struct HtmlFontElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLMarqueeElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLMapElement, enumerable, signature)]
+pub(super) struct HtmlMapElementPrototypeDeclaration {
+    #[webapi(accessor_property, getter = super::query::map_areas_getter_function)]
+    areas: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::HTMLMarqueeElement, enumerable, signature)]
 pub(super) struct HtmlMarqueeElementLegacyPrototypeDeclaration {
+    #[webapi(
+        accessor_property = "direction",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MarqueeDirection
+    )]
+    direction: (),
+    #[webapi(
+        accessor_property = "behavior",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MarqueeBehavior
+    )]
+    behavior: (),
     #[webapi(
         accessor_property = "trueSpeed",
         getter = html_true_speed_getter_function,
@@ -1345,11 +1465,10 @@ pub(super) struct HtmlMarqueeElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTableElement)]
+#[webapi(interface = web_api_interfaces::HTMLTableElement, enumerable, signature)]
 pub(super) struct HtmlTableElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        enumerable,
         getter = html_width_getter_function,
         setter = dom_string_reflection_setter_function,
         setter_data = DomStringReflection::TableWidth
@@ -1357,7 +1476,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     width: (),
     #[webapi(
         accessor_property = "bgColor",
-        enumerable,
         getter = html_bg_color_getter_function,
         setter = null_to_empty_dom_string_reflection_setter_function,
         setter_data = NullToEmptyDomStringReflection::TableBgColor
@@ -1365,7 +1483,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     bg_color: (),
     #[webapi(
         accessor_property,
-        enumerable,
         getter = html_border_getter_function,
         setter = dom_string_reflection_setter_function,
         setter_data = DomStringReflection::TableBorder
@@ -1373,7 +1490,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     border: (),
     #[webapi(
         accessor_property,
-        enumerable,
         getter = dom_string_reflection_getter_function,
         setter = dom_string_reflection_setter_function,
         data = DomStringReflection::TableFrame
@@ -1381,7 +1497,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     frame: (),
     #[webapi(
         accessor_property,
-        enumerable,
         getter = dom_string_reflection_getter_function,
         setter = dom_string_reflection_setter_function,
         data = DomStringReflection::TableRules
@@ -1389,7 +1504,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     rules: (),
     #[webapi(
         accessor_property,
-        enumerable,
         getter = dom_string_reflection_getter_function,
         setter = dom_string_reflection_setter_function,
         data = DomStringReflection::TableSummary
@@ -1397,7 +1511,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     summary: (),
     #[webapi(
         accessor_property = "cellPadding",
-        enumerable,
         getter = null_to_empty_dom_string_reflection_getter_function,
         setter = null_to_empty_dom_string_reflection_setter_function,
         data = NullToEmptyDomStringReflection::TableCellPadding
@@ -1405,7 +1518,6 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     cell_padding: (),
     #[webapi(
         accessor_property = "cellSpacing",
-        enumerable,
         getter = null_to_empty_dom_string_reflection_getter_function,
         setter = null_to_empty_dom_string_reflection_setter_function,
         data = NullToEmptyDomStringReflection::TableCellSpacing
@@ -1413,28 +1525,25 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     cell_spacing: (),
     #[webapi(
         accessor_property,
-        enumerable,
         getter = table_caption_getter_function,
         setter = table_caption_setter_function
     )]
     caption: (),
     #[webapi(
         accessor_property = "tHead",
-        enumerable,
         getter = table_t_head_getter_function,
         setter = table_t_head_setter_function
     )]
     t_head: (),
     #[webapi(
         accessor_property = "tFoot",
-        enumerable,
         getter = table_t_foot_getter_function,
         setter = table_t_foot_setter_function
     )]
     t_foot: (),
-    #[webapi(accessor_property, enumerable, getter = table_rows_getter_function)]
+    #[webapi(accessor_property, getter = table_rows_getter_function)]
     rows: (),
-    #[webapi(accessor_property = "tBodies", enumerable, getter = table_t_bodies_getter_function)]
+    #[webapi(accessor_property = "tBodies", getter = table_t_bodies_getter_function)]
     t_bodies: (),
     #[webapi(method = "createCaption", callback = table_create_caption_callback)]
     create_caption: (),

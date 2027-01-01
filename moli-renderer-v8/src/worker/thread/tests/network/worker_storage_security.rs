@@ -43,7 +43,7 @@ async fn worker_secure_context_resolves_script_urls_and_creator_state() {
     ] {
         let mut handle = spawn_test_worker_with_options(
             WorkerSpawnOptions::new(
-                "postMessage([isSecureContext, typeof crypto.subtle !== 'undefined']);".into(),
+                "postMessage([isSecureContext, typeof crypto.subtle !== 'undefined', typeof crypto.randomUUID === 'function']);".into(),
                 script_url.into(),
             )
             .with_network_policy(WorkerNetworkPolicy {
@@ -57,7 +57,7 @@ async fn worker_secure_context_resolves_script_urls_and_creator_state() {
             .expect("worker channel must remain open");
         assert_eq!(
             expect_post_json(message),
-            format!("[{expected},{expected}]"),
+            format!("[{expected},{expected},{expected}]"),
             "script URL: {script_url}, secure-context policy: {policy:?}"
         );
         handle.terminate_and_join();
@@ -310,7 +310,7 @@ async fn worker_storage_buckets_surface_is_available() {
                 bucketTag: Object.prototype.toString.call(bucket),
                 bucketInstanceof: bucket instanceof StorageBucket,
                 bucketName: bucket.name,
-                bucketPersistType: typeof bucket.persist,
+                hasBucketPersist: "persist" in bucket,
                 bucketPersistedLength: StorageBucket.prototype.persisted.length,
                 bucketEstimateLength: StorageBucket.prototype.estimate.length,
                 bucketDurabilityLength: StorageBucket.prototype.durability.length,
@@ -350,7 +350,7 @@ async fn worker_storage_buckets_surface_is_available() {
         .expect("channel closed");
     assert_eq!(
         expect_post_json(msg),
-        r#"{"managerCtorOwn":true,"bucketCtorOwn":true,"managerTag":"[object StorageBucketManager]","managerInstanceof":true,"managerSameObject":true,"managerOwnKeys":false,"openLength":1,"keysLength":0,"deleteLength":1,"bucketTag":"[object StorageBucket]","bucketInstanceof":true,"bucketName":"worker-bucket-a","bucketPersistType":"function","bucketPersistedLength":0,"bucketEstimateLength":0,"bucketDurabilityLength":0,"bucketSetExpiresLength":1,"bucketExpiresLength":0,"bucketGetDirectoryLength":0,"expiresInitial":null,"expiresAfterReopenMatches":true,"durabilityInitial":"strict","durabilityAfterReopen":"strict","quotaAfterReopen":8192,"persistedInitial":true,"persistedAfterReopen":true,"cacheMatchText":"worker cache","cacheUsageAfterReopen":true,"keysBeforeDelete":["worker-bucket-a","worker-bucket-b"],"keysAfterDelete":["worker-bucket-a"],"illegalManagerError":"TypeError","illegalBucketError":"TypeError"}"#
+        r#"{"managerCtorOwn":true,"bucketCtorOwn":true,"managerTag":"[object StorageBucketManager]","managerInstanceof":true,"managerSameObject":true,"managerOwnKeys":false,"openLength":1,"keysLength":0,"deleteLength":1,"bucketTag":"[object StorageBucket]","bucketInstanceof":true,"bucketName":"worker-bucket-a","hasBucketPersist":false,"bucketPersistedLength":0,"bucketEstimateLength":0,"bucketDurabilityLength":0,"bucketSetExpiresLength":1,"bucketExpiresLength":0,"bucketGetDirectoryLength":0,"expiresInitial":null,"expiresAfterReopenMatches":true,"durabilityInitial":"strict","durabilityAfterReopen":"strict","quotaAfterReopen":8192,"persistedInitial":true,"persistedAfterReopen":true,"cacheMatchText":"worker cache","cacheUsageAfterReopen":true,"keysBeforeDelete":["worker-bucket-a","worker-bucket-b"],"keysAfterDelete":["worker-bucket-a"],"illegalManagerError":"TypeError","illegalBucketError":"TypeError"}"#
     );
 }
 

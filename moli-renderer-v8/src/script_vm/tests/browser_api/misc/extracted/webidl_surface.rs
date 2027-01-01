@@ -103,6 +103,103 @@ fn internal_dynamic_maps_ignore_object_prototype_pollution() {
     );
 }
 #[test]
+fn document_fullscreen_reflects_the_absence_of_a_fullscreen_element() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-fullscreen.test/",
+        "<!doctype html><iframe></iframe>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                "use strict";
+                const child = document.querySelector("iframe").contentWindow;
+                for (const realm of [window, child]) {
+                    const descriptor = Object.getOwnPropertyDescriptor(realm.Document.prototype, "fullscreen");
+                    if (!descriptor?.enumerable || !descriptor.configurable ||
+                        descriptor.get.length !== 0 || descriptor.set.length !== 1) return "descriptor";
+                    for (const doc of [document, child.document, new realm.Document(),
+                            realm.document.implementation.createHTMLDocument("")]) {
+                        if (doc.fullscreenElement !== null || descriptor.get.call(doc) !== false) return "value";
+                        doc.fullscreen = true;
+                        if (doc.fullscreen !== false || Object.hasOwn(doc, "fullscreen")) return "setter";
+                    }
+                    for (const accessor of [descriptor.get, descriptor.set]) {
+                        try { accessor.call(document.body, true); return "receiver"; }
+                        catch (e) { if (!(e instanceof realm.TypeError)) return "realm"; }
+                    }
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+fn content_visibility_auto_state_change_snapshots_inherited_event_init_and_skipped() {
+    let mut vm = new_parsed_test_vm(
+        "https://content-visibility-change-event.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const C=ContentVisibilityAutoStateChangeEvent;
+  if (new C('test').skipped!==false) return 'default';
+  const reads=[];
+  const e=new C('contentvisibilityautostatechange',{
+    get bubbles(){reads.push('bubbles');return true;},
+    get skipped(){reads.push('skipped');return 1;},
+  });
+  if (!(e instanceof C && e instanceof Event) || !e.skipped || !e.bubbles) return 'values';
+  if (reads.join(',')!=='bubbles,skipped' || Object.hasOwn(e,'skipped')) return 'dictionary';
+  const d=Object.getOwnPropertyDescriptor(C.prototype,'skipped');
+  if (d.set || !d.enumerable || d.get.call(e)!==true) return 'descriptor';
+  try { d.get.call(new Event('test')); return 'brand'; }
+  catch (e) {if (!(e instanceof TypeError)) throw e;}
+  return 'ok';
+})()
+"##,
+        )
+        .expect("implement ContentVisibilityAutoStateChangeEvent construction");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn text_encoder_results_belong_to_the_encoder_and_keep_partial_write_counts() {
+    let mut vm = new_parsed_test_vm(
+        "https://textencoder-result-realm.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const [owner, caller] of [[window,w], [w,window]]) {
+    const encoder = new owner.TextEncoder();
+    const proto = caller.TextEncoder.prototype;
+    const bytes = proto.encode.call(encoder, 'aé');
+    if (!(bytes instanceof owner.Uint8Array) || bytes.join() !== '97,195,169') return 'bytes';
+    const dest = new caller.Uint8Array(3);
+    const result = proto.encodeInto.call(encoder, 'é😀', dest);
+    if (Object.getPrototypeOf(result) !== owner.Object.prototype) return 'record';
+    if (result.read !== 1 || result.written !== 2 || dest.join() !== '195,169,0') return 'write';
+    try { proto.encode.call(encoder, Symbol()); return 'symbol'; } catch (e) { if (!(e instanceof caller.TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("allocate encoder results in the TextEncoder realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn webidl_attribute_setters_preserve_undefined_and_replaceable_semantics() {
     let mut vm = new_storage_test_vm("https://webidl-attribute-setters.test/");
 
@@ -1293,6 +1390,7 @@ fn screen_orientation_lock_converts_webidl_enum_before_device_rejection() {
                 }
               };
               return Promise.all([
+                outcome(() => orientation.lock.call(Object.create(orientation), validObject)),
                 outcome(() => orientation.lock("invalid-orientation")),
                 outcome(() => orientation.lock(null)),
                 outcome(() => orientation.lock(undefined)),
@@ -1320,7 +1418,7 @@ fn screen_orientation_lock_converts_webidl_enum_before_device_rejection() {
     assert_eq!(result["type"], "string");
     assert_eq!(
         result["value"],
-        r#"{"results":["reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:NotSupportedError","reject:RangeError:sentinel","reject:NotSupportedError"],"conversions":1}"#
+        r#"{"results":["reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:TypeError","reject:NotSupportedError","reject:RangeError:sentinel","reject:NotSupportedError"],"conversions":1}"#
     );
 }
 #[test]
@@ -1859,6 +1957,32 @@ fn notification_declared_surface_uses_private_slots_and_methods() {
 }
 
 #[test]
+fn notification_static_attributes_are_enumerable_configurable_getters() {
+    let mut vm = new_parsed_test_vm(
+        "https://notification-static-readonly.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const keys = Object.keys(Notification);
+  for (const k of ['permission', 'maxActions']) {
+    const d = Object.getOwnPropertyDescriptor(Notification, k);
+    if (!keys.includes(k) || !d.configurable || !d.enumerable || d.set || typeof d.get !== 'function') return k;
+    if (d.get.call(null) !== Notification[k] || Reflect.set(Notification, k, 4)) return 'static read';
+    if (k in Notification.prototype) return 'prototype';
+  }
+  if (!Number.isInteger(Notification.maxActions) || Notification.maxActions < 0) return 'limit';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose permission and maxActions as readonly static attributes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_matrix_window_operations_use_webidl_descriptors() {
     let mut vm = new_storage_test_vm("https://dommatrix-operation-descriptors.test/");
 
@@ -1896,6 +2020,34 @@ fn dom_matrix_window_operations_use_webidl_descriptors() {
 }
 
 #[test]
+fn notification_close_is_a_shared_operation_with_cross_realm_brand_checks() {
+    let mut vm = new_parsed_test_vm(
+        "https://notification-close-operation.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const a = new Notification('a');
+  const b = new Notification('b');
+  const proto = Notification.prototype;
+  const d = Object.getOwnPropertyDescriptor(proto, 'close');
+  if (!d || !d.enumerable || !d.configurable || !d.writable || d.value.length) return 'descriptor';
+  if (Object.hasOwn(a, 'close') || a.close !== b.close || a.close !== d.value) return 'shared';
+  if (a.close() !== undefined || a.close() !== undefined) return 'nonpersistent';
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  if (w.Notification.prototype.close.call(b) !== undefined) return 'borrowed';
+  try { d.value.call(Object.create(proto)); return 'brand'; }
+  catch (e) { return e instanceof TypeError ? 'ok' : 'exception'; }
+})()
+"##,
+        )
+        .expect("share close through the Notification prototype");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_point_from_point_has_a_webidl_operation_descriptor() {
     let mut vm = new_storage_test_vm("https://geometry-descriptors.test/");
     assert_eq!(
@@ -1910,6 +2062,94 @@ fn dom_point_from_point_has_a_webidl_operation_descriptor() {
         .unwrap(),
         "function|true|true|true|0|12|34"
     );
+}
+
+#[test]
+fn gamepad_actuator_type_is_branded_and_effect_parameters_count_toward_length() {
+    let mut vm = new_parsed_test_vm("https://gamepad-haptic-type.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const p = GamepadHapticActuator.prototype;
+  const d = Object.getOwnPropertyDescriptor(p, 'type');
+  if (!d || !d.enumerable || !d.configurable || d.set || d.get.length !== 0) return 'type';
+  if (p.playEffect.length !== 2 || p.reset.length !== 0) return 'arity';
+  for (const value of [{}, p, Object.create(p)]) {
+    try { d.get.call(value); return 'brand'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose actuator type and both playEffect parameters");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn content_visibility_and_scroll_snap_handlers_share_global_event_dispatch() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-visibility-and-snap-handlers.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.createElement('div');
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  for (const type of ['contentvisibilityautostatechange','scrollsnapchange','scrollsnapchanging']) {
+    const key='on'+type;
+    for (const target of [el,svg,document,window]) {
+      if(target[key]!==null) return 'default '+type;
+      const events=[];
+      const listener=()=>events.push('listener');
+      target[key]=function(e){if (e.target===this) events.push('handler');};
+      target.addEventListener(type,listener);
+      target.dispatchEvent(new Event(type));
+      target[key]=null;
+      target.dispatchEvent(new Event(type));
+      target.removeEventListener(type,listener);
+      if(events.join()!=='handler,listener,listener') return type;
+    }
+    el.setAttribute(key,'this.hit=event.type');
+    el.dispatchEvent(new Event(type));
+    if (el.hit!==type) return 'inline '+type;
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("register content visibility and scroll snap handlers");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn navigation_navigate_exposes_one_required_url_and_validates_before_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://navigation-navigate-optional-options.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const w of [window, child]) {
+    const d = Object.getOwnPropertyDescriptor(w.Navigation.prototype, 'navigate');
+    if (d.value.length !== 1 || !d.enumerable || !d.writable || !d.configurable) return 'descriptor';
+    let reads = 0;
+    const url = {toString() { ++reads; return '#new'; }};
+    try { d.value.call({}, url); return 'receiver'; } catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+    try { d.value.call(w.navigation); return 'missing'; } catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+    if (reads) return 'conversion';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("count only the URL as required by navigate");
+    assert_eq!(result, "ok");
 }
 
 #[test]

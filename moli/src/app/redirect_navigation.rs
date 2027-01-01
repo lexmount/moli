@@ -1,8 +1,9 @@
-//! CLI policy for replacing a non-success Document with its next navigation.
+//! CLI policy for waiting for the initial Document to navigate.
 //!
 //! HTTP status interpretation and timeout configuration belong to the CLI
 //! layer. The renderer receives only the generic lifecycle-target decision.
 
+use crate::cli::DEFAULT_REDIRECT_WAIT_MS;
 use anyhow::{Context, Result};
 use moli_core::runtime::{
     Browser, FetchDeadline, FetchedDocument, RawDocumentFetchPolicy, RenderedDomWaitUntil,
@@ -11,8 +12,14 @@ use moli_core::runtime::{
 use moli_fetch::Request;
 use std::time::{Duration, Instant};
 
-pub(super) fn uses_redirect_wait(status: u16) -> bool {
-    (300..=599).contains(&status)
+fn redirect_wait_ms(status: u16, initial_document: bool, configured: Option<u64>) -> Option<u64> {
+    match status {
+        // A script can navigate before the first lifecycle target is reached.
+        // In that case the 200 page at the target is already the destination.
+        200 if initial_document => configured,
+        300..=599 => configured.or(Some(DEFAULT_REDIRECT_WAIT_MS)),
+        _ => None,
+    }
 }
 
 pub(super) async fn fetch_with_redirect_wait(
@@ -20,18 +27,12 @@ pub(super) async fn fetch_with_redirect_wait(
     request: Request,
     wait_until: RenderedDomWaitUntil,
     deadline: FetchDeadline,
-    minimum_navigation_wait: Duration,
+    configured_wait_ms: Option<u64>,
     raw_document_policy: RawDocumentFetchPolicy,
 ) -> Result<FetchedDocument> {
-    let minimum_navigation_deadline = Instant::now()
-        .checked_add(minimum_navigation_wait)
-        .context("response replacement-navigation wait exceeds the supported range")?;
-    // The first DCL/load is delivered to this synchronous decision normally.
-    // A 3xx/4xx/5xx Document keeps running until the configured minimum time
-    // from fetch start has elapsed, giving client-side responses a chance to
-    // replace it. The initial lifecycle load therefore consumes this window
-    // instead of receiving a fresh grace period afterward. The outer readiness
-    // deadline still caps this wait and any successor lifecycle.
+    // Loading the initial document consumes the redirect window. The outer
+    // readiness deadline still caps this wait and the successor lifecycle.
+    let started = Instant::now();
     browser
         .fetch_document_with_lifecycle_decider_and_deadline(
             request,
@@ -39,15 +40,21 @@ pub(super) async fn fetch_with_redirect_wait(
             deadline,
             raw_document_policy,
             move |target| {
-                Ok(if uses_redirect_wait(target.status) {
-                    RendererLifecycleDecision::FollowNextDocumentOrFinish {
-                        navigation_grace_ms: remaining_wait_milliseconds(
-                            minimum_navigation_deadline,
-                            Instant::now(),
-                        ),
-                    }
-                } else {
-                    RendererLifecycleDecision::Finish
+                let Some(wait_ms) = redirect_wait_ms(
+                    target.status,
+                    target.document.is_initial_document(),
+                    configured_wait_ms,
+                ) else {
+                    return Ok(RendererLifecycleDecision::Finish);
+                };
+                let redirect_deadline = started
+                    .checked_add(Duration::from_millis(wait_ms))
+                    .context("response replacement-navigation wait exceeds the supported range")?;
+                Ok(RendererLifecycleDecision::FollowNextDocumentOrFinish {
+                    navigation_grace_ms: remaining_wait_milliseconds(
+                        redirect_deadline,
+                        Instant::now(),
+                    ),
                 })
             },
         )
@@ -64,20 +71,29 @@ fn remaining_wait_milliseconds(deadline: Instant, now: Instant) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{remaining_wait_milliseconds, uses_redirect_wait};
+    use super::{redirect_wait_ms, remaining_wait_milliseconds};
     use std::time::{Duration, Instant};
 
     #[test]
-    fn redirect_wait_status_covers_three_hundred_through_five_hundred_ranges() {
-        assert!(!uses_redirect_wait(299));
-        assert!(uses_redirect_wait(300));
-        assert!(uses_redirect_wait(304));
-        assert!(uses_redirect_wait(399));
-        assert!(uses_redirect_wait(400));
-        assert!(uses_redirect_wait(499));
-        assert!(uses_redirect_wait(500));
-        assert!(uses_redirect_wait(599));
-        assert!(!uses_redirect_wait(600));
+    fn redirect_wait_includes_only_the_initial_200_page_when_explicit() {
+        for configured in [None, Some(0), Some(1_000), Some(5_000)] {
+            assert_eq!(redirect_wait_ms(200, true, configured), configured);
+            assert_eq!(redirect_wait_ms(200, false, configured), None);
+        }
+    }
+
+    #[test]
+    fn redirect_wait_keeps_the_default_for_executable_3xx_through_5xx_pages() {
+        for initial in [true, false] {
+            for status in [201, 299, 600] {
+                assert_eq!(redirect_wait_ms(status, initial, Some(5_000)), None);
+            }
+            for status in [300, 304, 399, 400, 499, 500, 599] {
+                assert_eq!(redirect_wait_ms(status, initial, None), Some(1_000));
+                assert_eq!(redirect_wait_ms(status, initial, Some(0)), Some(0));
+                assert_eq!(redirect_wait_ms(status, initial, Some(5_000)), Some(5_000));
+            }
+        }
     }
 
     #[test]

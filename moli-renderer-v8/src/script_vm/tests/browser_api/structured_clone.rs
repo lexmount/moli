@@ -407,6 +407,72 @@ fn structured_clone_preserves_geometry_interfaces_and_internal_values() {
     assert_eq!(result, "true|true|true|true|true|true|true");
 }
 
+#[cfg(feature = "webgpu")]
+#[test]
+fn resizing_a_transferred_canvas_cannot_transfer_it_again_or_detach_a_later_buffer() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-repeat-transfer-resize.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sender = new OffscreenCanvas(3, 2);
+  const receiver = structuredClone(sender, {transfer: [sender]});
+  sender.width = 4;
+  sender.height = 6;
+  const buffer = new ArrayBuffer(3);
+  let failure;
+  try {
+    structuredClone([buffer, sender], {transfer: [sender, buffer]});
+  } catch (error) {
+    failure = error.name;
+  }
+  return [
+    failure, sender.width, sender.height, receiver.width, receiver.height, buffer.byteLength,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("reject a repeated OffscreenCanvas transfer after a resize");
+    assert_eq!(result, "DataCloneError|4|6|3|2|3");
+}
+
+#[cfg(feature = "webgpu")]
+#[test]
+fn transferred_canvas_aliases_observe_resizing_during_serialization() {
+    let mut vm = new_parsed_test_vm(
+        "https://transferred-canvas-aliases-observe-resizing.test/base.html",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector('iframe').contentWindow;
+  const original = new child.OffscreenCanvas(2, 3);
+  const message = {
+    canvas: original,
+    keys: new Map([[original, 'entry']]),
+    get resized() {
+      original.width = 7;
+      return original;
+    }
+  };
+  const result = structuredClone(message, {transfer: [original]});
+  const canvas = result.canvas;
+  return [
+    canvas instanceof OffscreenCanvas, canvas === result.resized,
+    result.keys.get(canvas), canvas.width, canvas.height, original.width, original.height
+  ].join('|');
+})()
+"#,
+        )
+        .expect("snapshot transferred dimensions after graph getters run");
+    assert_eq!(result, "true|true|entry|7|3|0|0");
+}
+
 #[test]
 fn structured_clone_transfers_array_buffer_and_preserves_view_aliases() {
     let mut vm = new_storage_test_vm("https://array-buffer-transfer.test/");
@@ -1087,49 +1153,24 @@ fn dom_exception_factories_capture_v8_stacks_without_author_lookup() {
 }
 
 #[test]
-fn dom_exception_getters_read_registered_native_proxy_targets() {
+fn dom_exception_getters_keep_derived_identity_after_prototype_removal() {
     let mut vm = new_storage_page_task_executor_test_vm("https://native-error-receiver.test/");
     vm.eval("globalThis.errors = [new DOMException('message','AbortError'),new QuotaExceededError('full',{quota:12}),new RTCError({errorDetail:'dtls-failure'},'rtc')]").unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "errors");
-        let errors =
-            v8::Local::<v8::Array>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let proxies = v8::Array::new(scope, 3);
-        for index in 0..3 {
-            let error =
-                v8::Local::<v8::Object>::try_from(errors.get_index(scope, index).unwrap()).unwrap();
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, error, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            assert!(crate::web_api_interfaces::DOMException::is_instance(
-                scope,
-                proxy.into()
-            ));
-            assert_eq!(proxies.set_index(scope, index, proxy.into()), Some(true));
-        }
-        let key = crate::util::v8str(scope, "nativeProxies");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxies.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(vm.eval(r#"(() => {
       for(let index=0;index<errors.length;index++) {
-        const original=errors[index],proxy=nativeProxies[index];
+        const original = errors[index];
+        const expected = {name: original.name, message: original.message, code: original.code};
+        Object.setPrototypeOf(original, null);
         for(const name of ['name','message','code']) {
           const getter=Object.getOwnPropertyDescriptor(DOMException.prototype,name).get;
-          if(getter.call(proxy)!==getter.call(original))throw Error('native target '+name);
+          if(getter.call(original) !== expected[name])throw Error('native target '+name);
           let traps=0,error;
-          const author=new Proxy(proxy,{get(){traps++;throw 42;},getPrototypeOf(){traps++;throw 43;}});
+          const author=new Proxy(original,{get(){traps++;throw 42;},getPrototypeOf(){traps++;throw 43;}});
           try{getter.call(author);}catch(caught){error=caught;}
           if(!(error instanceof TypeError)||traps)throw Error('author proxy');
         }
       }
-      if(nativeProxies[1].quota!==12||nativeProxies[2].errorDetail!=='dtls-failure')throw Error('derived native target');
+      if(Reflect.get(QuotaExceededError.prototype, 'quota', errors[1]) !== 12||Reflect.get(RTCError.prototype, 'errorDetail', errors[2]) !== 'dtls-failure')throw Error('derived native target');
       return true;
     })()"#).unwrap(), "true");
 }
@@ -1168,4 +1209,31 @@ fn structured_clone_preserves_quad_point_reference_identity() {
         .unwrap(),
         "12"
     );
+}
+
+#[test]
+fn structured_clone_preserves_repeated_image_data_identity_and_copies_pixels() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://structured-imagecopy.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const owner of [window, child]) for (const realm of [window, child]) {
+    const image = new owner.ImageData(2, 1);
+    image.data.set([1, 2, 3, 4, 5, 6, 7, 8]);
+    const copy = realm.structuredClone([image, image]);
+    if (copy[0] !== copy[1] || copy[0] === image || !(copy[0] instanceof realm.ImageData) ||
+        copy[0].width !== 2 || copy[0].height !== 1 ||
+        String(image.data) !== String(copy[0].data)) throw Error('clone');
+    copy[0].data[0] = 11;
+    if (image.data[0] !== 1 || copy[1].data[0] !== 11) throw Error('pixels');
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("structured clone preserves repeated image data identity and copies pixels");
+    assert_eq!(result, "true");
 }

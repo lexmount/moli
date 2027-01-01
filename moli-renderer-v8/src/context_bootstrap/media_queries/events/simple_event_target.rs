@@ -9,7 +9,7 @@ pub(in crate::context_bootstrap::media_queries::events::simple_event_target) use
 pub(crate) use dispatch::{
     dispatch_simple_event_target_event, dispatch_simple_event_target_event_collecting_errors,
     dispatch_simple_event_target_event_with_ancestors,
-    dispatch_simple_event_target_event_with_checkpoint,
+    dispatch_simple_event_target_event_with_checkpoint, invoke_simple_event_target_phase,
 };
 pub(crate) use handlers::{
     install_simple_event_target_handlers, simple_event_target_handler_getter_callback,
@@ -31,7 +31,8 @@ use listeners::{
     simple_object_event_target_add_listener_for_target,
     simple_object_event_target_remove_listener_in_registry,
 };
-pub(crate) use state::{ResolvedSimpleEventTarget, initialize_simple_event_target};
-use state::{
-    SimpleEventListenerRegistry, resolve_simple_event_target, simple_object_event_listener_registry,
+pub(crate) use state::{
+    ResolvedSimpleEventTarget, SimpleEventListenerRegistry, initialize_fresh_event_target,
+    initialize_simple_event_target,
 };
+use state::{resolve_simple_event_target, simple_object_event_listener_registry};

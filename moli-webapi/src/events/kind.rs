@@ -35,6 +35,7 @@ pub enum EventSubclassKind {
     ClipboardChangeEvent = 33,
     PageRevealEvent = 34,
     PageSwapEvent = 35,
+    ContentVisibilityAutoStateChangeEvent = 36,
 }
 
 impl EventSubclassKind {
@@ -90,6 +91,7 @@ impl EventSubclassKind {
             33 => Some(Self::ClipboardChangeEvent),
             34 => Some(Self::PageRevealEvent),
             35 => Some(Self::PageSwapEvent),
+            36 => Some(Self::ContentVisibilityAutoStateChangeEvent),
             _ => None,
         }
     }
@@ -117,6 +119,7 @@ impl EventSubclassKind {
             Self::InputEvent => "InputEvent",
             Self::PopStateEvent => "PopStateEvent",
             Self::PageTransitionEvent => "PageTransitionEvent",
+            Self::ContentVisibilityAutoStateChangeEvent => "ContentVisibilityAutoStateChangeEvent",
             Self::PageRevealEvent => "PageRevealEvent",
             Self::PageSwapEvent => "PageSwapEvent",
             Self::CommandEvent => "CommandEvent",

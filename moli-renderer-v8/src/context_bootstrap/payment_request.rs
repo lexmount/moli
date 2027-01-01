@@ -35,7 +35,7 @@ struct PaymentRequestObject<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PaymentRequest, enumerable)]
+#[webapi(interface = web_api_interfaces::PaymentRequest, signature, enumerable)]
 struct PaymentRequestPrototype {
     #[webapi(accessor_property, getter = payment_request_id)]
     id: (),
@@ -263,7 +263,7 @@ fn serialize_payment_data<'s>(
     if v8::json::stringify(&scope, data.into()).is_some() {
         return true;
     }
-    if !scope.has_caught() && !scope.is_execution_terminating() {
+    if !scope.has_caught() && !moli_v8_util::js::is_stopping(&scope) {
         throw_type_error(
             &mut scope,
             "Payment method data cannot be serialized as JSON.",
@@ -424,7 +424,11 @@ fn payment_request_can_make_payment<'s>(
         );
         set_rejected_promise(scope, &mut rv, reason);
     } else if let Some(resolver) = v8::PromiseResolver::new(scope) {
-        let _ = resolver.resolve(scope, v8::Boolean::new(scope, false).into());
+        let _ = moli_v8_util::js::pending::resolve(
+            scope,
+            resolver,
+            v8::Boolean::new(scope, false).into(),
+        );
         rv.set(resolver.get_promise(scope).into());
     }
 }

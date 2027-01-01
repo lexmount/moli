@@ -1,6 +1,6 @@
 use super::*;
 
-async fn evaluate_child_xml_probe(body: &str) -> Result<serde_json::Value> {
+async fn evaluate_child_markup_probe(body: &str) -> Result<serde_json::Value> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;
     let mut page = browser.fetch(&server.url("/static")).await?;
@@ -31,13 +31,106 @@ async fn evaluate_child_xml_probe(body: &str) -> Result<serde_json::Value> {
         .evaluate_runtime_expression_with_await_async(&expression, true)
         .await?;
     server.shutdown().await;
-    serde_json::from_str(result["value"].as_str().expect("child XML markup probe"))
-        .map_err(Into::into)
+    serde_json::from_str(result["value"].as_str().expect("child markup probe")).map_err(Into::into)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decoded_feff_survives_dom_strings_and_child_parser_resumption() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const mark = '\uFEFF';
+        const parser = new DOMParser();
+        const html = parser.parseFromString(mark, 'text/html');
+        const div = html.createElement('div');
+        div.innerHTML = mark + '<i>end</i>';
+        const xml = parser.parseFromString(mark + '<r>' + mark + '</r>', 'application/xml');
+        const invalid = parser.parseFromString(mark + mark + '<r/>', 'application/xml');
+
+        const single = await loadFrame('text/html', mark);
+        const double = await loadFrame('text/html', mark + mark);
+        const scripted = await loadFrame('text/html', mark +
+          '<body><script>document.write("\\uFEFFA")</script>' + mark + 'B');
+        const xhtml = await loadFrame('application/xhtml+xml', mark + mark +
+          '<html xmlns="http://www.w3.org/1999/xhtml"><body>' +
+          '<script>window.ran = true;</script>' + mark + 'C</body></html>');
+        return {
+          html: html.body.textContent,
+          fragment: div.textContent,
+          xml: xml.documentElement.textContent,
+          extraSignature: !!invalid.querySelector('parsererror'),
+          single: single.contentDocument.body.textContent,
+          double: double.contentDocument.body.textContent,
+          afterScript: scripted.contentDocument.body.lastChild.data,
+          afterXmlScript: xhtml.contentWindow.ran && xhtml.contentDocument.body.lastChild.data
+        };
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!({
+            "html": "\u{feff}",
+            "fragment": "\u{feff}end",
+            "xml": "\u{feff}",
+            "extraSignature": true,
+            "single": "",
+            "double": "\u{feff}",
+            "afterScript": "\u{feff}A\u{feff}B",
+            "afterXmlScript": "\u{feff}C"
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rejected_child_scripts_queue_one_error_and_cannot_restart() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const frame = await loadFrame('text/html', '<main>original</main>');
+        const doc = frame.contentDocument, events = [];
+        const errors = [];
+        for (const [type, src] of [
+          ['text/javascript', ''], ['module', 'http://['], ['importmap', 'data:application/json,%7B%7D']
+        ]) {
+          const script = doc.createElement('script');
+          script.type = type;
+          script.src = src;
+          errors.push(new Promise(resolve => {
+            script.onerror = script.onload = event => {
+              events.push([type, event.type, event.target === script]);
+              resolve();
+            };
+          }));
+          doc.head.append(script);
+          script.src = 'data:text/javascript,window.unexpected%20%3D%20true';
+          script.remove();
+          doc.head.append(script);
+        }
+        events.push('appended');
+        await Promise.all(errors);
+        return [events, !!frame.contentWindow.unexpected, doc.readyState];
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!([
+            [
+                "appended",
+                ["text/javascript", "error", true],
+                ["module", "error", true],
+                ["importmap", "error", true]
+            ],
+            false,
+            "complete"
+        ])
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_xml_document_stream_methods_throw_without_side_effects() -> Result<()> {
-    let result = evaluate_child_xml_probe(
+    let result = evaluate_child_markup_probe(
         r#"const results = [];
         const operations = [['open'], ['open', 'text/html'], ['open', 'text/html', 'replace'],
           ['write'], ['write', '<p>replacement</p>'], ['writeln'],
@@ -102,7 +195,7 @@ async fn child_xml_document_stream_methods_throw_without_side_effects() -> Resul
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_xml_document_write_converts_arguments_before_rejecting_xml() -> Result<()> {
-    let result = evaluate_child_xml_probe(
+    let result = evaluate_child_markup_probe(
         r#"const results = [];
         for (const method of ['write', 'writeln']) {
           const frame = await loadFrame('application/xhtml+xml');
@@ -137,7 +230,7 @@ async fn child_xml_document_write_converts_arguments_before_rejecting_xml() -> R
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_xml_document_stream_methods_reject_during_parser_script() -> Result<()> {
-    let result = evaluate_child_xml_probe(
+    let result = evaluate_child_markup_probe(
         r#"const frame = await loadFrame('application/xhtml+xml',
           '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><p id="before">before</p>' +
           '<script>' +
@@ -176,7 +269,7 @@ async fn child_xml_document_stream_methods_reject_during_parser_script() -> Resu
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_xml_document_stream_methods_reject_during_unload() -> Result<()> {
-    let result = evaluate_child_xml_probe(
+    let result = evaluate_child_markup_probe(
         r#"const frame = await loadFrame('application/xhtml+xml');
         const doc = frame.contentDocument, win = frame.contentWindow;
         const root = doc.documentElement, errors = [];
@@ -212,7 +305,7 @@ async fn child_xml_document_stream_methods_reject_during_unload() -> Result<()> 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_document_write_converts_arguments_before_parser_constructor_guard() -> Result<()> {
-    let result = evaluate_child_xml_probe(
+    let result = evaluate_child_markup_probe(
         r#"const frame = await loadFrame('text/html');
         const doc = frame.contentDocument, win = frame.contentWindow, results = [];
         class MarkupProbe extends win.HTMLElement {
@@ -242,6 +335,331 @@ async fn child_document_write_converts_arguments_before_parser_constructor_guard
             "method": method, "conversions": ["throw", "string"], "conversionError": true,
             "error": {"name": "InvalidStateError", "relevantRealm": true}
         })))
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn synthetic_unload_events_do_not_block_document_open() -> Result<()> {
+    for event in ["beforeunload", "pagehide", "visibilitychange", "unload"] {
+        let body = r#"
+            const frame = await loadFrame('text/html', '<!doctype html><body>original');
+            const doc = frame.contentDocument;
+            const root = doc.documentElement;
+            const type = '__EVENT__';
+            const target = type === 'visibilitychange' ? doc : frame.contentWindow;
+            let listenerCount = 0;
+            doc.addEventListener('probe', () => listenerCount++);
+            let result;
+            target.addEventListener(type, () => {
+                const returnedDocument = doc.open() === doc;
+                doc.dispatchEvent(new Event('probe'));
+                result = {returnedDocument, sameRoot: doc.documentElement === root, listenerCount};
+                doc.write('<body>finished');
+                doc.close();
+            }, {once: true});
+            target.dispatchEvent(new Event(type));
+            return result;
+        "#
+        .replace("__EVENT__", event);
+        let result = evaluate_child_markup_probe(&body).await?;
+        assert_eq!(result["returnedDocument"], true, "{event}: {result}");
+        assert_eq!(result["sameRoot"], false, "{event}: {result}");
+        assert_eq!(result["listenerCount"], 0, "{event}: {result}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dynamic_classic_and_module_scripts_share_append_order_in_each_document() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const frame = await loadFrame('text/html', '<main>original</main>');
+        async function run(doc, id) {
+          const events = doc.defaultView.dynamicInOrderScriptOrder = [];
+          function make(type, src) {
+            const script = doc.createElement('script');
+            script.type = type;
+            script.async = false;
+            script.src = src;
+            return script;
+          }
+          // Create in reverse order, then append all four before any fetch finishes.
+          const last = make('module', '/assets/dynamic_taxonomy_in_order_fast.js?' + id);
+          const failed = make('text/javascript', 'data:text/javascript;base64,!');
+          const middle = make('module', 'data:text/javascript,' +
+            encodeURIComponent("window.dynamicInOrderScriptOrder.push('module')"));
+          const first = make('text/javascript', '/assets/dynamic_taxonomy_in_order_slow.js?' + id);
+          await Promise.all([first, middle, failed, last].map((script, i) =>
+            new Promise(resolve => {
+              script.onload = script.onerror = event => {
+                events.push(i + ':' + event.type);
+                resolve();
+              };
+              doc.head.append(script);
+            })));
+          return events;
+        }
+        return Promise.all([run(document, 'main'), run(frame.contentDocument, 'child')]);
+        "#,
+    )
+    .await?;
+    let expected = serde_json::json!([
+        "in-order-slow",
+        "0:load",
+        "module",
+        "1:load",
+        "2:error",
+        "in-order-fast",
+        "3:load"
+    ]);
+    assert_eq!(result[0], expected, "main document");
+    assert_eq!(result[1], expected, "child document");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_dynamic_modules_execute_in_order_after_load_without_reopening_the_document()
+-> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const frame = await loadFrame('text/html', '<main>original</main>');
+        const doc = frame.contentDocument, original = doc.documentElement;
+        const events = frame.contentWindow.events = [];
+        const url = code => 'data:text/javascript,' + encodeURIComponent(code);
+        const map = doc.createElement('script');
+        map.type = 'importmap';
+        map.textContent = JSON.stringify({imports: {answer: url('export default 42')}});
+        doc.head.append(map);
+        function append(name, source, inline = false) {
+          const script = doc.createElement('script');
+          script.type = 'module';
+          script.async = false;
+          if (inline) script.textContent = source;
+          else script.src = source;
+          const settled = new Promise(resolve => {
+            script.onload = script.onerror = event => {
+              events.push([name, event.type]);
+              resolve();
+            };
+          });
+          doc.head.append(script);
+          script.remove();
+          doc.head.append(script);
+          return settled;
+        }
+        append('first', url(`
+          window.events.push(['first', document.currentScript === null, document.readyState]);
+          document.writeln('<p>ignored</p>');
+        `));
+        append('inline', `
+          import answer from 'answer';
+          window.events.push(['inline', answer, document.currentScript === null]);
+          document.write('<p>ignored</p>');
+        `, true);
+        append('missing', 'data:text/javascript;base64,!');
+        const last = append('last', url("window.events.push(['last', document.readyState])"));
+        events.push('appended');
+        await last;
+        return [events, doc.documentElement === original, doc.readyState];
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!([
+            [
+                "appended",
+                ["first", true, "complete"],
+                ["first", "load"],
+                ["inline", 42, true],
+                ["missing", "error"],
+                ["last", "complete"],
+                ["last", "load"]
+            ],
+            true,
+            "complete"
+        ])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_dynamic_classic_and_module_scripts_share_preparation_order() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const results = [];
+        for (const type of ['text/javascript', 'module']) {
+          for (const outcome of ['load', 'error']) {
+            const frame = await loadFrame('text/html', '<main>original</main>');
+            const doc = frame.contentDocument;
+            const events = frame.contentWindow.runtimeOwnedInOrderLoadOrder = [];
+            // Allocate in reverse so node ids cannot stand in for insertion order.
+            const nodes = Array.from({length: 4}, () => doc.createElement('script'));
+            function append(kind, src, async = false) {
+              const script = nodes.pop();
+              script.type = kind;
+              script.async = async;
+              script.src = src;
+              const done = new Promise(resolve => {
+                script.onload = script.onerror = e => resolve(e.type);
+              });
+              doc.head.append(script);
+              return done;
+            }
+            const url = name => 'data:text/javascript,' + encodeURIComponent(
+              'window.runtimeOwnedInOrderLoadOrder.push("' + name + '")');
+            const first = append(type, outcome === 'load'
+              ? '/assets/runtime_owned_in_order_load_after_dcl_gated.js'
+              : '/assets/missing_runtime_owned_in_order_error.js');
+            first.then(event => { if (event === 'error') events.push('error'); });
+            const classic = append('text/javascript', url('classic'));
+            const module = append('module', url('module'));
+            await append('text/javascript', url('async'), true);
+            await fetch('/compat/runtime-owned-external-in-order-' + outcome + '-after-domcontentloaded-release');
+            await Promise.all([first, classic, module]);
+            results.push(events.join(','));
+          }
+        }
+        return results;
+        "#,
+    )
+    .await?;
+    let success = "async,external-script,classic,module";
+    let failure = "async,error,classic,module";
+    assert_eq!(
+        result,
+        serde_json::json!([success, failure, success, failure])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_dynamic_module_started_while_parsing_delays_the_frame_load_event() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const frame = await loadFrame('text/html', `<main>original</main><script>
+          window.events = [];
+          const script = document.createElement('script');
+          script.type = 'module';
+          script.src = 'data:text/javascript,' + encodeURIComponent(
+            "window.events.push(['executed', document.currentScript === null]);");
+          script.onload = script.onerror = event => window.events.push(event.type);
+          document.head.append(script);
+        </script>`);
+        return [frame.contentWindow.events.slice(), frame.contentDocument.readyState];
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!([[["executed", true], "load"], "complete"])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn late_external_and_module_scripts_cannot_implicitly_replace_their_document() -> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const rows = [];
+        for (const kind of ['ordered', 'module', 'child']) {
+          const frame = kind === 'child' ? await loadFrame('text/html', '<main>child</main>') : null;
+          const doc = frame ? frame.contentDocument : document;
+          const original = doc.documentElement;
+          const script = doc.createElement('script');
+          if (kind === 'module') script.type = 'module';
+          script.async = kind === 'child';
+          const source = `
+            window.ranWriter = document.currentScript !== null;
+            if (document.currentScript) document.currentScript.removeAttribute('src');
+            document.writeln('<p>late</p>');
+          `;
+          script.src = 'data:text/javascript,' + encodeURIComponent(source);
+          await new Promise((resolve, reject) => {
+            script.onload = resolve;
+            script.onerror = () => reject(new Error('writer failed: ' + kind));
+            doc.head.append(script);
+          });
+          rows.push([kind, doc.defaultView.ranWriter, doc.documentElement === original, doc.readyState]);
+          if (frame) {
+            // Once the external script returns, an ordinary implicit open still works.
+            doc.write('<p>later</p>');
+            doc.close();
+            rows.push([doc.documentElement !== original, doc.body.textContent]);
+          }
+        }
+        const inner = await loadFrame('text/html',
+          '<main>original</main><script type="module">' +
+          'window.ranWriter = document.currentScript !== null; document.write("<p>late</p>");</script>');
+        rows.push(['child module', inner.contentWindow.ranWriter,
+          !!inner.contentDocument.querySelector('main'), inner.contentDocument.readyState]);
+        return rows;
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!([
+            ["ordered", true, true, "complete"],
+            ["module", false, true, "complete"],
+            ["child", true, true, "complete"],
+            [true, "later"],
+            ["child module", false, true, "complete"]
+        ])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_external_classic_events_distinguish_script_exceptions_from_source_errors()
+-> Result<()> {
+    let result = evaluate_child_markup_probe(
+        r#"
+        const frame = await loadFrame('text/html', '<main>original</main>');
+        const doc = frame.contentDocument, original = doc.documentElement;
+        const events = [];
+        frame.contentWindow.addEventListener('error', event => {
+          events.push(['window', event.error.name]);
+          event.preventDefault();
+        });
+        for (const [name, source] of [
+          ['throw', 'document.write("<p>ignored</p>"); throw new Error("boom")'],
+          ['syntax', 'let = ;'],
+          ['missing', null],
+          ['ok', 'void 0']
+        ]) {
+          const script = doc.createElement('script');
+          script.async = false;
+          script.src = source === null ? 'data:text/javascript;base64,!'
+            : 'data:text/javascript,' + encodeURIComponent(source);
+          await new Promise(resolve => {
+            script.onload = script.onerror = event => {
+              events.push([name, event.type, doc.documentElement === original, doc.currentScript === null]);
+              resolve();
+            };
+            doc.head.append(script);
+          });
+        }
+        doc.write('<p>later</p>');
+        doc.close();
+        return [events, doc.body.textContent];
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        result,
+        serde_json::json!([
+            [
+                ["window", "Error"],
+                ["throw", "load", true, true],
+                ["window", "SyntaxError"],
+                ["syntax", "load", true, true],
+                ["missing", "error", true, true],
+                ["ok", "load", true, true]
+            ],
+            "later"
+        ])
     );
     Ok(())
 }

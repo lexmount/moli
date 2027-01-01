@@ -263,7 +263,7 @@ pub(super) fn document_hop_progress_events(
                 target: target.clone(),
                 url: redirect.to_url.clone(),
                 method: request.method.clone(),
-                request_body: request.body_text().map(|text| text.into_owned()),
+                request_body: request.body.clone(),
                 request_headers: request.headers.clone(),
                 load_metadata: request.load_metadata,
                 request_initiator_type: SubresourceRequestInitiatorType::Other,

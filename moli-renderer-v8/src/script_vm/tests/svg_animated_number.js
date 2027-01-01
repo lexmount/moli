@@ -154,36 +154,42 @@
     }
   }
   if (globalThis.__nativeSvgNumberOwners) for (const entry of __nativeSvgNumberOwners) {
-    const {tag, name, member, attribute, component, target, proxy} = entry;
+    const {tag, name, member, attribute, component, target} = entry;
     const prefix = 'native-owner/' + tag + '/' + member;
     const getter = Object.getOwnPropertyDescriptor(globalThis[name].prototype, member).get;
     let number;
-    check(prefix + '/cold-normalized-target-and-producer-realm', () => {
-      number = invoke(getter, proxy);
+    check(prefix + '/cold-target-and-producer-realm', () => {
+      const prototype = Object.getPrototypeOf(target);
+      Object.setPrototypeOf(target, null);
+      number = invoke(getter, target);
+      Object.setPrototypeOf(target, prototype);
       return number === invoke(getter, target) && Object.getPrototypeOf(number) === child.SVGAnimatedNumber.prototype;
     });
     check(prefix + '/writeback', () => {
       number.baseVal = 0.75; return valuesMatch(number, 0.75) && readContent(target, attribute, component) === 0.75;
     });
-    const bad = invalid(proxy, globalThis[name].prototype, {});
+    const bad = invalid(target, globalThis[name].prototype, {});
     for (const label of ['author-proxy','revoked-proxy','inherit-real']) {
       const receiver = bad.values.find(row => row[0] === label)[1];
       check(prefix + '/' + label, () => throwsTypeError(getter, receiver, globalThis) && bad.traps() === 0);
     }
   }
   if (globalThis.__nativeSvgNumberValues) for (const entry of __nativeSvgNumberValues) {
-    const {tag, member, attribute, component, owner, target, proxy} = entry;
+    const {tag, member, attribute, component, owner, target} = entry;
     const prefix = 'native-value/' + tag + '/' + member;
     const base = Object.getOwnPropertyDescriptor(SVGAnimatedNumber.prototype, 'baseVal');
     const anim = Object.getOwnPropertyDescriptor(SVGAnimatedNumber.prototype, 'animVal');
-    check(prefix + '/getters', () => invoke(base.get, proxy) === invoke(base.get, target) && invoke(anim.get, proxy) === invoke(anim.get, target));
+    const expected = [target.baseVal, target.animVal];
+    Object.setPrototypeOf(target, null);
+    const match = value => invoke(base.get, target) === value && invoke(anim.get, target) === value;
+    check(prefix + '/getters', () => invoke(base.get, target) === expected[0] && invoke(anim.get, target) === expected[1]);
     check(prefix + '/writeback', () => {
-      invoke(base.set, proxy, [0.75]); return valuesMatch(target, 0.75) && readContent(owner, attribute, component) === 0.75;
+      invoke(base.set, target, [0.75]); return match(0.75) && readContent(owner, attribute, component) === 0.75;
     });
     check(prefix + '/float-conversion-and-state', () => {
-      invoke(base.set, proxy, [0.1]); return valuesMatch(target, Math.fround(0.1)) && invoke(base.get, proxy) === Math.fround(0.1);
+      invoke(base.set, target, [0.1]); return match(Math.fround(0.1));
     });
-    const bad = invalid(proxy, SVGAnimatedNumber.prototype, {});
+    const bad = invalid(target, SVGAnimatedNumber.prototype, {});
     for (const label of ['author-proxy','revoked-proxy','inherit-real']) {
       const receiver = bad.values.find(row => row[0] === label)[1];
       check(prefix + '/' + label, () => {

@@ -18,9 +18,9 @@ fn install_inert_media_tracks(vm: &mut ScriptVm) {
     let context_ptr = &vm.current_main_world().unwrap().context as *const _;
     vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
         let global = scope.get_current_context().global(scope);
-        for (name, proxy_name, kind, label) in [
-            ("audio", "nativeaudio", "audio", &[0x61, 0xd800][..]),
-            ("video", "nativevideo", "video", &[0x76][..]),
+        for (name, kind, label) in [
+            ("audio", "audio", &[0x61, 0xd800][..]),
+            ("video", "video", &[0x76][..]),
         ] {
             let track = crate::context_bootstrap::inert_track_for_test(scope, kind, label);
             assert_eq!(
@@ -31,21 +31,32 @@ fn install_inert_media_tracks(vm: &mut ScriptVm) {
                 ),
                 Some(true)
             );
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, track, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            assert_eq!(
-                global.create_data_property(
-                    scope,
-                    crate::util::v8str(scope, proxy_name).into(),
-                    proxy.into()
-                ),
-                Some(true)
-            );
         }
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn borrowed_media_streams_keep_membership_snapshots_and_clones_distinct() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tracks.test/");
+    let result = vm.eval(r#"(() => {
+        const stream = new MediaStream();
+        const track = document.createElement('canvas').captureStream(0).getVideoTracks()[0];
+        const proto = Object.getPrototypeOf(stream);
+        if (Reflect.get(proto, 'active', stream) || proto.getTracks.call(stream).length) return 'initial';
+        proto.addTrack.call(stream, track);
+        proto.addTrack.call(stream, track);
+        const tracks = stream.getTracks();
+        if (!Reflect.get(proto, 'active', stream) || tracks.length !== 1 || proto.getTrackById.call(stream, track.id) !== track) return 'lookup';
+        if (proto.getVideoTracks.call(stream)[0] !== track || proto.getAudioTracks.call(stream).length) return 'filter';
+        const copy = proto.clone.call(stream);
+        proto.removeTrack.call(stream, track);
+        if (stream.active || tracks[0] !== track || proto.getTrackById.call(stream, track.id) !== null) return 'removal';
+        if (!copy.active || copy.getTracks()[0] === track) return 'clone';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -58,8 +69,7 @@ fn native_media_track_sets_snapshots_clones_and_stop_use_private_identity() {
       const assert = (ok, name) => {if (!ok) throw Error(name)};
       const other = document.querySelector('iframe').contentWindow;
       const state = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, 'readyState').get;
-      const tracks = [audio, video];
-      const stream = new MediaStream([audio, nativeaudio, audio, video]);
+      const stream = new MediaStream([audio, audio, video]);
       assert(stream.getTracks().length === 2 && stream.active, 'native identity deduplication');
       assert(stream.getAudioTracks()[0] === audio && stream.getVideoTracks()[0] === video, 'native kind filters');
       assert(audio.label === 'a\ud800' && audio.enabled && !audio.muted && audio.readyState === 'live', 'source metadata');
@@ -70,6 +80,16 @@ fn native_media_track_sets_snapshots_clones_and_stop_use_private_identity() {
       assert(stream.getTrackById(id) === audio && stream.getAudioTracks()[0] === audio && stream.active, 'private metadata');
       const snapshot = stream.getTracks(); snapshot.length = 0;
       assert(stream.getTracks().length === 2, 'fresh track set snapshot');
+      for (const [name, expected] of [
+        ['getTracks', [audio, video]], ['getAudioTracks', [audio]], ['getVideoTracks', [video]],
+      ]) {
+        const read = other.MediaStream.prototype[name];
+        const list = read.call(stream);
+        assert(Object.getPrototypeOf(list) === Array.prototype, name + ' result realm');
+        assert(list.length === expected.length && list.every((track, i) => track === expected[i]), name);
+        list.pop();
+        assert(read.call(stream).length === expected.length, name + ' fresh result');
+      }
       const copied = new other.MediaStream(stream);
       assert(copied instanceof other.MediaStream && copied.id !== stream.id && copied.getAudioTracks()[0] === audio, 'copy shares original tracks');
       Object.defineProperty(stream, Symbol.iterator, {get() {throw Error('stream overload consulted iterator')}});
@@ -81,16 +101,16 @@ fn native_media_track_sets_snapshots_clones_and_stop_use_private_identity() {
       assert(stream.active, 'disabled tracks remain live');
       let ended = 0; audio.onended = () => ended++; audio.addEventListener('ended', () => ended++);
       let mutations = 0; stream.onaddtrack = stream.onremovetrack = () => mutations++;
-      stream.removeTrack(nativeaudio);
-      assert(stream.getAudioTracks().length === 0 && state.call(audio) === 'live', 'native proxy removal');
-      stream.addTrack(nativeaudio); stream.addTrack(audio);
+      other.MediaStream.prototype.removeTrack.call(stream, audio);
+      assert(stream.getAudioTracks().length === 0 && state.call(audio) === 'live', 'borrowed track removal');
+      other.MediaStream.prototype.addTrack.call(stream, audio); stream.addTrack(audio);
       assert(stream.getTracks().length === 2 && mutations === 0, 'script mutations have no notifications');
       const cloned = other.MediaStream.prototype.clone.call(stream);
       assert(cloned instanceof MediaStream && cloned.id !== stream.id && cloned.getTracks().length === 2, 'clone allocation realm');
       const audioClone = cloned.getAudioTracks()[0];
       assert(audioClone instanceof MediaStreamTrack && audioClone !== audio && audioClone.id !== id && audioClone.label === 'a\ud800' && !audioClone.enabled, 'native track clone metadata');
       assert(copied.getTracks() instanceof other.Array && copied.clone().getTracks()[0] instanceof other.MediaStreamTrack, 'stream allocation realm applies to cloned tracks');
-      MediaStreamTrack.prototype.stop.call(nativeaudio);
+      other.MediaStreamTrack.prototype.stop.call(audio);
       assert(ended === 0 && copied.getAudioTracks()[0] === audio, 'stop has no ended event or removal');
       assert(state.call(audio) === 'ended' && audioClone.readyState === 'live', 'stopping one clone leaves the source in use');
       MediaStreamTrack.prototype.stop.call(video);
@@ -128,10 +148,11 @@ fn native_media_track_sequences_and_events_reject_author_proxies_without_traps()
       const iterable = {[Symbol.iterator]() {log.push('iterator'); return {next() {log.push('next'); return {value: proxy, done:false}}, get return() {throw Error('IteratorClose')}}}};
       let error; try {new MediaStream(iterable)} catch(caught) {error=caught}
       assert(error instanceof TypeError && log.join() === 'iterator,next' && traps === 0, 'sequence converts each item before next and does not IteratorClose');
-      const event = new other.MediaStreamTrackEvent('addtrack', {bubbles:true,cancelable:true,composed:true,track:nativeaudio});
-      assert(event.track === nativeaudio && event.track === event.track && event.bubbles && event.cancelable && event.composed && !event.isTrusted, 'native track event');
+      Object.setPrototypeOf(audio, null);
+      const event = new other.MediaStreamTrackEvent('addtrack', {bubbles:true,cancelable:true,composed:true,track:audio});
+      assert(event.track === audio && event.track === event.track && event.bubbles && event.cancelable && event.composed && !event.isTrusted, 'native track event');
       const descriptor = Object.getOwnPropertyDescriptor(MediaStreamTrackEvent.prototype, 'track');
-      assert(descriptor.get.call(event) === nativeaudio && !descriptor.set, 'track event cross-realm accessor');
+      assert(descriptor.get.call(event) === audio && !descriptor.set, 'track event cross-realm accessor');
       const getterLog = [];
       const init = {get bubbles() {getterLog.push('bubbles'); return false}, get cancelable() {getterLog.push('cancelable'); return false},
         get composed() {getterLog.push('composed'); return false}, get track() {getterLog.push('track'); throw marker}};
@@ -139,6 +160,26 @@ fn native_media_track_sequences_and_events_reject_author_proxies_without_traps()
       assert(error === marker && getterLog.join() === 'bubbles,cancelable,composed,track', 'inherited dictionary conversion and exception identity');
       return true;
     })()"#).unwrap(), "true");
+}
+
+#[test]
+fn borrowed_media_tracks_share_hint_updates_but_not_clone_lifetimes() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tracks.test/");
+    let result = vm.eval(r#"(() => {
+        const track = document.createElement('canvas').captureStream(0).getVideoTracks()[0];
+        const proto = Object.getPrototypeOf(track);
+        Reflect.set(proto, 'contentHint', 'detail', track);
+        Reflect.set(proto, 'contentHint', 'speech', track);
+        Reflect.set(proto, 'enabled', false, track);
+        if (track.enabled || track.contentHint !== 'detail') return 'write';
+        const copy = proto.clone.call(track);
+        if (copy.enabled || copy.contentHint !== 'detail' || copy.id === track.id) return 'clone';
+        Reflect.set(proto, 'enabled', true, track);
+        proto.stop.call(track);
+        if (copy.enabled || track.readyState !== 'ended' || copy.readyState !== 'live') return 'stop';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]

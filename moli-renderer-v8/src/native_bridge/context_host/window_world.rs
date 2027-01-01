@@ -71,6 +71,8 @@ pub(crate) fn isolated_window_world_for_context(
 pub(crate) struct IsolatedWindowWorld {
     pub(crate) id: IsolatedWindowWorldId,
     pub(crate) name: String,
+    // Anonymous worlds have no session/name entry to look up in other frames.
+    anonymous_policy: Option<Rc<crate::content_security_policy::IsolatedWorldTrustedTypesPolicy>>,
     pub(crate) devtools_session: Option<moli_page_types::DevToolsSessionKey>,
 }
 
@@ -85,7 +87,26 @@ struct InspectorWindowWorlds {
 }
 
 impl IsolatedWindowWorld {
-    pub(crate) fn ensure_named(
+    pub(crate) fn for_inspector(
+        isolate: &mut v8::OwnedIsolate,
+        name: &str,
+        devtools_session: Option<moli_page_types::DevToolsSessionKey>,
+        anonymous_policy: Option<
+            Rc<crate::content_security_policy::IsolatedWorldTrustedTypesPolicy>,
+        >,
+    ) -> anyhow::Result<Rc<Self>> {
+        if name.is_empty() {
+            return Ok(Rc::new(Self {
+                id: IsolatedWindowWorldId::allocate()?,
+                name: String::new(),
+                devtools_session,
+                anonymous_policy,
+            }));
+        }
+        Self::ensure_named(isolate, name, devtools_session)
+    }
+
+    fn ensure_named(
         isolate: &mut v8::OwnedIsolate,
         name: &str,
         devtools_session: Option<moli_page_types::DevToolsSessionKey>,
@@ -104,6 +125,7 @@ impl IsolatedWindowWorld {
         let world = Rc::new(Self {
             id: IsolatedWindowWorldId::allocate()?,
             name: name.to_owned(),
+            anonymous_policy: None,
             devtools_session,
         });
         definitions.names.insert(key, Rc::downgrade(&world));
@@ -128,6 +150,9 @@ pub(crate) fn install_isolated_window_world_definition(
     world: Rc<IsolatedWindowWorld>,
 ) {
     install_isolated_window_world_for_context(context, world.id);
+    if let Some(policy) = &world.anonymous_policy {
+        context.set_slot(policy.clone());
+    }
     let previous = context.set_slot(world);
     assert!(
         previous.is_none(),
@@ -719,6 +744,11 @@ pub(crate) fn window_in_wrapper_world<'s>(
     if !target.strict_equals(context.global(scope).into()) {
         return Ok(None);
     }
+    // A global already in the accessing context needs no wrapper-world
+    // projection. A foreign global still belongs to its own Window.
+    if context == accessing {
+        return Ok(Some(target));
+    }
     Ok(window_context_in_wrapper_world(scope, context, accessing)?
         .map(|context| context.global(scope)))
 }
@@ -780,11 +810,10 @@ pub(crate) fn window_event_access<'s>(
         unsafe { &*target_host }
             .window_execution_context_can_access(accessing_identity, target_identity)
     } else {
-        unsafe { &*accessing_host }.window_execution_context_can_access_other_host(
-            accessing_identity,
-            unsafe { &*target_host },
-            target_identity,
-        )
+        // An initial about:blank can inherit its opener's opaque origin
+        // across Pages. Use the same token and origin checks as Window
+        // property access, after checking both contexts are still current.
+        crate::native_bridge::window_contexts_allow_access(scope, accessing, target_context)
     };
     if allowed {
         WindowEventAccess::Allowed

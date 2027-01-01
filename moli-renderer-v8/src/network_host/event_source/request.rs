@@ -3,8 +3,8 @@ use crate::native_bridge::{PageScriptHost, throw_dom_exception};
 use crate::network_host::{
     BLOCKED_BY_CLIENT_ERROR_TEXT, active_subresource_network_partition_key,
     effective_subresource_policy_context, effective_subresource_referrer_policy,
-    local_url_response, merge_subresource_request_headers,
-    observe_subresource_request_cookie_report, resolve_context_url, spawn_async_subresource_fetch,
+    merge_subresource_request_headers, observe_subresource_request_cookie_report,
+    resolve_context_url, spawn_async_subresource_fetch,
 };
 use crate::service_worker_runtime::{
     ServiceWorkerFetchDispatch, ServiceWorkerRequestDestination,
@@ -207,7 +207,11 @@ pub(crate) fn start_event_source_request<'s>(
         return;
     }
 
-    if let Some(response) = local_url_response(&prepared.resolved_url) {
+    if let Some(response) = prepared
+        .resource_loader
+        .request_client()
+        .local_url_response_result(&prepared.resolved_url, "GET")
+    {
         let registered =
             register_event_source_request(scope, host, event_source, &prepared, None, true);
         set_event_source_active_request_id(scope, event_source, Some(registered.internal_id));
@@ -222,7 +226,10 @@ pub(crate) fn start_event_source_request<'s>(
                 skip_fetch_security_validation: false,
                 response_filter: None,
                 network_error_text: None,
-                result: Ok(response.into()).into(),
+                result: response
+                    .map(Into::into)
+                    .map_err(|error| error.to_string())
+                    .into(),
             },
         );
         return;
@@ -270,7 +277,6 @@ pub(crate) fn start_event_source_request<'s>(
         prepared.resolved_url,
         "GET".to_owned(),
         prepared.request_headers,
-        None,
     );
 }
 
@@ -480,7 +486,6 @@ fn register_event_source_request<'s>(
             method: "GET".to_owned(),
             request_headers: prepared.request_headers.clone(),
             request_body: None,
-            request_body_bytes: None,
             resource_type: SubresourceResourceType::EventSource,
             request_cookie_report: prepared.request_cookie_report.clone(),
         },

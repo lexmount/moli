@@ -1748,3 +1748,27 @@ fn child_failed_custom_element_creation_preserves_original_and_fallback_prototyp
         .expect("failed construction should preserve the original and initialize its fallback");
     assert_eq!(result, "true:true:false:false:true:true:true:true");
 }
+
+#[test]
+fn borrowed_custom_element_registries_keep_same_name_definitions_separate() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const a = new CustomElementRegistry();
+        const b = new CustomElementRegistry();
+        const name = 'x-registry-view';
+        class A extends HTMLElement {}
+        class B extends HTMLElement {}
+        const aProto = Object.getPrototypeOf(a);
+        const bProto = Object.getPrototypeOf(b);
+        aProto.define.call(a, name, A);
+        b.define(name, B);
+        if (a.get(name) !== A || aProto.get.call(a, name) !== A || bProto.get.call(b, name) !== B) return 'definitions';
+        if (customElements.get(name) !== undefined || aProto.getName.call(a, B) !== null) return 'leaked';
+        if (aProto.getName.call(a, A) !== name || bProto.getName.call(b, B) !== name) return 'lookup';
+        const element = document.createElement(name, {customElementRegistry:a});
+        aProto.upgrade.call(a, element);
+        if (!(element instanceof A) || element instanceof B) return 'upgrade';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}

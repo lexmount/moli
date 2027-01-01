@@ -113,6 +113,15 @@ impl RendererDisplacedOrdinaryTurn {
     }
 }
 
+/// Only a successful return to the stable slot can admit more work. A
+/// concurrent close consumes the checked-out entry during restoration.
+pub(super) enum PageRestore {
+    Restored(RestoredPage),
+    Retired,
+}
+
+pub(super) struct RestoredPage(RendererPageToken);
+
 pub(super) enum LivePageEntryCheckoutError {
     Busy,
     Retired,
@@ -911,8 +920,12 @@ impl RendererOwnerLocalStoreSession<'_> {
         self.store.remove_page(token)
     }
 
-    fn restore_entry_after_command(&mut self, token: RendererPageToken, entry: LivePageEntry) {
-        self.store.restore_entry_after_command(token, entry);
+    fn restore_entry_after_command(
+        &mut self,
+        token: RendererPageToken,
+        entry: LivePageEntry,
+    ) -> PageRestore {
+        self.store.restore_entry_after_command(token, entry)
     }
 
     fn restore_retiring_entry_after_command(
@@ -1560,6 +1573,27 @@ impl RendererOwnerLocalStore {
             .and_then(LivePageEntry::uncommitted_page_vm_creation_id)
     }
 
+    // RemovePage can be queued behind a running turn or other Page work.
+    // Observe the same terminal request on both sides of checkout, so a
+    // retiring Page never starts a second turn while waiting for that command.
+    fn retire_if_close_requested(&mut self, token: RendererPageToken) -> bool {
+        let requested = self
+            .page_hosts
+            .get(&token.local_host_id)
+            .and_then(|host| host.pages.get(&token.page_id))
+            .is_some_and(|slot| {
+                !slot.turn_scheduler.is_retiring()
+                    && slot
+                        .script_environment_pin
+                        .environment
+                        .page_close_requested()
+            });
+        if requested {
+            self.remove_page(token);
+        }
+        requested
+    }
+
     fn checkout_entry_for_owner_turn(&mut self, token: RendererPageToken) -> LivePageEntryCheckout {
         #[cfg(debug_assertions)]
         assert_eq!(
@@ -1567,6 +1601,9 @@ impl RendererOwnerLocalStore {
             std::thread::current().id(),
             "renderer page entry checkout must run on its owner thread"
         );
+        if self.retire_if_close_requested(token) {
+            return Err(LivePageEntryCheckoutError::Retired);
+        }
         let checkout = match self
             .page_hosts
             .get_mut(&token.local_host_id)
@@ -1664,6 +1701,9 @@ impl RendererOwnerLocalStore {
             std::thread::current().id(),
             "renderer page turn must run on its owner thread"
         );
+        if self.retire_if_close_requested(token) {
+            return Err(RendererPageTurnCheckoutError::Retired);
+        }
         let checkout = match self
             .page_hosts
             .get_mut(&token.local_host_id)
@@ -1742,7 +1782,7 @@ impl RendererOwnerLocalStore {
     fn pending_phase_one_admission_after_restore(
         &mut self,
         token: RendererPageToken,
-    ) -> PhaseOneResidenceAdmission {
+    ) -> Option<PhaseOneResidenceAdmission> {
         #[cfg(debug_assertions)]
         assert_eq!(
             token.local_thread_id,
@@ -1752,29 +1792,34 @@ impl RendererOwnerLocalStore {
         let page_slot = self
             .page_hosts
             .get_mut(&token.local_host_id)
-            .and_then(|host| host.pages.get_mut(&token.page_id))
-            .expect("phase-one admission requires a live Page slot");
+            .and_then(|host| host.pages.get_mut(&token.page_id))?;
+        if page_slot.turn_scheduler.is_retiring()
+            || page_slot
+                .script_environment_pin
+                .environment
+                .page_close_requested()
+        {
+            return None;
+        }
         let RendererOwnerLocalPageSlot {
             turn_scheduler,
             task_sources,
             ..
         } = page_slot;
-        let entry = turn_scheduler
-            .resident_mut()
-            .expect("phase-one admission requires a restored Page entry");
-        let restore_requirement = {
-            let pending = entry
-                .pending_phase_one_navigation
-                .as_ref()
-                .expect("phase-one admission requires a resident continuation");
-            pending.phase_one_restore_requirement()
-        };
+        let entry = turn_scheduler.resident_mut()?;
+        let restore_requirement = entry
+            .pending_phase_one_navigation
+            .as_ref()?
+            .phase_one_restore_requirement();
         entry.page_vm_mut().promote_due_page_timers();
         let page_turn_is_runnable = !bound::page_ready_descriptor_snapshot(entry, task_sources)
             .eligible
             .is_empty();
 
-        PhaseOneResidenceAdmission::after_stable_restore(restore_requirement, page_turn_is_runnable)
+        Some(PhaseOneResidenceAdmission::after_stable_restore(
+            restore_requirement,
+            page_turn_is_runnable,
+        ))
     }
 
     fn page_turn_readiness_after_restore(
@@ -2879,7 +2924,6 @@ impl RendererOwnerLocalStore {
         let directly_delegates_location_navigation = matches!(
             &command,
             RendererPageCommand::EvaluateExpression { .. }
-                | RendererPageCommand::EvaluateExpressionByValue { .. }
                 | RendererPageCommand::EvaluateExpressionInExecutionContext { .. }
         );
         // Every bounded Page command owns the concrete records produced while
@@ -3078,8 +3122,8 @@ impl RendererOwnerLocalStore {
         &mut self,
         token: RendererPageToken,
         entry: LivePageEntry,
-    ) {
-        self.restore_entry_after_command_inner(token, entry);
+    ) -> PageRestore {
+        self.restore_entry_after_command_inner(token, entry)
     }
 
     fn restore_retiring_entry_after_command(
@@ -3104,12 +3148,13 @@ impl RendererOwnerLocalStore {
         &mut self,
         token: RendererPageToken,
         mut entry: LivePageEntry,
-    ) {
+    ) -> PageRestore {
         // Every bounded owner operation returns through this residence
         // boundary. Retire an old-Document continuation here even when the
         // operation itself did not need mutable access to lifecycle state.
         entry.retire_stale_document_lifecycle_turn();
         entry.retire_stale_location_navigation();
+        self.retire_if_close_requested(token);
         let mut restored = false;
         let should_remove_host = if let Some(host) = self.page_hosts.get_mut(&token.local_host_id) {
             let retiring = host
@@ -3190,6 +3235,7 @@ impl RendererOwnerLocalStore {
         };
         if restored {
             self.reindex_page_task_for_token(token);
+            return PageRestore::Restored(RestoredPage(token));
         }
         if should_remove_host {
             let removed = self.page_hosts.remove(&token.local_host_id);
@@ -3201,6 +3247,7 @@ impl RendererOwnerLocalStore {
                 token.local_host_id.as_u64()
             );
         }
+        PageRestore::Retired
     }
 }
 

@@ -109,3 +109,58 @@ fn touch_lists_protect_native_entries_and_validate_receivers() {
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn touch_constructor_retains_subclass_prototype_and_native_receiver_identity() {
+    let mut vm = new_storage_html_test_vm("https://native-touch.test/");
+    assert_eq!(vm.eval(r#"
+        (() => {
+          const TouchConstructor=Touch;
+          class ExtendedTouch extends TouchConstructor {}
+          Object.defineProperty(globalThis,'Touch',{configurable:true,get(){throw Error('author Touch')}});
+          const touch=new ExtendedTouch({identifier:7,target:document.body,clientX:11});
+          return Object.getPrototypeOf(touch)===ExtendedTouch.prototype &&
+            touch instanceof ExtendedTouch && touch instanceof TouchConstructor &&
+            touch.identifier===7 && touch.target===document.body && touch.clientX===11;
+        })()
+    "#).unwrap(), "true");
+}
+
+#[test]
+fn window_touch_members_keep_the_native_point_after_prototype_removal() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const target = other.document.body;
+        const point = new other.Touch({identifier: 2, target, clientX: 4.5});
+        const event = new other.TouchEvent('touchstart', {touches: [point]});
+        receiverChecks.getters(realm, 'Touch', point, ['identifier', 'target', 'clientX', 'force']);
+        const read = name => Object.getOwnPropertyDescriptor(realm.Touch.prototype, name).get;
+        assert(event.touches[0] === point, 'touch identity');
+        Object.setPrototypeOf(point, null);
+        assert(read('target').call(point) === target && read('clientX').call(point) === 4.5, 'bare point');
+        "#,
+    );
+}
+
+#[test]
+fn window_touch_lists_keep_their_indexed_surface_on_the_native_receiver() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const touch = new other.Touch({identifier: 5, target: other.document.body});
+        const event = new other.TouchEvent('touchmove', {touches: [touch], changedTouches: [touch]});
+        const proto = realm.TouchList.prototype;
+        const get = Object.getOwnPropertyDescriptor(proto, 'length').get;
+        for (const list of [event.touches, event.changedTouches, event.targetTouches]) {
+          const count = list.length;
+          check(realm, list, get);
+          check(realm, list, proto.item);
+          Object.setPrototypeOf(list, null);
+          assert(get.call(list) === count && proto.item.call(list, count) === null, 'length and bounds');
+          if (count) {
+            assert(proto.item.call(list, 0) === touch && list[0] === touch, 'touch identity');
+            assert(Object.hasOwn(list, '0') && !Reflect.deleteProperty(list, '0'), 'index descriptor');
+          }
+        }
+        "#,
+    );
+}

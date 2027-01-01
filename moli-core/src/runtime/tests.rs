@@ -2290,8 +2290,10 @@ async fn navigation_engine_service_worker_multipart_redirect_preserves_protocol_
                     moli_fetch::LocalFileNavigationAccess::Denied,
                     "POST",
                     &format!("{base_url}{upload_path}"),
-                    Some(body.clone()),
-                    Some(body_text.clone()),
+                    Some(
+                        moli_fetch::RequestBody::from(body.clone())
+                            .with_text(Some(body_text.clone())),
+                    ),
                     vec![(
                         "Content-Type".to_owned(),
                         "multipart/form-data; boundary=upload".to_owned(),
@@ -2322,7 +2324,7 @@ async fn navigation_engine_service_worker_multipart_redirect_preserves_protocol_
                 .as_ref()
                 .context("Service Worker navigation must retain its redirected request")?;
             assert_eq!(dispatched.method, "POST");
-            assert_eq!(dispatched.body.as_ref(), Some(&body));
+            assert_eq!(dispatched.body.as_ref().unwrap().bytes(), &body);
             assert_eq!(dispatched.body_text().as_deref(), Some(body_text.as_ref()));
 
             let observed = requests.lock().await;
@@ -3344,6 +3346,52 @@ async fn standalone_selector_observes_replacement_document_before_load() -> Resu
         .await?;
 
     page.close_async().await?;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standalone_location_navigation_keeps_entries_added_before_its_request() -> Result<()> {
+    let (base_url, server) = spawn_non_document_navigation_server().await?;
+    let browser = Browser::new(AppConfig::default())?;
+
+    for (change, added_path) in [
+        ("history.pushState(null, '', 'x')", "/x"),
+        ("location.hash = 'x'", "/source#x"),
+    ] {
+        let mut page = browser
+            .fetch_with_wait_until(
+                &format!("{base_url}/source"),
+                RenderedDomWaitUntil::Load,
+                Duration::from_secs(5),
+            )
+            .await?;
+        page.evaluate_runtime_expression_async(&format!(
+            "location.href = '/late'; {change}; 'requested'"
+        ))
+        .await?;
+        browser
+            .wait_for_script_truthy(
+                &mut page,
+                "location.pathname === '/late'",
+                Duration::from_secs(5),
+            )
+            .await?;
+
+        let entries = page
+            .evaluate_runtime_expression_async(
+                "JSON.stringify(navigation.entries().map(entry => entry.url.slice(location.origin.length)))",
+            )
+            .await?;
+        assert_eq!(
+            entries["value"],
+            serde_json::json!(serde_json::to_string(&["/source", added_path, "/late"])?),
+            "{change}"
+        );
+
+        page.close_async().await?;
+    }
+
     server.abort();
     Ok(())
 }
@@ -4626,6 +4674,37 @@ async fn page_runtime_evaluation_can_return_json_compatible_objects_by_value() -
     assert!(by_reference.get("objectId").is_some());
     assert!(by_reference.get("value").is_none());
 
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn by_value_evaluation_preserves_the_result_across_load_handler_navigations() -> Result<()> {
+    let server = FixtureServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser.fetch(&server.url("/static")).await?;
+    let result = page
+        .evaluate_runtime_expression_by_value_async(
+            r#"Promise.resolve().then(() => {
+                location.assign('/location-nav/load-chain?remaining=2');
+                return {source: document.querySelector('main').textContent};
+            })"#,
+        )
+        .await?;
+
+    assert_eq!(
+        result["value"],
+        serde_json::json!({"source": "fixture static"})
+    );
+    assert_eq!(
+        page.final_url().as_str(),
+        server.url("/location-nav/target?from=load-chain")
+    );
+    assert!(
+        page.serialize_html_async()
+            .await?
+            .contains("location-target=load-chain")
+    );
     server.shutdown().await;
     Ok(())
 }

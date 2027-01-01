@@ -165,15 +165,17 @@ impl RendererPageStylesheetTaskProducer {
         completion: RendererPageStylesheetCompletion,
         csp_violations: Vec<crate::document_runtime::DocumentContentSecurityPolicyViolation>,
     ) -> Result<(), RendererPageStylesheetTaskRouteClosed> {
+        let task = RendererPageStylesheetNetworkingTask {
+            owner: self.owner,
+            completion,
+            csp_violations,
+        };
         self.sender
             .networking
-            .send(RendererPageNetworkingTask::StylesheetCompletion(
-                RendererPageStylesheetNetworkingTask {
-                    owner: self.owner,
-                    completion,
-                    csp_violations,
-                },
-            ))
+            .send(
+                crate::page_resource_completion::RendererPageResourceCompletion::stylesheet(task)
+                    .into(),
+            )
             .map_err(|_| RendererPageStylesheetTaskRouteClosed)
     }
 
@@ -266,15 +268,12 @@ impl RendererPageStylesheetTaskTestResidence {
     pub(crate) fn pop_networking_task(&mut self) -> Option<RendererPageStylesheetNetworkingTask> {
         if !matches!(
             self.networking.next_ready_task_owner(),
-            Some(super::RendererPageNetworkingOwner::StylesheetCompletion(_))
+            Some(super::RendererPageNetworkingOwner::ResourceCompletion(owner)) if owner.is_stylesheet()
         ) {
             return None;
         }
-        let (_, task) = self.networking.pop_front_task()?;
-        let RendererPageNetworkingTask::StylesheetCompletion(task) = task else {
-            unreachable!("stylesheet-only test route accepted a non-stylesheet Networking task")
-        };
-        Some(task)
+        let (_, completion) = self.networking.pop_front()?;
+        Some(completion.into_stylesheet_for_test())
     }
 
     pub(crate) async fn wait_for_networking_task(&mut self) -> bool {
@@ -323,15 +322,6 @@ pub(crate) enum PageStylesheetNetworkingTargetEffect {
     /// acquiring task-end authority over the replacement Document's agent.
     RecordedForStaleOwner,
 }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct PageStylesheetNetworkingTurnAction {
-    pub(crate) owner: RendererPageStylesheetTaskOwner,
-    pub(crate) target_effect: PageStylesheetNetworkingTargetEffect,
-}
-
-pub(crate) type PageStylesheetNetworkingTurnOutcome =
-    PageOwnerTurnOutcome<PageStylesheetNetworkingTurnAction>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PageConnectedStyleLoadDelayEffect {

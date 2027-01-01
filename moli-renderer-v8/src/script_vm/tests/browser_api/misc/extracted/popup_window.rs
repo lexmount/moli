@@ -257,6 +257,34 @@ fn window_open_rejects_invalid_urls_before_selecting_a_target() {
     assert_eq!(result, "SyntaxError:true:12|SyntaxError:true:12");
 }
 #[test]
+fn window_open_validates_its_receiver_before_converting_arguments() {
+    let mut vm = new_storage_test_vm("https://open-receiver.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const frame = document.createElement('iframe');
+                (document.body || document.documentElement || document).appendChild(frame);
+                const child = frame.contentWindow;
+                const revoked = Proxy.revocable(child, {}); revoked.revoke();
+                let conversions = 0;
+                const arg = {toString() { ++conversions; return ''; }};
+                const errors = [];
+                for (const method of [open, child.open]) {
+                    const TypeError = method === open ? window.TypeError : child.TypeError;
+                    for (const receiver of [{}, Object.create(child), new Proxy(child, {}), revoked.proxy]) {
+                        try { method.call(receiver, arg, arg, arg); errors.push(false); }
+                        catch (error) { errors.push(error instanceof TypeError); }
+                    }
+                }
+                return JSON.stringify([errors.every(Boolean), errors.length, conversions]);
+            })()"#,
+        )
+        .unwrap(),
+        "[true,8,0]",
+    );
+}
+
+#[test]
 fn window_open_resolves_relative_urls_against_the_entry_function_realm() {
     let mut vm = new_storage_html_test_vm("https://entry-realm.test/top/page.html");
 
@@ -2490,23 +2518,31 @@ async fn lightweight_popup_post_message_round_trips_with_wasm_module() {
             r#"
 (() => {
   globalThis.__popupMessageEvents = [];
-  const popup = open(URL.createObjectURL(new Blob(["<!doctype html>"], { type: "text/html" })));
   const module = new WebAssembly.Module(
     new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
   );
-  popup.onmessage = event => {
-    const instance = new WebAssembly.Instance(event.data.module, {});
-    __popupMessageEvents.push({
-      target: "popup",
-      module: event.data.module instanceof WebAssembly.Module,
-      clone: event.data.module !== module,
-      sourceIsTop: event.source === window,
-      origin: event.origin,
-      exports: Object.keys(instance.exports).length
-    });
-    popup.opener.postMessage({ message: "reply", module: event.data.module }, "*");
-  };
+  globalThis.__popupSentModule = module;
+  const html = `<!doctype html><script>
+    onmessage = event => {
+      const instance = new WebAssembly.Instance(event.data.module, {});
+      opener.__popupMessageEvents.push({
+        target: "popup",
+        module: event.data.module instanceof WebAssembly.Module,
+        clone: event.data.module !== opener.__popupSentModule,
+        sourceIsTop: event.source === opener,
+        origin: event.origin,
+        exports: Object.keys(instance.exports).length
+      });
+      opener.postMessage({ message: "reply", module: event.data.module }, "*");
+    };
+    opener.postMessage("ready", "*");
+  <\/script>`;
+  const popup = open(URL.createObjectURL(new Blob([html], { type: "text/html" })));
   onmessage = event => {
+    if (event.data === "ready") {
+      popup.postMessage({ message: "send module", module }, "*");
+      return;
+    }
     const instance = new WebAssembly.Instance(event.data.module, {});
     __popupMessageEvents.push({
       target: "top",
@@ -2516,7 +2552,6 @@ async fn lightweight_popup_post_message_round_trips_with_wasm_module() {
       exports: Object.keys(instance.exports).length
     });
   };
-  popup.postMessage({ message: "send module", module }, "*");
   return __popupMessageEvents.length;
 })()
 "#,
@@ -2591,6 +2626,31 @@ async fn lightweight_popup_blob_document_executes_before_load_and_handles_wasm_m
         "script:true:true|load:true|popup:true:0|top:true:true:0"
     );
 }
+
+#[tokio::test]
+async fn popup_live_document_csp_blocked_script_cannot_execute_after_adoption() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://popup-live-blocked-adoption.test/",
+        "<!doctype html><body>opener",
+        &loader,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const w = open(), d = w.document;
+  globalThis.__popupBlockedStream = 0;
+  try {
+    d.open();
+    d.write('<!doctype html><meta http-equiv="Content-Security-Policy" content="script-src &apos;none&apos;"><body><script id=s>window.__popupBlockedStream++</script>');
+    d.close();
+    document.body.appendChild(d.getElementById('s'));
+    return String(__popupBlockedStream);
+  } finally { w.close(); }
+})()
+"#).unwrap();
+    assert_eq!(result, "0");
+}
+
 #[tokio::test]
 async fn lightweight_popup_document_script_scan_uses_native_dom_after_page_method_tamper() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
@@ -2853,6 +2913,66 @@ async fn lightweight_popup_document_response_csp_blocks_inline_scripts() {
         "load:true"
     );
 }
+
+#[tokio::test]
+async fn lightweight_popup_inline_script_csp_checks_nonce_hash_and_report_only() {
+    let (popup_url, server) = spawn_lightweight_popup_response_html_server(
+        "popup inline script CSP server",
+        "popup inline script CSP",
+        concat!(
+            "Content-Security-Policy: script-src 'nonce-good' 'unsafe-inline' ",
+            "'sha256-nB4Y8qyRmtpYG+OiTWFgYJn7HXrWA+MDvU4DI20Fl+8='\r\n",
+            "Content-Security-Policy-Report-Only: script-src 'nonce-good' 'unsafe-inline'",
+        ),
+        r#"<!doctype html>
+<script nonce="good">opener.__runs.push("nonce")</script>
+<script> opener.__runs.push("hash") </script>
+<script>opener.__runs.push("blocked")</script>"#,
+    )
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let document_url = Url::parse(&popup_url)
+        .unwrap()
+        .join("/base/page.html")
+        .unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(document_url.as_str(), &loader);
+    vm.eval(&format!(
+        r#"
+globalThis.__runs = [];
+globalThis.__violations = [];
+globalThis.__loaded = false;
+const popup = open({popup_url:?});
+popup.addEventListener("securitypolicyviolation", e => {{
+  __violations.push([e.disposition, e.effectiveDirective, e.blockedURI].join(":"));
+}});
+popup.onload = () => {{ __loaded = true; }};
+"#
+    ))
+    .expect("open popup and listen for violations");
+
+    wait_for_one_page_resource_completion_selected_task_executor_test_turn(
+        &mut vm,
+        &loader,
+        "popup inline script CSP response",
+    )
+    .await;
+    server.await.unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(__loaded)",
+        "true",
+        "popup inline script CSP load",
+    )
+    .await;
+
+    assert_eq!(vm.eval("__runs.join('|')").unwrap(), "nonce|hash");
+    assert_eq!(
+        vm.eval("__violations.sort().join('|')").unwrap(),
+        "enforce:script-src-elem:inline|report:script-src-elem:inline|report:script-src-elem:inline"
+    );
+}
+
 #[tokio::test]
 async fn lightweight_popup_response_csp_sandbox_without_allow_scripts_blocks_inline_scripts() {
     let (popup_url, server) = spawn_lightweight_popup_response_html_server(
@@ -3230,4 +3350,66 @@ fn popup_live_document_custom_element_callback_can_replace_the_active_parser() {
         )
         .unwrap();
     assert_eq!(result, r#"["replacement","complete"]"#);
+}
+
+#[tokio::test]
+async fn popup_navigation_parser_uses_the_live_base_for_relative_requests() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://popup-navigation-base.test/",
+        "<!doctype html><body>opener",
+        &loader,
+    );
+    vm.eval(
+        r#"
+globalThis.__popupParseBase = [];
+const html = '<!doctype html><head><base href="https://popup-navigation-base.test/resources/">' +
+  '<script>opener.__popupParseBase.push(document.baseURI,new Request("asset").url);</script>';
+globalThis.__basePopup = open(URL.createObjectURL(new Blob([html], {type:'text/html'})));
+__basePopup.onload = () => __popupParseBase.push('load');
+"#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "JSON.stringify(__popupParseBase)",
+        r#"["https://popup-navigation-base.test/resources/","https://popup-navigation-base.test/resources/asset","load"]"#,
+        "popup navigation parser base URL",
+    )
+    .await;
+    vm.eval("__basePopup.close()").unwrap();
+}
+
+#[test]
+fn window_open_named_reuse_before_first_commit_pushes_history() {
+    let mut vm = new_storage_test_vm("https://example.com/base/page.html");
+
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const firstUrl = URL.createObjectURL(
+    new Blob(['<!doctype html><p>first</p>'], { type: 'text/html' })
+  );
+  const secondUrl = URL.createObjectURL(
+    new Blob(['<!doctype html><p>second</p>'], { type: 'text/html' })
+  );
+  const popup = open(firstUrl, 'pendingNamedPopup');
+  const reopened = open(secondUrl, 'pendingNamedPopup');
+  const result = [
+    popup === reopened,
+    reopened.location.href === secondUrl,
+    reopened.history.length,
+  ].join('|');
+  popup.close();
+  URL.revokeObjectURL(firstUrl);
+  URL.revokeObjectURL(secondUrl);
+  return result;
+})()
+"#,
+        )
+        .expect("pending named popup reuse should evaluate"),
+        "true|true|2"
+    );
 }

@@ -1,20 +1,6 @@
 use super::*;
 pub(super) use moli_streams::transfer::TransferMessageKind as MessageKind;
 
-pub(super) enum MessageError<'s> {
-    Exception(v8::Local<'s, v8::Value>),
-    State(&'static str),
-}
-
-impl<'s> MessageError<'s> {
-    pub(super) fn into_value(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
-        match self {
-            Self::Exception(error) => error,
-            Self::State(message) => state::type_error(scope, message),
-        }
-    }
-}
-
 pub(super) fn parts<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Value>,
@@ -35,8 +21,9 @@ pub(super) fn post<'s>(
     state: v8::Local<'s, v8::Object>,
     kind: MessageKind,
     value: v8::Local<'s, v8::Value>,
-) -> Result<(), MessageError<'s>> {
-    let port = state::port(scope, state).ok_or(MessageError::State("missing transfer port"))?;
+) -> js::JsResult<'s, ()> {
+    let port = js::capture(scope, |scope| state::port(scope, state))?
+        .ok_or_else(|| JsFailure::Exception(state::type_error(scope, "missing transfer port")))?;
     post_to_port(scope, port, kind, value)
 }
 
@@ -45,60 +32,32 @@ pub(super) fn post_to_port<'s>(
     port: v8::Local<'s, v8::Object>,
     kind: MessageKind,
     value: v8::Local<'s, v8::Value>,
-) -> Result<(), MessageError<'s>> {
-    // Blink only treats a caught exception from MessagePort::postMessage as
-    // PackAndPostMessageHandlingError. V8 termination is not catchable, so a
-    // worker context disappearing while a transfer callback is packing a
-    // control message must not be converted into an Error message for the
-    // peer. The worker task boundary owns the actual teardown.
-    if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
-        return Ok(());
-    }
-    let port_id = message_port_id_from_object(scope, port)
-        .ok_or(MessageError::State("missing transfer port id"))?;
-    let envelope = v8::Array::new(scope, 2);
-    let _ = envelope.set_index(
-        scope,
-        0,
-        v8::Integer::new_from_unsigned(scope, kind.wire_code()).into(),
-    );
-    let _ = envelope.set_index(scope, 1, value);
-    let payload: V8StructuredClonePayload = {
-        let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
-        let mut scope = try_catch.init();
-        // Stream chunks cross a MessagePort and need its origin and
-        // agent-cluster metadata, including for WebAssembly.Module values.
-        match crate::context_bootstrap::structured_serialize_value_for_post_message_with_source_port(
-            &mut scope,
+) -> js::JsResult<'s, ()> {
+    // Only ordinary packing errors can be sent to the peer. Capture the
+    // entire operation, including any getters invoked during serialization.
+    let payload = js::capture(scope, |scope| {
+        let code = v8::Integer::new_from_unsigned(scope, kind.wire_code());
+        let envelope = v8::Array::new_with_elements(scope, &[code.into(), value]);
+        // Chunks need the MessagePort origin and agent-cluster metadata.
+        crate::context_bootstrap::structured_serialize_value_for_post_message(
+            scope,
             envelope.into(),
             None,
             "MessagePort",
-            Some(port_id),
-        ) {
-            Some(payload) => payload,
-            None if scope.has_terminated()
-                || scope.is_execution_terminating()
-                || crate::worker::worker_termination_requested(&mut scope) =>
-            {
-                return Ok(());
-            }
-            None if scope.has_caught() => {
-                let error = scope
-                    .exception()
-                    .unwrap_or_else(|| v8::undefined(&scope).into());
-                scope.reset();
-                return Err(MessageError::Exception(error));
-            }
-            None => {
-                return Err(MessageError::State("failed to serialize transfer message"));
-            }
-        }
-    };
-    if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
-        return Ok(());
-    }
-    let registry = current_message_port_registry(scope)
-        .ok_or(MessageError::State("missing message port registry"))?;
+        )
+    })?
+    .ok_or_else(|| {
+        JsFailure::Exception(state::type_error(
+            scope,
+            "failed to serialize transfer message",
+        ))
+    })?;
+    let port_id = message_port_id_from_object(scope, port).ok_or_else(|| {
+        JsFailure::Exception(state::type_error(scope, "missing transfer port id"))
+    })?;
+    let registry = current_message_port_registry(scope).ok_or_else(|| {
+        JsFailure::Exception(state::type_error(scope, "missing message port registry"))
+    })?;
     // A terminal message may already have disentangled the peer while older
     // messages are still queued for delivery. A late pull/cancel in that
     // window is a benign race, not a protocol failure.
@@ -119,15 +78,13 @@ pub(super) fn post_handling_error<'s>(
     state: v8::Local<'s, v8::Object>,
     kind: MessageKind,
     value: v8::Local<'s, v8::Value>,
-) -> Result<(), v8::Local<'s, v8::Value>> {
-    match post(scope, state, kind, value) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let error = error.into_value(scope);
-            let _ = post(scope, state, MessageKind::Error, error);
-            Err(error)
-        }
+) -> js::JsResult<'s, ()> {
+    let result = post(scope, state, kind, value);
+    if let Err(JsFailure::Exception(error)) = result {
+        // Keep the original packing error if notifying the peer also throws.
+        let _ = js::catch(post(scope, state, MessageKind::Error, error))?;
     }
+    result
 }
 
 pub(super) fn post_to_port_handling_error<'s>(
@@ -135,13 +92,11 @@ pub(super) fn post_to_port_handling_error<'s>(
     port: v8::Local<'s, v8::Object>,
     kind: MessageKind,
     value: v8::Local<'s, v8::Value>,
-) -> Result<(), v8::Local<'s, v8::Value>> {
-    match post_to_port(scope, port, kind, value) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let error = error.into_value(scope);
-            let _ = post_to_port(scope, port, MessageKind::Error, error);
-            Err(error)
-        }
+) -> js::JsResult<'s, ()> {
+    let result = post_to_port(scope, port, kind, value);
+    if let Err(JsFailure::Exception(error)) = result {
+        // Keep the original packing error if notifying the peer also throws.
+        let _ = js::catch(post_to_port(scope, port, MessageKind::Error, error))?;
     }
+    result
 }

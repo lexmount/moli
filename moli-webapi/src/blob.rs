@@ -57,15 +57,15 @@ fn stream_blob<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Blob, enumerable)]
+#[webapi(interface = web_api_interfaces::Blob, enumerable, signature)]
 struct BlobTemplateMethodsDeclaration {
-    #[webapi(method, length = 0, returns_promise, callback = blob_text_callback)]
+    #[webapi(method, length = 0, returns_promise, resolved_callback = blob_text_callback)]
     text: (),
 
-    #[webapi(method, length = 0, returns_promise, callback = blob_array_buffer_callback)]
+    #[webapi(method, length = 0, returns_promise, resolved_callback = blob_array_buffer_callback)]
     array_buffer: (),
 
-    #[webapi(method, length = 0, returns_promise, callback = blob_bytes_callback)]
+    #[webapi(method, length = 0, returns_promise, resolved_callback = blob_bytes_callback)]
     bytes: (),
 
     #[webapi(method, length = 0, callback = blob_stream_callback)]
@@ -124,11 +124,11 @@ struct BlobInstanceDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Blob, enumerable)]
+#[webapi(interface = web_api_interfaces::Blob, enumerable, signature)]
 struct BlobPrototypeDeclaration {
-    #[webapi(accessor_property, resolved_getter = blob_size_attribute_getter_callback)]
+    #[webapi(accessor_property, getter = blob_size_attribute_getter_callback)]
     size: (),
-    #[webapi(accessor_property, resolved_getter = blob_type_attribute_getter_callback)]
+    #[webapi(accessor_property, getter = blob_type_attribute_getter_callback)]
     r#type: (),
 }
 
@@ -176,11 +176,10 @@ pub fn install_blob_template_bindings<'s>(
 
 fn blob_size_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let size = blob_size_from_instance(scope, instance)
+    let size = blob_size_from_receiver(scope, args.this())
         .map(|size| size as f64)
         .unwrap_or(0.0);
     rv.set(v8::Number::new(scope, size).into());
@@ -188,11 +187,10 @@ fn blob_size_attribute_getter_callback<'s>(
 
 fn blob_type_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let mime_type = blob_mime_type_from_instance(scope, instance).unwrap_or_default();
+    let mime_type = blob_mime_type_from_receiver(scope, args.this()).unwrap_or_default();
     if let Some(value) = v8_string(scope, &mime_type) {
         rv.set(value.into());
     } else {
@@ -202,30 +200,33 @@ fn blob_type_attribute_getter_callback<'s>(
 
 fn blob_text_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(promise) = read_blob(scope, args.this(), BlobReadMode::Text) {
+    if let Some(promise) = read_blob(scope, instance.target(), BlobReadMode::Text) {
         rv.set(promise.into());
     }
 }
 
 fn blob_array_buffer_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(promise) = read_blob(scope, args.this(), BlobReadMode::ArrayBuffer) {
+    if let Some(promise) = read_blob(scope, instance.target(), BlobReadMode::ArrayBuffer) {
         rv.set(promise.into());
     }
 }
 
 fn blob_bytes_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(promise) = read_blob(scope, args.this(), BlobReadMode::Bytes) {
+    if let Some(promise) = read_blob(scope, instance.target(), BlobReadMode::Bytes) {
         rv.set(promise.into());
     }
 }
@@ -266,7 +267,7 @@ fn blob_slice_callback<'s>(
     let Some(parsed) = webidl::parse_args::<BlobSliceArgs>(scope, &args) else {
         return;
     };
-    let Some(bytes) = blob_data_from_object(scope, args.this()) else {
+    let Some(bytes) = blob_data_from_receiver(scope, args.this()) else {
         return;
     };
     let size = bytes.len();
@@ -367,14 +368,16 @@ pub fn blob_id_from_object<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> Option<BlobId> {
     let instance = web_api_interfaces::Blob::DESCRIPTOR.resolve_instance(scope, object)?;
-    blob_id_from_instance(scope, instance)
+    blob_id_from_receiver(scope, instance.target())
 }
 
-fn blob_id_from_instance<'s>(
+// Call only after the binding or an explicit resolution checked the Blob
+// receiver. Untyped callers enter through the public object helpers.
+fn blob_id_from_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
+    receiver: v8::Local<'s, v8::Object>,
 ) -> Option<BlobId> {
-    let value = get_private_value(scope, instance.target(), BLOB_ID_SLOT)?;
+    let value = get_private_value(scope, receiver, BLOB_ID_SLOT)?;
     blob_id_from_value(scope, value)
 }
 
@@ -418,14 +421,14 @@ pub fn blob_data_from_object<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> Option<BlobData> {
     let instance = web_api_interfaces::Blob::DESCRIPTOR.resolve_instance(scope, object)?;
-    blob_data_from_instance(scope, instance)
+    blob_data_from_receiver(scope, instance.target())
 }
 
-fn blob_data_from_instance<'s>(
+fn blob_data_from_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
+    receiver: v8::Local<'s, v8::Object>,
 ) -> Option<BlobData> {
-    (runtime(scope)?.data)(blob_id_from_instance(scope, instance)?)
+    (runtime(scope)?.data)(blob_id_from_receiver(scope, receiver)?)
 }
 
 pub fn is_blob_object<'s>(
@@ -440,27 +443,53 @@ pub fn blob_size_from_object<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> Option<usize> {
     let instance = web_api_interfaces::Blob::DESCRIPTOR.resolve_instance(scope, object)?;
-    blob_size_from_instance(scope, instance)
+    blob_size_from_receiver(scope, instance.target())
 }
 
-fn blob_size_from_instance<'s>(
+fn blob_size_from_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
+    receiver: v8::Local<'s, v8::Object>,
 ) -> Option<usize> {
-    (runtime(scope)?.size)(blob_id_from_instance(scope, instance)?)
+    (runtime(scope)?.size)(blob_id_from_receiver(scope, receiver)?)
 }
 
 pub fn blob_mime_type_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    let instance = web_api_interfaces::Blob::DESCRIPTOR.resolve_instance(scope, object)?;
+    let instance = WebApiInstance::from_object(scope, object)?;
     blob_mime_type_from_instance(scope, instance)
 }
 
-fn blob_mime_type_from_instance<'s>(
+pub fn blob_mime_type_from_instance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
 ) -> Option<String> {
-    (runtime(scope)?.mime_type)(blob_id_from_instance(scope, instance)?)
+    if !instance.implements(scope, web_api_interfaces::Blob::DESCRIPTOR) {
+        return None;
+    }
+    blob_mime_type_from_receiver(scope, instance.target())
+}
+
+fn blob_mime_type_from_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    (runtime(scope)?.mime_type)(blob_id_from_receiver(scope, receiver)?)
+}
+
+/// Synchronous consumers need both values from the same backing entry.
+/// Fetch keeps the Blob alive and reads its bytes lazily instead.
+pub fn blob_upload_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<(BlobData, Option<String>)> {
+    if !instance.implements(scope, web_api_interfaces::Blob::DESCRIPTOR) {
+        return None;
+    }
+    let id = blob_id_from_receiver(scope, instance.target())?;
+    let runtime = runtime(scope)?;
+    let data = (runtime.data)(id)?;
+    let mime = (runtime.mime_type)(id).filter(|value| !value.is_empty());
+    Some((data, mime))
 }

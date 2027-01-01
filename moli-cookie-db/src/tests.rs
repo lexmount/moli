@@ -355,16 +355,17 @@ fn failed_cookie_edits_merge_with_new_changes_and_survive_reopen() {
     owner.close().unwrap();
 }
 #[test]
-fn source_metadata_and_host_only_changes_replace_the_same_canonical_identity() {
+fn source_metadata_changes_replace_only_the_same_cookie_scope() {
     let root = tempfile::tempdir().unwrap();
     let runtime = Runtime::new().unwrap();
     let (store, owner) = open(root.path(), &runtime);
     put(&store, cookie("same"));
-    owner.flush().unwrap();
+    let mut domain = cookie("same");
+    domain.host_only = false;
+    put(&store, domain);
     let first = store.lock().unwrap().cookies()[0].creation_index;
     let mut next = cookie("same");
     next.value = "replaced".into();
-    next.host_only = false;
     next.secure = false;
     next.source_scheme = StoredCookieSourceScheme::NonSecure;
     next.source_port = 1234;
@@ -378,9 +379,12 @@ fn source_metadata_and_host_only_changes_replace_the_same_canonical_identity() {
     );
     owner.flush().unwrap();
     let rows = owner.owner.client().query(codec::read).unwrap();
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.len(), 2);
+    assert!(!rows[1].host_only);
+    assert_eq!(rows[1].value, "value");
+    assert_ne!(rows[1].creation_index, first);
     assert_eq!(rows[0].value, "replaced");
-    assert!(!rows[0].host_only);
+    assert!(rows[0].host_only);
     assert_eq!(rows[0].source_port, 1234);
     assert_eq!(rows[0].creation_index, first);
     owner.close().unwrap();
@@ -462,6 +466,50 @@ fn sqlite_cookie_creation_time_preserves_navigation_policy_across_reopen() {
         assert_eq!(row.creation_time, created);
         assert_eq!(row.effective_same_site(), mode);
     }
+    owner.close().unwrap();
+}
+
+#[test]
+fn v2_migration_preserves_cookie_scope_and_allows_independent_expiry_after_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let connection = Connection::open(root.path().join("cookies.sqlite")).unwrap();
+    connection
+        .pragma_update(None, "application_id", codec::APPLICATION_ID)
+        .unwrap();
+    connection.execute_batch(
+        "PRAGMA user_version=2;
+         CREATE TABLE cookies(
+            partition_key BLOB,domain TEXT,path TEXT,name TEXT,value TEXT,
+            host_only INTEGER,secure INTEGER,http_only INTEGER,expires_seconds INTEGER,
+            expires_nanos INTEGER,same_site INTEGER,priority INTEGER,source_scheme INTEGER,
+            source_port INTEGER,creation_index BLOB,last_access_index BLOB,creation_unix_micros INTEGER,
+            PRIMARY KEY(partition_key,domain,path,name)) WITHOUT ROWID;
+         INSERT INTO cookies VALUES (
+            x'00','cookie.test','/','same','domain',0,1,0,NULL,NULL,0,NULL,2,443,
+            x'0000000000000007',x'0000000000000008',NULL);"
+    ).unwrap();
+    drop(connection);
+
+    let runtime = Runtime::new().unwrap();
+    let (store, owner) = open(root.path(), &runtime);
+    put(&store, cookie("same"));
+    owner.close().unwrap();
+    let (store, owner) = open(root.path(), &runtime);
+    let rows = store.lock().unwrap().cookies();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].value, "domain");
+    assert!(!rows[0].host_only);
+    assert_eq!(rows[0].creation_index, 7);
+    assert_eq!(rows[0].last_access_index, 8);
+    assert!(rows[1].host_only);
+
+    let mut expired = rows[0].clone();
+    expired.expires = Some(OffsetDateTime::UNIX_EPOCH);
+    put(&store, expired);
+    owner.flush().unwrap();
+    let rows = owner.owner.client().query(codec::read).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].host_only);
     owner.close().unwrap();
 }
 

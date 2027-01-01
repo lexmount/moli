@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use anyhow::{Result, anyhow};
 
 use crate::context_bootstrap::specs::{
-    ConstructorKind, ConstructorPrototypeProperty, ConstructorSpec,
+    ConstructorKind, ConstructorPrototypeProperty, ConstructorSpec, SHARED_TYPED_OM_SPECS,
 };
 
 pub(in crate::context_bootstrap) const STORAGE_INTERFACE_NAMES: &[&str] = &[
@@ -232,12 +232,20 @@ pub(in crate::context_bootstrap) const INDEXED_DB_INTERFACE_NAMES: &[&str] = &[
     "IDBVersionChangeEvent",
 ];
 
+fn shared_worker_interface_names() -> impl Iterator<Item = &'static str> {
+    WORKER_SHARED_INTERFACE_NAMES.iter().copied().chain(
+        SHARED_TYPED_OM_SPECS
+            .iter()
+            .map(|spec| spec.interface.name()),
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn dedicated_worker_lazy_interface_names_for_test() -> Vec<&'static str> {
     STORAGE_INTERFACE_NAMES
         .iter()
         .copied()
-        .chain(WORKER_SHARED_INTERFACE_NAMES.iter().copied())
+        .chain(shared_worker_interface_names())
         .chain(crate::context_bootstrap::streams::stream_interface_names())
         .chain(INDEXED_DB_INTERFACE_NAMES.iter().copied())
         .filter(|name| exposure_for_name(name).contains(RealmKind::DedicatedWorker))
@@ -317,7 +325,7 @@ impl TemplateBuildProfile {
             Self::Window => true,
             Self::DedicatedWorker | Self::SharedWorker | Self::ServiceWorker => {
                 STORAGE_INTERFACE_NAMES.contains(&name)
-                    || WORKER_SHARED_INTERFACE_NAMES.contains(&name)
+                    || shared_worker_interface_names().any(|candidate| candidate == name)
                     || crate::context_bootstrap::streams::is_worker_exposed_stream_interface(name)
                     || INDEXED_DB_INTERFACE_NAMES.contains(&name)
             }
@@ -361,6 +369,7 @@ pub(super) enum GlobalInstallation {
     Lazy,
     Eager,
     NotExposed,
+    LegacyNoInterfaceObject,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -383,12 +392,19 @@ pub(super) struct ExposedInterfaceMetadata {
 
 impl ExposedInterfaceMetadata {
     pub(super) fn is_exposed(self, realm: RealmKind, secure_context: bool) -> bool {
-        self.installation != GlobalInstallation::NotExposed
-            && self.exposure.contains(realm)
+        matches!(
+            self.installation,
+            GlobalInstallation::Lazy | GlobalInstallation::Eager
+        ) && self.exposure.contains(realm)
             && (!self.secure_context_only || secure_context)
     }
 
     pub(super) fn is_supported_by(self, profile: TemplateBuildProfile) -> bool {
+        // Extension factories still need the interface template in both
+        // Window and Worker, even with no global constructor binding.
+        if self.installation == GlobalInstallation::LegacyNoInterfaceObject {
+            return true;
+        }
         // WorkerNavigator factories and reports use intrinsic prototypes even
         // in Worker realms that omit the corresponding global constructor.
         let worker_factory_intrinsic = profile != TemplateBuildProfile::Window
@@ -492,7 +508,12 @@ impl ExposedInterfaceMetadataTable {
 }
 
 pub(super) fn installation_for_spec(spec: ConstructorSpec) -> GlobalInstallation {
-    if NON_EXPOSED_INTERFACE_NAMES.contains(&spec.interface.name()) {
+    if matches!(
+        spec.interface.name(),
+        "WEBGL_debug_renderer_info" | "WEBGL_lose_context"
+    ) {
+        GlobalInstallation::LegacyNoInterfaceObject
+    } else if NON_EXPOSED_INTERFACE_NAMES.contains(&spec.interface.name()) {
         GlobalInstallation::NotExposed
     } else if EAGER_INTERFACE_NAMES.contains(&spec.interface.name()) {
         GlobalInstallation::Eager
@@ -525,7 +546,7 @@ fn exposure_for_name(name: &str) -> ExposureSet {
         "VideoDecoder" | "VideoEncoder" => ExposureSet::WINDOW_AND_DEDICATED_WORKER,
         _ if WORKER_ONLY_INTERFACE_NAMES.contains(&name) => ExposureSet::WORKERS,
         _ if STORAGE_INTERFACE_NAMES.contains(&name)
-            || WORKER_SHARED_INTERFACE_NAMES.contains(&name)
+            || shared_worker_interface_names().any(|candidate| candidate == name)
             || crate::context_bootstrap::streams::is_worker_exposed_stream_interface(name)
             || INDEXED_DB_INTERFACE_NAMES.contains(&name) =>
         {
@@ -610,7 +631,7 @@ mod tests {
     #[test]
     fn shell_encoded_video_chunk_uses_the_expected_exposure_and_lazy_policy() {
         let table = ExposedInterfaceMetadataTable::from_constructor_specs(
-            &crate::context_bootstrap::specs::constructor_specs(),
+            crate::context_bootstrap::specs::constructor_specs(),
         )
         .expect("shell exposure metadata");
         for name in ["EncodedVideoChunk"] {
@@ -659,7 +680,7 @@ mod tests {
     #[test]
     fn shell_video_codecs_uses_the_expected_exposure_and_lazy_policy() {
         let table = ExposedInterfaceMetadataTable::from_constructor_specs(
-            &crate::context_bootstrap::specs::constructor_specs(),
+            crate::context_bootstrap::specs::constructor_specs(),
         )
         .expect("shell exposure metadata");
         for name in ["VideoDecoder", "VideoEncoder"] {
@@ -731,7 +752,7 @@ mod tests {
     #[test]
     fn shell_media_recorder_uses_the_expected_exposure_and_lazy_policy() {
         let table = ExposedInterfaceMetadataTable::from_constructor_specs(
-            &crate::context_bootstrap::specs::constructor_specs(),
+            crate::context_bootstrap::specs::constructor_specs(),
         )
         .expect("shell exposure metadata");
         for name in ["MediaRecorder"] {
@@ -863,7 +884,7 @@ mod tests {
     #[test]
     fn shell_speech_events_uses_the_expected_exposure_and_lazy_policy() {
         let table = ExposedInterfaceMetadataTable::from_constructor_specs(
-            &crate::context_bootstrap::specs::constructor_specs(),
+            crate::context_bootstrap::specs::constructor_specs(),
         )
         .expect("shell exposure metadata");
         for name in ["SpeechSynthesisEvent", "SpeechSynthesisErrorEvent"] {

@@ -1751,3 +1751,29 @@ fn webidl_records_observe_mutations_and_propagate_abrupt_completion() {
 "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn borrowed_form_data_uses_one_live_ordered_entry_list() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const data = new FormData();
+        data.append('a', 'one');
+        data.append('b', 'two');
+        data.append('a', 'three');
+        const proto = Object.getPrototypeOf(data);
+        if (!proto.has.call(data, 'b') || proto.get.call(data, 'a') !== 'one' || proto.getAll.call(data, 'a').join() !== 'one,three') return 'read';
+        const keys = proto.keys.call(data);
+        if (keys.next().value !== 'a') return 'start';
+        const file = new File(['payload'], 'file.txt');
+        proto.append.call(data, 'f', file);
+        if (data.get('f') !== file || Array.from(keys).join() !== 'b,a,f') return 'iteration';
+        proto.set.call(data, 'a', 'changed');
+        if (Array.from(data.keys()).join() !== 'a,b,f' || data.get('a') !== 'changed') return 'replace';
+        proto.delete.call(data, 'b');
+        const seen = [];
+        proto.forEach.call(data, (value,key) => seen.push(key));
+        if (seen.join() !== 'a,f' || data.has('b') || Array.from(proto.values.call(data))[1] !== file) return 'delete';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}

@@ -4,28 +4,17 @@ use super::super::blob::build_blob_object;
 use super::super::native_bridge::element;
 use super::super::util::{throw_type_error, v8_string};
 use crate::web_api_interfaces;
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 pub(crate) use moli_webapi::canvas_context_values::{
-    CANVAS_CONTEXT_FONT_SLOT, CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT,
-    CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT, CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
-    CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT, CANVAS_CONTEXT_LINE_CAP_SLOT,
-    CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT, CANVAS_CONTEXT_LINE_JOIN_SLOT,
-    CANVAS_CONTEXT_LINE_WIDTH_SLOT, CANVAS_CONTEXT_MITER_LIMIT_SLOT, DEFAULT_GLOBAL_ALPHA,
-    DEFAULT_GLOBAL_COMPOSITE_OPERATION, DEFAULT_LINE_CAP, DEFAULT_LINE_DASH_OFFSET,
-    DEFAULT_LINE_JOIN, DEFAULT_LINE_WIDTH, DEFAULT_MITER_LIMIT, OFFSCREEN_CANVAS_HEIGHT_SLOT,
-    OFFSCREEN_CANVAS_WIDTH_SLOT, build_canvas_rendering_context_2d_object,
-    build_offscreen_canvas_object, offscreen_canvas_constructor_callback,
+    CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT, CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
+    OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT,
+    build_canvas_rendering_context_2d_object, build_offscreen_canvas_object,
+    offscreen_canvas_constructor_callback,
 };
 
-/// Composite operations accepted by the 2D context. Unrecognized or
-/// differently capitalized keywords leave the current value unchanged.
-pub(crate) fn canvas_composite_operation_canonical(value: &str) -> Option<&'static str> {
-    moli_canvas::CompositeOperation::parse(value).map(moli_canvas::CompositeOperation::as_str)
-}
-
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLCanvasElement)]
+#[webapi(interface = web_api_interfaces::HTMLCanvasElement, signature)]
 struct HtmlCanvasElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
@@ -46,12 +35,11 @@ struct HtmlCanvasElementPrototypeAccessorsDeclaration {
 
 mod backing_store;
 pub(crate) use backing_store::CanvasPixels;
-pub(crate) use backing_store::canvas_like_has_context;
 #[cfg(test)]
 pub(crate) use backing_store::taint_canvas_for_capture_test;
 pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean};
 #[cfg(feature = "webgpu")]
-pub(crate) use backing_store::{canvas_like_pixels_copy, html_canvas_identity};
+pub(crate) use backing_store::{canvas_like_has_context, html_canvas_identity};
 mod color;
 mod context2d;
 mod helpers;
@@ -74,30 +62,32 @@ pub(crate) mod webgl;
 use moli_webapi::webgl;
 pub(crate) use round_rect::round_rect_callback;
 
-pub(crate) use transform::install_canvas_transform_bindings;
+pub(crate) use transform::canvas_context_get_transform_callback;
 
 pub(crate) use backing_store::{
     attach_canvas_like_context_object, canvas_context_owner_getter, canvas_like_to_blob,
     canvas_like_to_data_url, reset_html_canvas_backing_store_for_dimension_assignment,
 };
-pub(crate) use context2d::canvas_context_clip_callback;
 pub(crate) use context2d::{
-    canvas_context_begin_path_callback, canvas_context_create_conic_gradient_callback,
+    canvas_context_begin_path_callback, canvas_context_clear_rect_callback,
+    canvas_context_clip_callback, canvas_context_create_conic_gradient_callback,
     canvas_context_create_image_data_callback, canvas_context_create_linear_gradient_callback,
     canvas_context_create_radial_gradient_callback, canvas_context_draw_image_callback,
-    canvas_context_fill_callback, canvas_context_fill_style_getter_callback,
-    canvas_context_fill_style_setter_callback, canvas_context_fill_text_callback,
-    canvas_context_font_getter_callback, canvas_context_font_setter_callback,
-    canvas_context_get_image_data_callback, canvas_context_get_line_dash_callback,
-    canvas_context_global_alpha_getter_callback, canvas_context_global_alpha_setter_callback,
+    canvas_context_fill_callback, canvas_context_fill_rect_callback,
+    canvas_context_fill_style_getter_callback, canvas_context_fill_style_setter_callback,
+    canvas_context_fill_text_callback, canvas_context_font_getter_callback,
+    canvas_context_font_setter_callback, canvas_context_get_image_data_callback,
+    canvas_context_get_line_dash_callback, canvas_context_global_alpha_getter_callback,
+    canvas_context_global_alpha_setter_callback,
     canvas_context_global_composite_operation_getter_callback,
     canvas_context_global_composite_operation_setter_callback,
     canvas_context_image_smoothing_enabled_getter_callback,
     canvas_context_image_smoothing_enabled_setter_callback,
     canvas_context_image_smoothing_quality_getter_callback,
     canvas_context_image_smoothing_quality_setter_callback,
-    canvas_context_is_point_in_path_callback, canvas_context_line_cap_getter_callback,
-    canvas_context_line_cap_setter_callback, canvas_context_line_dash_offset_getter_callback,
+    canvas_context_is_point_in_path_callback, canvas_context_is_point_in_stroke_callback,
+    canvas_context_line_cap_getter_callback, canvas_context_line_cap_setter_callback,
+    canvas_context_line_dash_offset_getter_callback,
     canvas_context_line_dash_offset_setter_callback, canvas_context_line_join_getter_callback,
     canvas_context_line_join_setter_callback, canvas_context_line_width_getter_callback,
     canvas_context_line_width_setter_callback, canvas_context_measure_text_callback,
@@ -114,7 +104,6 @@ pub(crate) use context2d::{
     canvas_path_bezier_curve_to_callback, canvas_path_close_path_callback,
     canvas_path_ellipse_callback, canvas_path_line_to_callback, canvas_path_move_to_callback,
     canvas_path_quadratic_curve_to_callback, canvas_path_rect_callback,
-    install_canvas_rect_bindings,
 };
 pub(super) use image_bitmap::settle_blob_bitmap;
 pub(crate) use image_bitmap::{create_image_bitmap_from_blob, window_create_image_bitmap_callback};
@@ -126,26 +115,68 @@ pub(crate) use offscreen::{
 pub(crate) use path2d::path_2d_constructor_callback;
 pub(crate) use pattern::canvas_context_create_pattern_callback;
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebGLRenderingContext, enumerable)]
-struct WebGlCanvasDeclaration {
-    #[webapi(accessor_property, resolved_getter = canvas_context_owner_getter)]
-    canvas: (),
+macro_rules! webgl_canvas_attributes {
+    ($declaration:ident, $interface:ident) => {
+        #[derive(WebApiFunctionTemplate)]
+        #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
+        struct $declaration {
+            #[webapi(accessor_property, resolved_getter = canvas_context_owner_getter)]
+            canvas: (),
+            #[webapi(accessor_property, resolved_getter = drawing_buffer_size::<true>)]
+            drawing_buffer_width: (),
+            #[webapi(accessor_property, resolved_getter = drawing_buffer_size::<false>)]
+            drawing_buffer_height: (),
+        }
+    };
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebGL2RenderingContext, enumerable)]
-struct WebGl2CanvasDeclaration {
-    #[webapi(accessor_property, resolved_getter = canvas_context_owner_getter)]
-    canvas: (),
+webgl_canvas_attributes!(WebGlCanvasDeclaration, WebGLRenderingContext);
+webgl_canvas_attributes!(WebGl2CanvasDeclaration, WebGL2RenderingContext);
+
+fn drawing_buffer_dimensions<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> Option<(u32, u32)> {
+    #[cfg(feature = "webgl")]
+    if native_webgl_enabled() {
+        return webgl::drawing_buffer_dimensions(scope, context);
+    }
+    let canvas = backing_store::canvas_owner_from_context(scope, context)?;
+    canvas_like_dimensions(scope, canvas)
+}
+
+fn drawing_buffer_size<'s, const WIDTH: bool>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    // A live buffer has at least one pixel on each axis, even for an empty
+    // canvas. A lost context reports zero on both axes.
+    let size = drawing_buffer_dimensions(scope, instance.target()).map_or(0, |(width, height)| {
+        if WIDTH { width } else { height }.max(1)
+    });
+    rv.set_uint32(size);
+}
+
+#[cfg(feature = "webgpu")]
+pub(super) fn present_offscreen_bitmap<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+) -> Option<Vec<u8>> {
+    // Presenting to the placeholder completes the WebGL frame and honors
+    // preserveDrawingBuffer. Ordinary canvas reads must only take a snapshot.
+    #[cfg(feature = "webgl")]
+    if let Some(gl) = webgl::for_canvas(scope, canvas) {
+        return gl.display();
+    }
+    Some(backing_store::canvas_like_pixels(scope, canvas)?.pixels_copy())
 }
 
 pub(crate) fn native_webgl_enabled() -> bool {
     #[cfg(feature = "webgl")]
     {
-        #[cfg(test)]
-        moli_webgl::initialize_external_helper();
-        moli_webgl::host_configured()
+        moli_webgl::enabled() || (cfg!(test) && std::env::var_os("MOLI_WEBGL_BACKEND").is_some())
     }
     #[cfg(not(feature = "webgl"))]
     {

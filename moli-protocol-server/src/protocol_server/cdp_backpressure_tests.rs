@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
-use axum::{Router, extract::ws::WebSocketUpgrade, routing::get};
+use axum::{Router, routing::get};
+use axum_tws::WebSocketUpgrade;
 use futures_util::{SinkExt, StreamExt};
 use moli_protocol_cdp::CdpFrontendRequest;
 use tokio::{net::TcpListener, sync::Notify, time::timeout};
@@ -12,6 +13,7 @@ use tokio_tungstenite::{
 use super::{
     BrowserInstanceControl,
     cdp_socket::{CdpFrontendSocketKind, run_cdp_frontend_socket},
+    websocket,
 };
 use crate::{
     cdp_frontend::{
@@ -116,7 +118,7 @@ async fn websocket_writer_closes_while_command_queue_is_full() {
         get(move |upgrade: WebSocketUpgrade| {
             let endpoint = endpoint.clone();
             async move {
-                upgrade.on_upgrade(move |socket| async move {
+                websocket::configure(upgrade).on_upgrade(move |socket| async move {
                     assert!(
                         run_cdp_frontend_socket(
                             socket,

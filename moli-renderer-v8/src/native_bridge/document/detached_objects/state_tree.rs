@@ -2,13 +2,14 @@ use super::*;
 use crate::{
     custom_elements,
     dom::native::{DomHost, DomMutationEffects},
-    dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
+    dom_parser::{paired_foreign_node, set_paired_foreign_node},
     native_bridge::node::node_backing_object,
     util::{
         context_host_ptr_from_global_bridge, get_private_object, get_private_value,
         set_private_value,
     },
 };
+use moli_v8_util::CachedPrivateSlot;
 use smallvec::SmallVec;
 
 pub(in crate::native_bridge::document) fn detached_is_node<'s>(
@@ -28,13 +29,6 @@ pub(in crate::native_bridge::document) fn with_detached_tree_reaction_scope<'sco
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, op)
 }
 
-pub(in crate::native_bridge::document) fn detached_detach_from_parent<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-) {
-    detached_remove_from_parent(scope, node);
-}
-
 pub(in crate::native_bridge::document) fn detached_detach_from_parent_appending_to_current_reaction_queue<
     's,
 >(
@@ -42,13 +36,6 @@ pub(in crate::native_bridge::document) fn detached_detach_from_parent_appending_
     node: v8::Local<'s, v8::Object>,
 ) {
     let _ = detached_detach_from_native_parent_appending_to_current_reaction_queue(scope, node);
-}
-
-pub(in crate::native_bridge::document) fn detached_remove_from_parent<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-) {
-    let _ = detached_detach_from_native_parent(scope, node);
 }
 
 pub(in crate::native_bridge::document) fn detached_detach_for_insert<'s>(
@@ -226,22 +213,6 @@ fn sync_detached_native_owner_document<'s>(
     adopted.is_some()
 }
 
-pub(in crate::native_bridge::document) fn detached_replace_children_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    children: v8::Local<'s, v8::Array>,
-) {
-    detached_sync_children_projection(scope, target, children, true);
-}
-
-pub(in crate::native_bridge::document) fn detached_update_existing_children_projection<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    children: v8::Local<'s, v8::Array>,
-) {
-    detached_sync_children_projection(scope, target, children, false);
-}
-
 pub(in crate::native_bridge::document) fn detached_set_parent<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
@@ -253,19 +224,16 @@ pub(in crate::native_bridge::document) fn detached_set_parent<'s>(
     let _ = state.set(scope, v8str(scope, "parent").into(), parent.into());
 }
 
-fn detached_sync_children_projection<'s>(
+pub(in crate::native_bridge::document) fn detached_replace_children_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
     children: v8::Local<'s, v8::Array>,
-    create_if_missing: bool,
 ) {
     let Some(state) = detached_state_object(scope, target) else {
         return;
     };
     let Some(existing) = object_property_as_object(scope, state, "children") else {
-        if create_if_missing {
-            let _ = state.set(scope, v8str(scope, "children").into(), children.into());
-        }
+        let _ = state.set(scope, v8str(scope, "children").into(), children.into());
         return;
     };
     if existing
@@ -299,7 +267,7 @@ pub(crate) fn detached_native_handle_for_runtime<'s>(
     runtime_ptr: *mut PageScriptHost,
     node: v8::Local<'s, v8::Object>,
 ) -> Option<DomHandle> {
-    let node = node_backing_object(scope, node)?;
+    let node = node_backing_object(node)?;
     let value = get_private_value(scope, node, DETACHED_NATIVE_HANDLE_SLOT)?;
     let big = v8::Local::<v8::BigInt>::try_from(value).ok()?;
     let (index, lossless) = big.u64_value();
@@ -476,9 +444,7 @@ pub(crate) fn detached_native_object_for_handle<'s>(
             .native_bridge_mut()
             .wrap_handle(scope, runtime_ptr, handle)
     }?;
-    let object = if let Some(object) =
-        get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT)
-    {
+    let object = if let Some(object) = paired_foreign_node(scope, wrapper) {
         object
     } else {
         let owner_document_handle = unsafe { &*runtime_ptr }
@@ -493,7 +459,7 @@ pub(crate) fn detached_native_object_for_handle<'s>(
             })
             .unwrap_or(wrapper)
     };
-    let backing = node_backing_object(scope, object)?;
+    let backing = node_backing_object(object)?;
     let value = v8::BigInt::new_from_u64(scope, handle.index() as u64);
     set_private_value(scope, backing, DETACHED_NATIVE_HANDLE_SLOT, value.into());
     Some(object)
@@ -511,18 +477,16 @@ pub(crate) fn paired_detached_native_object_for_handle<'s>(
             .native_bridge_mut()
             .cached_handle_wrapper(scope, handle)
     }?;
-    get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT)
+    paired_foreign_node(scope, wrapper)
 }
 
 pub(in crate::native_bridge) fn canonical_detached_node_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let backing = node_backing_object(scope, node)?;
-    // This slot is an identity association, not a copy of native state. Keep
-    // it on the backing too so aliases need no realm or host lookup to find
-    // the canonical Proxy after adoption.
-    Some(get_private_object(scope, backing, DOM_PARSER_FOREIGN_NODE_SLOT).unwrap_or(backing))
+    let backing = node_backing_object(node)?;
+    // A node adopted into the live tree can retain its original wrapper.
+    Some(paired_foreign_node(scope, backing).unwrap_or(backing))
 }
 
 fn detached_native_related_object<'s>(
@@ -676,13 +640,11 @@ pub(in crate::native_bridge) fn define_detached_native_handle(
     handle: DomHandle,
 ) {
     let node = v8::Local::new(scope, node);
-    let Some(backing) = node_backing_object(scope, node) else {
+    let Some(backing) = node_backing_object(node) else {
         return;
     };
     let value = v8::BigInt::new_from_u64(scope, handle.index() as u64);
     set_private_value(scope, backing, DETACHED_NATIVE_HANDLE_SLOT, value.into());
-    // The handle lives only on the backing. The wrapper association must keep
-    // the factory's canonical JavaScript object, including a native Proxy.
     pair_detached_native_handle_with_wrapper(scope, node, handle);
 }
 
@@ -1093,7 +1055,7 @@ pub(in crate::native_bridge::document) fn pair_detached_native_handle_with_wrapp
     let Some(wrapper) = wrapper else {
         return;
     };
-    set_private_value(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT, node.into());
+    set_paired_foreign_node(scope, wrapper, Some(node));
 }
 
 pub(in crate::native_bridge::document) fn detached_tree_root_object<'s>(
@@ -1196,7 +1158,7 @@ pub(in crate::native_bridge::document) fn detached_state_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let node = node_backing_object(scope, node)?;
+    let node = node_backing_object(node)?;
     get_private_object(scope, node, DETACHED_STATE_SLOT)
 }
 
@@ -1204,8 +1166,8 @@ pub(in crate::native_bridge::document) fn detached_live_delegate_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let node = node_backing_object(scope, node)?;
-    get_private_object(scope, node, DETACHED_LIVE_DELEGATE_SLOT)
+    let node = node_backing_object(node)?;
+    DetachedLiveDelegate::get_object(scope, node)
 }
 
 pub(in crate::native_bridge::document) fn detached_state_kind<'s>(
@@ -1424,7 +1386,7 @@ pub(in crate::native_bridge::document) fn define_detached_state<'s>(
     object: v8::Local<'s, v8::Object>,
     state: v8::Local<'s, v8::Object>,
 ) {
-    if let Some(backing) = node_backing_object(scope, object) {
+    if let Some(backing) = node_backing_object(object) {
         set_private_value(scope, backing, DETACHED_STATE_SLOT, state.into());
     }
 }

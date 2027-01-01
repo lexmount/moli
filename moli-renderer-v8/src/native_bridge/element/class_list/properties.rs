@@ -19,10 +19,10 @@ pub(super) fn class_list_length_getter_callback(
     rv.set(v8::Integer::new(scope, length).into());
 }
 
-pub(super) fn class_list_value_getter_callback(
-    scope: &mut v8::PinScope<'_, '_>,
+pub(super) fn class_list_value_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Ok((runtime_ptr, handle, kind)) =
         class_list_runtime_handle_and_kind_from_object(scope, args.this())
@@ -30,15 +30,14 @@ pub(super) fn class_list_value_getter_callback(
         rv.set_null();
         return;
     };
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, token_list_attribute_name(kind))
-        .unwrap_or_default();
-    let Some(value) = v8_string(scope, &value) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(value.into());
+    super::super::reflection::return_reflected_string(
+        scope,
+        unsafe { &*runtime_ptr },
+        handle,
+        token_list_attribute_name(kind),
+        Some(""),
+        rv,
+    );
 }
 
 pub(super) fn class_list_value_setter_callback<'s>(

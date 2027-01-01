@@ -43,49 +43,22 @@ fn credentials_container_exposes_navigator_property_in_secure_contexts() {
 }
 
 #[test]
-fn credentials_container_accepts_registered_native_proxies_and_native_credential_arguments() {
+fn credentials_container_validates_native_arguments_without_public_prototypes() {
     let mut vm = new_storage_page_task_executor_test_vm("https://credentials-container.test/");
-    vm.eval("globalThis.nativeSignal = AbortSignal.abort({})")
-        .unwrap();
     let context_ptr = &vm.current_main_world().unwrap().context as *const _;
     vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
         let global = scope.get_current_context().global(scope);
         let fixtures = v8::Object::new(scope);
-        for name in ["CredentialsContainer", "Credential", "PublicKeyCredential"] {
-            let object = v8::Object::new(scope);
+        for name in ["Credential", "PublicKeyCredential"] {
+            let object = moli_webapi_declare::web_api_object(scope);
             // Identity-only fixtures, not produced credentials or saved secrets.
             moli_webapi_declare::initialize_web_api_object(scope, object, name).unwrap();
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, object, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
             let key = crate::util::v8str(scope, name);
             assert_eq!(
-                fixtures.create_data_property(scope, key.into(), proxy.into()),
+                fixtures.create_data_property(scope, key.into(), object.into()),
                 Some(true)
             );
         }
-        let key = crate::util::v8str(scope, "navigator");
-        let navigator = global.get(scope, key.into()).unwrap();
-        let navigator = v8::Local::<v8::Object>::try_from(navigator).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, navigator, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "Navigator");
-        assert_eq!(
-            fixtures.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        let key = crate::util::v8str(scope, "nativeSignal");
-        let signal = global.get(scope, key.into()).unwrap();
-        let signal = v8::Local::<v8::Object>::try_from(signal).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, signal, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "AbortSignal");
-        assert_eq!(
-            fixtures.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
         let key = crate::util::v8str(scope, "nativeFixtures");
         assert_eq!(
             global.create_data_property(scope, key.into(), fixtures.into()),
@@ -95,13 +68,16 @@ fn credentials_container_accepts_registered_native_proxies_and_native_credential
     })
     .unwrap();
     vm.eval(r#"(async () => {
-      const prototype = CredentialsContainer.prototype, container = nativeFixtures.CredentialsContainer;
+      const prototype = CredentialsContainer.prototype, container = navigator.credentials;
+      const reasonObject = {};
+      const signal = Object.setPrototypeOf(AbortSignal.abort(reasonObject), null);
+      Object.setPrototypeOf(container, null);
       const getter = Object.getOwnPropertyDescriptor(Navigator.prototype, 'credentials').get;
-      if (getter.call(nativeFixtures.Navigator) !== navigator.credentials) throw Error('Native Navigator proxy rejected');
-      if (await prototype.preventSilentAccess.call(container) !== undefined) throw Error('Native proxy receiver rejected');
+      if (getter.call(navigator) !== container) throw Error('Navigator credentials identity');
+      if (await prototype.preventSilentAccess.call(container) !== undefined) throw Error('Borrowed method rejected');
       for (const method of ['get', 'create']) {
-        let reason; try { await prototype[method].call(container, {signal: nativeFixtures.AbortSignal}); } catch (caught) { reason = caught; }
-        if (reason !== nativeSignal.reason) throw Error('Native AbortSignal proxy rejected');
+        let reason; try { await prototype[method].call(container, {signal}); } catch (caught) { reason = caught; }
+        if (reason !== reasonObject) throw Error('Native AbortSignal rejected');
       }
       for (const credential of [nativeFixtures.Credential, nativeFixtures.PublicKeyCredential]) {
         let error; try { await prototype.store.call(container, credential); } catch (caught) { error = caught; }

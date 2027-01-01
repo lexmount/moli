@@ -320,10 +320,11 @@ pub fn mouse_event_init_callback<'s>(
 
 pub fn composition_event_init_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = event_backing(scope, args.this());
+    let event = event_backing(scope, instance.target());
     let Some(parsed) = webidl::parse_args::<InitCompositionEventArgs>(scope, &args) else {
         return;
     };

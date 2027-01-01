@@ -19,6 +19,7 @@ fn indexed_db_transaction_object_store_checks_native_scope_and_finished_state() 
         transaction_scope_probe("admission"),
         serde_json::json!({
             "admittedName": "kept",
+            "repeatedHandle": true,
             "emptyName": true,
             "surrogateName": 0xd800,
             "outside": "NotFoundError",

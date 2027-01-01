@@ -1,5 +1,5 @@
 //! Optional WebGL bindings. Canvas mode selection and JS objects stay in the
-//! renderer. Only the graphics helper can touch EGL.
+//! renderer. A single WebGL thread owns all EGL contexts.
 mod args;
 mod loss;
 mod objects;
@@ -12,6 +12,8 @@ use super::{
 use crate::util::{
     get_private_object, get_private_value, set_private_value, throw_type_error, v8_string, v8str,
 };
+use crate::web_api_interfaces::{WebGL2RenderingContext, WebGLRenderingContext};
+use moli_webapi_declare::{__private::prototype_signature, WebApiInterfaceDescriptor};
 use moli_webgl::{Call, Client, Config, INVALID_OPERATION, Kind, METHODS, Op, Param, Value};
 use std::{
     cell::{Cell, RefCell},
@@ -33,7 +35,6 @@ pub(crate) struct State {
     phase: Cell<loss::Phase>,
     resources: resources::Resources,
     draw_framebuffer: Cell<u32>,
-    discard_before_use: Cell<bool>,
     dirty: Cell<bool>,
 }
 
@@ -44,22 +45,13 @@ impl State {
         }
     }
 
-    fn before_use(&self) {
-        if self.discard_before_use.replace(false) {
-            self.client.borrow_mut().discard()
-        }
-    }
-
     pub(crate) fn display(&self) -> Option<Vec<u8>> {
-        let bytes = self.client.borrow_mut().snapshot()?;
+        let frame = self.client.borrow_mut().present()?;
         self.dirty.set(false);
-        self.discard_before_use
-            .set(!self.cfg.get().preserve_drawing_buffer);
-        Some(bytes)
+        Some(frame)
     }
 
     pub(super) fn pixels(&self) -> Option<Vec<u8>> {
-        self.before_use();
         self.client.borrow_mut().snapshot()
     }
 
@@ -77,16 +69,20 @@ impl State {
             cfg.height,
             || self.client.borrow_mut().snapshot(),
         );
-        if !self.dirty.replace(true)
-            && let Some((host, handle)) = html_canvas_identity(scope, canvas)
-        {
-            unsafe { &mut *host }.replace_webgl_pixels(
-                handle,
-                cfg.width,
-                cfg.height,
-                Rc::downgrade(self),
-            );
+        if self.dirty.replace(true) {
+            return;
         }
+        let Some((host, handle)) = html_canvas_identity(scope, canvas) else {
+            #[cfg(feature = "webgpu")]
+            crate::context_bootstrap::webgpu::canvas::queue_bitmap(scope, canvas);
+            return;
+        };
+        unsafe { &mut *host }.replace_webgl_pixels(
+            handle,
+            cfg.width,
+            cfg.height,
+            Rc::downgrade(self),
+        );
     }
 
     pub(super) fn reset<'s>(
@@ -99,7 +95,6 @@ impl State {
         cfg.width = width;
         cfg.height = height;
         self.cfg.set(cfg);
-        self.discard_before_use.set(false);
         self.client.borrow_mut().resize(width, height);
         self.dirty.set(false);
         self.changed(scope, canvas)
@@ -191,7 +186,6 @@ pub(crate) fn open<'s>(
         phase: Cell::new(loss::Phase::Active),
         resources: Default::default(),
         dirty: Cell::new(false),
-        discard_before_use: Cell::new(false),
         draw_framebuffer: Cell::new(0),
     });
     let registry = if let Some(r) = scope.get_slot::<Registry>() {
@@ -243,16 +237,35 @@ pub(super) fn install_template_bindings<'s>(
     if !super::native_webgl_enabled() {
         return moli_webapi::webgl::install_template_bindings(scope, template, interface);
     }
-    moli_webapi::webgl_values::install_value_template_bindings(scope, template, interface);
-    let version = match interface {
-        "WebGLRenderingContext" => 1,
-        "WebGL2RenderingContext" => 2,
-        _ => return,
-    };
+    moli_webapi::webgl_values::install_srgb_template_bindings(scope, template, interface);
+    match interface {
+        "WEBGL_lose_context" => loss::install(scope, template),
+        "WebGLRenderingContext" => {
+            install_context::<1>(scope, template, WebGLRenderingContext::DESCRIPTOR)
+        }
+        "WebGL2RenderingContext" => {
+            install_context::<2>(scope, template, WebGL2RenderingContext::DESCRIPTOR)
+        }
+        _ => {}
+    }
+}
+
+fn install_context<'s, const VERSION: u8>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+    interface: WebApiInterfaceDescriptor,
+) {
     let proto = template.prototype_template(scope);
-    for method in METHODS.iter().filter(|m| m.version <= version) {
+    let signature = prototype_signature(scope, interface, proto);
+    let member = |builder: v8::FunctionBuilder<'s, v8::FunctionTemplate>| match signature {
+        Some(signature) => builder.signature(signature),
+        None => builder,
+    };
+    // The minimum version controls exposure. Each installed member belongs
+    // to exactly one interface, including when signatures are disabled.
+    for method in METHODS.iter().filter(|m| m.version <= VERSION) {
         let key = v8str(scope, method.name);
-        let fun = v8::FunctionTemplate::builder(invoke)
+        let fun = member(v8::FunctionTemplate::builder(invoke::<VERSION>))
             .data(v8::Integer::new(scope, method.op as i32).into())
             .length(method.params.len() as i32)
             .constructor_behavior(v8::ConstructorBehavior::Throw)
@@ -260,31 +273,13 @@ pub(super) fn install_template_bindings<'s>(
         fun.set_class_name(key);
         proto.set(key.into(), fun.into());
     }
-    for name in [
-        "drawingBufferWidth",
-        "drawingBufferHeight",
-        "drawingBufferColorSpace",
-        "unpackColorSpace",
-    ] {
-        let key = v8str(scope, name);
-        let get = v8::FunctionTemplate::builder(attribute)
-            .data(key.into())
-            .build(scope);
-        let set = name.ends_with("ColorSpace").then(|| {
-            v8::FunctionTemplate::builder(attribute)
-                .data(key.into())
-                .length(1)
-                .build(scope)
-        });
-        proto.set_accessor_property(key.into(), Some(get), set, v8::PropertyAttribute::NONE);
-    }
     for &(name, val) in moli_webgl::WEBGL
         .iter()
-        .chain(moli_webgl::WEBGL2.iter().filter(|_| version == 2))
+        .chain(moli_webgl::WEBGL2.iter().filter(|_| VERSION == 2))
     {
         let known = |list: &[(&str, u32)]| list.iter().any(|&(n, _)| n == name);
         if known(moli_webapi::webgl::WEBGL_CONSTANTS)
-            || (version == 2 && known(moli_webapi::webgl::WEBGL2_CONSTANTS))
+            || (VERSION == 2 && known(moli_webapi::webgl::WEBGL2_CONSTANTS))
         {
             continue;
         }
@@ -296,32 +291,13 @@ pub(super) fn install_template_bindings<'s>(
     }
 }
 
-fn attribute<'s>(
+pub(super) fn drawing_buffer_dimensions<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s>,
-) {
-    let Some(state) = state(scope, args.this()) else {
-        return throw_type_error(scope, "Illegal invocation");
-    };
-    let key = args.data().to_rust_string_lossy(scope);
+    ctx: v8::Local<'s, v8::Object>,
+) -> Option<(u32, u32)> {
+    let state = state(scope, ctx)?;
     let cfg = state.cfg.get();
-    // EGL backs an empty canvas with a one-pixel pbuffer.
-    let extent = |n: u32| {
-        if state.client.borrow().lost() {
-            0
-        } else {
-            n.max(1)
-        }
-    };
-    match key.as_str() {
-        "drawingBufferWidth" => rv.set_uint32(extent(cfg.width)),
-        "drawingBufferHeight" => rv.set_uint32(extent(cfg.height)),
-        _ if args.length() == 0 => rv.set(v8str(scope, "srgb").into()),
-        _ => {
-            let _ = args.get(0).to_string(scope);
-        }
-    }
+    (!state.client.borrow().lost()).then_some((cfg.width, cfg.height))
 }
 
 fn queue_canvas_task<'s>(
@@ -343,12 +319,12 @@ fn queue_canvas_task<'s>(
     }
 }
 
-fn invoke<'s>(
+fn invoke<'s, const VERSION: u8>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
-    invoke_method(scope, args, rv, false);
+    invoke_method(scope, args, rv, Some(VERSION));
 }
 
 fn invoke_vao_extension<'s>(
@@ -356,20 +332,22 @@ fn invoke_vao_extension<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
-    invoke_method(scope, args, rv, true);
+    // OES_vertex_array_object invokes WebGL 2 operations on a WebGL 1 context.
+    invoke_method(scope, args, rv, None);
 }
 
 fn invoke_method<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
-    extension: bool,
+    version: Option<u8>,
 ) {
     let Some(index) = args.data().uint32_value(scope) else {
         return;
     };
     let m = &METHODS[index as usize];
     let receiver = args.this();
+    let extension = version.is_none();
     let ctx = if extension {
         let Some(ctx) = get_private_object(scope, receiver, objects::EXTENSION_CONTEXT) else {
             return throw_type_error(scope, "Illegal invocation");
@@ -378,7 +356,8 @@ fn invoke_method<'s>(
     } else {
         receiver
     };
-    let Some(state) = state(scope, ctx).filter(|s| extension || s.cfg.get().version >= m.version)
+    let Some(state) =
+        state(scope, ctx).filter(|s| version.is_none_or(|v| s.cfg.get().version == v))
     else {
         return throw_type_error(scope, "Illegal invocation");
     };
@@ -465,14 +444,6 @@ fn invoke_method<'s>(
             | DrawRangeElements
             | BlitFramebuffer
     );
-    if changes
-        || matches!(
-            op,
-            ReadPixels | CopyTexImage2D | CopyTexSubImage2D | CopyTexSubImage3D
-        )
-    {
-        state.before_use()
-    }
     let result = if op == GetQueryParameter {
         resources::query_parameter(scope, ctx, &state, args.get(0), call)
     } else {

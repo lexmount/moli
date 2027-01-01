@@ -1,6 +1,5 @@
 //! FormData bindings. The runtime supplies live form entries and platform wrappers.
 
-use crate::url_api::callback_value_string;
 use moli_v8_util::{global_constructor_object, throw_type_error, v8_string};
 
 mod callbacks;
@@ -43,5 +42,5 @@ pub fn new_world_wrapper<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let constructor =
         v8::Local::<v8::Function>::try_from(global_constructor_object(scope, "FormData")?).ok()?;
-    constructor.new_instance(scope, &[])
+    moli_v8_util::js::pending::construct(scope, constructor, &[]).ok()
 }

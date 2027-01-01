@@ -33,7 +33,7 @@ pub(in crate::context_bootstrap) use value::{
 };
 
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "PointerEvent", enumerable)]
+#[webapi(fragment, prototype = "PointerEvent", enumerable, receiver = [crate::web_api_interfaces::PointerEvent], signature)]
 struct SecurePointerEventPrototypeRuntimeDeclaration {
     #[webapi(
         method = "getCoalescedEvents",
@@ -101,10 +101,9 @@ pub(crate) fn construct_original_text_input_event<'s>(
 }
 
 pub(crate) use base::{
-    EVENT_DISPATCHING_SLOT, EVENT_PASSIVE_SLOT, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT,
-    EVENT_STOP_PROPAGATION_SLOT, clear_event_composed_path, define_event_property, event_backing,
-    event_initialized, event_internal_bool_flag, event_is_dispatching, initialize_event_object,
-    mark_event_trusted, set_event_composed_path, set_event_internal_flag, set_event_trusted,
+    clear_event_composed_path, define_event_property, event_backing, event_internal_bool_flag,
+    event_is_dispatching, initialize_event_object, mark_event_trusted, set_event_internal_flag,
+    set_event_trusted,
 };
 
 pub(crate) fn event_is_error_event<'s>(
@@ -112,6 +111,34 @@ pub(crate) fn event_is_error_event<'s>(
     event: v8::Local<'s, v8::Object>,
 ) -> bool {
     event_subclass_kind(scope, event) == Some(EventSubclassKind::ErrorEvent)
+}
+
+/// Dedicated and shared workers report startup failures with a cancelable
+/// Event. Runtime exceptions carry the details of a worldless ErrorEvent.
+pub(super) fn construct_worker_parent_error_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    kind: crate::worker::WorkerParentErrorEventKind,
+    message: &str,
+    filename: &str,
+    lineno: u32,
+    colno: u32,
+) -> Option<v8::Local<'s, v8::Object>> {
+    use crate::worker::WorkerParentErrorEventKind;
+    let event = match kind {
+        WorkerParentErrorEventKind::Event => moli_webapi::events::construct_native_event(
+            scope,
+            "error",
+            moli_webapi::events::init::EventInit {
+                cancelable: true,
+                ..Default::default()
+            },
+        ),
+        WorkerParentErrorEventKind::ErrorEvent => {
+            construct_worker_error_event(scope, message, filename, lineno, colno)
+        }
+    }?;
+    mark_event_trusted(scope, event);
+    Some(event)
 }
 
 const WORLDLESS_ERROR_SLOT: &str = "moli.event.worldlessError";
@@ -122,11 +149,7 @@ pub(crate) fn construct_worker_error_event<'s>(
     filename: &str,
     lineno: u32,
     colno: u32,
-    kind: crate::worker::WorkerParentErrorEventKind,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if matches!(kind, crate::worker::WorkerParentErrorEventKind::Event) {
-        return construct_original_event(scope, "error");
-    }
     // A runtime error crossing the worker boundary has no originating
     // Window world or JS exception. Preserve that on rewrap and redispatch.
     let event = construct_original_error_event(
@@ -224,81 +247,28 @@ pub(crate) fn event_is_mouse_event<'s>(
     )
 }
 
-fn event_is_ui_event<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
-) -> bool {
-    matches!(
-        event_subclass_kind(scope, event),
-        Some(
-            EventSubclassKind::UiEvent
-                | EventSubclassKind::FocusEvent
-                | EventSubclassKind::TextEvent
-                | EventSubclassKind::CompositionEvent
-                | EventSubclassKind::MouseEvent
-                | EventSubclassKind::DragEvent
-                | EventSubclassKind::KeyboardEvent
-                | EventSubclassKind::InputEvent
-                | EventSubclassKind::WheelEvent
-                | EventSubclassKind::PointerEvent
-                | EventSubclassKind::TouchEvent
-        )
-    )
-}
-
 pub(super) fn ui_event_pseudo_target_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !event_is_ui_event(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     // Moli does not currently synthesize UI events whose origin is a CSS
     // pseudo-element, so every supported UIEvent has the default null value.
     rv.set(v8::null(scope).into());
 }
 
-fn event_related_target_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    event: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Value> {
-    wrappers::event_attribute_in_wrapper(scope, event, "relatedTarget")
-        .unwrap_or_else(|| v8::null(scope).into())
-}
-
-pub(super) fn focus_event_related_target_getter_function<'s>(
+pub(super) fn event_related_target_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_subclass_kind(scope, args.this()) != Some(EventSubclassKind::FocusEvent) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    rv.set(event_related_target_value(scope, args.this()));
+    let state = moli_webapi::events::state::EventState::new(scope, args.this());
+    let value = wrappers::event_attribute_in_wrapper(scope, state, "relatedTarget")
+        .unwrap_or_else(|| v8::null(scope).into());
+    rv.set(value);
 }
 
-pub(super) fn mouse_event_related_target_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if !event_is_mouse_event(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    rv.set(event_related_target_value(scope, args.this()));
-}
-
-pub(super) use base::{
-    event_bubbles_getter_function, event_cancelable_getter_function,
-    event_composed_getter_function, event_constructor_callback,
-    event_current_target_getter_function, event_default_prevented_getter_function,
-    event_event_phase_getter_function, event_src_element_getter_function,
-    event_target_getter_function, event_type_getter_function, set_event_initialized,
-};
+pub(super) use base::{event_constructor_callback, set_event_initialized};
 pub(in crate::context_bootstrap) use init::{EventInit, parse_event_dictionary};
 pub(super) use kind::EventSubclassKind;
 pub(crate) use methods::set_event_default_prevented;
@@ -349,12 +319,13 @@ pub(crate) fn submit_event_submitter_value<'s>(
 
 pub(super) fn submit_event_submitter_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value =
-        submit_event_submitter_value(scope, args.this()).unwrap_or_else(|| v8::null(scope).into());
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let value = submit_event_submitter_value(scope, instance.target())
+        .unwrap_or_else(|| v8::null(scope).into());
+    let Some(context) = instance.target().get_creation_context(scope) else {
         return;
     };
     if let Some(value) = super::platform_object_worlds::in_realm(scope, value, context) {
@@ -364,16 +335,17 @@ pub(super) fn submit_event_submitter_getter_function<'s>(
 
 pub(super) fn form_data_event_form_data_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let value = crate::context_bootstrap::event_private_value(
         scope,
-        args.this(),
+        instance.target(),
         FORM_DATA_EVENT_FORM_DATA_SLOT,
     )
     .unwrap_or_else(|| v8::undefined(scope).into());
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let Some(context) = instance.target().get_creation_context(scope) else {
         return;
     };
     if let Some(value) = super::platform_object_worlds::in_realm(scope, value, context) {
@@ -390,7 +362,7 @@ pub(crate) use wrappers::{
 #[cfg(any(feature = "devtools", test))]
 pub(crate) use subclasses::construct_native_touch_event;
 pub(in crate::context_bootstrap) use wrappers::{
-    event_platform_attribute_getter, event_value_attribute_getter,
+    event_platform_attribute_getter, event_target_attribute_getter, event_value_attribute_getter,
 };
 
 pub(in crate::context_bootstrap) use modifiers::event_get_modifier_state_callback;

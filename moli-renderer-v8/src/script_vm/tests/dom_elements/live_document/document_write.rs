@@ -149,6 +149,42 @@ fn document_open_immediately_empties_document_and_reports_one_removal_batch() {
 // Ported from WPT opening-the-input-stream/active.window.js. A script-created
 // document parser mutates the live Document as each write is consumed; waiting
 // until close() and swapping in a completed foreign tree is observably wrong.
+
+#[test]
+fn borrowed_document_stream_methods_check_receivers_before_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://borrowed-document-stream-methods-check-receivers.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const mainRoot = document.documentElement, otherRoot = child.document.documentElement;
+                let reads = 0;
+                const arg = {toString() { reads++; throw Error("argument converted"); }};
+                for (const method of ["open", "write", "writeln", "close"]) {
+                    const invoke = child.Document.prototype[method];
+                    for (const value of [{}, Object.create(document), document.body, new Proxy(document, {})]) {
+                        const error = caught(() => invoke.call(value, arg, arg, arg));
+                        check(error instanceof child.TypeError, method + " callee realm");
+                    }
+                }
+                check(reads === 0, "receiver before conversion");
+                check(document.documentElement === mainRoot && child.document.documentElement === otherRoot,
+                      "no document replacement");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
 #[test]
 fn document_write_incrementally_updates_the_live_document_before_close() {
     let mut vm = new_parsed_test_vm(
@@ -706,6 +742,104 @@ fn document_visibility_and_default_view_follow_receiver_across_realms() {
         .expect("cross-realm document visibility and view probe should evaluate");
 
     assert_eq!(result, "[]");
+}
+
+#[test]
+fn child_document_prototype_writes_use_the_srcdoc_parser_in_realtime() {
+    let mut vm = new_parsed_test_vm(
+        "https://child-document-stream.test/",
+        "<!doctype html><body><main>parent</main>",
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(
+        r#"
+        const main = document.querySelector('main');
+        const frame = document.createElement('iframe');
+        frame.srcdoc = `<!doctype html><body><p>before</p><script>
+          const proto = Document.prototype;
+          proto.open.call(document);
+          proto.write.call(document, '<p>inserted</p>');
+          proto.close.call(document);
+        </script><p>after</p>`;
+        document.body.append(frame);
+        "#,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    let result = vm
+        .eval(
+            r#"
+            [
+              main === document.querySelector('main'),
+              frame.isConnected,
+              Array.from(frame.contentDocument?.querySelectorAll('p') ?? [], p => p.textContent).join(',')
+            ].join('|')
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|before,inserted,after");
+}
+
+#[test]
+fn borrowed_document_stream_methods_target_the_receiver_across_frames() {
+    let mut vm = new_parsed_test_vm(
+        "https://borrowed-document-stream.test/",
+        "<!doctype html><body><main>parent</main>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const addFrame = () => document.body.appendChild(document.createElement('iframe'));
+              const source = addFrame().contentDocument;
+              const target = addFrame().contentDocument;
+              const main = document.querySelector('main');
+              const ready = document.readyState;
+              const opened = Document.prototype.open.call(target);
+              source.write.call(target, '<p>one</p>');
+              Document.prototype.writeln.call(target, '<p>two</p>');
+              source.close.call(target);
+              return [
+                opened === target,
+                source.write === source.defaultView.Document.prototype.write,
+                main === document.querySelector('main'),
+                ready === document.readyState,
+                source.body.innerHTML,
+                target.body.innerHTML,
+                target.readyState !== 'loading'
+              ].join('|');
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true|true||<p>one</p><p>two</p>\n|true");
+}
+
+#[test]
+fn implicit_nested_document_write_and_close_leave_the_parent_stream_open() {
+    let mut vm = new_storage_test_vm("https://nested-document-stream.test/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              document.open();
+              document.write('<!doctype html><body><main>start</main><iframe></iframe>');
+              const outer = document.querySelector('iframe').contentDocument;
+              const inner = outer.body.appendChild(outer.createElement('iframe')).contentDocument;
+              Document.prototype.write.call(inner, '<p>nested</p>');
+              Document.prototype.close.call(inner);
+              document.write('<section>end</section>');
+              document.close();
+              return [
+                document.querySelector('main')?.textContent,
+                document.querySelector('section')?.textContent,
+                inner.body?.textContent
+              ].join('|');
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "start|end|nested");
 }
 
 #[test]

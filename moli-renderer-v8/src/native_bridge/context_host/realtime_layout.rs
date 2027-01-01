@@ -9,9 +9,7 @@ use std::{
 
 use moli_dom::native::{LayoutTargetChange, LayoutUpdateScope};
 #[cfg(feature = "devtools")]
-use moli_layout::{
-    FrozenLayoutTree, LayoutRect, PaintCaptureRequest, PaintSnapshot, RetainedLayoutWorld,
-};
+use moli_layout::{FrozenLayoutTree, PaintCaptureRequest, PaintSnapshot, RetainedLayoutWorld};
 use moli_layout::{
     LayoutCssImageReference, LayoutError, LayoutFlushReason, LayoutPassRequest, LayoutPassResult,
     LayoutSourceChange, LayoutSourceUpdate, LayoutViewport,
@@ -32,6 +30,7 @@ use crate::{
 
 mod intrinsic_size;
 mod screen_update;
+mod scroll;
 #[cfg(test)]
 mod test_support;
 
@@ -93,8 +92,8 @@ impl PreparedLayoutPublication {
 pub(super) struct RealtimeLayoutState {
     intrinsic_sizes: RefCell<std::collections::HashMap<DomHandle, intrinsic_size::IntrinsicSize>>,
     non_dom_revision: Cell<Option<u64>>,
-    animation_revision: Cell<u64>,
     dirty_scroll_documents: RefCell<HashSet<DomHandle>>,
+    scroll_positions: RefCell<std::collections::HashMap<DomHandle, (f64, f64)>>,
     // Completing a page pass admits post-layout work. Reuse is checked against
     // the live inputs of each Document.
     has_complete_publication: Cell<bool>,
@@ -124,8 +123,8 @@ impl Default for RealtimeLayoutState {
         Self {
             intrinsic_sizes: RefCell::default(),
             non_dom_revision: Cell::new(Some(0)),
-            animation_revision: Cell::new(0),
             dirty_scroll_documents: RefCell::default(),
+            scroll_positions: RefCell::default(),
             has_complete_publication: Cell::new(false),
             css_images: RefCell::default(),
             css_images_need_preparation: Cell::new(false),
@@ -192,6 +191,7 @@ impl RealtimeLayoutState {
     pub(super) fn reset(&self) {
         self.clear_publication();
         self.intrinsic_sizes.take();
+        self.scroll_positions.take();
         self.non_dom_revision.set(Some(0));
     }
 }
@@ -202,7 +202,6 @@ struct ScreenLayoutContext {
     viewport: LayoutViewport,
     environment: ScreenLayoutEnvironment,
     source_dom_version: u64,
-    animation_revision: u64,
     animation_sample: Option<Instant>,
 }
 
@@ -302,7 +301,7 @@ impl PageScriptHost {
 
     fn did_publish_screen_layout(
         &self,
-        _state: &RealtimeLayoutState,
+        state: &RealtimeLayoutState,
         feedback: ScreenLayoutFeedback,
         sampled_animation: bool,
     ) {
@@ -318,6 +317,12 @@ impl PageScriptHost {
                     .sum::<usize>(),
             );
         }
+        // A detached scroller can be reinserted with its previous offset.
+        // Drop positions only after the DOM has retired the node itself.
+        state
+            .scroll_positions
+            .borrow_mut()
+            .retain(|&node, _| self.dom_host().node(node).is_some());
         crate::observer_runtime::did_publish_realtime_resize_observer_layout(self, |document| {
             feedback.documents.contains_key(&document)
         });
@@ -327,9 +332,9 @@ impl PageScriptHost {
             let main_was_solved = feedback.documents.contains_key(&main);
             #[cfg(test)]
             {
-                *_state.last_solved_documents.borrow_mut() =
+                *state.last_solved_documents.borrow_mut() =
                     feedback.documents.keys().copied().collect();
-                let mut metrics = _state.working_set_metrics.borrow_mut();
+                let mut metrics = state.working_set_metrics.borrow_mut();
                 metrics.retain(|document, _| {
                     !feedback.documents.contains_key(document)
                         && layout.latest_layout.member(*document).is_some()
@@ -381,6 +386,18 @@ impl PageScriptHost {
     pub(crate) fn screencast_sample_is_current(&self, sample: Instant) -> bool {
         let _time = self.common.animation_clock.enter_script_time(sample);
         self.realtime_screen_layout_is_current()
+    }
+
+    pub(crate) fn frame_paint_request(
+        &self,
+        frame: DomHandle,
+        paint: moli_layout::EmbeddedFramePaintRequest,
+    ) -> moli_layout::EmbeddedFramePaintRequest {
+        if self.child_current_document_is_initial_empty(frame) {
+            paint.for_initial_empty_document()
+        } else {
+            paint
+        }
     }
 
     #[cfg(feature = "devtools")]
@@ -468,7 +485,7 @@ impl PageScriptHost {
         retained: &RetainedLayoutWorld<DomHandle>,
         tree: &FrozenLayoutTree<DomHandle>,
         capture: PaintCaptureRequest,
-        cull_rect: Option<LayoutRect>,
+        frame_paint: Option<moli_layout::EmbeddedFramePaintRequest>,
         images: &crate::native_bridge::CssImagePaintSnapshot,
         paint_geometry: &RefCell<HashMap<DomHandle, crate::layout_renderer::SvgGeometry>>,
     ) -> Result<PaintSnapshot, LayoutError> {
@@ -527,12 +544,12 @@ impl PageScriptHost {
         retained.paint(
             tree,
             capture,
-            cull_rect,
+            frame_paint,
             &css_image,
             &replaced_image,
             &solve_svg,
             &inline_svg,
-            &mut |frame, capture, cull_rect| {
+            &mut |frame, paint| {
                 let Some(document) = self.child_browsing_context_document_handle(frame.source)
                 else {
                     return Ok(None);
@@ -555,12 +572,13 @@ impl PageScriptHost {
                 };
                 let (work, child_tree) =
                     placement().ok_or(LayoutError::PaintProjectionNotRequested)?;
+                let paint = self.frame_paint_request(frame.source, paint);
                 self.paint_retained_document(
                     layouts,
                     work,
                     child_tree,
-                    capture,
-                    cull_rect,
+                    paint.capture(),
+                    Some(paint),
                     images,
                     paint_geometry,
                 )
@@ -611,36 +629,46 @@ impl PageScriptHost {
         }
     }
 
-    /// Advancing a known effect invalidates its sampled style, including
-    /// inherited values. Record the target even on the final tick, when it
-    /// may already be absent from the active animation set. Keep the last
-    /// screen available only as input to the next validated layout.
-    pub(in crate::native_bridge) fn invalidate_sampled_animations(
+    /// Dirty the actual effect targets, including the previous target of
+    /// a retargeted or cancelled effect. A command can change the sample
+    /// without advancing the clock. Detached targets have no screen boxes,
+    /// and removal itself has already invalidated the old parent.
+    pub(crate) fn invalidate_sampled_animations(
         &self,
-        targets: impl Iterator<Item = Option<DomHandle>>,
-    ) {
-        let Some(state) = self.realtime_layout_state.as_ref() else {
-            return self.invalidate_animation_layout();
-        };
-        let document = self.document_handle();
+        targets: impl IntoIterator<Item = DomHandle>,
+    ) -> bool {
+        if self.realtime_layout_state.is_none() {
+            // Lazy geometry stays frozen until a screen publication.
+            self.invalidate_layout_projection();
+            return false;
+        }
+        let main = self.document_handle();
         let host = self.dom_host();
-        if !self.child_browsing_contexts.is_empty() {
-            return self.invalidate_animation_layout();
+        let mut changed = false;
+        {
+            let mut layout = self.document_layout_state.borrow_mut();
+            for node in targets {
+                if !host.is_connected(node) {
+                    continue;
+                }
+                let Some(document) = host.owner_document_handle(node) else {
+                    continue;
+                };
+                if document == main {
+                    host.note_tracked_inline_style_target(node);
+                }
+                // A frame without an existing working set will sample the
+                // current effects on its first layout.
+                if let Some(slot) = layout.document_layout_mut(document, main) {
+                    slot.animation_revision = slot.animation_revision.saturating_add(1);
+                }
+                changed = true;
+            }
         }
-        for target in targets {
-            let Some(target) = target.filter(|&node| {
-                host.is_connected(node) && host.owner_document_handle(node) == Some(document)
-            }) else {
-                return self.invalidate_animation_layout();
-            };
-            host.note_tracked_inline_style_target(target);
+        if changed {
+            self.invalidate_layout_projection();
         }
-        // An effect may finish at the current clock time. Keep that
-        // invalidation separate from changes to the layout environment.
-        state
-            .animation_revision
-            .set(state.animation_revision.get().saturating_add(1));
-        self.invalidate_layout_projection();
+        changed
     }
 
     /// Called at native source commits, before any callback can observe them.
@@ -739,76 +767,90 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
         root: DomHandle,
+        targets: Vec<(DomHandle, LayoutTargetChange)>,
+        resolve: impl FnOnce(
+            HashSet<DomHandle>,
+        ) -> Option<indexmap::IndexMap<DomHandle, StyleInvalidationScope>>,
     ) -> Option<(
         Vec<LayoutSourceChange<DomHandle>>,
         impl Fn(DomHandle) -> Option<LayoutSourceUpdate> + '_,
     )> {
         let host = self.dom_host();
         drop(host.tracked_layout_updates(document, root)?);
-        let mut changes: Vec<_> = host
-            .tracked_layout_targets(document)?
+        let mut changes: indexmap::IndexMap<_, _> = targets
             .into_iter()
-            .map(|(target, change)| match change {
-                LayoutTargetChange::Scroll => LayoutSourceChange::Scroll(target),
-                LayoutTargetChange::Node => LayoutSourceChange::Node(target),
-                LayoutTargetChange::Subtree => LayoutSourceChange::Subtree(target),
+            .map(|(target, change)| {
+                (
+                    target,
+                    match change {
+                        LayoutTargetChange::Scroll => LayoutSourceChange::Scroll(target),
+                        LayoutTargetChange::ElementStyle => {
+                            LayoutSourceChange::ElementStyle(target)
+                        }
+                        LayoutTargetChange::Node => LayoutSourceChange::Node(target),
+                        LayoutTargetChange::Subtree => LayoutSourceChange::Subtree(target),
+                    },
+                )
             })
             .collect();
-        // A second layout within one sample only needs the tracked edits.
-        // Marking an unchanged animation as a subtree edit can unnecessarily
-        // invalidate the formatting context of an unrelated DOM mutation.
-        let state = self.realtime_layout_state.as_ref()?;
-        // A capture can already own the layout slot. In that case include
-        // all sampled targets while retaining unrelated clean branches.
-        let old = self
+        // A seek or cancellation at the same clock time only resamples
+        // tracked edits. An advancing clock also affects other running effects.
+        let sample = self.document_animation_sample(document, self.animation_layout_sample());
+        let (clock_changed, targets_changed) = self
             .document_layout_state
             .try_borrow()
             .ok()
             .and_then(|layout| {
-                layout
-                    .latest_layout
-                    .member(document)
-                    .and_then(|member| member.revisions)
+                let old = layout.latest_layout.member(document)?.revisions?;
+                let slot = layout.document_layout(document, self.document_handle())?;
+                Some((
+                    old.animation_sample != sample,
+                    old.animation_revision != slot.animation_revision,
+                ))
+            })
+            // Capture may already own the layout slot.
+            .unwrap_or((true, true));
+        let mut samples = HashSet::new();
+        if clock_changed && sample.is_some() {
+            samples = self.animation_service().ticking_targets();
+            samples.retain(|&node| {
+                host.is_connected(node) && host.owner_document_handle(node) == Some(document)
             });
-        let resample = old.is_none_or(|old| {
-            old.animation_sample != self.animation_layout_sample()
-                || old.animation_revision != state.animation_revision.get()
-        });
+        }
+        if clock_changed || targets_changed {
+            // A paused or retired effect may be absent from ticking_targets.
+            samples.extend(changes.iter().filter_map(|(&node, change)| {
+                (!matches!(change, LayoutSourceChange::Scroll(_)) && host.element(node).is_some())
+                    .then_some(node)
+            }));
+        }
+        let targets = resolve(samples)?;
         host.merge_layout_style_updates(
             document,
-            self.style_engine
-                .screen_layout_style_targets(host, document)?
-                .into_iter()
-                // An effect can change an inherited value between samples
-                // without a DOM mutation. Recheck its entire flat subtree.
-                .chain(
-                    resample
-                        .then(|| self.animation_service().ticking_targets())
-                        .into_iter()
-                        .flatten()
-                        .filter(|&node| {
-                            host.is_connected(node)
-                                && host.owner_document_handle(node) == Some(document)
-                        })
-                        .map(|node| (node, StyleInvalidationScope::Subtree)),
-                )
-                .map(|(target, scope)| {
-                    let (change, update) = match scope {
-                        StyleInvalidationScope::Element => (
-                            LayoutSourceChange::ElementStyle(target),
-                            LayoutUpdateScope::Node,
-                        ),
-                        StyleInvalidationScope::Subtree => (
-                            LayoutSourceChange::Subtree(target),
-                            LayoutUpdateScope::Subtree,
-                        ),
-                    };
-                    changes.push(change);
-                    (target, update)
-                }),
+            targets.into_iter().map(|(target, scope)| {
+                let (change, update) = match scope {
+                    StyleInvalidationScope::Element => (
+                        LayoutSourceChange::ElementStyle(target),
+                        LayoutUpdateScope::Node,
+                    ),
+                    StyleInvalidationScope::Subtree => (
+                        LayoutSourceChange::Subtree(target),
+                        LayoutUpdateScope::Subtree,
+                    ),
+                };
+                // Preserve native edits and stronger earlier observations.
+                // A style-only update can still be skipped if it reverted.
+                let current = changes.entry(target).or_insert(change);
+                if matches!(current, LayoutSourceChange::Scroll(_))
+                    || scope == StyleInvalidationScope::Subtree
+                {
+                    *current = change;
+                }
+                (target, update)
+            }),
         );
         let updates = host.tracked_layout_updates(document, root)?;
-        Some((changes, move |node| {
+        Some((changes.into_values().collect(), move |node| {
             updates.get(&node).map(|scope| match scope {
                 LayoutUpdateScope::Descendants => LayoutSourceUpdate::Descendants,
                 LayoutUpdateScope::Node => LayoutSourceUpdate::Node,
@@ -832,8 +874,22 @@ impl PageScriptHost {
 
     fn animation_layout_sample(&self) -> Option<Instant> {
         self.animation_service()
-            .has_ticking_effects()
+            .has_ticking_target(|node| self.dom_host().is_connected(node))
             .then(|| self.animation_time())
+    }
+
+    fn document_animation_sample(
+        &self,
+        document: DomHandle,
+        sample: Option<Instant>,
+    ) -> Option<Instant> {
+        sample.filter(|_| {
+            self.child_browsing_contexts.is_empty()
+                || self.animation_service().has_ticking_target(|node| {
+                    let host = self.dom_host();
+                    host.is_connected(node) && host.owner_document_handle(node) == Some(document)
+                })
+        })
     }
 
     pub(crate) fn ensure_observable_document_layout(

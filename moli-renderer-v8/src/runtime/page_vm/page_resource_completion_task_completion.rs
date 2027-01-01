@@ -16,7 +16,7 @@ use crate::page_resource_completion::{
 use super::PageVm;
 
 impl PageVm {
-    pub(super) fn finish_selected_page_resource_completion_task(
+    pub(super) async fn finish_selected_page_resource_completion_task(
         &mut self,
         action: PageResourceCompletionTurnAction,
     ) -> Result<()> {
@@ -44,14 +44,19 @@ impl PageVm {
             }
         }
 
-        if let PageResourceCompletionPostCheckpointEffect::PrimeMainDocumentLifecycle { owner } =
-            action.post_checkpoint_effect
-        {
-            let same_root_document =
-                action.owner.root_document() == self.document_lifecycle.identity().document;
-            if same_root_document && self.vm().current_main_document_task_owner() == Some(owner) {
-                self.vm_mut()
-                    .prime_document_lifecycle_and_publish_stylesheets();
+        match action.post_checkpoint_effect {
+            PageResourceCompletionPostCheckpointEffect::None => {}
+            PageResourceCompletionPostCheckpointEffect::ResumeStylesheetBlockedParser(owner) => {
+                return self.resume_stylesheet_blocked_parser(owner).await;
+            }
+            PageResourceCompletionPostCheckpointEffect::PrimeMainDocumentLifecycle { owner } => {
+                let same_root_document =
+                    action.owner.root_document() == self.document_lifecycle.identity().document;
+                if same_root_document && self.vm().current_main_document_task_owner() == Some(owner)
+                {
+                    self.vm_mut()
+                        .prime_document_lifecycle_and_publish_stylesheets();
+                }
             }
         }
 

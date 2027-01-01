@@ -10,9 +10,9 @@ mod tests;
 pub(crate) use install::{capture_eager_intrinsic_interfaces, is_realm_interface_exposed};
 pub(super) use install::{
     filter_window_exposed_interfaces, initialize_realm_interface_registry,
-    install_interface_template_metadata, install_window_exposed_interfaces,
-    install_worker_exposed_interfaces, is_lazy_exposed_interface,
-    prepare_worker_event_target_template,
+    install_interface_template_metadata, install_interface_template_tag,
+    install_window_exposed_interfaces, install_worker_exposed_interfaces,
+    is_lazy_exposed_interface, prepare_worker_event_target_template,
 };
 #[cfg(test)]
 pub(crate) use install::{
@@ -21,7 +21,8 @@ pub(crate) use install::{
     storage_interface_materialization_count,
 };
 pub(crate) use materialize::{
-    NodeInterface, ensure_intrinsic_interface_constructor, ensure_intrinsic_interface_prototype,
+    IntrinsicInterface, ensure_intrinsic_interface_constructor,
+    ensure_intrinsic_interface_prototype,
 };
 pub(crate) use metadata::RealmKind;
 pub(in crate::context_bootstrap) use metadata::TemplateBuildProfile;

@@ -70,7 +70,7 @@ pub(crate) fn define_custom_element_for_registry<'s>(
     };
     if let Some(pending) = pending {
         let resolver = v8::Local::new(scope, &pending.resolver);
-        let _ = resolver.resolve(scope, constructor.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, constructor.into());
     }
     Ok(disables_shadow)
 }
@@ -133,7 +133,7 @@ impl CustomElementStore {
     ) -> Option<v8::Local<'s, v8::Promise>> {
         if let Some(constructor) = self.definition_constructor(scope, name) {
             let resolver = v8::PromiseResolver::new(scope)?;
-            let _ = resolver.resolve(scope, constructor.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, constructor.into());
             return Some(resolver.get_promise(scope));
         }
 

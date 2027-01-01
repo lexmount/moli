@@ -113,7 +113,9 @@ fn named_node_map_expando_set<'s>(
         return Some(false);
     }
     let setter = v8::Local::<v8::Function>::try_from(setter).ok()?;
-    setter.call(scope, holder.into(), &[value]).map(|_| true)
+    moli_v8_util::js::pending::call(scope, setter, holder.into(), &[value])
+        .ok()
+        .map(|_| true)
 }
 
 fn named_node_map_expando_keys<'s>(
@@ -183,10 +185,11 @@ fn named_node_map_element_is_html_element_in_html_document<'s>(
 
 pub(in crate::native_bridge::document) fn named_node_map_length_getter_callback<'a>(
     scope: &mut v8::PinScope<'a, '_>,
-    args: v8::FunctionCallbackArguments<'a>,
+    instance: moli_webapi_declare::WebApiInstance<'a>,
+    _args: v8::FunctionCallbackArguments<'a>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(element) = named_node_map_element(scope, args.this()) else {
+    let Some(element) = named_node_map_element(scope, instance.target()) else {
         rv.set(v8::Integer::new(scope, 0).into());
         return;
     };

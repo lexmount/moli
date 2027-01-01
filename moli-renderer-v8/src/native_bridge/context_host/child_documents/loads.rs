@@ -231,13 +231,12 @@ impl PageScriptHost {
             redirect: None,
             request: child_document_load_request(bootstrap)
                 .map(|request| {
+                    let parent = self.parent_document_resource_loader_for_child_context(handle);
                     let file_from_frame_owner = target_url.scheme() == "file"
                         && initiator == ChildDocumentNavigationInitiator::FrameOwnerElement
-                        && self
-                            .parent_document_resource_loader_for_child_context(handle)
-                            .is_some_and(|loader| {
-                                loader.request_client().has_document_file_access()
-                            });
+                        && parent.as_ref().is_some_and(|loader| {
+                            loader.request_client().has_document_file_access()
+                        });
                     let request = if file_from_frame_owner {
                         request.with_local_file_navigation_access(
                             moli_fetch::LocalFileNavigationAccess::BrowserGranted,
@@ -248,6 +247,7 @@ impl PageScriptHost {
                     configure_child_document_navigation_request(
                         request,
                         &initiator_url,
+                        parent.as_ref(),
                         &browser_context,
                     )
                     .with_page_network_policy()
@@ -263,7 +263,7 @@ impl PageScriptHost {
             browser_context_runtime,
             resource_loader,
             completion_tx,
-            parent_character_set: self.document_character_set().to_owned(),
+            encoding_context: self.child_document_encoding_context(handle),
         };
         let paused_fetch =
             self.start_child_document_fetch(handle, initiating_owner, &initiating_loader, fetch);
@@ -902,12 +902,7 @@ impl PageScriptHost {
             websocket_socket_id: None,
             method: request.request().method.clone(),
             request_headers: request.request().request_headers.clone(),
-            request_body: request
-                .request()
-                .body
-                .as_ref()
-                .map(|body| String::from_utf8_lossy(body).into_owned()),
-            request_body_bytes: request.request().body.clone(),
+            request_body: request.request().body.clone(),
             resource_type: SubresourceResourceType::Document,
             request_cookie_report: None,
         };
@@ -1080,7 +1075,7 @@ pub(crate) struct ChildDocumentFetch {
     browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
     resource_loader: crate::network::navigation::NavigationResourceLoader,
     completion_tx: crate::page_task_queue::RendererResourceCompletionSender,
-    parent_character_set: String,
+    encoding_context: super::encoding::ChildDocumentEncodingContext,
 }
 
 impl std::fmt::Debug for ChildDocumentFetch {
@@ -1117,15 +1112,9 @@ impl ChildDocumentFetch {
         snapshot: &PendingSubresourceFetchInfo,
     ) {
         if let Some(interception) = self.request.as_mut() {
-            let redirect_headers = request.redirect_headers().cloned();
-            interception.apply_request_override(
-                request.url,
-                request.method,
-                request.request_headers,
-                request.body,
-                snapshot.request_body.as_deref().map(std::sync::Arc::from),
-                redirect_headers,
-            );
+            // The continuation already applied overrides to a clone of this
+            // hop. Preserve its upload source when only headers or URL changed.
+            *interception.request_mut() = request;
             if let Some(info) = self.network_info.as_mut() {
                 info.clone_from(snapshot);
             }
@@ -1458,11 +1447,11 @@ impl ChildDocumentFetch {
             head,
             body,
             navigation_url,
-            &self.parent_character_set,
+            &self.encoding_context,
             self.download_policy,
             self.response_body.take(),
             resource_timing_status,
-            initial_request.body_text().map(|body| body.into_owned()),
+            Some(initial_request),
             network_response_extra_info,
         )
         .map(Some)
@@ -1501,7 +1490,7 @@ impl ChildDocumentFetch {
             SubresourceResourceType::Document,
             error.to_owned(),
         )
-        .with_request_body_bytes(info.request_body_bytes.clone());
+        .with_load_metadata(info.load_metadata);
         Some(match info.network_request_handle {
             Some(handle) => record.with_request_handle(handle),
             None => record,
@@ -1584,11 +1573,11 @@ fn child_document_load_outcome_from_response(
     head: moli_fetch::ResponseHead,
     body: moli_fetch::ResponseBody,
     navigation_url: url::Url,
-    parent_character_set: &str,
+    encoding_context: &super::encoding::ChildDocumentEncodingContext,
     download_policy: ChildNavigationDownloadPolicy,
     download_body: Option<crate::network::ResourceInterceptionBody>,
     resource_timing_status: Option<u16>,
-    request_body: Option<String>,
+    initial_request: Option<&moli_fetch::DispatchedRequest>,
     network_response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
 ) -> Result<ChildDocumentLoadOutcome, String> {
     let bytes = body
@@ -1605,7 +1594,8 @@ fn child_document_load_outcome_from_response(
         response_body: None,
         from_cache: head.from_cache,
         cache_state: head.cache_state,
-        request_body,
+        request_body: initial_request.and_then(|request| request.body.clone()),
+        request_load_metadata: initial_request.and_then(|request| request.load_metadata),
         redirect_chain: head.redirect_chain.clone(),
         network_response_extra_info: network_response_extra_info.map(Box::new),
         network_metadata: head.network_metadata.clone(),
@@ -1658,6 +1648,13 @@ fn child_document_load_outcome_from_response(
     }
     let content_type = child_document_content_type_from_headers(&head.headers)
         .or_else(|| child_document_content_type_for_url(&navigation_url));
+    let policy_container =
+        DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &navigation_url);
+    let fallback = encoding_context.fallback_encoding(
+        &navigation_url,
+        content_type.as_deref(),
+        policy_container.sandbox.forces_opaque_origin,
+    );
     let (markup, character_set) = {
         let body_bytes = response_body
             .try_bytes()
@@ -1667,7 +1664,7 @@ fn child_document_load_outcome_from_response(
             &head.headers,
             content_type.as_deref(),
             &navigation_url,
-            Some(parent_character_set),
+            fallback,
         );
         (markup, character_set.to_owned())
     };
@@ -1715,14 +1712,14 @@ fn child_document_load_request(
         ChildBrowsingContextBootstrap::Request(request) => moli_fetch::Request::new_bytes(
             &request.method,
             request.url.as_str(),
-            request.body,
+            None,
             request.request_headers,
         )
         .ok()
         .map(|native_request| {
             request
                 .initiator
-                .authorize_file_navigation(native_request)
+                .authorize_file_navigation(native_request.with_body(request.body))
                 .with_request_origin(request.initiator.origin())
                 .with_initiator_url(request.initiator.url())
                 .with_subresource_request_metadata(request.initiator.request_metadata())
@@ -1812,7 +1809,7 @@ mod tests {
                 browser_context_runtime: host.browser_context_runtime(),
                 resource_loader: resource_loader.clone(),
                 completion_tx: completions.sender(),
-                parent_character_set: "UTF-8".to_owned(),
+                encoding_context: Default::default(),
             };
             assert_eq!(
                 host.start_child_document_fetch(
@@ -1861,7 +1858,7 @@ mod tests {
             },
             moli_fetch::ResponseBody::materialized_bytes(body_bytes.clone()),
             url::Url::parse("https://example.test/child").unwrap(),
-            "UTF-8",
+            &super::super::encoding::ChildDocumentEncodingContext::default(),
             ChildNavigationDownloadPolicy {
                 source_allows: true,
                 target_allows: true,
@@ -1982,7 +1979,7 @@ mod tests {
                 head,
                 body,
                 url,
-                "UTF-8",
+                &super::super::encoding::ChildDocumentEncodingContext::default(),
                 ChildNavigationDownloadPolicy {
                     source_allows,
                     target_allows,
@@ -2030,7 +2027,7 @@ mod tests {
                 },
                 moli_fetch::ResponseBody::materialized_bytes(body.clone()),
                 url.clone(),
-                "UTF-8",
+                &super::super::encoding::ChildDocumentEncodingContext::default(),
                 ChildNavigationDownloadPolicy {
                     source_allows: true,
                     target_allows: true,

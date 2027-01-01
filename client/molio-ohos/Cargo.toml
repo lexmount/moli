@@ -10,9 +10,15 @@ crate-type = ["staticlib"]
 
 [target.'cfg(target_env = "ohos")'.dependencies]
 anyhow = "1.0"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png"] }
 libloading = "0.8.9"
+moli-browser-profile = { path = "../../moli-browser-profile" }
 moli-core = { path = "../../moli-core", features = ["molio"] }
 moli-fetch = { path = "../../moli-fetch" }
+moli-image = { path = "../../multi-media/moli-image" }
+moli-layout = { path = "../../moli-layout" }
+moli-paint = { path = "../../moli-paint" }
+moli-svg-dom = { path = "../../moli-svg-dom" }
 moli-web-mime = { path = "../../moli-web-mime" }
 parking_lot = "0.13.0"
 serde = { version = "1.0.228", features = ["derive"] }

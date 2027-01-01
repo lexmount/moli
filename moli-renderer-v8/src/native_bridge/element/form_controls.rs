@@ -1,31 +1,89 @@
 use super::*;
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "Object", enumerable)]
-pub(super) struct HtmlFormOwnerPrototypeDeclaration {
-    #[webapi(accessor_property, getter = form_associated_form_getter_function)]
-    form: (),
+pub(super) fn install_form_control_template_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    prototype: v8::Local<'s, v8::ObjectTemplate>,
+    interface_name: &str,
+) {
+    // A shared implementation still belongs to a specific interface. Let
+    // the derive check that interface before the callback converts arguments.
+    macro_rules! members {
+        ($($owner:ident)|+ => $fields:tt) => {
+            match interface_name {
+                $(stringify!($owner) => {
+                    #[derive(WebApiFunctionTemplate)]
+                    #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
+                    struct Members $fields
+                    Members::initialize_prototype_template(scope, prototype);
+                })+
+                _ => {}
+            }
+        };
+    }
+
+    members! {
+        HTMLButtonElement | HTMLFieldSetElement | HTMLInputElement
+        | HTMLObjectElement | HTMLOutputElement | HTMLSelectElement | HTMLTextAreaElement => {
+            #[webapi(accessor_property, getter = form_associated_form_getter_function)]
+            form: (),
+        }
+    }
+    members! {
+        HTMLButtonElement | HTMLInputElement | HTMLMeterElement | HTMLOutputElement
+        | HTMLProgressElement | HTMLSelectElement | HTMLTextAreaElement => {
+            #[webapi(accessor_property, getter = control_labels_getter_function)]
+            labels: (),
+        }
+    }
+    members! {
+        HTMLInputElement | HTMLTextAreaElement => {
+            #[webapi(method, length = 2, callback = text_control_set_selection_range_callback)]
+            set_selection_range: (),
+            #[webapi(method, length = 1, callback = text_control_set_range_text_callback)]
+            set_range_text: (),
+            #[webapi(method, length = 0, callback = text_control_select_callback)]
+            select: (),
+            #[webapi(
+                accessor_property,
+                getter = text_control_selection_start_getter_function,
+                setter = text_control_selection_start_setter_function
+            )]
+            selection_start: (),
+            #[webapi(
+                accessor_property,
+                getter = text_control_selection_end_getter_function,
+                setter = text_control_selection_end_setter_function
+            )]
+            selection_end: (),
+            #[webapi(
+                accessor_property,
+                getter = text_control_selection_direction_getter_function,
+                setter = text_control_selection_direction_setter_function
+            )]
+            selection_direction: (),
+        }
+    }
+    members! {
+        HTMLButtonElement | HTMLFieldSetElement | HTMLInputElement
+        | HTMLObjectElement | HTMLOutputElement | HTMLSelectElement | HTMLTextAreaElement => {
+            #[webapi(accessor_property, getter = control_validity_getter_function)]
+            validity: (),
+            #[webapi(accessor_property, getter = control_validation_message_getter_function)]
+            validation_message: (),
+            #[webapi(accessor_property, getter = control_will_validate_getter_function)]
+            will_validate: (),
+            #[webapi(method, length = 0, callback = control_check_validity_callback)]
+            check_validity: (),
+            #[webapi(method, length = 0, callback = control_report_validity_callback)]
+            report_validity: (),
+            #[webapi(method, length = 1, callback = control_set_custom_validity_callback)]
+            set_custom_validity: (),
+        }
+    }
 }
 
-pub(super) const HTML_FORM_OWNER_REFLECTION_INTERFACES: &[ElementReflectionInterface] = &[
-    ElementReflectionInterface::HtmlButtonElement,
-    ElementReflectionInterface::HtmlFieldSetElement,
-    ElementReflectionInterface::HtmlInputElement,
-    ElementReflectionInterface::HtmlObjectElement,
-    ElementReflectionInterface::HtmlOutputElement,
-    ElementReflectionInterface::HtmlSelectElement,
-    ElementReflectionInterface::HtmlTextAreaElement,
-];
-
 #[derive(WebApiFunctionTemplate)]
-#[webapi(name = "LabelableElement", enumerable)]
-pub(super) struct LabelableElementPrototypeDeclaration {
-    #[webapi(accessor_property, getter = control_labels_getter_function)]
-    labels: (),
-}
-
-#[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLFieldSetElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLFieldSetElement, enumerable, signature)]
 pub(super) struct HtmlFieldSetElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -40,21 +98,21 @@ pub(super) struct HtmlFieldSetElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLDataListElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLDataListElement, enumerable, signature)]
 pub(super) struct HtmlDataListElementPrototypeDeclaration {
     #[webapi(accessor_property, getter = datalist_options_getter_function)]
     options: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLLegendElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLLegendElement, enumerable, signature)]
 pub(super) struct HtmlLegendElementPrototypeDeclaration {
     #[webapi(accessor_property, getter = legend_form_getter_function)]
     form: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLButtonElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLButtonElement, enumerable, signature)]
 pub(super) struct HtmlButtonElementValuePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -113,20 +171,22 @@ pub(super) struct HtmlButtonElementValuePrototypeDeclaration {
     command_for_element: (),
     #[webapi(
         accessor_property,
-        getter = button_popover_target_element_getter_function,
-        setter = button_popover_target_element_setter_function
+        getter = popover_target_element_getter_function,
+        setter = popover_target_element_setter_function,
+        setter_data = ElementReflectionInterface::HtmlButtonElement
     )]
     popover_target_element: (),
     #[webapi(
         accessor_property,
-        getter = button_popover_target_action_getter_function,
-        setter = button_popover_target_action_setter_function
+        getter = popover_target_action_getter_function,
+        setter = popover_target_action_setter_function,
+        setter_data = ElementReflectionInterface::HtmlButtonElement
     )]
     popover_target_action: (),
     #[webapi(
         accessor_property,
-        getter = button_interest_for_element_getter_function,
-        setter = button_interest_for_element_setter_function
+        getter = interest_for_element_getter_function,
+        setter = interest_for_element_setter_function
     )]
     interest_for_element: (),
     #[webapi(
@@ -138,8 +198,37 @@ pub(super) struct HtmlButtonElementValuePrototypeDeclaration {
     value: (),
 }
 
+fn input_incremental_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    reflection::boolean_attribute_property_getter_from_object_or_detached(
+        scope,
+        instance.target(),
+        "incremental",
+        rv,
+    );
+}
+
+fn input_incremental_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    reflection::set_boolean_attribute_property_on_object_or_detached(
+        scope,
+        instance.target(),
+        "incremental",
+        args.get(0),
+    );
+    rv.set_undefined();
+}
+
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLInputElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLInputElement, enumerable, signature)]
 pub(super) struct HtmlInputElementValuePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -159,6 +248,12 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
         setter = input_default_checked_setter_function
     )]
     default_checked: (),
+    #[webapi(
+        accessor_property,
+        getter = input_default_indeterminate_getter,
+        setter = input_default_indeterminate_setter
+    )]
+    default_indeterminate: (),
     #[webapi(
         accessor_property,
         getter = input_default_value_getter_function,
@@ -220,6 +315,13 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
         setter = input_height_setter_function
     )]
     height: (),
+    #[webapi(
+        accessor_property,
+        getter = html_hspace_getter_function,
+        setter = unsigned_long_reflection_setter_function,
+        setter_data = UnsignedLongReflection::InputHspace
+    )]
+    hspace: (),
     #[webapi(accessor_property, getter = input_list_getter_function)]
     list: (),
     #[webapi(
@@ -253,6 +355,12 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
     )]
     multiple: (),
     #[webapi(
+        accessor_property = "incremental",
+        resolved_getter = input_incremental_getter,
+        resolved_setter = input_incremental_setter
+    )]
+    incremental: (),
+    #[webapi(
         accessor_property,
         getter = input_webkitdirectory_getter_function,
         setter = input_webkitdirectory_setter_function
@@ -270,6 +378,20 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
         setter = input_placeholder_setter_function
     )]
     placeholder: (),
+    #[webapi(
+        accessor_property,
+        getter = popover_target_element_getter_function,
+        setter = popover_target_element_setter_function,
+        setter_data = ElementReflectionInterface::HtmlInputElement
+    )]
+    popover_target_element: (),
+    #[webapi(
+        accessor_property,
+        getter = popover_target_action_getter_function,
+        setter = popover_target_action_setter_function,
+        setter_data = ElementReflectionInterface::HtmlInputElement
+    )]
+    popover_target_action: (),
     #[webapi(
         accessor_property,
         getter = input_read_only_getter_function,
@@ -333,6 +455,13 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
     value: (),
     #[webapi(
         accessor_property,
+        getter = html_vspace_getter_function,
+        setter = unsigned_long_reflection_setter_function,
+        setter_data = UnsignedLongReflection::InputVspace
+    )]
+    vspace: (),
+    #[webapi(
+        accessor_property,
         getter = input_width_getter_function,
         setter = input_width_setter_function
     )]
@@ -352,7 +481,7 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLOutputElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLOutputElement, enumerable, signature)]
 pub(super) struct HtmlOutputElementValuePrototypeDeclaration {
     #[webapi(
         accessor_property = "htmlFor",
@@ -377,7 +506,7 @@ pub(super) struct HtmlOutputElementValuePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLMeterElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLMeterElement, enumerable, signature)]
 pub(super) struct HtmlMeterElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -418,7 +547,7 @@ pub(super) struct HtmlMeterElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLProgressElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLProgressElement, enumerable, signature)]
 pub(super) struct HtmlProgressElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -437,7 +566,7 @@ pub(super) struct HtmlProgressElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTextAreaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTextAreaElement, enumerable, signature)]
 pub(super) struct HtmlTextAreaElementValuePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -518,7 +647,7 @@ pub(super) struct HtmlTextAreaElementValuePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLOptionElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLOptionElement, enumerable, signature)]
 pub(super) struct HtmlOptionElementValuePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -529,7 +658,7 @@ pub(super) struct HtmlOptionElementValuePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLOptionElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLOptionElement, enumerable, signature)]
 pub(super) struct HtmlOptionElementStatePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -556,7 +685,7 @@ pub(super) struct HtmlOptionElementStatePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLOptGroupElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLOptGroupElement, enumerable, signature)]
 pub(super) struct HtmlOptGroupElementDisabledPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -567,7 +696,7 @@ pub(super) struct HtmlOptGroupElementDisabledPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLOptGroupElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLOptGroupElement, enumerable, signature)]
 pub(super) struct HtmlOptGroupElementLabelPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -579,7 +708,7 @@ pub(super) struct HtmlOptGroupElementLabelPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLOptionElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLOptionElement, enumerable, signature)]
 pub(super) struct HtmlOptionElementLabelPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -587,4 +716,30 @@ pub(super) struct HtmlOptionElementLabelPrototypeDeclaration {
         setter = option_label_setter_function
     )]
     label: (),
+}
+
+fn input_default_indeterminate_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    boolean_attribute_property_getter_from_object_or_detached(
+        scope,
+        args.this(),
+        "defaultindeterminate",
+        rv,
+    );
+}
+
+fn input_default_indeterminate_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_boolean_attribute_property_on_object_or_detached(
+        scope,
+        args.this(),
+        "defaultindeterminate",
+        args.get(0),
+    );
 }

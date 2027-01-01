@@ -22,10 +22,11 @@ struct ParsedPerformanceMeasure<'s> {
 
 pub(in crate::context_bootstrap) fn performance_mark_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let performance = args.this();
+    let performance = instance.target();
     let Some(parsed) = webidl::parse_args::<PerformanceMarkArgs>(scope, &args) else {
         return;
     };
@@ -132,10 +133,11 @@ fn prepare_performance_mark<'s>(
 
 pub(in crate::context_bootstrap) fn performance_clear_marks_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let performance = args.this();
+    let performance = instance.target();
     let Some(parsed) = webidl::parse_args::<PerformanceClearMarksArgs>(scope, &args) else {
         return;
     };
@@ -172,10 +174,11 @@ pub(in crate::context_bootstrap) fn performance_clear_marks_callback<'s>(
 
 pub(in crate::context_bootstrap) fn performance_measure_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let performance = args.this();
+    let performance = instance.target();
     let Some(parsed) = webidl::parse_args::<PerformanceMeasureArgs>(scope, &args) else {
         return;
     };
@@ -222,10 +225,11 @@ pub(in crate::context_bootstrap) fn performance_measure_callback<'s>(
 
 pub(in crate::context_bootstrap) fn performance_clear_measures_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let performance = args.this();
+    let performance = instance.target();
     let Some(parsed) = webidl::parse_args::<PerformanceClearMeasuresArgs>(scope, &args) else {
         return;
     };

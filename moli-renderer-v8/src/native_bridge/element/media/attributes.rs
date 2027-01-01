@@ -1,8 +1,8 @@
 use super::super::geometry::read_bounding_client_rect;
 use super::super::url_attributes::parsed_url_attribute_value;
 use super::super::{
-    canonical_cross_origin_value, canonical_loading_value, canonical_preload_value,
-    construct_simple_event, dispatch_public_event, element_attribute, element_has_attribute,
+    canonical_cross_origin_getter, canonical_loading_value, canonical_preload_value,
+    construct_simple_event, dispatch_public_event, element_has_attribute,
     html_element_getter_receiver, html_element_setter_receiver, html_media_element_getter_receiver,
     html_media_element_setter_receiver, property_dom_string_value, property_usv_string_value,
     resolve_url_like_attribute, set_reflected_attribute, should_block_dangling_markup_subresource,
@@ -128,16 +128,7 @@ pub(in crate::native_bridge) fn media_cross_origin_getter_function<'s>(
         rv.set_null();
         return;
     };
-    match element_attribute(unsafe { &*runtime_ptr }, handle, "crossorigin") {
-        Some(value) => {
-            let Some(value) = v8_string(scope, canonical_cross_origin_value(&value)) else {
-                rv.set_null();
-                return;
-            };
-            rv.set(value.into());
-        }
-        None => rv.set_null(),
-    }
+    canonical_cross_origin_getter(scope, unsafe { &*runtime_ptr }, handle, rv);
 }
 
 pub(in crate::native_bridge) fn media_cross_origin_setter_function<'s>(
@@ -367,17 +358,27 @@ pub(crate) fn queue_media_load_if_source_or_loading_change(
             target_pointer_width = "64"
         ))]
         runtime.reset_video_playback(scope, target);
-        reset_media_load_state(runtime, target);
+        reset_media_load_state(scope, runtime, target);
     }
     queue_media_load_if_needed(scope, runtime_ptr, target);
 }
 
 pub(super) fn reset_media_load_state(
+    scope: &mut v8::PinScope<'_, '_>,
     runtime: &mut PageScriptHost,
     handle: crate::document_runtime::DomHandle,
 ) -> bool {
     let _ = runtime.cancel_pending_media_load_sequence(handle);
     runtime.dom_host_mut().set_media_current_src(handle, "");
+    if let Some(rate) = runtime
+        .dom_host()
+        .dom()
+        .element(handle)
+        .map(|element| element.media_default_playback_rate())
+        && runtime.set_media_playback_rate(handle, rate)
+    {
+        runtime.queue_media_rate_change(scope, handle);
+    }
     let error_changed = runtime.set_media_error_code(handle, None);
     let paused_changed = runtime.set_media_paused(handle, true);
     let time_changed = runtime.set_media_current_time(handle, 0.0);
@@ -1069,6 +1070,28 @@ pub(in crate::native_bridge) fn media_plays_inline_getter_function<'s>(
     ));
 }
 
+pub(in crate::native_bridge) fn video_disable_picture_in_picture_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) = html_element_getter_receiver(
+        scope,
+        args.this(),
+        "HTMLVideoElement",
+        "disablePictureInPicture",
+        "video",
+    ) else {
+        rv.set_bool(false);
+        return;
+    };
+    rv.set_bool(element_has_attribute(
+        unsafe { &*runtime_ptr },
+        handle,
+        "disablepictureinpicture",
+    ));
+}
+
 pub(in crate::native_bridge) fn media_plays_inline_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1089,6 +1112,31 @@ pub(in crate::native_bridge) fn media_plays_inline_setter_function<'s>(
         runtime_ptr,
         handle,
         "playsinline",
+        args.get(0).boolean_value(scope),
+    );
+    rv.set_undefined();
+}
+
+pub(in crate::native_bridge) fn video_disable_picture_in_picture_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) = html_element_setter_receiver(
+        scope,
+        args.this(),
+        "HTMLVideoElement",
+        "disablePictureInPicture",
+        "video",
+    ) else {
+        rv.set_undefined();
+        return;
+    };
+    set_media_reflected_boolean_attribute(
+        scope,
+        runtime_ptr,
+        handle,
+        "disablepictureinpicture",
         args.get(0).boolean_value(scope),
     );
     rv.set_undefined();

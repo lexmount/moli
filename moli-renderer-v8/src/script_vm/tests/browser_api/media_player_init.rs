@@ -118,6 +118,39 @@ fn gain_factory_creates_independent_parameters_and_validates_graph_connections()
 }
 
 #[test]
+fn media_session_validates_action_before_callback_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-session-validates-action-before.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const session = navigator.mediaSession;
+  const marker = {};
+  const log = [];
+  const action = {toString() { log.push('action'); throw marker; }};
+  for (const args of [[action], [action, {}], ['play', {}]]) {
+    try {
+      session.setActionHandler(...args);
+      return 'accepted';
+    } catch (error) {
+      log.push(error === marker ? 'marker' : error.name);
+    }
+  }
+  const callback = new Proxy(() => {}, {apply() { log.push('called'); }});
+  session.setActionHandler('play', callback);
+  session.setActionHandler('play', null);
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("check MediaSession action argument ordering");
+    assert_eq!(result, "TypeError|action|marker|TypeError");
+}
+
+#[test]
 fn media_element_audio_source_validates_ownership_receivers_and_ports() {
     let mut vm = new_storage_html_test_vm("http://media-source-node.test/");
     assert_eq!(vm.eval(r#"
@@ -325,7 +358,14 @@ fn media_session_playback_state_is_shared_between_wrapper_worlds() {
 fn media_session_releases_isolated_worlds_and_unregistered_handlers() {
     for register_handler in [false, true] {
         let mut vm = new_storage_html_test_vm("https://media-session-gc.test/");
+        vm.eval("navigator.mediaSession.metadata = new MediaMetadata()")
+            .unwrap();
         let isolated = vm.create_isolated_world("media-session-gc", false).unwrap();
+        vm.eval_in_isolated_context(
+            isolated,
+            "navigator.mediaSession.metadata.artwork = [{src: '/cover.png'}]; 'updated'",
+        )
+        .unwrap();
         vm.eval_in_isolated_context(
             isolated,
             if register_handler {
@@ -407,4 +447,30 @@ async fn media_session_state_belongs_to_each_window_and_resets_on_navigation() {
             .unwrap(),
         "[\"playing\",\"none\",\"paused\",false]"
     );
+}
+
+#[test]
+fn borrowed_media_source_bindings_preserve_element_and_context_identity() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const audio = new AudioContext();
+        const first = document.createElement('audio');
+        const second = document.createElement('video');
+        const node = audio.createMediaElementSource(first);
+        const audioProto = Object.getPrototypeOf(audio);
+        const nodeProto = Object.getPrototypeOf(node);
+        if (Reflect.get(nodeProto, 'mediaElement', node) !== first) return 'element';
+        const other = audioProto.createMediaElementSource.call(audio, second);
+        if (other.context !== audio || other.mediaElement !== second) return 'binding';
+        try { audio.createMediaElementSource(second); return 'duplicate'; }
+        catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        other.connect(audio.destination);
+        audio.close();
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }

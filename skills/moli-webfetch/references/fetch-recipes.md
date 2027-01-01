@@ -36,12 +36,20 @@ redirect hop in order.
 
 ## Page Evaluation
 
-Prefer ordinary Markdown, semantic-tree, or JSON output. Use `--eval` only when
-a targeted JavaScript query is more precise than serializing the whole
-document. It runs after the selected readiness condition and uses the page's
-standard JavaScript and DOM APIs. Promises are awaited. A string is written as
-plain text; arrays and objects are written as compact JSON. Do not combine
-`--eval` with `--dump`.
+Use `--eval` or `--eval-file` for a focused query or an explicit interaction.
+Moli runs the script once after the selected readiness condition, awaits the
+returned promise and follows any pending navigation. A form submission can
+send a POST request even without `--dump`.
+
+- Omit `--dump` to print the value captured on the original page. Strings are
+  plain text, and arrays and objects are compact JSON.
+- Add `--dump` to ignore the return value and export the resulting page.
+  For example, follow a link and read the destination as Markdown.
+
+```bash
+moli fetch --eval 'document.querySelector("a.next").click()' \
+  --dump markdown "https://example.com/articles"
+```
 
 Start with a single DOM value:
 

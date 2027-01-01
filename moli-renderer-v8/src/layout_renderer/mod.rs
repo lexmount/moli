@@ -22,9 +22,42 @@ pub(crate) use screen_styles::screen_targets_allow_layout_reuse;
 mod source_view;
 #[cfg(feature = "devtools")]
 pub(crate) use source_view::native_replaced_image;
-pub(crate) use source_view::native_scroll_offset;
 mod style_resolver;
 pub(crate) use style_resolver::layout_style_read_scope;
+
+pub(crate) fn inline_svg_update_source<'a>(
+    runtime: &'a PageScriptHost,
+    root: DomHandle,
+    viewport: LayoutViewport,
+    targets: Vec<(DomHandle, LayoutTargetChange)>,
+    work: &RetainedLayoutWorld<DomHandle>,
+) -> Option<(
+    impl LayoutSource<NodeId = DomHandle> + use<'a>,
+    Vec<moli_layout::LayoutSourceChange<DomHandle>>,
+)> {
+    let document = runtime.document_handle();
+    let mut styles = layout_style_read_scope(runtime, document, viewport, None);
+    // Settle presentation attributes before collecting style damage. Otherwise
+    // the deferred scene solve can dirty the same SVG again on the next read.
+    for &(node, change) in &targets {
+        if change == LayoutTargetChange::Node && runtime.dom_host().svg_element(node).is_some() {
+            styles.read(node).computed_values()?;
+        }
+    }
+    let changes =
+        style_resolver::with_layout_style_observation(&mut styles, document, None, |resolver| {
+            let (changes, _) =
+                runtime.retained_box_tree_updates(document, root, targets, |samples| {
+                    resolver.screen_layout_style_targets(work, samples, &mut HashMap::new())
+                })?;
+            Some(changes)
+        })?;
+    let source = source_view::NativeLayoutSourceView::with_paint_resources(
+        runtime, root, styles, false, None,
+    );
+    (!source.has_text_selection()).then_some((source, changes))
+}
+
 pub(crate) fn with_screen_styles<T>(
     runtime: &PageScriptHost,
     document: DomHandle,
@@ -48,12 +81,9 @@ pub(crate) use working_sets::{
     PublishedDocumentLayout, ScreenLayoutEnvironment, SvgViewportSample, SvgViewportSampleKey,
 };
 
-use std::{
-    cell::{OnceCell, RefCell},
-    collections::HashMap,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+use moli_dom::native::LayoutTargetChange;
 use moli_layout::{
     DocumentLayoutServices, EmbeddedFrameRenderer, FrozenLayoutTree, LayoutError,
     LayoutPassRequest, LayoutPassResult, LayoutSource, LayoutViewport, MeasuredLayoutPass,
@@ -266,11 +296,22 @@ fn build_document_layout_pass<'host>(
         request.requests_paint() || request.retains_screen_paint(),
         css_images,
     );
-    let required_svg_roots = OnceCell::new();
     let collect_screen_styles = feedback.screen.is_some();
-    let finish = |measured,
+    let finish = |measured: MeasuredLayoutPass<DomHandle>,
                   services: &mut DocumentLayoutServices,
                   feedback: &mut LayoutPassFeedback<'host>| {
+        let required;
+        let embedded = |svg_root| inline_svg::has_embedded_svg_viewports(runtime, svg_root);
+        let demand = match inputs {
+            LayoutInputRetention::Transient => moli_layout::InlineSvgDemand::Deferred,
+            LayoutInputRetention::Frozen => moli_layout::InlineSvgDemand::Filter(&|_| true),
+            LayoutInputRetention::Realtime if measured.may_have_svg_viewports() => {
+                required = inline_svg::required_embedded_css_svg_roots(runtime, document, root);
+                moli_layout::InlineSvgDemand::Roots(&required)
+            }
+            LayoutInputRetention::Realtime => moli_layout::InlineSvgDemand::Deferred,
+            LayoutInputRetention::SvgViewports => moli_layout::InlineSvgDemand::Filter(&embedded),
+        };
         finish_layout_with_svg_sources(
             measured,
             &source,
@@ -278,19 +319,9 @@ fn build_document_layout_pass<'host>(
             &mut FrameRenderer {
                 feedback,
                 render_frame,
+                uses_frame_tree: update_main_screen,
             },
-            &|svg_root| match inputs {
-                LayoutInputRetention::Transient => false,
-                LayoutInputRetention::Frozen => true,
-                LayoutInputRetention::Realtime => required_svg_roots
-                    .get_or_init(|| {
-                        inline_svg::required_embedded_css_svg_roots(runtime, document, root)
-                    })
-                    .contains(&svg_root),
-                LayoutInputRetention::SvgViewports => {
-                    inline_svg::has_embedded_svg_viewports(runtime, svg_root)
-                }
-            },
+            demand,
             inputs == LayoutInputRetention::Frozen || collect_screen_styles,
             (update_main_screen && document == runtime.document_handle()).then_some(runtime),
         )
@@ -414,11 +445,25 @@ fn measure_document_layout_pass<'host, R>(
             environment_override,
             document_coverage.as_mut(),
             |styles| {
-                let updates = if retained.is_some() && !source.has_text_selection() {
-                    runtime.retained_box_tree_updates(document, root)
+                let mut local_damage = std::collections::HashMap::new();
+                let mut updates = if let Some(work) = &retained
+                    && !source.has_text_selection()
+                    && let Some(targets) = runtime.dom_host().tracked_layout_targets(document)
+                {
+                    runtime.retained_box_tree_updates(document, root, targets, |samples| {
+                        styles.screen_layout_style_targets(work, samples, &mut local_damage)
+                    })
                 } else {
                     None
                 };
+                // Only the canonical screen owns a matching publication.
+                if collect_screen_styles
+                    && let (Some(work), Some((changes, _))) = (&mut retained, &mut updates)
+                {
+                    work.stage_independent_styles(changes, &local_damage, styles, |a, b| {
+                        crate::style_engine::published_style_difference(a, b).damage
+                    })?;
+                }
                 if collect_screen_styles {
                     runtime.begin_screen_style_layout(document);
                 }
@@ -479,7 +524,7 @@ fn finish_layout_with_svg_sources(
     source: &source_view::NativeLayoutSourceView<'_>,
     services: &mut DocumentLayoutServices,
     frames: &mut impl EmbeddedFrameRenderer<DomHandle>,
-    retain_svg_layouts: &dyn Fn(DomHandle) -> bool,
+    retain_svg_layouts: moli_layout::InlineSvgDemand<'_, DomHandle>,
     publishes_geometry: bool,
     previous: Option<&PageScriptHost>,
 ) -> Result<moli_layout::ScreenLayoutPass<DomHandle>, LayoutError> {
@@ -534,6 +579,7 @@ fn finish_layout_with_svg_sources(
 }
 
 struct FrameRenderer<'a, 'host, F> {
+    uses_frame_tree: bool,
     feedback: &'a mut LayoutPassFeedback<'host>,
     render_frame: F,
 }
@@ -547,6 +593,10 @@ where
         Option<moli_layout::EmbeddedFramePaintRequest>,
     ) -> Result<Option<moli_layout::EmbeddedFrameSnapshot<DomHandle>>, LayoutError>,
 {
+    fn uses_frame_tree(&self) -> bool {
+        self.uses_frame_tree
+    }
+
     fn render_embedded_frame(
         &mut self,
         frame: DomHandle,
@@ -621,13 +671,8 @@ fn build_page_document_layout<'host>(
             let child_request = if let Some(paint) = paint
                 && visible
             {
-                let capture = moli_layout::PaintCaptureRequest {
-                    include_backgrounds: paint.include_backgrounds,
-                    base_background_color: moli_layout::PaintColor::TRANSPARENT,
-                    ..moli_layout::PaintCaptureRequest::viewport()
-                };
-                LayoutPassRequest::with_capture(viewport, request.reason, capture)
-                    .with_paint_cull_rect(paint.cull_rect)
+                let paint = runtime.frame_paint_request(frame, paint);
+                LayoutPassRequest::with_frame_paint(viewport, request.reason, paint)
             } else {
                 LayoutPassRequest::new(viewport, request.reason)
             }

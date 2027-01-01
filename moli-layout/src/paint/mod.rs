@@ -25,14 +25,17 @@ use image::project_replaced_image;
 use inline_boxes::{InlineBorderImages, inline_border_images, project_inline_box_fragments};
 use scrollbar::project_scrollbars;
 use style::values::generics::image::GenericImage;
+use style::{
+    computed_value_flags::ComputedValueFlags, device::Device, values::specified::color::SystemColor,
+};
 use table::project_collapsed_table_borders;
 use text::{
     InlineTextPaint, TextClipMaskScope, project_selection, project_text, project_text_clip_mask,
 };
 
 use crate::{
-    LayoutBoxId, LayoutClipChainId, LayoutClipKind, LayoutElementCategory, LayoutError,
-    LayoutFormControlKind, LayoutInputControlKind, LayoutOutputBoxId, LayoutRect,
+    EmbeddedFramePaintRequest, LayoutBoxId, LayoutClipChainId, LayoutClipKind,
+    LayoutElementCategory, LayoutError, LayoutFormControlKind, LayoutInputControlKind, LayoutRect,
     LayoutReplacedKind, LayoutWorld, PaintColor, PaintDiagnostic, PaintDiagnosticSeverity,
     PaintEdgeSizes, PaintFragment, PaintPixelGrid, PaintShape, PaintSnapshot,
     capture::ResolvedPaintCapture,
@@ -65,7 +68,9 @@ struct ActivePaintClipChain {
     nodes: Vec<LayoutClipChainId>,
     // Open layout effects between this source and the nearest backdrop root.
     backdrop_depth: usize,
-    filter_output_clips: Vec<LayoutOutputBoxId>,
+    // A box can own both a CSS clip on itself and an overflow clip on its
+    // descendants. Only the clips enclosing the filter move to its output.
+    filter_output_clips: Vec<LayoutClipKind>,
 }
 
 impl ActivePaintClipChain {
@@ -110,10 +115,9 @@ impl ActivePaintClipChain {
     {
         let previous_count = self.filter_output_clips.len();
         for id in paint_clip_chain(projection, clip, &self.filter_output_clips) {
-            if let LayoutClipKind::CssRect(owner) = projection.clip_chain[id.index()].kind {
-                push_clip_node(projection, id, snapshot);
-                self.filter_output_clips.push(owner);
-            }
+            push_clip_node(projection, id, snapshot);
+            self.filter_output_clips
+                .push(projection.clip_chain[id.index()].kind);
         }
         self.filter_output_clips.len() - previous_count
     }
@@ -178,21 +182,18 @@ pub(crate) fn project_paint_snapshot<N>(
     mut capture: ResolvedPaintCapture,
     content_size: crate::LayoutSize,
     links: Option<LinkProjection>,
-    parent_cull_rect: Option<crate::LayoutRect>,
+    frame: Option<EmbeddedFramePaintRequest>,
     paint_frame: &mut dyn FnMut(
         LayoutBoxId,
-        Option<crate::LayoutRect>,
+        EmbeddedFramePaintRequest,
     ) -> Result<Option<PaintSnapshot>, LayoutError>,
 ) -> Result<PaintProjectionResult, LayoutError>
 where
     N: Copy + Debug + Eq + Hash,
 {
     let root = projection.world.root;
-    let (canvas_color, propagated_background) = if capture.include_backgrounds {
-        canvas_background(projection.world, root, capture.base_background_color)
-    } else {
-        (capture.base_background_color, None)
-    };
+    let (canvas_color, propagated_background) =
+        canvas_background(projection.world, root, &capture, frame);
     let inline_images = inline_border_images(projection);
     let mut cull_plan = PaintCullPlan::build(projection, &inline_images);
     cull_plan.expand_capture(&mut capture)?;
@@ -211,7 +212,7 @@ where
     };
     let mut current_cull =
         PaintCullRegion::for_capture(capture.viewport_rect, snapshot.pixel_grid());
-    if let Some(rect) = parent_cull_rect {
+    if let Some(rect) = frame.and_then(|frame| frame.cull_rect) {
         current_cull = current_cull.intersect(rect);
     }
     if capture.clip_to_viewport {
@@ -406,7 +407,8 @@ where
                     id,
                     contents_cull,
                     paint_frame,
-                    capture.include_backgrounds && propagated_background != Some(id),
+                    capture.include_backgrounds,
+                    propagated_background,
                     &mut snapshot,
                 )?;
             }
@@ -511,7 +513,7 @@ where
                     layout_box,
                     line,
                     item,
-                    space.local_transform(),
+                    space,
                     current_cull.local_rect(viewport_transform),
                     &mut metrics,
                     &mut snapshot,
@@ -561,10 +563,7 @@ where
                     .close(projection, id, capture, &mut active_clips, &mut snapshot);
                 debug_assert!(projection.world.boxes[id].creates_stacking_context(
                     id == projection.world.root,
-                    projection.world.boxes[id].parent.is_some_and(|parent| {
-                        let display = projection.world.boxes[parent].style.display();
-                        display.is_flex_container() || display.is_grid_container()
-                    })
+                    crate::stacking::is_flex_or_grid_item(projection.world, id),
                 ));
                 current_cull = context_cull_regions
                     .pop()
@@ -586,7 +585,7 @@ fn clipped_replaced_cull_region<N: Copy + Debug + Eq + Hash>(
     projection: &PaintProjection<'_, N>,
     mut region: PaintCullRegion,
     mut clip: Option<LayoutClipChainId>,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
     grid: PaintPixelGrid,
 ) -> PaintCullRegion {
     // A pixel-moving filter takes its source beyond the capture bounds.
@@ -597,7 +596,7 @@ fn clipped_replaced_cull_region<N: Copy + Debug + Eq + Hash>(
         let node = &projection.clip_chain[id.index()];
         match node.kind {
             LayoutClipKind::Viewport => {}
-            LayoutClipKind::CssRect(owner) if filter_output_clips.contains(&owner) => {}
+            kind if filter_output_clips.contains(&kind) => {}
             _ => {
                 let space = projection.paint_spaces[node.coordinate_space.index()];
                 // Match the coordinates used by push_clip_node, including
@@ -621,7 +620,7 @@ fn clipped_replaced_cull_region<N: Copy + Debug + Eq + Hash>(
 fn paint_clip_chain<N>(
     projection: &PaintProjection<'_, N>,
     clip: Option<LayoutClipChainId>,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
 ) -> Vec<LayoutClipChainId>
 where
     N: Copy + Debug + Eq + Hash,
@@ -630,13 +629,8 @@ where
     let mut current = clip;
     while let Some(id) = current {
         let node = &projection.clip_chain[id.index()];
-        // The viewport and any hoisted CSS clips already wrap this paint.
-        let needed = match node.kind {
-            LayoutClipKind::Viewport => false,
-            LayoutClipKind::CssRect(owner) => !filter_output_clips.contains(&owner),
-            LayoutClipKind::Overflow(_) => true,
-        };
-        if needed {
+        // The viewport and any clips around a filter already wrap this paint.
+        if node.kind != LayoutClipKind::Viewport && !filter_output_clips.contains(&node.kind) {
             chain.push(id);
         }
         current = node.parent;
@@ -695,7 +689,7 @@ fn push_clip_node<N>(
 fn push_clip_chain<N>(
     projection: &PaintProjection<'_, N>,
     clip: Option<LayoutClipChainId>,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
     snapshot: &mut PaintSnapshot,
 ) -> usize
 where
@@ -714,19 +708,53 @@ fn pop_clips(count: usize, snapshot: &mut PaintSnapshot) {
     }
 }
 
+fn system_canvas_color(dark: bool) -> PaintColor {
+    crate::style::absolute_paint_color(Device::system_color_for_scheme(SystemColor::Canvas, dark))
+}
+
+fn uses_dark_scheme(style: &crate::ResolvedLayoutStyle) -> bool {
+    style.stylo_computed_values().is_some_and(|computed| {
+        computed
+            .flags
+            .contains(ComputedValueFlags::USES_DARK_COLOR_SCHEME)
+    })
+}
+
 fn canvas_background<N>(
     world: &LayoutWorld<N>,
     root: LayoutBoxId,
-    base_background_color: PaintColor,
+    capture: &ResolvedPaintCapture,
+    frame: Option<EmbeddedFramePaintRequest>,
 ) -> (PaintColor, Option<LayoutBoxId>)
 where
     N: Copy + Debug + Eq + Hash,
 {
+    let mut base_background_color = capture.base_background_color;
+    if !capture.include_backgrounds {
+        return (base_background_color, None);
+    }
     let root_box = &world.boxes[root];
+    // A display:none root is only a layout carrier. The document's meta
+    // scheme still applies, but the carrier contributes no CSS background.
+    let suppressed = root_box.style.display() == crate::LayoutDisplay::None;
+    let dark = if suppressed {
+        world.unboxed_root_uses_dark_scheme
+    } else {
+        uses_dark_scheme(&root_box.style)
+    };
+    // CSS Color Adjustment §2.4. Composite the propagated CSS background once,
+    // over the child's own Canvas when it differs from the embedding scheme.
+    let adjust = match frame {
+        Some(frame) => frame.owner_is_dark.is_some_and(|owner| owner != dark),
+        None => dark && base_background_color != PaintColor::TRANSPARENT,
+    };
+    if adjust {
+        base_background_color = system_canvas_color(dark);
+    }
     let is_html_root = root_box
         .element_semantics()
         .is_some_and(|element| element.is_html_element("html"));
-    if !is_html_root {
+    if suppressed || !is_html_root {
         return (base_background_color, None);
     }
     if style_has_canvas_background(&root_box.style) {
@@ -792,7 +820,7 @@ fn style_has_canvas_background(style: &crate::ResolvedLayoutStyle) -> bool {
 fn project_box_background<N>(
     projection: &PaintProjection<'_, N>,
     id: LayoutBoxId,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
     propagated_background: Option<LayoutBoxId>,
     include_backgrounds: bool,
     cull: PaintCullRegion,
@@ -912,7 +940,7 @@ fn project_box_background<N>(
 fn project_background_text_clip_mask<N>(
     projection: &PaintProjection<'_, N>,
     root: LayoutBoxId,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
     scope: TextClipMaskScope,
     cull: PaintCullRegion,
     metrics: &mut PaintProjectionMetrics,
@@ -965,7 +993,7 @@ fn project_background_text_clip_mask<N>(
 fn project_box_text_clip_mask<N>(
     projection: &PaintProjection<'_, N>,
     id: LayoutBoxId,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
     scope: TextClipMaskScope,
     cull: PaintCullRegion,
     metrics: &mut PaintProjectionMetrics,
@@ -978,17 +1006,16 @@ fn project_box_text_clip_mask<N>(
         return;
     }
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let viewport_transform =
-        projection.paint_spaces[geometry.coordinate_space.index()].local_transform();
-    let local_cull = cull.local_rect(viewport_transform);
-    let transform = snapshot.viewport_to_surface.concatenate(viewport_transform);
+    let space = projection.paint_spaces[geometry.coordinate_space.index()];
+    let local_cull = cull.local_rect(space.local_transform());
+    let space = space.with_outer_transform(snapshot.viewport_to_surface);
     let clip_count = push_clip_chain(
         projection,
         projection.metadata.boxes[projection.world.boxes.index_of(id)].content_clip,
         filter_output_clips,
         snapshot,
     );
-    project_text_clip_mask(layout_box, transform, local_cull, metrics, snapshot, scope);
+    project_text_clip_mask(layout_box, space, local_cull, metrics, snapshot, scope);
     pop_clips(clip_count, snapshot);
 }
 
@@ -1065,9 +1092,10 @@ fn project_box_contents<N>(
     cull: PaintCullRegion,
     paint_frame: &mut dyn FnMut(
         LayoutBoxId,
-        Option<crate::LayoutRect>,
+        EmbeddedFramePaintRequest,
     ) -> Result<Option<PaintSnapshot>, LayoutError>,
-    include_placeholder: bool,
+    include_backgrounds: bool,
+    propagated_background: Option<LayoutBoxId>,
     snapshot: &mut PaintSnapshot,
 ) -> Result<(), LayoutError>
 where
@@ -1094,17 +1122,28 @@ where
         };
         let origin = crate::LayoutTransform2D::translation(content.x, content.y);
         let local_to_viewport = viewport_space.property_transform().concatenate(origin);
-        if let Some(child) = paint_frame(id, cull.local_rect(local_to_viewport))? {
+        let request = EmbeddedFramePaintRequest {
+            include_backgrounds,
+            cull_rect: cull.local_rect(local_to_viewport),
+            owner_is_dark: Some(uses_dark_scheme(&layout_box.style)),
+        };
+        if let Some(child) = paint_frame(id, request)? {
             snapshot.append_embedded_snapshot(
                 child,
                 crate::PaintRect::new(0.0, 0.0, content.width, content.height),
                 snapshot.viewport_to_surface.concatenate(local_to_viewport),
             );
-        } else if include_placeholder {
+        } else if include_backgrounds {
             project_replaced_placeholder(projection, id, paint_space, snapshot);
         }
     } else {
-        project_replaced_image(projection, id, paint_space, include_placeholder, snapshot);
+        project_replaced_image(
+            projection,
+            id,
+            paint_space,
+            include_backgrounds && propagated_background != Some(id),
+            snapshot,
+        );
     }
     project_form_control_appearance(layout_box, geometry.border_box, transform, snapshot);
     Ok(())
@@ -1147,7 +1186,7 @@ fn project_replaced_placeholder<N: Copy + Debug + Eq + Hash>(
 fn project_inline_contents<N>(
     projection: &PaintProjection<'_, N>,
     id: LayoutBoxId,
-    filter_output_clips: &[LayoutOutputBoxId],
+    filter_output_clips: &[LayoutClipKind],
     selected_fragment: Option<usize>,
     include_backgrounds: bool,
     cull: PaintCullRegion,
@@ -1198,15 +1237,11 @@ fn project_box_text<N>(
         return;
     }
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let viewport_transform =
-        projection.paint_spaces[geometry.coordinate_space.index()].local_transform();
-    let transform = projection.paint_spaces[geometry.coordinate_space.index()]
-        .with_outer_transform(snapshot.viewport_to_surface)
-        .local_transform();
+    let space = projection.paint_spaces[geometry.coordinate_space.index()];
     project_text(
         layout_box,
-        transform,
-        cull.local_rect(viewport_transform),
+        space.with_outer_transform(snapshot.viewport_to_surface),
+        cull.local_rect(space.local_transform()),
         metrics,
         snapshot,
     );

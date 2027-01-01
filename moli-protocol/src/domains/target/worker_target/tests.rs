@@ -3117,12 +3117,13 @@ fn service_worker_fetch_diagnostics_bind_the_exact_run_and_enabled_sessions() {
     conn.install_browser_context_fixture_for_test(browser_context);
 
     let diagnostic = RendererServiceWorkerFetchDiagnostic {
+        load_metadata: None,
         internal_id: 101,
         document_url: "https://example.test/app/".to_owned(),
         request_url: "https://example.test/api".to_owned(),
         method: "POST".to_owned(),
         request_headers: vec![("content-type".to_owned(), "text/plain".to_owned())],
-        request_body: Some("hello".to_owned()),
+        request_body: Some("hello".into()),
         destination: "".to_owned(),
         result: RendererServiceWorkerFetchDiagnosticResult::Response {
             final_url: "https://example.test/api".to_owned(),
@@ -3200,12 +3201,13 @@ fn service_worker_fetch_diagnostics_bind_the_exact_run_and_enabled_sessions() {
 fn service_worker_fetch_diagnostics_emit_network_event_shape() {
     let diagnostics = vec![
         RendererServiceWorkerFetchDiagnostic {
+            load_metadata: None,
             internal_id: 101,
             document_url: "https://example.test/app/".to_owned(),
             request_url: "https://example.test/api".to_owned(),
             method: "POST".to_owned(),
             request_headers: vec![("content-type".to_owned(), "text/plain".to_owned())],
-            request_body: Some("hello".to_owned()),
+            request_body: Some("hello".into()),
             destination: "".to_owned(),
             result: RendererServiceWorkerFetchDiagnosticResult::Response {
                 final_url: "https://example.test/api".to_owned(),
@@ -3216,6 +3218,7 @@ fn service_worker_fetch_diagnostics_emit_network_event_shape() {
             },
         },
         RendererServiceWorkerFetchDiagnostic {
+            load_metadata: None,
             internal_id: 102,
             document_url: "https://example.test/app/".to_owned(),
             request_url: "https://example.test/fallback".to_owned(),
@@ -3226,6 +3229,7 @@ fn service_worker_fetch_diagnostics_emit_network_event_shape() {
             result: RendererServiceWorkerFetchDiagnosticResult::Fallback,
         },
         RendererServiceWorkerFetchDiagnostic {
+            load_metadata: None,
             internal_id: 103,
             document_url: "https://example.test/app/".to_owned(),
             request_url: "https://example.test/failure".to_owned(),
@@ -3238,8 +3242,13 @@ fn service_worker_fetch_diagnostics_emit_network_event_shape() {
             },
         },
     ];
-    let events =
-        service_worker_fetch_diagnostic_events("SID-worker", "TID-service-worker", &diagnostics, 4);
+    let events = service_worker_fetch_diagnostic_events(
+        "SID-worker",
+        None,
+        "TID-service-worker",
+        &diagnostics,
+        4,
+    );
     let mut out = Vec::new();
     let mut sidecars = Vec::new();
     for event in events {
@@ -3275,6 +3284,10 @@ fn service_worker_fetch_diagnostics_emit_network_event_shape() {
     );
     assert_eq!(out[0]["params"]["request"]["method"], json!("POST"));
     assert_eq!(out[0]["params"]["request"]["postData"], json!("hello"));
+    assert_eq!(
+        out[0]["params"]["request"]["postDataEntries"],
+        json!([{ "bytes": "aGVsbG8=" }])
+    );
     assert_eq!(out[0]["params"]["type"], json!("Fetch"));
     assert_eq!(out[1]["params"]["response"]["status"], json!(201));
     assert_eq!(
@@ -3347,6 +3360,7 @@ fn service_worker_fetch_diagnostics_emit_network_event_shape() {
 #[test]
 fn service_worker_fetch_diagnostic_aborted_failure_sets_loading_failed_canceled() {
     let diagnostics = vec![RendererServiceWorkerFetchDiagnostic {
+        load_metadata: None,
         internal_id: 104,
         document_url: "https://example.test/app/".to_owned(),
         request_url: "https://example.test/abort".to_owned(),
@@ -3358,8 +3372,13 @@ fn service_worker_fetch_diagnostic_aborted_failure_sets_loading_failed_canceled(
             message: "net::ERR_ABORTED".to_owned(),
         },
     }];
-    let events =
-        service_worker_fetch_diagnostic_events("SID-worker", "TID-service-worker", &diagnostics, 0);
+    let events = service_worker_fetch_diagnostic_events(
+        "SID-worker",
+        None,
+        "TID-service-worker",
+        &diagnostics,
+        0,
+    );
     let mut out = Vec::new();
     let mut sidecars = Vec::new();
     for event in events {

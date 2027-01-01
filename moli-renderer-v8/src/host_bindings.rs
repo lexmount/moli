@@ -5,6 +5,7 @@ use moli_webapi_declare::WebApiObject;
 use crate::{
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT,
     dom::NodeId,
+    native_bridge::node_runtime_and_handle_from_object_or_detached,
     script_execution::{call_function, execute_compiled_script},
     util::{
         context_host_ptr_from_context_slot, get_private_value, set_private_value, v8_string, v8str,
@@ -12,6 +13,13 @@ use crate::{
 };
 
 const WEBDRIVER_SCRIPT_FACTORY: &str = "__moliWebDriverScriptFactory";
+
+#[derive(Default, WebApiObject)]
+#[webapi(plain)]
+struct ClassicComputedLabelBindings {
+    #[webapi(method = "computedLabel", callback = host_computed_label_callback)]
+    computed_label: (),
+}
 
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
@@ -29,7 +37,7 @@ pub(crate) fn install_webdriver_script_factory(scope: &mut v8::PinScope<'_, '_>)
     // factory allocates helpers only for commands that need them.
     let source = v8str(scope, include_str!("webdriver_script_helpers.js"));
     let factory = v8::Script::compile(scope, source, None)
-        .and_then(|script| execute_compiled_script(scope, script))
+        .and_then(|script| execute_compiled_script(scope, script).ok())
         .filter(|value| value.is_function())
         .context("failed to initialize the private WebDriver script factory")?;
     let global = scope.get_current_context().global(scope);
@@ -42,6 +50,9 @@ pub(crate) fn webdriver_script_bindings<'s>(
     bindings: RendererWebDriverScriptBindings,
 ) -> Result<v8::Local<'s, v8::Object>> {
     let object = match bindings {
+        RendererWebDriverScriptBindings::ClassicComputedLabel => {
+            ClassicComputedLabelBindings::default().bind(scope)
+        }
         RendererWebDriverScriptBindings::ClassicResult => {
             ClassicResultBindings::default().bind(scope)
         }
@@ -53,6 +64,9 @@ pub(crate) fn webdriver_script_bindings<'s>(
         object.set_prototype(scope, null.into()) == Some(true),
         "failed to initialize the private WebDriver bindings object"
     );
+    if bindings == RendererWebDriverScriptBindings::ClassicComputedLabel {
+        return Ok(object);
+    }
     let global = scope.get_current_context().global(scope);
     let factory = get_private_value(scope, global, WEBDRIVER_SCRIPT_FACTORY)
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
@@ -68,8 +82,45 @@ pub(crate) fn webdriver_script_bindings<'s>(
         receiver.into(),
         &[object.into(), classic.into()],
     )
-    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    .context("failed to create private WebDriver script helpers")
+    .map_err(|error| anyhow!("WebDriver script factory failed: {error:?}"))
+    .and_then(|value| {
+        v8::Local::<v8::Object>::try_from(value)
+            .ok()
+            .context("failed to create private WebDriver script helpers")
+    })
+}
+
+fn host_computed_label_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let result = v8::Local::<v8::Object>::try_from(args.get(0))
+        .ok()
+        .and_then(|object| {
+            let (host, handle) =
+                node_runtime_and_handle_from_object_or_detached(scope, object).ok()?;
+            let host = unsafe { &*host };
+            host.dom_host().element(handle)?;
+            if !host.dom_host().is_connected_to_document(handle) {
+                return None;
+            }
+            Some(
+                host.with_accessibility_input(handle, |document, input| {
+                    moli_dom::accessibility::computed_accessible_name(document, input, handle)
+                })
+                .unwrap_or_default(),
+            )
+        });
+    let Some(name) = result else {
+        let message = v8str(scope, "__moli_webdriver_classic_stale_element_reference__");
+        let exception = v8::Exception::error(scope, message);
+        scope.throw_exception(exception);
+        return;
+    };
+    if let Some(value) = v8_string(scope, &name) {
+        rv.set(value.into());
+    }
 }
 
 fn host_child_frame_owner_backend_node_id_for_window_callback<'s>(

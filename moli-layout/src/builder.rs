@@ -28,8 +28,8 @@ use crate::{
 mod listbox;
 mod retained;
 pub(crate) use retained::{
-    BoxScope, InlineScope, can_retain_root, inline_update_scope, refresh_box_scope,
-    select_relayout_scope, update_layout_world,
+    BoxScope, InlineScope, can_retain_root, inline_update_scope, ordinary_block,
+    refresh_block_styles, refresh_box_scopes, select_relayout_scopes, update_layout_world,
 };
 use retained::{RestyledChildren, RetainedBoxes, can_refresh_box};
 
@@ -228,6 +228,9 @@ where
         }
         let mut world = LayoutWorld::new(root, self.source.root_is_document_element());
         world.quirks_mode = self.source.quirks_mode();
+        if !root_generates_principal_box && world.root_is_document_element {
+            world.unboxed_root_uses_dark_scheme = self.source.page_uses_dark_scheme();
+        }
         let root_box = world.root();
         if root_generates_principal_box {
             world.map_source(source_root, root_box);
@@ -464,7 +467,8 @@ where
             id
         } else {
             let style = ResolvedLayoutStyle::text_leaf_from(inherited);
-            crate::taffy_tree::NumericTree::invalidate(&mut world.numeric_tree);
+            // RetainedBoxes::finish checks new owners after whitespace
+            // normalization. A temporary text leaf need not change any link.
             world.allocate(Self::text_box(node, label, text, style, selection))
         };
         world.map_source(node, id);
@@ -509,12 +513,14 @@ where
         }
         let previous = previous.filter(|old| {
             old.element_semantics() == Some(&semantics)
-                && (semantics.replaced != Some(crate::LayoutReplacedKind::Svg)
-                    || old.replaced_context
-                        == Some(ReplacedContext::for_element(
-                            crate::LayoutReplacedKind::Svg,
-                            self.source.replaced_metrics(node),
-                        )))
+                && semantics.replaced.is_none_or(|kind| {
+                    !kind.is_viewport_owner()
+                        || old.replaced_context
+                            == Some(ReplacedContext::for_element(
+                                kind,
+                                self.source.replaced_metrics(node),
+                            ))
+                })
         });
         let styles = if let Some(old) = previous {
             self.styles.refresh_element_styles(node, &old.style)?
@@ -595,19 +601,23 @@ where
                 Ok(())
             }
             BoxParticipation::Principal => {
+                let has_eager_pseudos = before.is_some() || after.is_some();
                 if let Some(id) = reusable
                     && !self
                         .retained
                         .as_ref()
                         .is_some_and(|retained| retained.split_inline_sources.contains(&node))
-                    && !world.boxes[id].children.is_empty()
+                    // A positioned host can gain its first child via ::before
+                    // or ::after. Keep its ID so it remains the same boundary.
+                    && (!world.boxes[id].children.is_empty()
+                        || (has_eager_pseudos && style.is_absolute_positioned() && !semantics.is_replaced()))
                     && let Some(restore_item_styles) = self.restyle_existing_container(
                         world,
                         id,
                         node,
                         &semantics,
                         &style,
-                        before.is_some() || after.is_some(),
+                        has_eager_pseudos,
                     )
                 {
                     self.retained

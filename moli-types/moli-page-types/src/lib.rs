@@ -577,6 +577,54 @@ pub enum ScriptNetworkOutputItem {
 }
 
 impl ScriptNetworkOutputItem {
+    /// Release uploads from the page report after forwarding a full observation
+    /// to the inspector. Redirects can retain earlier uploads even on a final GET.
+    #[doc(hidden)]
+    pub fn discard_report_uploads(&mut self) {
+        fn has_upload(hop: &NavigationRedirect) -> bool {
+            hop.dispatched_request
+                .as_ref()
+                .is_some_and(|request| request.body.is_some())
+        }
+
+        fn clear_redirect(hop: &mut NavigationRedirect) {
+            if let Some(request) = &mut hop.dispatched_request
+                && request.body.is_some()
+            {
+                Arc::make_mut(request).body = None;
+            }
+        }
+
+        match self {
+            Self::SubresourceNetworkRecord(record) => {
+                // Keep sharing the common bodyless record with the observation.
+                if record.request_body().is_none()
+                    && !matches!(record.outcome(), SubresourceNetworkOutcome::Success { redirect_chain, .. }
+                        if redirect_chain.iter().any(has_upload))
+                {
+                    return;
+                }
+                let inner = Arc::make_mut(&mut record.inner);
+                inner.request.body = None;
+                if let SubresourceNetworkOutcome::Success { redirect_chain, .. } =
+                    &mut inner.outcome
+                {
+                    redirect_chain.iter_mut().for_each(clear_redirect);
+                }
+            }
+            Self::SubresourceRequestStarted(request) | Self::SubresourceRequestUpdated(request) => {
+                request.request.body = None;
+                if let Some(hop) = &mut request.redirect {
+                    clear_redirect(hop);
+                }
+            }
+            Self::SubresourceResponseStarted(response) => {
+                response.redirect_chain.iter_mut().for_each(clear_redirect);
+            }
+            _ => {}
+        }
+    }
+
     /// Only the optional diagnostic capture may move out of a queued network
     /// observation. Preserve the request, terminal result and streaming flags.
     #[doc(hidden)]
@@ -1117,10 +1165,7 @@ pub struct SubresourceRequestData {
     pub url: Url,
     pub method: String,
     pub headers: moli_fetch::RequestHeaders,
-    /// Text projection for protocol events, including serialized multipart forms.
-    pub body: Option<String>,
-    /// Original upload bytes when available.
-    pub body_bytes: Option<bytes::Bytes>,
+    pub body: Option<moli_fetch::RequestBody>,
     pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub cookie_report: Option<StoredCookieQueryReport>,
 }
@@ -1130,23 +1175,17 @@ impl SubresourceRequestData {
         url: Url,
         method: String,
         headers: moli_fetch::RequestHeaders,
-        body: Option<String>,
+        body: Option<moli_fetch::RequestBody>,
         cookie_report: Option<StoredCookieQueryReport>,
     ) -> Self {
-        let body_bytes = request_body_text_bytes(&body);
         Self {
             url,
             method,
             headers,
             body,
-            body_bytes,
             load_metadata: None,
             cookie_report,
         }
-    }
-
-    fn set_body_bytes(&mut self, body_bytes: Option<bytes::Bytes>) {
-        self.body_bytes = body_bytes.or_else(|| request_body_text_bytes(&self.body));
     }
 }
 
@@ -1244,7 +1283,7 @@ impl SubresourceRequestSnapshot {
         url: Url,
         method: String,
         request_headers: moli_fetch::RequestHeaders,
-        request_body: Option<String>,
+        request_body: Option<moli_fetch::RequestBody>,
         resource_type: SubresourceResourceType,
         request_initiator_type: SubresourceRequestInitiatorType,
         request_cookie_report: Option<StoredCookieQueryReport>,
@@ -1278,11 +1317,6 @@ impl SubresourceRequestSnapshot {
 
     pub fn handle(&self) -> SubresourceNetworkRequestHandle {
         self.handle
-    }
-
-    pub fn with_request_body_bytes(mut self, request_body_bytes: Option<bytes::Bytes>) -> Self {
-        self.request.set_body_bytes(request_body_bytes);
-        self
     }
 
     pub fn with_keepalive(mut self, keepalive: bool) -> Self {
@@ -1323,12 +1357,15 @@ impl SubresourceRequestSnapshot {
         &self.request.headers
     }
 
-    pub fn request_body(&self) -> Option<&str> {
-        self.request.body.as_deref()
+    pub fn request_body(&self) -> Option<&moli_fetch::RequestBody> {
+        self.request.body.as_ref()
     }
 
     pub fn request_body_bytes(&self) -> Option<&bytes::Bytes> {
-        self.request.body_bytes.as_ref()
+        self.request
+            .body
+            .as_ref()
+            .map(moli_fetch::RequestBody::bytes)
     }
 
     pub fn keepalive(&self) -> bool {
@@ -2212,7 +2249,7 @@ impl SubresourceNetworkRecord {
         url: Url,
         method: String,
         request_headers: moli_fetch::RequestHeaders,
-        request_body: Option<String>,
+        request_body: Option<moli_fetch::RequestBody>,
         resource_type: SubresourceResourceType,
         request_cookie_report: Option<StoredCookieQueryReport>,
         redirect_chain: Vec<NavigationRedirect>,
@@ -2246,7 +2283,7 @@ impl SubresourceNetworkRecord {
         url: Url,
         method: String,
         request_headers: moli_fetch::RequestHeaders,
-        request_body: Option<String>,
+        request_body: Option<moli_fetch::RequestBody>,
         resource_type: SubresourceResourceType,
         request_cookie_report: Option<StoredCookieQueryReport>,
         redirect_chain: Vec<NavigationRedirect>,
@@ -2293,7 +2330,7 @@ impl SubresourceNetworkRecord {
         url: Url,
         method: String,
         request_headers: moli_fetch::RequestHeaders,
-        request_body: Option<String>,
+        request_body: Option<moli_fetch::RequestBody>,
         resource_type: SubresourceResourceType,
         error_text: String,
     ) -> Self {
@@ -2328,13 +2365,6 @@ impl SubresourceNetworkRecord {
 
     pub fn with_request_handle(mut self, handle: SubresourceNetworkRequestHandle) -> Self {
         Arc::make_mut(&mut self.inner).request_handle = Some(handle);
-        self
-    }
-
-    pub fn with_request_body_bytes(mut self, request_body_bytes: Option<bytes::Bytes>) -> Self {
-        Arc::make_mut(&mut self.inner)
-            .request
-            .set_body_bytes(request_body_bytes);
         self
     }
 
@@ -2433,12 +2463,16 @@ impl SubresourceNetworkRecord {
         &self.inner.request.headers
     }
 
-    pub fn request_body(&self) -> Option<&str> {
-        self.inner.request.body.as_deref()
+    pub fn request_body(&self) -> Option<&moli_fetch::RequestBody> {
+        self.inner.request.body.as_ref()
     }
 
     pub fn request_body_bytes(&self) -> Option<&bytes::Bytes> {
-        self.inner.request.body_bytes.as_ref()
+        self.inner
+            .request
+            .body
+            .as_ref()
+            .map(moli_fetch::RequestBody::bytes)
     }
 
     pub fn load_metadata(&self) -> Option<moli_fetch::RequestLoadMetadata> {
@@ -2498,12 +2532,6 @@ impl SubresourceNetworkRecord {
     }
 }
 
-fn request_body_text_bytes(request_body: &Option<String>) -> Option<bytes::Bytes> {
-    request_body
-        .as_ref()
-        .map(|body| bytes::Bytes::copy_from_slice(body.as_bytes()))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSubresourceFetchInfo {
     pub internal_id: u64,
@@ -2514,8 +2542,7 @@ pub struct PendingSubresourceFetchInfo {
     pub websocket_socket_id: Option<u64>,
     pub method: String,
     pub request_headers: moli_fetch::RequestHeaders,
-    pub request_body: Option<String>,
-    pub request_body_bytes: Option<bytes::Bytes>,
+    pub request_body: Option<moli_fetch::RequestBody>,
     pub load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub resource_type: SubresourceResourceType,
     pub request_cookie_report: Option<StoredCookieQueryReport>,
@@ -2528,7 +2555,6 @@ impl PendingSubresourceFetchInfo {
             method: self.method.clone(),
             headers: self.request_headers.clone(),
             body: self.request_body.clone(),
-            body_bytes: self.request_body_bytes.clone(),
             load_metadata: self.load_metadata,
             cookie_report: self.request_cookie_report.clone(),
         }
@@ -2559,10 +2585,7 @@ impl PendingSubresourceFetchInfo {
         observed_at: Instant,
     ) -> Option<SubresourceRequestSnapshot> {
         let handle = self.network_request_handle?;
-        let mut request = self.request_data();
-        if request.body_bytes.is_none() {
-            request.body_bytes = request_body_text_bytes(&request.body);
-        }
+        let request = self.request_data();
         Some(SubresourceRequestSnapshot {
             observed_at,
             redirect: None,
@@ -3372,6 +3395,7 @@ pub struct EmulatedMediaOverrides {
     pub reduced_motion: Option<String>,
     pub reduced_transparency: Option<String>,
     pub forced_colors: Option<String>,
+    pub inverted_colors: Option<String>,
     pub contrast: Option<String>,
     pub vision_deficiency: VisionDeficiency,
     /// Emulated OS text scale, snapped to a platform scale bucket in percent.
@@ -3612,7 +3636,9 @@ pub struct ChildFrameDocumentNetworkSnapshot {
     #[serde(default)]
     pub cache_state: moli_fetch::ResponseCacheState,
     #[serde(skip)]
-    pub request_body: Option<String>,
+    pub request_body: Option<moli_fetch::RequestBody>,
+    #[serde(skip)]
+    pub request_load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     #[serde(skip)]
     pub redirect_chain: Vec<NavigationRedirect>,
     #[serde(skip)]
@@ -4371,6 +4397,7 @@ mod tests {
             from_cache: false,
             cache_state: Default::default(),
             request_body: None,
+            request_load_metadata: None,
             redirect_chain: Vec::new(),
             network_response_extra_info: None,
             network_metadata: Default::default(),
@@ -4406,6 +4433,69 @@ mod tests {
     }
 
     #[test]
+    fn report_releases_staged_and_redirect_uploads_without_changing_protocol_snapshots() {
+        let handle = SubresourceNetworkRequestHandle::new(42);
+        let bytes = bytes::Bytes::from(vec![1, 2, 3]);
+        let mut hop =
+            NavigationResponse::from_text_body(test_url("/first"), 307, vec![], String::new())
+                .head()
+                .into_redirect(
+                    test_url("/upload"),
+                    moli_fetch::RedirectSource::Network,
+                    true,
+                );
+        hop.dispatched_request = Some(Arc::new(moli_fetch::DispatchedRequest {
+            method: "POST".into(),
+            headers: vec![],
+            load_metadata: None,
+            body: Some(bytes.clone().into()),
+        }));
+        let request = SubresourceRequestSnapshot::new(
+            handle,
+            None,
+            test_url("/"),
+            test_url("/upload"),
+            "POST".into(),
+            Default::default(),
+            Some(bytes.clone().into()),
+            SubresourceResourceType::Fetch,
+            SubresourceRequestInitiatorType::Script,
+            None,
+        )
+        .with_redirect(Some(hop.clone()));
+        let mut items = [
+            ScriptNetworkOutputItem::SubresourceRequestStarted(Box::new(request.clone())),
+            ScriptNetworkOutputItem::SubresourceRequestUpdated(Box::new(request)),
+            ScriptNetworkOutputItem::SubresourceResponseStarted(Box::new(
+                SubresourceResponseStarted::new(
+                    handle,
+                    vec![hop],
+                    test_url("/upload"),
+                    200,
+                    vec![],
+                    vec![],
+                ),
+            )),
+        ];
+        let observations = items.clone();
+        for item in &mut items {
+            item.discard_report_uploads();
+        }
+        assert!(!bytes.is_unique());
+        drop(observations);
+        assert!(bytes.is_unique());
+        let ScriptNetworkOutputItem::SubresourceResponseStarted(response) = &items[2] else {
+            unreachable!()
+        };
+        let dispatched = response.redirect_chain()[0]
+            .dispatched_request
+            .as_ref()
+            .unwrap();
+        assert_eq!(dispatched.method, "POST");
+        assert!(dispatched.body.is_none());
+    }
+
+    #[test]
     fn staged_request_updates_change_final_report_without_rewriting_history() {
         let handle = SubresourceNetworkRequestHandle::new(43);
         let snapshot = |body: &str| {
@@ -4416,7 +4506,7 @@ mod tests {
                 test_url("/upload"),
                 "POST".into(),
                 Default::default(),
-                Some(body.into()),
+                Some(body.to_owned().into()),
                 SubresourceResourceType::Fetch,
                 SubresourceRequestInitiatorType::Script,
                 None,
@@ -4445,7 +4535,10 @@ mod tests {
                 ),
             )),
         ]));
-        assert_eq!(initial.request_body(), Some("before"));
+        assert_eq!(
+            initial.request_body().map(|body| body.text()).as_deref(),
+            Some("before")
+        );
         let [record] = report.subresource_network_records() else {
             panic!("one request must produce one report record")
         };
@@ -4480,12 +4573,14 @@ mod tests {
             test_url("/image.png"),
             "POST".to_owned(),
             Vec::new().into(),
-            Some("upload preview".to_owned()),
+            Some(
+                moli_fetch::RequestBody::from(bytes::Bytes::from_static(&[0, 0xff]))
+                    .with_text(Some("upload preview".into())),
+            ),
             SubresourceResourceType::Image,
             SubresourceRequestInitiatorType::Parser,
             None,
         )
-        .with_request_body_bytes(Some(bytes::Bytes::from_static(&[0, 0xff])))
         .with_load_metadata(load_metadata);
         let response = SubresourceResponseStarted::new(
             handle,

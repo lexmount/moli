@@ -9,57 +9,16 @@ use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleO
 use moli_webapi::svg_values::matrix::SvgMatrixOwnerHooks;
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
-const SVG_RECT_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
-    ("x", "0"),
-    ("y", "0"),
-    ("width", "0"),
-    ("height", "0"),
-    ("rx", "0"),
-    ("ry", "0"),
-];
-const SVG_CIRCLE_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] =
-    &[("cx", "0"), ("cy", "0"), ("r", "0")];
-const SVG_ELLIPSE_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] =
-    &[("cx", "0"), ("cy", "0"), ("rx", "0"), ("ry", "0")];
-const SVG_LINE_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] =
-    &[("x1", "0"), ("y1", "0"), ("x2", "0"), ("y2", "0")];
-const SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] =
-    &[("x", "0"), ("y", "0"), ("width", "0"), ("height", "0")];
-const SVG_FILTER_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
-    ("x", "-10%"),
-    ("y", "-10%"),
-    ("width", "120%"),
-    ("height", "120%"),
-];
-const SVG_FILTER_PRIMITIVE_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
-    ("x", "0%"),
-    ("y", "0%"),
-    ("width", "100%"),
-    ("height", "100%"),
-];
-const SVG_LINEAR_GRADIENT_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] =
-    &[("x1", "0%"), ("y1", "0%"), ("x2", "100%"), ("y2", "0%")];
-const SVG_RADIAL_GRADIENT_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
-    ("cx", "50%"),
-    ("cy", "50%"),
-    ("r", "50%"),
-    ("fx", "50%"),
-    ("fy", "50%"),
-    ("fr", "0%"),
-];
-const SVG_MARKER_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
-    ("refX", "0"),
-    ("refY", "0"),
-    ("markerWidth", "3"),
-    ("markerHeight", "3"),
-];
-const SVG_SVG_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
-    ("x", "0"),
-    ("y", "0"),
-    ("width", "100%"),
-    ("height", "100%"),
-];
-const SVG_TEXT_PATH_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[("startOffset", "0")];
+const SVG_RECT_ANIMATED_LENGTH_ATTRIBUTES: &[&str] = &["x", "y", "width", "height", "rx", "ry"];
+const SVG_CIRCLE_ANIMATED_LENGTH_ATTRIBUTES: &[&str] = &["cx", "cy", "r"];
+const SVG_ELLIPSE_ANIMATED_LENGTH_ATTRIBUTES: &[&str] = &["cx", "cy", "rx", "ry"];
+const SVG_LINE_ANIMATED_LENGTH_ATTRIBUTES: &[&str] = &["x1", "y1", "x2", "y2"];
+const SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES: &[&str] = &["x", "y", "width", "height"];
+const SVG_RADIAL_GRADIENT_ANIMATED_LENGTH_ATTRIBUTES: &[&str] =
+    &["cx", "cy", "r", "fx", "fy", "fr"];
+const SVG_MARKER_ANIMATED_LENGTH_ATTRIBUTES: &[&str] =
+    &["refX", "refY", "markerWidth", "markerHeight"];
+const SVG_TEXT_PATH_ANIMATED_LENGTH_ATTRIBUTES: &[&str] = &["startOffset"];
 const SVG_LENGTH_ACCESSOR_NAMES: &[&str] = &[
     "unitType",
     "value",
@@ -130,15 +89,11 @@ const SVG_ANIMATED_POINTS_PROPERTIES: &[(&str, &str, bool)] = &[
 
 pub(super) fn svg_element_owner_svg_element_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Ok((runtime_ptr, handle)) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(
-            scope,
-            instance.target(),
-        )
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, args.this())
     else {
         webidl::throw_type_error(
             scope,
@@ -260,6 +215,10 @@ pub(super) fn svg_fit_to_view_box_getter<'s>(
     if !require_svg_fit_to_view_box_receiver(scope, owner, member) {
         return;
     }
+    let Some(context) = owner.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let (slot, value) = match member {
         "viewBox" => {
             let slot = SVG_FIT_VIEW_BOX_SLOT;
@@ -302,13 +261,12 @@ pub(super) fn svg_fit_to_view_box_getter<'s>(
 
 pub(super) fn svg_element_class_name_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_animated_string_attribute_getter(
         scope,
-        instance.target(),
+        args.this(),
         rv,
         SVG_ELEMENT_CLASS_NAME_SLOT,
         "class",
@@ -332,26 +290,24 @@ pub(super) fn svg_a_target_getter<'s>(
 
 pub(super) fn svg_uri_href_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    svg_animated_string_attribute_getter(scope, instance.target(), rv, SVG_URI_HREF_SLOT, "href");
+    svg_animated_string_attribute_getter(scope, args.this(), rv, SVG_URI_HREF_SLOT, "href");
 }
 
 pub(super) fn svg_mpath_href_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    // The binding checks the concrete receiver in the callee realm; its
-    // cached SVGAnimatedString belongs to the element's realm.
-    let Some(context) = instance.target().get_creation_context(scope) else {
+    // Enter the element's realm after the callee checks the receiver.
+    // The cached SVGAnimatedString belongs to that realm.
+    let Some(context) = args.this().get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    svg_uri_href_getter(scope, instance, args, rv);
+    svg_uri_href_getter(scope, args, rv);
 }
 
 pub(super) fn svg_fe_convolve_matrix_preserve_alpha_getter<'s>(
@@ -509,7 +465,7 @@ pub(super) fn svg_filter_animated_length_getter<'s>(
         instance.target(),
         &args,
         rv,
-        SVG_FILTER_ANIMATED_LENGTH_ATTRIBUTES,
+        SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
         "SVGFilterElement animated length attributes",
     );
 }
@@ -525,7 +481,7 @@ pub(super) fn svg_filter_primitive_animated_length_getter<'s>(
         instance.target(),
         &args,
         rv,
-        SVG_FILTER_PRIMITIVE_ANIMATED_LENGTH_ATTRIBUTES,
+        SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
         "SVGFilterPrimitiveStandardAttributes animated length attributes",
     );
 }
@@ -557,7 +513,7 @@ pub(super) fn svg_linear_gradient_animated_length_getter<'s>(
         instance.target(),
         &args,
         rv,
-        SVG_LINEAR_GRADIENT_ANIMATED_LENGTH_ATTRIBUTES,
+        SVG_LINE_ANIMATED_LENGTH_ATTRIBUTES,
         "SVGLinearGradientElement animated length attributes",
     );
 }
@@ -605,7 +561,7 @@ pub(super) fn svg_mask_animated_length_getter<'s>(
         instance.target(),
         &args,
         rv,
-        SVG_FILTER_ANIMATED_LENGTH_ATTRIBUTES,
+        SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
         "SVGMaskElement animated length attributes",
     );
 }
@@ -621,7 +577,7 @@ pub(super) fn svg_svg_animated_length_getter<'s>(
         instance.target(),
         &args,
         rv,
-        SVG_SVG_ANIMATED_LENGTH_ATTRIBUTES,
+        SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
         "SVGSVGElement animated length attributes",
     );
 }
@@ -647,14 +603,14 @@ fn svg_element_animated_length_getter<'s>(
     owner: v8::Local<'s, v8::Object>,
     args: &v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
-    attributes: &'static [(&'static str, &'static str)],
+    attributes: &'static [&'static str],
     label: &'static str,
 ) {
-    let Some((name, initial_value)) = callback_data_item(scope, args, attributes, label) else {
+    let Some(name) = callback_data_item(scope, args, attributes, label) else {
         rv.set_undefined();
         return;
     };
-    svg_animated_length_attribute_getter(scope, owner, rv, name, initial_value);
+    svg_animated_length_attribute_getter(scope, owner, rv, name);
 }
 
 fn svg_animated_length_attribute_getter<'s>(
@@ -662,28 +618,19 @@ fn svg_animated_length_attribute_getter<'s>(
     owner: v8::Local<'s, v8::Object>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
     name: &'static str,
-    initial_value: &'static str,
 ) {
     let Some(context) = owner.get_creation_context(scope) else {
         return;
     };
-    // Registered native Proxies share their target's cache and producer realm.
+    // Allocate cached values in the element's realm even for borrowed getters.
     let scope = &mut v8::ContextScope::new(scope, context);
     let slot = svg_animated_length_attribute_slot(name);
     if let Some(value) = get_private_value(scope, owner, slot) {
-        if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_length_from_owner_attribute(
-                scope,
-                object,
-                owner,
-                name,
-                initial_value,
-            );
-        }
+        // baseVal and animVal synchronize lazily when their fields are read.
         rv.set(value);
         return;
     }
-    let value = build_svg_animated_length_for_attribute(scope, owner, name, initial_value);
+    let value = build_svg_animated_length_for_attribute(scope, owner, name);
     set_private_value(scope, owner, slot, value.into());
     rv.set(value.into());
 }
@@ -735,13 +682,10 @@ pub(super) fn svg_marker_orient_angle_getter<'s>(
     };
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(value) = get_private_value(scope, owner, SVG_MARKER_ORIENT_ANGLE_SLOT) {
-        if let Ok(animated) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_angle_from_owner_attribute(scope, animated, owner, "orient");
-        }
         rv.set(value);
         return;
     }
-    let value = build_svg_animated_angle_for_attribute(scope, owner, "orient");
+    let value = build_svg_animated_angle(scope, owner);
     set_private_value(scope, owner, SVG_MARKER_ORIENT_ANGLE_SLOT, value.into());
     rv.set(value.into());
 }
@@ -792,10 +736,7 @@ pub(super) fn svg_marker_set_orient_to_angle_callback<'s>(
         );
         return;
     };
-    let angle = angle.target();
-    sync_svg_angle_from_owner_attribute(scope, angle);
-    let value = svg_angle_string_slot(scope, angle, SVG_ANGLE_VALUE_AS_STRING_SLOT)
-        .unwrap_or_else(|| "0".to_owned());
+    let value = svg_angle_value(scope, angle.target()).serialize();
     if set_svg_marker_orient_attribute(scope, instance.target(), "setOrientToAngle", &value) {
         rv.set_undefined();
     }
@@ -803,13 +744,12 @@ pub(super) fn svg_marker_set_orient_to_angle_callback<'s>(
 
 pub(super) fn svg_graphics_transform_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_transform_attribute_getter(
         scope,
-        instance.target(),
+        args.this(),
         rv,
         SVG_GRAPHICS_TRANSFORM_SLOT,
         "transform",
@@ -818,7 +758,6 @@ pub(super) fn svg_graphics_transform_getter<'s>(
 
 pub(super) fn svg_test_string_list_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -831,7 +770,7 @@ pub(super) fn svg_test_string_list_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = instance.target();
+    let receiver = args.this();
     let Some(context) = receiver.get_creation_context(scope) else {
         return;
     };
@@ -865,13 +804,12 @@ pub(super) fn svg_pattern_transform_getter<'s>(
 
 pub(super) fn svg_gradient_transform_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_transform_attribute_getter(
         scope,
-        instance.target(),
+        args.this(),
         rv,
         SVG_GRADIENT_TRANSFORM_SLOT,
         "gradientTransform",
@@ -890,9 +828,6 @@ pub(super) fn svg_transform_attribute_getter<'s>(
     };
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(value) = get_private_value(scope, owner, slot) {
-        if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_transform_list_from_owner_attribute(scope, object, owner, attribute);
-        }
         rv.set(value);
         return;
     }
@@ -903,23 +838,19 @@ pub(super) fn svg_transform_attribute_getter<'s>(
 
 pub(super) fn svg_geometry_path_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let owner = instance.target();
+    let owner = args.this();
     let Some(context) = owner.get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(value) = get_private_value(scope, owner, SVG_GEOMETRY_PATH_LENGTH_SLOT) {
-        if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_number_from_owner_attribute(scope, object, owner, "pathLength");
-        }
         rv.set(value);
         return;
     }
-    let value = build_svg_animated_number_for_attribute(scope, owner, "pathLength");
+    let value = build_svg_animated_number(scope, owner);
     set_private_value(scope, owner, SVG_GEOMETRY_PATH_LENGTH_SLOT, value.into());
     rv.set(value.into());
 }
@@ -981,16 +912,14 @@ pub(super) fn svg_animated_points_getter<'s>(
 
 pub(super) fn svg_text_content_text_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    svg_animated_length_attribute_getter(scope, instance.target(), rv, "textLength", "0");
+    svg_animated_length_attribute_getter(scope, args.this(), rv, "textLength");
 }
 
 pub(super) fn svg_element_animated_enumeration_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1003,15 +932,12 @@ pub(super) fn svg_element_animated_enumeration_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let holder = instance.target();
+    let holder = args.this();
     let Some(context) = holder.get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(value) = get_private_value(scope, holder, property.cache_slot) {
-        if let Ok(animated) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_enumeration_from_owner_attribute(scope, animated);
-        }
         rv.set(value);
         return;
     }
@@ -1042,9 +968,6 @@ pub(super) fn svg_element_animated_number_getter<'s>(
     let scope = &mut v8::ContextScope::new(scope, context);
     let cache_slot = svg_animated_number_cache_slot(property);
     if let Some(value) = get_private_value(scope, holder, &cache_slot) {
-        if let Ok(animated) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_number_from_property(scope, animated);
-        }
         rv.set(value);
         return;
     }
@@ -1087,7 +1010,6 @@ pub(super) fn svg_element_animated_integer_getter<'s>(
 
 pub(super) fn svg_text_positioning_list_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1100,7 +1022,7 @@ pub(super) fn svg_text_positioning_list_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = instance.target();
+    let receiver = args.this();
     let Some(context) = receiver.get_creation_context(scope) else {
         return;
     };
@@ -1495,24 +1417,24 @@ pub(super) fn svg_length_getter<'s>(
     sync_svg_length_from_owner_attribute(scope, length);
     match name {
         "unitType" => {
-            let value = svg_length_number_slot(scope, length, SVG_LENGTH_UNIT_TYPE_SLOT)
-                .unwrap_or(SVG_LENGTH_TYPE_NUMBER as f64);
-            rv.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
+            let unit = svg_length_unit_slot(scope, length);
+            rv.set(v8::Integer::new_from_unsigned(scope, svg_length_unit_type(unit)).into());
         }
         "value" => {
             let value = svg_length_value_in_user_units(scope, length);
             rv.set(v8::Number::new(scope, f64::from(value as f32)).into());
         }
         "valueInSpecifiedUnits" => {
-            let value =
-                svg_length_number_slot(scope, length, SVG_LENGTH_VALUE_IN_SPECIFIED_UNITS_SLOT)
-                    .unwrap_or(0.0);
+            let value = svg_number_slot(scope, length, SVG_LENGTH_VALUE_IN_SPECIFIED_UNITS_SLOT)
+                .unwrap_or(0.0);
             rv.set(v8::Number::new(scope, f64::from(value as f32)).into());
         }
         "valueAsString" => {
+            let value = svg_specified_length(scope, length).serialize();
             rv.set(
-                get_private_value(scope, length, SVG_LENGTH_VALUE_AS_STRING_SLOT)
-                    .unwrap_or_else(|| v8str(scope, "0").into()),
+                v8_string(scope, &value)
+                    .unwrap_or_else(|| v8str(scope, "0"))
+                    .into(),
             );
         }
         _ => rv.set_undefined(),
@@ -1534,30 +1456,41 @@ pub(super) fn svg_angle_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let angle = instance.target();
-    sync_svg_angle_from_owner_attribute(scope, angle);
+    let value = svg_angle_value(scope, instance.target());
     match name {
         "unitType" => {
-            let value = svg_angle_number_slot(scope, angle, SVG_ANGLE_UNIT_TYPE_SLOT)
-                .unwrap_or(SVG_ANGLE_TYPE_UNSPECIFIED as f64);
-            rv.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
+            rv.set(v8::Integer::new_from_unsigned(scope, svg_angle_unit_type(value.unit)).into())
         }
-        "value" => {
-            let value = svg_angle_number_slot(scope, angle, SVG_ANGLE_VALUE_SLOT).unwrap_or(0.0);
-            rv.set(v8::Number::new(scope, value).into());
-        }
+        "value" => rv.set(v8::Number::new(scope, f64::from(value.degrees_as_float())).into()),
         "valueInSpecifiedUnits" => {
-            let value =
-                svg_angle_number_slot(scope, angle, SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT)
-                    .unwrap_or(0.0);
-            rv.set(v8::Number::new(scope, value).into());
+            rv.set(v8::Number::new(scope, f64::from(value.specified)).into())
+        }
+        "valueAsString" if value.unit == Some(SvgAngleUnit::Turns) => {
+            rv.set(v8str(scope, "0").into())
         }
         "valueAsString" => rv.set(
-            get_private_value(scope, angle, SVG_ANGLE_VALUE_AS_STRING_SLOT)
-                .unwrap_or_else(|| v8str(scope, "0").into()),
+            v8_string(scope, &value.serialize())
+                .unwrap_or_else(|| v8str(scope, "0"))
+                .into(),
         ),
         _ => rv.set_undefined(),
     }
+}
+
+fn svg_angle_is_read_only<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    angle: v8::Local<'s, v8::Object>,
+) -> bool {
+    if get_private_value(scope, angle, SVG_ANGLE_READ_ONLY_SLOT).is_some_and(|v| v.is_true()) {
+        throw_dom_exception(
+            scope,
+            "NoModificationAllowedError",
+            7,
+            "The SVG angle is read-only.",
+        );
+        return true;
+    }
+    false
 }
 
 pub(super) fn svg_angle_setter<'s>(
@@ -1576,18 +1509,11 @@ pub(super) fn svg_angle_setter<'s>(
     };
     let angle = instance.target();
     if svg_angle_is_read_only(scope, angle) {
-        throw_dom_exception(
-            scope,
-            "NoModificationAllowedError",
-            7,
-            "The SVG angle is read-only.",
-        );
         return;
     }
-    sync_svg_angle_from_owner_attribute(scope, angle);
     match name {
         "value" | "valueInSpecifiedUnits" => {
-            let value = match webidl::convert::<webidl::Double>(
+            let value = match webidl::convert::<webidl::Float>(
                 scope,
                 args.get(0),
                 webidl::Context::member("SVGAngle", name),
@@ -1598,11 +1524,13 @@ pub(super) fn svg_angle_setter<'s>(
                     return;
                 }
             };
+            let mut parsed = svg_angle_value(scope, angle);
             if name == "value" {
-                set_svg_angle_value_degrees(scope, angle, value);
+                parsed.set_degrees(f64::from(value));
             } else {
-                set_svg_angle_value_in_specified_units(scope, angle, value);
+                parsed.specified = value;
             }
+            set_svg_angle_value(scope, angle, SvgMarkerOrient::Angle(parsed));
         }
         "valueAsString" => {
             let value = match webidl::convert::<webidl::DomString>(
@@ -1616,15 +1544,17 @@ pub(super) fn svg_angle_setter<'s>(
                     return;
                 }
             };
-            let Some(parsed) = parse_svg_angle_value(&value) else {
+            // Turns are valid only on the orient content attribute.
+            let Some(parsed) = SvgMarkerOrient::parse(&value)
+                .filter(|orient| orient.angle().unit != Some(SvgAngleUnit::Turns))
+            else {
                 throw_dom_exception(scope, "SyntaxError", 12, "Invalid SVG angle value.");
                 return;
             };
-            set_svg_angle_parsed_value(scope, angle, &parsed);
+            set_svg_angle_value(scope, angle, parsed);
         }
-        _ => return,
+        _ => (),
     }
-    reflect_svg_angle_to_owner_attribute(scope, angle);
 }
 
 pub(super) fn svg_length_setter<'s>(
@@ -1662,7 +1592,9 @@ pub(super) fn svg_length_setter<'s>(
             if name == "value" {
                 set_svg_length_value_in_user_units(scope, length, value);
             } else {
-                set_svg_length_value_in_specified_units(scope, length, value);
+                let unit = svg_length_unit_slot(scope, length);
+                let specified = SvgLength::from_webidl(f64::from(value), unit);
+                set_svg_length_from_specified_units(scope, length, specified);
             }
             reflect_svg_length_to_owner_attribute(scope, length);
             reflect_svg_value_list_item_to_owner_list(scope, length, SvgListKind::Length);
@@ -1683,11 +1615,11 @@ pub(super) fn svg_length_setter<'s>(
             if !require_writable_svg_length(scope, length) {
                 return;
             }
-            let Some(parsed) = parse_svg_length_value(&string_value) else {
+            let Some(parsed) = svg_geometry::parse_length(&string_value) else {
                 throw_dom_exception(scope, "SyntaxError", 12, "Invalid SVG length value.");
                 return;
             };
-            set_svg_length_parsed_value(scope, length, parsed);
+            set_svg_length_from_specified_units(scope, length, parsed);
             reflect_svg_length_to_owner_attribute(scope, length);
             reflect_svg_value_list_item_to_owner_list(scope, length, SvgListKind::Length);
         }
@@ -1699,9 +1631,7 @@ fn require_writable_svg_length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     length: v8::Local<'s, v8::Object>,
 ) -> bool {
-    if get_private_value(scope, length, SVG_LENGTH_READ_ONLY_SLOT)
-        .is_some_and(|value| value.is_true())
-    {
+    if svg_value_list_item_is_read_only(scope, length, SvgListKind::Length) {
         throw_dom_exception(
             scope,
             "NoModificationAllowedError",
@@ -1742,7 +1672,7 @@ pub(super) fn svg_number_setter<'s>(
         }
     };
     let number = instance.target();
-    if get_private_value(scope, number, SVG_NUMBER_READ_ONLY_SLOT).is_some_and(|v| v.is_true()) {
+    if svg_value_list_item_is_read_only(scope, number, SvgListKind::Number) {
         throw_dom_exception(
             scope,
             "NoModificationAllowedError",
@@ -1766,29 +1696,17 @@ pub(super) fn svg_animated_number_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(name) = callback_data_item(
+    if callback_data_item(
         scope,
         &args,
         SVG_ANIMATED_ACCESSOR_NAMES,
         "SVGAnimatedNumber attributes",
-    ) else {
-        rv.set_undefined();
+    )
+    .is_none()
+    {
         return;
-    };
-    let animated = instance.target();
-    let slot = match name {
-        "baseVal" => SVG_ANIMATED_NUMBER_BASE_VAL_SLOT,
-        "animVal" => SVG_ANIMATED_NUMBER_ANIM_VAL_SLOT,
-        _ => {
-            rv.set_undefined();
-            return;
-        }
-    };
-    sync_svg_animated_number_from_stored_owner_attribute(scope, animated);
-    let initial_value = svg_animated_number_property_for_object(scope, animated)
-        .map(|property| property.initial_value)
-        .unwrap_or_default();
-    let value = svg_number_slot(scope, animated, slot).unwrap_or(initial_value);
+    }
+    let value = svg_animated_number_value(scope, instance.target()).unwrap_or_default();
     rv.set(v8::Number::new(scope, f64::from(value as f32)).into());
 }
 
@@ -1858,33 +1776,23 @@ pub(super) fn svg_animated_number_list_getter<'s>(
 pub(super) fn svg_animated_enumeration_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(name) = callback_data_item(
-        scope,
-        &args,
-        SVG_ANIMATED_ACCESSOR_NAMES,
-        "SVGAnimatedEnumeration attributes",
-    ) else {
-        rv.set_undefined();
+    let Some((owner, property)) = svg_animated_enumeration_property(scope, instance.target())
+    else {
         return;
     };
-    let receiver = instance.target();
-    let slot = match name {
-        "baseVal" => SVG_ANIMATED_ENUMERATION_BASE_VAL_SLOT,
-        "animVal" => SVG_ANIMATED_ENUMERATION_ANIM_VAL_SLOT,
-        _ => {
-            rv.set_undefined();
-            return;
-        }
-    };
-    sync_svg_animated_enumeration_from_owner_attribute(scope, receiver);
-    let initial_value = svg_animated_enumeration_property(scope, receiver)
-        .map(|property| property.initial_value)
-        .unwrap_or(SVG_LENGTH_ADJUST_SPACING);
-    let value = svg_length_number_slot(scope, receiver, slot).unwrap_or(initial_value as f64);
-    rv.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
+    let value = svg_owner_attribute_value(scope, owner, property.attribute)
+        .as_deref()
+        .and_then(|raw| {
+            property
+                .values
+                .iter()
+                .find_map(|&(name, id)| (name == raw).then_some(id))
+        })
+        .unwrap_or(property.initial_value);
+    rv.set(v8::Integer::new_from_unsigned(scope, value).into());
 }
 
 pub(super) fn svg_animated_enumeration_setter<'s>(
@@ -1909,19 +1817,22 @@ pub(super) fn svg_animated_enumeration_setter<'s>(
     };
     let receiver = instance.target();
     let value = u32::from(parsed.value);
-    let Some(property) = svg_animated_enumeration_property(scope, receiver) else {
+    let Some((owner, property)) = svg_animated_enumeration_property(scope, receiver) else {
         webidl::throw_type_error(
             scope,
             "SVGAnimatedEnumeration has no enumeration definition.",
         );
         return;
     };
-    if serialize_svg_animated_enumeration(property.kind, value).is_none() {
+    let Some(name) = property
+        .values
+        .iter()
+        .find_map(|&(name, id)| (id == value).then_some(name))
+    else {
         webidl::throw_type_error(scope, "Invalid SVGAnimatedEnumeration value.");
         return;
-    }
-    set_svg_animated_enumeration_values(scope, receiver, value);
-    reflect_svg_animated_enumeration_to_owner_attribute(scope, receiver);
+    };
+    set_svg_owner_attribute_value(scope, owner, property.attribute, name);
 }
 
 pub(super) fn svg_animated_number_setter<'s>(
@@ -1953,8 +1864,7 @@ pub(super) fn svg_animated_number_setter<'s>(
             return;
         }
     };
-    set_svg_animated_number_values(scope, animated, value);
-    reflect_svg_animated_number_to_owner_attribute(scope, animated);
+    reflect_svg_animated_number_to_owner_attribute(scope, animated, value);
 }
 
 pub(super) fn svg_animated_integer_setter<'s>(
@@ -2379,9 +2289,13 @@ fn svg_value_list_kind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
 ) -> Option<SvgListKind> {
-    if web_api_interfaces::SVGLengthList::is_instance(scope, list) {
+    let instance = WebApiInstance::from_object(scope, list);
+    if instance.is_some_and(|i| i.implements(scope, web_api_interfaces::SVGLengthList::DESCRIPTOR))
+    {
         Some(SvgListKind::Length)
-    } else if web_api_interfaces::SVGNumberList::is_instance(scope, list) {
+    } else if instance
+        .is_some_and(|i| i.implements(scope, web_api_interfaces::SVGNumberList::DESCRIPTOR))
+    {
         Some(SvgListKind::Number)
     } else if get_private_value(scope, list, SVG_POINT_LIST_ITEMS_SLOT).is_some() {
         Some(SvgListKind::Point)
@@ -3125,22 +3039,7 @@ fn prepare_transform_matrix_write<'s>(
         );
         return false;
     }
-    // A conversion hook may have replaced the attribute before the write.
-    if let Some(owner) = get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ELEMENT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        && let Some(attribute) =
-            get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ATTRIBUTE_SLOT)
-                .and_then(|value| value.to_string(scope))
-                .map(|value| value.to_rust_string_lossy(scope))
-    {
-        let raw = svg_owner_attribute_value(scope, owner, &attribute);
-        let value = raw.as_deref().unwrap_or_default();
-        if svg_transform_list_synced_attribute_value(scope, list).as_deref() != Some(value) {
-            let items = build_svg_transform_list_items_from_attribute(scope, raw.as_deref());
-            set_svg_transform_list_items(scope, list, items);
-            set_svg_transform_list_synced_attribute_value(scope, list, value);
-        }
-    }
+    sync_svg_transform_list(scope, list);
     true
 }
 
@@ -3158,11 +3057,26 @@ pub(super) fn svg_transform_set_matrix_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(components) = svg_dom_matrix_2d_init_arg(scope, &args, "SVGTransform.setMatrix")
+    let Some(init) = super::super::geometry_runtime::dom_matrix_2d_init_dictionary_arg(
+        scope,
+        &args,
+        0,
+        "SVGTransform.setMatrix",
+    ) else {
+        return;
+    };
+    // Web IDL reads the dictionary before the operation checks writability.
+    // Conflicting aliases are diagnosed only when setting a writable matrix.
+    let transform = instance.target();
+    if !prepare_transform_matrix_write(scope, transform) {
+        return;
+    }
+    let Some([a, b, c, d, e, f]) =
+        super::super::geometry_runtime::validated_dom_matrix_2d_init(scope, &init)
     else {
         return;
     };
-    commit_transform_matrix_write(scope, instance.target(), components);
+    commit_transform_matrix_write(scope, transform, SvgMatrixComponents { a, b, c, d, e, f });
     rv.set_undefined();
 }
 
@@ -3212,7 +3126,7 @@ pub(super) fn svg_svg_element_create_length_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if require_svg_svg_element_receiver(scope, instance.target(), "createSVGLength") {
-        rv.set(build_svg_length(scope, 0.0).into());
+        rv.set(build_svg_length(scope, SvgLength::default()).into());
     }
 }
 
@@ -3234,7 +3148,7 @@ pub(super) fn svg_svg_element_create_angle_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if require_svg_svg_element_receiver(scope, instance.target(), "createSVGAngle") {
-        rv.set(build_svg_angle(scope).into());
+        rv.set(build_svg_angle(scope, false).into());
     }
 }
 
@@ -3442,7 +3356,7 @@ pub(super) fn svg_length_new_value_specified_units_callback<'s>(
     if !require_writable_svg_length(scope, length) {
         return;
     }
-    if !svg_length_unit_type_is_supported(parsed.unit_type as u32) {
+    let Some(unit) = svg_length_unit_from_type(u32::from(parsed.unit_type)) else {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3450,8 +3364,9 @@ pub(super) fn svg_length_new_value_specified_units_callback<'s>(
             "The SVG length unit type is not supported.",
         );
         return;
-    }
-    set_svg_length_numeric_value(scope, length, parsed.value, parsed.unit_type as u32);
+    };
+    let specified = SvgLength::from_webidl(f64::from(parsed.value), unit);
+    set_svg_length_from_specified_units(scope, length, specified);
     reflect_svg_length_to_owner_attribute(scope, length);
     reflect_svg_value_list_item_to_owner_list(scope, length, SvgListKind::Length);
     rv.set_undefined();
@@ -3465,19 +3380,14 @@ pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
 ) {
     let angle = instance.target();
     if svg_angle_is_read_only(scope, angle) {
-        throw_dom_exception(
-            scope,
-            "NoModificationAllowedError",
-            7,
-            "The SVG angle is read-only.",
-        );
         return;
     }
     let Some(parsed) = webidl::parse_args::<SvgAngleNewValueSpecifiedUnitsArgs>(scope, &args)
     else {
         return;
     };
-    if !set_svg_angle_new_value(scope, angle, parsed.unit_type as u32, parsed.value) {
+    let unit_type = u32::from(parsed.unit_type);
+    if !(SVG_ANGLE_TYPE_UNSPECIFIED..=SVG_ANGLE_TYPE_GRAD).contains(&unit_type) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3486,7 +3396,14 @@ pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
         );
         return;
     }
-    reflect_svg_angle_to_owner_attribute(scope, angle);
+    set_svg_angle_value(
+        scope,
+        angle,
+        SvgMarkerOrient::Angle(SvgAngleValue {
+            unit: svg_angle_unit(unit_type),
+            specified: parsed.value,
+        }),
+    );
     rv.set_undefined();
 }
 
@@ -3505,7 +3422,7 @@ pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
     if !require_writable_svg_length(scope, length) {
         return;
     }
-    if !svg_length_unit_type_is_supported(parsed.unit_type as u32) {
+    let Some(unit) = svg_length_unit_from_type(u32::from(parsed.unit_type)) else {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3513,8 +3430,8 @@ pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
             "The SVG length unit type is not supported.",
         );
         return;
-    }
-    if !convert_svg_length_to_unit(scope, length, parsed.unit_type as u32) {
+    };
+    if !convert_svg_length_to_unit(scope, length, unit) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3528,10 +3445,6 @@ pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
     rv.set_undefined();
 }
 
-fn svg_length_unit_type_is_supported(unit_type: u32) -> bool {
-    (SVG_LENGTH_TYPE_NUMBER..=SVG_LENGTH_TYPE_PC).contains(&unit_type)
-}
-
 pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
@@ -3540,20 +3453,14 @@ pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
 ) {
     let angle = instance.target();
     if svg_angle_is_read_only(scope, angle) {
-        throw_dom_exception(
-            scope,
-            "NoModificationAllowedError",
-            7,
-            "The SVG angle is read-only.",
-        );
         return;
     }
-    sync_svg_angle_from_owner_attribute(scope, angle);
     let Some(parsed) = webidl::parse_args::<SvgAngleConvertToSpecifiedUnitsArgs>(scope, &args)
     else {
         return;
     };
-    if !convert_svg_angle_to_unit(scope, angle, parsed.unit_type as u32) {
+    let unit_type = u32::from(parsed.unit_type);
+    if !(SVG_ANGLE_TYPE_UNSPECIFIED..=SVG_ANGLE_TYPE_GRAD).contains(&unit_type) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3562,17 +3469,21 @@ pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
         );
         return;
     }
-    reflect_svg_angle_to_owner_attribute(scope, angle);
+    let mut value = SvgAngleValue {
+        unit: svg_angle_unit(unit_type),
+        specified: 0.0,
+    };
+    value.set_degrees(svg_angle_value(scope, angle).degrees());
+    set_svg_angle_value(scope, angle, SvgMarkerOrient::Angle(value));
     rv.set_undefined();
 }
 
 pub(super) fn svg_graphics_get_bbox_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let bbox = svg_graphics_bounding_box(scope, receiver).unwrap_or(SvgGeometryBox {
         x: 0.0,
         y: 0.0,
@@ -3584,20 +3495,18 @@ pub(super) fn svg_graphics_get_bbox_callback<'s>(
 
 pub(super) fn svg_graphics_get_ctm_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(svg_graphics_matrix(scope, instance.target(), false));
+    rv.set(svg_graphics_matrix(scope, args.this(), false));
 }
 
 pub(super) fn svg_graphics_get_screen_ctm_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(svg_graphics_matrix(scope, instance.target(), true));
+    rv.set(svg_graphics_matrix(scope, args.this(), true));
 }
 
 fn svg_graphics_matrix<'s>(
@@ -3633,11 +3542,10 @@ fn svg_graphics_matrix<'s>(
 
 pub(super) fn svg_geometry_is_point_in_fill_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let Some(point) =
         optional_dom_point_init_arg(scope, &args, 0, "SVGGeometryElement.isPointInFill")
     else {
@@ -3650,11 +3558,10 @@ pub(super) fn svg_geometry_is_point_in_fill_callback<'s>(
 
 pub(super) fn svg_geometry_is_point_in_stroke_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let Some(point) =
         optional_dom_point_init_arg(scope, &args, 0, "SVGGeometryElement.isPointInStroke")
     else {
@@ -3667,11 +3574,10 @@ pub(super) fn svg_geometry_is_point_in_stroke_callback<'s>(
 
 pub(super) fn svg_geometry_get_total_length_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let length = svg_geometry_segments(scope, receiver)
         .iter()
         .fold(0.0, |total, segment| total + segment.length());
@@ -3680,11 +3586,10 @@ pub(super) fn svg_geometry_get_total_length_callback<'s>(
 
 pub(super) fn svg_geometry_get_point_at_length_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let Some(parsed) = webidl::parse_args::<SvgGeometryPointAtLengthArgs>(scope, &args) else {
         return;
     };
@@ -3704,15 +3609,11 @@ pub(super) fn svg_geometry_get_point_at_length_callback<'s>(
 
 pub(super) fn svg_text_content_get_number_of_chars_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Ok((runtime, handle)) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(
-            scope,
-            instance.target(),
-        )
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, args.this())
     else {
         rv.set_uint32(0);
         return;
@@ -3729,31 +3630,28 @@ pub(super) fn svg_text_content_get_number_of_chars_callback<'s>(
 
 pub(super) fn svg_text_content_get_computed_text_length_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = crate::native_bridge::node_runtime_and_handle_from_object_or_detached(
-        scope,
-        instance.target(),
-    )
-    .ok()
-    .and_then(|(runtime, handle)| {
-        let runtime = unsafe { &*runtime };
-        if let Some(advance) = runtime
-            .retained_svg_dom_metrics(handle, true)
-            .and_then(|metrics| metrics.text_advance)
-        {
-            return Some(f64::from(advance));
-        }
-        let reads = RefCell::new(StyleObservation::new(runtime));
-        let source = PageSvgLayoutSource::new(runtime, &reads);
-        let viewport = svg_geometry_viewport(runtime, &source, handle);
-        source
-            .text_geometry(handle, viewport)
-            .map(|text| f64::from(text.advance))
-    })
-    .unwrap_or(0.0);
+    let length =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, args.this())
+            .ok()
+            .and_then(|(runtime, handle)| {
+                let runtime = unsafe { &*runtime };
+                if let Some(advance) = runtime
+                    .retained_svg_dom_metrics(handle, true)
+                    .and_then(|metrics| metrics.text_advance)
+                {
+                    return Some(f64::from(advance));
+                }
+                let reads = RefCell::new(StyleObservation::new(runtime));
+                let source = PageSvgLayoutSource::new(runtime, &reads);
+                let viewport = svg_geometry_viewport(runtime, &source, handle);
+                source
+                    .text_geometry(handle, viewport)
+                    .map(|text| f64::from(text.advance))
+            })
+            .unwrap_or(0.0);
     rv.set(v8::Number::new(scope, length).into());
 }
 

@@ -134,7 +134,7 @@
     for (const node of [left, right]) for (const key of ['nodeType', 'namespaceURI', 'localName', 'value', 'ownerElement'])
       Object.defineProperty(node, key, {configurable: true, get() { reads++; throw new Error('public property'); }});
     check(context + '/private-equality', [true, 0], () => [Node.prototype.isEqualNode.call(left, right), reads]);
-    check(context + '/native-proxy-node', [true, true], () => {
+    check(context + '/select-node', [true, true], () => {
       const select = doc.createElement('select');
       return [Node.prototype.contains.call(select, select), Node.prototype.isSameNode.call(select, select)];
     });

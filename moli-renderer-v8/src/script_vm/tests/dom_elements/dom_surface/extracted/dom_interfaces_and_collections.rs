@@ -952,6 +952,36 @@ fn legacy_platform_objects_use_webidl_property_descriptors_and_key_order() {
 }
 
 #[test]
+fn typed_lengths_accept_relative_families_and_canonicalize_percentage_units() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-length-unit-families.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const name of ['cap','rcap','rch','ric','rex',
+      ...['sv','lv','dv','cq'].flatMap(prefix =>
+        ['w','h','i','b','min','max'].map(axis => prefix + axis))]) {
+    const value = new CSSUnitValue(2, name.toUpperCase());
+    if (value.unit !== name || value.toString() !== '2'+name) return name;
+  }
+  const percent = new CSSUnitValue(3, '%');
+  if (percent.unit !== 'percent' || String(percent) !== '3%') return 'percent';
+  for (const bad of ['dv', 'cqwidth', 'svmin ', '%%']) {
+    try { new CSSUnitValue(1, bad); return bad; }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("recognize relative lengths and the percent unit alias");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn input_src_reflects_the_current_owner_document_base_and_query_encoding() {
     let mut vm = new_storage_html_test_vm("https://input.test/page/index.html");
     vm.document_runtime
@@ -1105,6 +1135,42 @@ fn access_key_label_matches_chromium_single_key_surface() {
 #[test]
 fn named_node_map_uses_receiver_host_when_global_bridge_is_missing() {
     assert_named_node_map_uses_receiver_host("delete globalThis.__moliNativeBridge");
+}
+
+#[test]
+fn child_mixin_members_reject_sibling_interfaces_before_node_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://childnode-prototype-owners.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const host = document.createElement('div');
+  const text = host.appendChild(document.createTextNode('before'));
+  const item = host.appendChild(document.createElement('b'));
+  let reads = 0;
+  const arg = {toString() { ++reads; return 'unexpected'; }};
+  for (const [proto, wrong] of [[Element.prototype, text], [CharacterData.prototype, item],
+                                 [DocumentType.prototype, text]]) {
+    for (const key of ['before', 'after', 'replaceWith', 'remove']) {
+      try { proto[key].call(wrong, arg); return 'accepted ' + key; }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+    }
+    if (proto === DocumentType.prototype) continue;
+    for (const name of ['previousElementSibling', 'nextElementSibling']) {
+      try { Object.getOwnPropertyDescriptor(proto, name).get.call(wrong); return name; }
+      catch (e) { if (!(e instanceof TypeError)) throw e; }
+    }
+  }
+  CharacterData.prototype.after.call(text, 'after');
+  return [reads, text.nextElementSibling === item, host.textContent].join('|');
+})()
+"##,
+        )
+        .expect("bind ChildNode and sibling accessors to their owning interfaces");
+    assert_eq!(result, "0|true|beforeafter");
 }
 
 #[test]
@@ -2678,6 +2744,30 @@ fn indexed_webapi_iterators_ignore_public_array_tampering() {
     assert_eq!(result, "");
 }
 #[test]
+fn rel_list_supports_matches_ascii_only_after_one_conversion() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const link = document.createElement('link').relList;
+        const anchor = document.createElement('a').relList;
+        let calls = 0;
+        if (!link.supports({toString() { ++calls; return 'PreLOAD'; }}) || calls !== 1)
+            return 'conversion';
+        if (anchor.supports('preload') || !anchor.supports('NoOpEnEr')) return 'navigation';
+        for (const token of ['preload ', '\ud800reload', '\u017ftylesheet', 'prel\u016fad'])
+            if (link.supports(token)) return 'accepted ' + token;
+        if (link.length !== 0 || link.value !== '') return 'side effect';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_link_rel_list_exposes_supported_tokens() {
     let mut vm = new_storage_test_vm("https://link-rel-list.test/");
 
@@ -3158,6 +3248,35 @@ fn svg_point_lists_are_live_mutable_and_clear_invalid_content() {
 }
 
 #[test]
+fn svg_image_decoding_canonicalizes_hints_without_rewriting_the_attribute() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-image-decoding-mode.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el = document.createElementNS('http://www.w3.org/2000/svg','image');
+  if (el.decoding !== 'auto') return 'missing';
+  for (const [raw,expected] of [['AsYnC','async'],['SYNC','sync'],[' auto ','auto'],['slow','auto']]) {
+    el.decoding=raw;
+    if (el.decoding!==expected || el.getAttribute('decoding')!==raw) return raw;
+  }
+  el.setAttribute('decoding','ASYNC');
+  if (el.decoding!=='async') return 'direct';
+  const {get} = Object.getOwnPropertyDescriptor(SVGImageElement.prototype,'decoding');
+  try {get.call(new Image()); return 'brand';}
+  catch(e) {if (!(e instanceof TypeError)) throw e;}
+  return 'ok';
+})()
+"##,
+        )
+        .expect("reflect decoding hints on SVG image elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_svg_element_deselect_all_clears_the_owner_document_selection() {
     let mut vm = new_parsed_test_vm(
         "https://svg-deselect-all.test/",
@@ -3427,6 +3546,35 @@ fn reflected_writes_leave_foreign_attributes_and_report_local_mutations() {
 }
 
 #[test]
+fn element_timing_identifier_reflects_on_html_and_svg_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://element-timing-identifier.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for(const el of [document.createElement('img'),document.createElementNS('http://www.w3.org/2000/svg','image')]){
+    if(el.elementTiming!=='') return 'absent';
+    el.elementTiming={toString(){return ' Hero Image ';}};
+    if(el.getAttribute('elementtiming')!==' Hero Image ') return 'write';
+    el.setAttribute('elementtiming','next');
+    if(el.elementTiming!=='next') return 'read';
+    try{el.elementTiming=Symbol();return 'conversion';}catch(e){if(!(e instanceof TypeError))throw e;}
+    if(el.elementTiming!=='next') return 'atomic';
+    el.removeAttribute('elementtiming');
+    if(el.elementTiming!=='') return 'removed';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("reflect the element timing identifier on Element");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_list_and_transform_methods_are_shared_across_elements() {
     let mut vm = new_storage_html_test_vm("https://svg-shared-methods.test/");
     let result = vm.eval(r##"
@@ -3476,6 +3624,37 @@ fn token_list_index_access_tracks_unique_tokens_and_live_descriptors() {
         })()
     "##).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn map_areas_is_a_live_collection_of_html_descendants_in_tree_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://map-areas-live-collection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const map=document.createElement('map');
+  const areas=map.areas;
+  if (!(areas instanceof HTMLCollection) || areas.length || map.areas!==areas) return 'empty';
+  const wrap=document.createElement('div');
+  const a=document.createElement('area'), b=document.createElement('area');
+  b.id='target';
+  wrap.append(b,document.createElementNS('urn:test','area'));
+  map.append(a, wrap);
+  if (areas.length!==2 || areas[0]!==a || areas.namedItem('target')!==b) return 'filter';
+  map.prepend(b);
+  if (areas[0]!==b || areas[1]!==a) return 'move';
+  a.remove();
+  if (areas.length!==1 || areas.item(1)!==null || map.areas!==areas) return 'removal';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose live area collections on image maps");
+    assert_eq!(result, "ok");
 }
 
 #[test]

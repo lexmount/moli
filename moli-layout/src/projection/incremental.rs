@@ -7,25 +7,26 @@ use crate::{LayoutCssImageReference, LayoutTreeRetentionMetrics, layout_tree::Fr
 
 pub(crate) struct ScopedOutput {
     order: crate::stacking::OrderEdit,
-    pub(crate) root: Option<LayoutBoxId>,
+    pub(crate) roots: Vec<LayoutBoxId>,
     prior: Box<RetainedOutput>,
     pub(crate) prefix: usize,
     pub(crate) affected: Vec<LayoutBoxId>,
+    pub(crate) record_limit: usize,
 }
 
 impl ScopedOutput {
     pub(crate) fn new<N: Copy + Debug + Eq + Hash>(
         prior: Box<RetainedOutput>,
         world: &LayoutWorld<N>,
-        root: Option<LayoutBoxId>,
+        previous_roots: impl Iterator<Item = LayoutBoxId>,
     ) -> Self {
-        let order = crate::stacking::OrderEdit::new(world, root);
         Self {
-            order,
-            root,
+            order: crate::stacking::OrderEdit::new(world, previous_roots),
+            roots: Vec::new(),
             prior,
             prefix: world.len(),
             affected: Vec::new(),
+            record_limit: usize::MAX,
         }
     }
 }
@@ -40,14 +41,18 @@ pub(super) struct PaintIndex {
 
 pub(super) struct FragmentPatch {
     prior: Arc<()>,
+    pub(super) svg: Vec<crate::pass::InlineSvgViewport>,
     scroll_revision: u64,
     boxes: usize,
+    replacement_principals: Option<PrincipalBoxIndex>,
+    pub(super) principal_index_bytes: usize,
     fragments: FragmentEdit,
     registrations: HashMap<usize, Vec<LayoutFragmentId>>,
     models: usize,
     changed_models: Vec<(usize, LayoutFragmentBoxModel)>,
-    geometry: local::PlacementEdit,
+    pub(super) geometry: local::PlacementEdit,
     rects: Vec<(LayoutFragmentId, LayoutRect)>,
+    clip_rects: Vec<(LayoutClipChainId, LayoutRect)>,
 }
 
 impl FragmentPatch {
@@ -89,13 +94,14 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         offset: impl Fn(N) -> LayoutPoint,
         previous: &FrozenLayoutTree<N>,
         output: &mut ScopedOutput,
+        svg_demand: crate::InlineSvgDemand<'_, N>,
     ) -> Option<(Self, FragmentPatch)> {
         let old = &mut output.prior.paint_metadata;
         let prefix = output.prefix;
         let index = old.index.as_deref_mut()?;
         let prior = publication(previous)?;
         if !Arc::ptr_eq(prior, &index.publication)
-            || previous.embedded_frames().next().is_some()
+            || (previous.embedded_frames().next().is_some() && world.frame_owners.is_empty())
             || old.boxes.len() != previous.boxes.len()
             || prefix > world.len().min(previous.boxes.len())
         {
@@ -104,7 +110,13 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         let prefix =
             output
                 .order
-                .change(world, output.root, &mut index.order, &old.events, prefix)?;
+                .change(world, &output.roots, &mut index.order, &old.events, prefix)?;
+        if (previous.has_svg_viewports() || !world.frame_owners.is_empty())
+            && (prefix != world.len() || prefix != previous.boxes.len())
+        {
+            return None;
+        }
+        let svg = world.stage_svg_viewports(previous, svg_demand)?;
         if index.last_clip.is_some_and(|i| i >= prefix) {
             return None;
         }
@@ -156,23 +168,35 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             &output.prior,
             prefix,
             &output.affected,
+            output.record_limit,
         )?;
+        // The staged suffix has no index. Budget and report the table
+        // that the complete publication will own after commit.
+        let replacement_principals = previous.principal_boxes.replacement(prefix, world.len());
+        let principal_index_bytes = replacement_principals
+            .as_ref()
+            .unwrap_or(&previous.principal_boxes)
+            .allocation_size();
         let mut patch = FragmentPatch {
             prior: prior.clone(),
+            svg,
             scroll_revision: previous.scroll_projection.as_ref()?.scroll_revision,
             boxes: prefix,
+            replacement_principals,
+            principal_index_bytes,
             fragments,
             registrations: HashMap::new(),
             models,
             changed_models: Vec::new(),
             geometry,
             rects: Vec::new(),
+            clip_rects: Vec::new(),
         };
         let meta = &mut output.prior.paint_metadata.boxes;
         meta.truncate(prefix);
         meta.reserve_exact(world.len() - prefix);
         meta.resize_with(world.len(), Default::default);
-        projection.stage_clips(previous, meta)?;
+        projection.stage_clips(previous, meta, Some(&mut patch.clip_rects))?;
         projection.paint_metadata = std::mem::take(&mut output.prior.paint_metadata);
         for (control, old) in projection
             .scrollbar_controls
@@ -487,6 +511,30 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutPass<N> {
 }
 
 impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
+    #[cfg(test)]
+    pub(crate) fn projected_boxes(&self) -> usize {
+        self.pass.tree.boxes.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn principal_index_bytes(&self) -> usize {
+        self.patch.principal_index_bytes
+    }
+
+    /// Child layout precedes the atomic commit of all affected Documents.
+    pub fn frame_viewport(&self, frame: &crate::FrozenEmbeddedFrame<N>) -> LayoutViewport {
+        self.patch
+            .geometry
+            .resized_frames
+            .get(&frame.parent_box())
+            .map_or(frame.viewport, |&(_, viewport)| viewport)
+    }
+
+    /// Affected frame owners need their placements republished.
+    pub fn frame_placements_changed(&self) -> bool {
+        self.patch.geometry.frame_placements_changed
+    }
+
     fn matches(&self, tree: &FrozenLayoutTree<N>) -> bool {
         publication(tree).is_some_and(|p| Arc::ptr_eq(p, &self.patch.prior))
             && tree
@@ -504,7 +552,10 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         if !self.matches(tree) {
             return None;
         }
-        let mut result = self.pass.retention_metrics();
+        let mut result = self
+            .pass
+            .retention_metrics()
+            .combined(tree.embedded_retention());
 
         fn growth<T>(old: &Vec<T>, prefix: usize, tail: &Vec<T>) -> isize {
             let final_capacity = old.capacity().max(prefix + tail.len());
@@ -521,6 +572,7 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         result.estimated_geometry_bytes = result
             .estimated_geometry_bytes
             .saturating_add(self.patch.geometry.retained_bytes)
+            .saturating_add(self.patch.principal_index_bytes)
             .saturating_add_signed(
                 self.patch
                     .fragments
@@ -558,6 +610,9 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         if !self.matches(previous) {
             return None;
         }
+        // Admission above conservatively counts the old SVG payload. Only
+        // after validating the snapshot may we drop invalid object quads.
+        previous.invalidate_svg_layouts(self.patch.svg.iter().map(|viewport| viewport.owner));
         #[cfg(debug_assertions)]
         let expected = self.retention_metrics(previous);
         let Self {
@@ -610,24 +665,33 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         scroll.splice_local_spaces(patch.boxes);
         tree.scroll_projection = Some(scroll);
         tree.clip_chain = std::mem::take(&mut previous.clip_chain);
+        for (id, rect) in patch.clip_rects {
+            tree.clip_chain[id.index()].rect = rect;
+        }
         tree.image_sources = std::mem::take(&mut previous.image_sources);
         tree.split_inline_boxes = std::mem::take(&mut previous.split_inline_boxes);
-        if let Some(old) = previous.published_svg_layouts.take() {
-            for s in &old.layouts {
-                previous.boxes[s.viewport.owner.index()].svg_layout = None;
-            }
-        }
         for mut b in tree.boxes.drain(..count) {
             let old = &mut previous.boxes[b.id.index()];
             b.geometry.fragments = patch
                 .registrations
                 .remove(&b.id.index())
                 .unwrap_or_else(|| std::mem::take(&mut old.geometry.fragments));
+            b.svg_layout = old.svg_layout;
             *old = b;
         }
+        // stage_records verified that every edited prefix box kept its source.
+        let start = if let Some(replacement) = patch.replacement_principals {
+            tree.principal_boxes = replacement;
+            0
+        } else {
+            tree.principal_boxes = std::mem::take(&mut previous.principal_boxes);
+            tree.principal_boxes
+                .remove_tail(&previous.boxes[patch.boxes..]);
+            patch.boxes
+        };
         replace_tail(&mut previous.boxes, patch.boxes, &mut tree.boxes);
-        let svg = tree.published_svg_layouts.take();
-        tree.install_svg_layouts(svg);
+        tree.principal_boxes.extend(&tree.boxes, start);
+        tree.adopt_viewports(previous, patch.svg, patch.geometry.resized_frames);
         patch
             .fragments
             .commit(&mut previous.fragments, &mut tree.fragments);

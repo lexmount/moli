@@ -80,6 +80,9 @@ async fn worker_teardown_releases_context_owned_v8_finalizers_before_isolate_dro
                     new Blob([`payload-${index}`], { type: "text/plain" })
                 );
             }
+            performance.setResourceTimingBufferSize(0);
+            performance.setResourceTimingBufferSize(2);
+            performance.clearResourceTimings();
             postMessage(globalThis.__finalizerBlobs.length);
             "#
             .into(),
@@ -2050,4 +2053,40 @@ async fn worker_performance_cache_is_private_and_cannot_be_spoofed_by_author_pro
         other => panic!("unexpected worker performance cache result: {other:?}"),
     }
     handle.terminate_and_join();
+}
+
+#[tokio::test]
+async fn worker_base64_operations_preserve_conversion_and_error_realms() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        const results = [btoa('a'), atob('YQ=='), btoa.call(null, 'a'), atob.call(undefined, 'YQ==')];
+        for (const operation of [btoa, atob]) {
+            const marker = {};
+            try { operation({toString() { throw marker; }}); }
+            catch (error) { results.push(error === marker); }
+            try { operation(Symbol()); }
+            catch (error) { results.push(error instanceof TypeError); }
+        }
+        for (const operation of [() => btoa('\u0100'), () => atob('a')]) {
+            try { operation(); }
+            catch (error) { results.push(error.name, error instanceof DOMException); }
+        }
+        postMessage(results);
+        "#
+        .into(),
+        "test://worker-base64-receivers".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv())
+        .await
+        .expect("worker base64 result should arrive")
+        .expect("worker channel should stay open until the result");
+    handle.terminate_and_join();
+    let WorkerToParentMessage::Post(payload) = message else {
+        panic!("unexpected worker base64 result: {message:?}");
+    };
+    assert_eq!(
+        stringify_payload(&payload),
+        r#"["YQ==","a","YQ==","a",true,true,true,true,"InvalidCharacterError",true,"InvalidCharacterError",true]"#,
+    );
 }

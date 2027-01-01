@@ -125,6 +125,16 @@ fn child_window_exposes_browser_surface_aliases() {
     );
 }
 #[test]
+fn current_script_stays_with_the_execution_document_after_adoption() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://current-script-adoption.test/");
+    let source = format!(
+        "(() => {{const checks = {}; return JSON.stringify([checks.length, checks.filter(row => !row.passed)]);}})()",
+        include_str!("../document_current_script_adoption.js")
+    );
+    assert_eq!(vm.eval(&source).unwrap(), "[27,[]]");
+}
+
+#[test]
 fn current_script_is_null_while_script_remains_in_shadow_tree() {
     let mut vm = new_storage_test_vm("https://shadow-current-script.test/");
     vm.exec(
@@ -1287,9 +1297,10 @@ fn webgl_extension_and_parameter_methods_parse_webidl_arguments() {
   };
 
   return JSON.stringify({
-    extensionObject: debugInfo instanceof WEBGL_debug_renderer_info,
-    vendorConstantOwn: descriptor(debugInfo, 'UNMASKED_VENDOR_WEBGL'),
-    rendererConstantOwn: descriptor(debugInfo, 'UNMASKED_RENDERER_WEBGL'),
+    extensionObject: Object.prototype.toString.call(debugInfo) === '[object WEBGL_debug_renderer_info]',
+    ownConstants: Object.getOwnPropertyNames(debugInfo).filter(key => key.startsWith('UNMASKED_')),
+    vendorConstant: descriptor(Object.getPrototypeOf(debugInfo), 'UNMASKED_VENDOR_WEBGL'),
+    rendererConstant: descriptor(Object.getPrototypeOf(debugInfo), 'UNMASKED_RENDERER_WEBGL'),
     extensionMissing: probe(() => gl.getExtension()),
     extensionSymbol: probe(() => gl.getExtension(Symbol('extension'))),
     extensionNull: probe(() => gl.getExtension(null)),
@@ -1317,7 +1328,7 @@ fn webgl_extension_and_parameter_methods_parse_webidl_arguments() {
     assert_eq!(
         actual,
         serde_json::json!({
-            "extensionObject": true, "vendorConstantOwn": "37445:false", "rendererConstantOwn": "37446:false",
+            "extensionObject": true, "ownConstants": [], "vendorConstant": "37445:true", "rendererConstant": "37446:true",
             "extensionMissing": "TypeError", "extensionSymbol": "TypeError", "extensionNull": "null",
             "extensionThrow": "RangeError", "parameterMissing": "TypeError", "parameterSymbol": "TypeError",
             "parameterNegative": "null", "parameterWrap": "null"
@@ -1766,6 +1777,38 @@ fn mock_client_rects_read_display_once_and_respect_changes_on_cached_boxes() {
 }
 
 #[test]
+fn mock_geometry_preserves_shell_priority_and_recomputes_sibling_offsets() {
+    let mut vm = new_parsed_test_vm(
+        "https://mock-geometry.test/flow",
+        r#"<!doctype html><section><div id=box class="flex h-full h-screen"><div class="w-full flex-1"></div></div></section><ul><li>a</li><li>b</li><li>c</li><li>d</li></ul>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector('#box');
+  const child = box.firstElementChild;
+  const width = node => node.getBoundingClientRect().width;
+  const widths = [width(box), width(child)];
+  box.className = 'flex h-full not-h-screen';
+  widths.push(width(box), width(child));
+  box.className = 'min-h-svh';
+  widths.push(width(box), width(child));
+  const rows = Array.from(document.querySelectorAll('li'));
+  const top = i => rows[i].getBoundingClientRect().top;
+  const gap = () => top(3) - top(0);
+  const before = gap();
+  rows[1].style.height = '72px';
+  return [...widths, before, gap(), top(2) - top(1)].join('|');
+})()
+"#,
+        )
+        .expect("mock geometry should follow changes in classes and inline heights");
+    assert_eq!(result, "1920|1920|100|100|1920|1920|72|120|72");
+}
+
+#[test]
 fn switching_to_mock_geometry_drops_the_latest_real_layout_snapshot() {
     let mut vm = new_storage_test_vm("https://layout-policy-cache.test/");
     vm.eval(
@@ -2045,6 +2088,53 @@ fn dom_rect_list_has_readonly_indexed_semantics_and_rejects_structured_clone() {
         result,
         r#"{"constructor":"function|0|TypeError|TypeError","instance":"true|false|true|[object DOMRectList]|true","values":"1|||||true|true|0","indexDescriptor":"true|false|true|true","prototypeDescriptors":"function|get length|0|true|true|true|item|1|true|true|true","brands":"TypeError|TypeError","range":"true|[object DOMRectList]|true","clone":"DataCloneError","visibleSlots":""}"#
     );
+}
+
+#[test]
+fn borrowed_rect_lists_retain_the_original_geometry_snapshot() {
+    let mut vm = new_rendered_test_vm(
+        "https://rectangles.test/",
+        "<!doctype html><body><div id=box>box</div>",
+    );
+    let result = vm.eval(r#"(() => {
+        const box = document.getElementById('box');
+        const rects = box.getClientRects();
+        const rectangle = rects.item(0);
+        const proto = Object.getPrototypeOf(rects);
+        if (!rectangle || Reflect.get(proto, 'length', rects) !== 1 || proto.item.call(rects, 0) !== rectangle) return 'identity';
+        box.remove();
+        let conversions = 0;
+        const wrapped = { valueOf() { conversions++; return 2 ** 32; } };
+        if (proto.item.call(rects, wrapped) !== rectangle || conversions !== 1) return 'snapshot';
+        if (proto.item.call(rects, -1) !== null || proto.item.call(rects, 1) !== null) return 'bounds';
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn mutable_dom_rect_bounds_recover_after_opposite_infinities_cancel() {
+    let mut vm = new_parsed_test_vm(
+        "https://rect-infinite-edge-recovery.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const rect = new DOMRect(Infinity, 3, -Infinity, 2);
+  const edges = [Number.isNaN(rect.left), Number.isNaN(rect.right), rect.top, rect.bottom];
+  rect.x = 5;
+  edges.push(rect.left, rect.right);
+  rect.width = -4;
+  const copy = rect.toJSON();
+  return edges.concat(copy.left, copy.right, copy.top, copy.bottom).join('|');
+})()
+"#,
+        )
+        .expect("recompute DOMRect bounds after changing an infinite origin");
+    assert_eq!(result, "true|true|3|5|-Infinity|5|1|5|3|5");
 }
 
 #[test]
@@ -2548,6 +2638,35 @@ fn media_volume_rejects_out_of_range_values_without_mutating_state() {
         .unwrap(),
         "true"
     );
+}
+
+#[test]
+fn moving_a_focused_controls_ancestor_preserves_focus_until_ordinary_reinsertion() {
+    let mut vm = new_parsed_test_vm(
+        "https://move-focused-ancestor.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const left = document.body.appendChild(document.createElement('div'));
+  const box = left.appendChild(document.createElement('section'));
+  const input = box.appendChild(document.createElement('input'));
+  const right = document.body.appendChild(document.createElement('div'));
+  input.focus();
+  const events = [];
+  input.onblur = () => events.push('blur');
+  right.moveBefore(box, null);
+  events.push(document.activeElement === input);
+  left.append(box);
+  events.push(document.activeElement === document.body);
+  return events.join('|');
+})()
+"#,
+        )
+        .expect("compare focus when moving and reinserting an ancestor");
+    assert_eq!(result, "true|blur|true");
 }
 
 #[test]

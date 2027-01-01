@@ -1,6 +1,4 @@
 use super::*;
-use crate::web_api_interfaces;
-use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -44,69 +42,44 @@ fn note_css_rule_list_materialized_traversal(entry_count: usize) {
 #[cfg(not(test))]
 fn note_css_rule_list_materialized_traversal(_: usize) {}
 
-pub(crate) fn install_css_rule_list_indexed_property_handler<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    template: v8::Local<'s, v8::FunctionTemplate>,
-) {
-    configure_css_rule_list_indexed_property_handler(template.instance_template(scope));
+pub(super) struct RuleList;
+impl indexed::IndexedList for RuleList {
+    fn length<'s>(scope: &mut v8::PinScope<'s, '_>, list: v8::Local<'s, v8::Object>) -> u32 {
+        css_rule_list_length(scope, list)
+    }
+    fn item<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        list: v8::Local<'s, v8::Object>,
+        index: u32,
+    ) -> Option<v8::Local<'s, v8::Value>> {
+        css_rule_list_item(scope, list, index).map(Into::into)
+    }
 }
 
-fn configure_css_rule_list_indexed_property_handler(template: v8::Local<'_, v8::ObjectTemplate>) {
-    template.set_indexed_property_handler(
-        v8::IndexedPropertyHandlerConfiguration::new()
-            .getter(css_rule_list_indexed_getter)
-            .setter(css_rule_list_indexed_setter)
-            .query(css_rule_list_indexed_query)
-            .deleter(css_rule_list_indexed_deleter)
-            .enumerator(css_rule_list_indexed_enumerator)
-            .definer(css_rule_list_indexed_definer)
-            .descriptor(css_rule_list_indexed_descriptor),
-    );
-}
-
-pub(crate) fn install_css_keyframes_rule_indexed_property_handler<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    template: v8::Local<'s, v8::FunctionTemplate>,
-) {
-    configure_css_keyframes_rule_indexed_property_handler(template.instance_template(scope));
-}
-
-fn configure_css_keyframes_rule_indexed_property_handler(
-    template: v8::Local<'_, v8::ObjectTemplate>,
-) {
-    template.set_indexed_property_handler(
-        v8::IndexedPropertyHandlerConfiguration::new()
-            .getter(css_keyframes_rule_indexed_getter)
-            .setter(css_keyframes_rule_indexed_setter)
-            .query(css_keyframes_rule_indexed_query)
-            .deleter(css_keyframes_rule_indexed_deleter)
-            .enumerator(css_keyframes_rule_indexed_enumerator)
-            .definer(css_keyframes_rule_indexed_definer)
-            .descriptor(css_keyframes_rule_indexed_descriptor),
-    );
-}
-
-pub(crate) fn new_css_keyframes_rule_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
-    configure_css_keyframes_rule_indexed_property_handler(template);
-    template
-        .new_instance(scope)
-        .expect("CSSKeyframesRule object template should instantiate")
+pub(super) struct KeyframesList;
+impl indexed::IndexedList for KeyframesList {
+    fn length<'s>(scope: &mut v8::PinScope<'s, '_>, list: v8::Local<'s, v8::Object>) -> u32 {
+        css_keyframes_rule_length(scope, list)
+    }
+    fn item<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        list: v8::Local<'s, v8::Object>,
+        index: u32,
+    ) -> Option<v8::Local<'s, v8::Value>> {
+        css_keyframes_rule_item(scope, list, index).map(Into::into)
+    }
 }
 
 pub(crate) fn new_css_rule_list_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = v8::ObjectTemplate::new(scope);
-    configure_css_rule_list_indexed_property_handler(template);
-    let list = template
-        .new_instance(scope)
-        .expect("CSSRuleList object template should instantiate");
-    CssRuleListDeclaration {}
-        .bind_into(scope, list)
-        .expect("CSSRuleList declaration should bind into list");
+    let list = crate::web_api_interfaces::CSSRuleList::DESCRIPTOR
+        .bind_indexed(
+            scope,
+            CssRuleListDeclaration {},
+            indexed::configure::<RuleList>,
+        )
+        .expect("CSSRuleList declaration should bind");
     reset_css_rule_list_materialized_items(scope, list);
     list
 }
@@ -331,140 +304,29 @@ fn css_rule_list_item_in_current_context<'s>(
     Some(rule)
 }
 
-pub(crate) fn ensure_css_rule_list_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    member: &'static str,
-) -> bool {
-    if web_api_interfaces::CSSRuleList::is_instance(scope, object) {
-        return true;
-    }
-    throw_type_error(
-        scope,
-        &format!("Failed to get '{member}' on 'CSSRuleList': Illegal invocation."),
-    );
-    false
-}
-
 pub(crate) fn css_rule_list_length_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_list_object(scope, args.this(), "length") {
-        return;
-    }
-    let length = css_rule_list_length(scope, args.this());
+    let length = css_rule_list_length(scope, instance.target());
     rv.set(v8::Integer::new_from_unsigned(scope, length).into());
 }
 
 pub(crate) fn css_rule_list_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_list_object(scope, args.this(), "item") {
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<CssRuleListItemArgs>(scope, &args) else {
         return;
     };
-    match css_rule_list_item(scope, args.this(), parsed.index) {
+    match css_rule_list_item(scope, instance.target(), parsed.index) {
         Some(rule) => rv.set(rule.into()),
         None => rv.set(v8::null(scope).into()),
     }
-}
-
-fn css_rule_list_indexed_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    index: u32,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) -> v8::Intercepted {
-    let Some(rule) = css_rule_list_item(scope, args.holder(), index) else {
-        return v8::Intercepted::kNo;
-    };
-    rv.set(rule.into());
-    v8::Intercepted::kYes
-}
-
-fn css_rule_list_indexed_query<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    index: u32,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Integer>,
-) -> v8::Intercepted {
-    if index >= css_rule_list_length(scope, args.holder()) {
-        return v8::Intercepted::kNo;
-    }
-    rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
-    v8::Intercepted::kYes
-}
-
-fn css_rule_list_indexed_setter(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _index: u32,
-    _value: v8::Local<'_, v8::Value>,
-    _args: v8::PropertyCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Boolean>,
-) -> v8::Intercepted {
-    rv.set_bool(false);
-    v8::Intercepted::kYes
-}
-
-fn css_rule_list_indexed_deleter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    index: u32,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Boolean>,
-) -> v8::Intercepted {
-    if index >= css_rule_list_length(scope, args.holder()) {
-        return v8::Intercepted::kNo;
-    }
-    rv.set_bool(false);
-    v8::Intercepted::kYes
-}
-
-fn css_rule_list_indexed_definer(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _index: u32,
-    _descriptor: &v8::PropertyDescriptor,
-    _args: v8::PropertyCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Boolean>,
-) -> v8::Intercepted {
-    // Web IDL indexed properties ignore defineProperty attempts while V8
-    // reports the operation as successful, matching Chromium's binding.
-    rv.set_bool(true);
-    v8::Intercepted::kYes
-}
-
-fn css_rule_list_indexed_enumerator<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Array>,
-) {
-    let keys = (0..css_rule_list_length(scope, args.holder()))
-        .map(|index| v8::Integer::new_from_unsigned(scope, index).into())
-        .collect::<Vec<_>>();
-    rv.set(v8::Array::new_with_elements(scope, &keys));
-}
-
-fn css_rule_list_indexed_descriptor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    index: u32,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) -> v8::Intercepted {
-    let Some(rule) = css_rule_list_item(scope, args.holder(), index) else {
-        return v8::Intercepted::kNo;
-    };
-    let Ok(descriptor) =
-        DataPropertyDescriptorDeclaration::new(rule.into(), false, true).bind(scope)
-    else {
-        return v8::Intercepted::kNo;
-    };
-    rv.set(descriptor.into());
-    v8::Intercepted::kYes
 }
 
 fn css_keyframes_rule_item<'s>(
@@ -492,97 +354,7 @@ pub(crate) fn css_keyframes_rule_length_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let length = css_keyframes_rule_length(scope, this);
     rv.set(v8::Integer::new_from_unsigned(scope, length).into());
-}
-
-fn css_keyframes_rule_indexed_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    index: u32,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) -> v8::Intercepted {
-    let Some(rule) = css_keyframes_rule_item(scope, args.holder(), index) else {
-        return v8::Intercepted::kNo;
-    };
-    rv.set(rule.into());
-    v8::Intercepted::kYes
-}
-
-fn css_keyframes_rule_indexed_query<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    index: u32,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Integer>,
-) -> v8::Intercepted {
-    if index >= css_keyframes_rule_length(scope, args.holder()) {
-        return v8::Intercepted::kNo;
-    }
-    rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
-    v8::Intercepted::kYes
-}
-
-fn css_keyframes_rule_indexed_setter(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _index: u32,
-    _value: v8::Local<'_, v8::Value>,
-    _args: v8::PropertyCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Boolean>,
-) -> v8::Intercepted {
-    rv.set_bool(false);
-    v8::Intercepted::kYes
-}
-
-fn css_keyframes_rule_indexed_deleter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    index: u32,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Boolean>,
-) -> v8::Intercepted {
-    if index >= css_keyframes_rule_length(scope, args.holder()) {
-        return v8::Intercepted::kNo;
-    }
-    rv.set_bool(false);
-    v8::Intercepted::kYes
-}
-
-fn css_keyframes_rule_indexed_definer(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _index: u32,
-    _descriptor: &v8::PropertyDescriptor,
-    _args: v8::PropertyCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Boolean>,
-) -> v8::Intercepted {
-    rv.set_bool(true);
-    v8::Intercepted::kYes
-}
-
-fn css_keyframes_rule_indexed_enumerator<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Array>,
-) {
-    let keys = (0..css_keyframes_rule_length(scope, args.holder()))
-        .map(|index| v8::Integer::new_from_unsigned(scope, index).into())
-        .collect::<Vec<_>>();
-    rv.set(v8::Array::new_with_elements(scope, &keys));
-}
-
-fn css_keyframes_rule_indexed_descriptor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    index: u32,
-    args: v8::PropertyCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) -> v8::Intercepted {
-    let Some(rule) = css_keyframes_rule_item(scope, args.holder(), index) else {
-        return v8::Intercepted::kNo;
-    };
-    let Ok(descriptor) =
-        DataPropertyDescriptorDeclaration::new(rule.into(), false, true).bind(scope)
-    else {
-        return v8::Intercepted::kNo;
-    };
-    rv.set(descriptor.into());
-    v8::Intercepted::kYes
 }

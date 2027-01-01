@@ -1,3 +1,4 @@
+use crate::chrome::{address_frame, button, icon, menu_row, tab_frame, toolbar_frame};
 mod context_menu;
 mod devtools;
 
@@ -737,25 +738,7 @@ impl BrowserWindow {
             let active = id == self.active;
             let title = SharedString::from(tab.title());
             let busy = tab.state.loading;
-            div()
-                .id(("tab", id as usize))
-                .debug_selector(|| format!("tab-{id}"))
-                .h(px(34.))
-                .max_w(px(208.))
-                .min_w(px(108.))
-                .w(px(160.))
-                .flex_shrink_1()
-                .flex()
-                .gap_2()
-                .items_center()
-                .px_2()
-                .rounded_t_md()
-                .border_t_2()
-                .border_color(if active { colors.accent } else { colors.frame })
-                .bg(if active { colors.toolbar } else { colors.frame })
-                .hover_style(move |style| {
-                    style.bg(if active { colors.toolbar } else { colors.hover })
-                })
+            tab_frame(colors, id as usize, active)
                 .on_click(cx.listener(move |view, _, window, cx| view.select_tab(id, window, cx)))
                 .on_mouse_up(
                     MouseButton::Right,
@@ -879,16 +862,7 @@ impl BrowserWindow {
         } else {
             icon("site-info", Icon::Site, "Site information", true, colors).size(px(29.))
         };
-        div()
-            .h(px(45.))
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .bg(colors.toolbar)
-            .border_b_1()
-            .border_color(colors.border)
-            .flex_shrink_0()
+        toolbar_frame(colors)
             .child(
                 icon("back", Icon::Back, "Go back", back, colors).on_click(cx.listener(
                     move |view, _, _, _| {
@@ -918,25 +892,7 @@ impl BrowserWindow {
                 .on_click(cx.listener(|view, _, _, _| view.reload_or_stop())),
             )
             .child(
-                div()
-                    .id("address-field")
-                    .debug_selector(|| "address-field".into())
-                    .ml_1()
-                    .flex_1()
-                    .flex()
-                    .gap_1()
-                    .items_center()
-                    .h(px(32.))
-                    .min_w_0()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if focused {
-                        colors.accent
-                    } else {
-                        colors.border
-                    })
-                    .bg(colors.field)
-                    .pr_2()
+                address_frame(colors, focused)
                     .on_mouse_up(
                         MouseButton::Right,
                         cx.listener(|view, event: &gpui::MouseUpEvent, window, cx| {
@@ -1207,36 +1163,10 @@ impl Render for BrowserWindow {
             )
         } else if show_new_tab_page {
             let surface = surface.child(self.surface.clone());
-            surface.child(
-                div()
-                    .debug_selector(|| "new-tab-page".into())
-                    .absolute()
-                    .inset_0()
-                    .bg(colors.toolbar)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_4()
-                    .child(
-                        div()
-                            .text_color(colors.accent)
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(54.))
-                            .child("molio"),
-                    )
-                    .child(
-                        menu_row("start-browsing", "Search or enter an address", colors)
-                            .px_5()
-                            .mx_4()
-                            .bg(colors.field)
-                            .border_1()
-                            .border_color(colors.border)
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.focus_address(window, cx)),
-                            ),
-                    ),
-            )
+            surface.child(crate::chrome::new_tab_page(
+                colors,
+                cx.listener(|view, _, window, cx| view.focus_address(window, cx)),
+            ))
         } else {
             surface.child(self.surface.clone())
         };
@@ -1301,75 +1231,6 @@ impl Render for BrowserWindow {
             .children(self.popup(colors, cx))
             .children(self.context_menu(colors, window, cx))
     }
-}
-
-fn icon(
-    id: impl Into<gpui::ElementId>,
-    symbol: Icon,
-    label: &'static str,
-    enabled: bool,
-    colors: Palette,
-) -> gpui::Stateful<gpui::Div> {
-    button(id, label, enabled, colors).child(glyph(
-        symbol,
-        if enabled { colors.text } else { colors.muted },
-    ))
-}
-
-struct Tooltip(&'static str);
-
-impl Render for Tooltip {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let colors = Palette::for_window(window.appearance());
-        div()
-            .bg(colors.toolbar)
-            .text_color(colors.text)
-            .border_1()
-            .border_color(colors.border)
-            .rounded_md()
-            .text_xs()
-            .px_2()
-            .py_1()
-            .shadow_sm()
-            .child(self.0)
-    }
-}
-
-fn button(
-    id: impl Into<gpui::ElementId>,
-    label: &'static str,
-    enabled: bool,
-    colors: Palette,
-) -> gpui::Stateful<gpui::Div> {
-    let button = div()
-        .id(id)
-        .size(px(32.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .text_color(if enabled { colors.text } else { colors.muted })
-        .tooltip(move |_, cx| cx.new(|_| Tooltip(label)).into());
-    if enabled {
-        button
-            .cursor_pointer()
-            .hover_style(move |style| style.bg(colors.hover))
-    } else {
-        button.opacity(0.45)
-    }
-}
-
-fn menu_row(id: &'static str, label: &'static str, colors: Palette) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .rounded_md()
-        .px_2()
-        .py_2()
-        .text_size(px(13.))
-        .cursor_pointer()
-        .hover_style(move |style| style.bg(colors.hover))
-        .child(label)
 }
 
 pub fn bind_keys(cx: &mut App) {

@@ -30,6 +30,36 @@ fn attr_value_snapshot_survives_owner_updates_and_repeated_moves() {
 }
 
 #[test]
+fn installing_an_attribute_clone_detaches_the_original_write_target() {
+    let mut vm = new_parsed_test_vm(
+        "https://attr-cloned-replacement.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.createElement('div');
+  const attr = document.createAttribute('x');
+  attr.value = 'one';
+  el.setAttributeNode(attr);
+  const copy = attr.cloneNode(true);
+  copy.value = 'two';
+  const before = el.getAttribute('x');
+  const removed = el.setAttributeNode(copy);
+  removed.value = 'free';
+  return [
+    before, removed === attr, removed.ownerElement === null, copy.ownerElement === el,
+    copy !== attr, el.getAttribute('x'), el.getAttributeNode('x') === copy, attr.value,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("isolate attribute writes after installing a clone");
+    assert_eq!(result, "one|true|true|true|true|two|true|free");
+}
+
+#[test]
 fn attribute_node_methods_share_native_dispatch_across_documents_and_realms() {
     let mut vm = new_parsed_test_vm(
         "https://attr-dispatch.test/",

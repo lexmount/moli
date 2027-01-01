@@ -19,7 +19,7 @@ struct MediaDevicesObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaDevices, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaDevices, enumerable, signature)]
 struct MediaDevicesPrototypeDeclaration {
     #[webapi(returns_promise, method, length = 0, callback = enumerate_devices_callback)]
     enumerate_devices: (),
@@ -27,7 +27,7 @@ struct MediaDevicesPrototypeDeclaration {
     #[webapi(method, length = 1, callback = navigator_media_devices_get_user_media_callback, returns_promise)]
     get_user_media: (),
 
-    #[webapi(accessor_property, getter = ondevicechange_getter, setter = ondevicechange_setter)]
+    #[webapi(accessor_property, resolved_getter = ondevicechange_getter, resolved_setter = ondevicechange_setter)]
     ondevicechange: (),
 }
 
@@ -83,27 +83,29 @@ fn enumerate_devices_callback<'s>(
 
     // The headless media backend currently has no input or output devices.
     let devices = v8::Array::new(scope, 0);
-    let _ = resolver.resolve(scope, devices.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, devices.into());
 }
 
 fn ondevicechange_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let value = get_private_value(scope, args.this(), MEDIA_DEVICES_ONDEVICECHANGE_SLOT)
+    let value = get_private_value(scope, instance.target(), MEDIA_DEVICES_ONDEVICECHANGE_SLOT)
         .unwrap_or_else(|| v8::null(scope).into());
     rv.set(value);
 }
 
 fn ondevicechange_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     simple_object_event_set_handler(
         scope,
-        args.this(),
+        instance.target(),
         "devicechange",
         MEDIA_DEVICES_ONDEVICECHANGE_SLOT,
         args.get(0),

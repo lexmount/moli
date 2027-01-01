@@ -8,7 +8,7 @@ use moli_webapi::{
     dom_exception::throw_dom_exception_value,
     events::{self, task_priority_change_event},
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 use moli_webidl::WebIdlEnumSnapshot;
 
 use super::TaskPriority;
@@ -19,8 +19,8 @@ use crate::{
     },
     native_bridge::abort,
     util::{
-        context_host_ptr_from_global_bridge, get_private_value, global_constructor_prototype,
-        set_private_value, throw_type_error, v8str,
+        context_host_ptr_from_global_bridge, get_private_value, set_private_value,
+        throw_type_error, v8str,
     },
     web_api_interfaces, webidl,
     worker::abort as worker_abort,
@@ -42,13 +42,6 @@ struct PriorityState {
 }
 
 type SignalPriorities = Rc<RefCell<HashMap<usize, Weak<PriorityState>>>>;
-
-#[derive(WebApiObject)]
-#[webapi(prototype = "Object", interface = web_api_interfaces::TaskSignal)]
-struct TaskSignalObject<'s> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'s, v8::Object>,
-}
 
 #[derive(webidl::WebIdlDictionary)]
 #[webidl(prefix = "TaskControllerInit")]
@@ -88,20 +81,20 @@ struct AnyArgs<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TaskController, enumerable)]
+#[webapi(interface = web_api_interfaces::TaskController, enumerable, signature)]
 struct TaskControllerPrototype {
     #[webapi(method, length = 1, resolved_callback = set_priority)]
     set_priority: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TaskSignal, enumerable)]
+#[webapi(interface = web_api_interfaces::TaskSignal, enumerable, signature)]
 struct TaskSignalBindings {
     #[webapi(static_method, length = 1, callback = any)]
     any: (),
     #[webapi(accessor_property, resolved_getter = priority)]
     priority: (),
-    #[webapi(accessor_property, resolved_getter = onprioritychange_getter, resolved_setter = onprioritychange_setter)]
+    #[webapi(accessor_property, getter = onprioritychange_getter, setter = onprioritychange_setter)]
     onprioritychange: (),
 }
 
@@ -175,8 +168,9 @@ pub(super) fn priority_cell<'s>(
 }
 
 fn new_signal_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = global_constructor_prototype(scope, "TaskSignal")?;
-    TaskSignalObject { prototype }.bind(scope).ok()
+    web_api_interfaces::TaskSignal::DESCRIPTOR
+        .new_instance(scope)
+        .ok()
 }
 
 pub(crate) fn task_controller_constructor<'s>(

@@ -20,6 +20,7 @@ pub enum LayoutUpdateScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LayoutTargetChange {
     Scroll,
+    ElementStyle,
     Node,
     Subtree,
 }
@@ -27,7 +28,7 @@ pub enum LayoutTargetChange {
 impl LayoutTargetChange {
     fn update_scope(self) -> LayoutUpdateScope {
         match self {
-            Self::Scroll | Self::Node => LayoutUpdateScope::Node,
+            Self::Scroll | Self::ElementStyle | Self::Node => LayoutUpdateScope::Node,
             Self::Subtree => LayoutUpdateScope::Subtree,
         }
     }
@@ -36,7 +37,7 @@ impl LayoutTargetChange {
 #[derive(Clone, Copy)]
 pub(super) enum LayoutInputChange {
     Native(LayoutTargetChange),
-    Style(LayoutTargetChange),
+    Style,
     ProjectedScroll,
 }
 
@@ -245,10 +246,8 @@ impl DomHost {
     }
 
     pub fn note_tracked_inline_style_target(&self, target: DomHandle) {
-        self.note_tracked_target(
-            target,
-            LayoutInputChange::Style(LayoutTargetChange::Subtree),
-        );
+        // Style resolution adds dependent descendants before layout consumes the paths.
+        self.note_tracked_target(target, LayoutInputChange::Style);
     }
 
     pub fn note_tracked_resource_target(&self, target: DomHandle) {
@@ -286,7 +285,7 @@ impl DomHost {
                     tracked.has_native_changes = true;
                     change
                 }
-                LayoutInputChange::Style(change) => change,
+                LayoutInputChange::Style => LayoutTargetChange::ElementStyle,
                 LayoutInputChange::ProjectedScroll => LayoutTargetChange::Scroll,
             };
             let strongest = tracked.targets.entry(target).or_insert(target_change);
@@ -314,12 +313,52 @@ mod tests {
         host.track_layout_changes(Some(document));
         host.note_tracked_scroll_target(root);
         host.note_tracked_inline_style_target(root);
+        assert_eq!(
+            host.tracked_layout_updates(document, root).unwrap()[&root],
+            LayoutUpdateScope::Node
+        );
         assert!(host.tracked_layout_changes_allow_projection(document));
+        assert_eq!(
+            host.tracked_layout_targets(document).unwrap(),
+            [(root, LayoutTargetChange::ElementStyle)]
+        );
         host.note_tracked_resource_target(root);
+        host.note_tracked_inline_style_target(root);
+        assert_eq!(
+            host.tracked_layout_targets(document).unwrap(),
+            [(root, LayoutTargetChange::Node)]
+        );
         assert!(!host.tracked_layout_changes_allow_projection(document));
         host.track_layout_changes(Some(document));
         host.note_embedded_layout_scroll_change(root);
         host.note_tracked_inline_style_target(root);
+        assert!(!host.tracked_layout_changes_allow_projection(document));
+    }
+
+    #[test]
+    fn same_position_reinsert_keeps_native_inputs_and_checks_subtree_state() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(Url::parse("about:blank").unwrap()));
+        let document = host.document_handle();
+        let root = host.create_element("main");
+        let row = host.create_element("div");
+        let digit = host.create_element("span");
+        let text = host.create_text_node("1");
+        assert!(host.append_child(document, root));
+        assert!(host.append_child(root, row));
+        assert!(host.append_child(row, digit));
+        assert!(host.append_child(digit, text));
+
+        host.track_layout_changes(Some(document));
+        assert!(host.append_child(root, row));
+        assert!(host.tracked_layout_changes_allow_projection(document));
+        host.note_tracked_resource_target(digit);
+        assert!(host.append_child(root, row));
+        assert!(!host.tracked_layout_changes_allow_projection(document));
+
+        let control = host.create_element("input");
+        assert!(host.append_child(digit, control));
+        host.track_layout_changes(Some(document));
+        assert!(host.append_child(root, row));
         assert!(!host.tracked_layout_changes_allow_projection(document));
     }
 

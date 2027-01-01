@@ -1,12 +1,14 @@
 use std::{
-    cell::RefCell,
+    cell::{RefCell, RefMut},
     collections::HashMap,
     hash::{Hash, Hasher},
     num::NonZeroU64,
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use indexmap::IndexSet;
+use moli_selector::GetComputedStylePseudoElement;
 
 use super::super::document_runtime::DomHandle;
 use super::context_host::IsolatedWindowWorldId;
@@ -15,8 +17,10 @@ use super::element::{
     form_named_image_matches,
 };
 use super::{PageScriptHost, RuntimeObservableContextToken};
+use child_cursor::ChildCursor;
 use dense_reflector_map::DenseReflectorMap;
 
+mod child_cursor;
 mod dense_reflector_map;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -56,88 +60,18 @@ pub(super) enum BridgeHandle {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ComputedStyleDescriptor {
-    pub(crate) pseudo: ComputedStylePseudoKey,
+    pub(crate) pseudo: GetComputedStylePseudoElement,
     pub(crate) target: ComputedStyleTargetKey,
 }
 
 impl ComputedStyleDescriptor {
-    pub(crate) fn new(pseudo: ComputedStylePseudoKey, target: ComputedStyleTargetKey) -> Self {
+    pub(crate) fn new(
+        pseudo: GetComputedStylePseudoElement,
+        target: ComputedStyleTargetKey,
+    ) -> Self {
         Self { pseudo, target }
     }
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum ComputedStylePseudoKey {
-    Originating,
-    ForcedEmpty,
-    Before,
-    After,
-    Backdrop,
-    Checkmark,
-    DetailsContent,
-    FirstLetter,
-    FirstLine,
-    Selection,
-    FileSelectorButton,
-    GrammarError,
-    Marker,
-    Picker,
-    PickerIcon,
-    Placeholder,
-    Highlight(String),
-    SpellingError,
-    ViewTransition,
-    ViewTransitionGroup(String),
-    ViewTransitionImagePair(String),
-    ViewTransitionOld(String),
-    ViewTransitionNew(String),
-}
-
-impl ComputedStylePseudoKey {
-    pub(crate) fn from_stylo_pseudo(pseudo_element: &str) -> Option<Self> {
-        match pseudo_element {
-            "before" => Some(Self::Before),
-            "after" => Some(Self::After),
-            "backdrop" => Some(Self::Backdrop),
-            "checkmark" => Some(Self::Checkmark),
-            "details-content" => Some(Self::DetailsContent),
-            "first-letter" => Some(Self::FirstLetter),
-            "first-line" => Some(Self::FirstLine),
-            "selection" => Some(Self::Selection),
-            "file-selector-button" => Some(Self::FileSelectorButton),
-            "grammar-error" => Some(Self::GrammarError),
-            "marker" => Some(Self::Marker),
-            "picker(select)" => Some(Self::Picker),
-            "picker-icon" => Some(Self::PickerIcon),
-            "placeholder" => Some(Self::Placeholder),
-            "spelling-error" => Some(Self::SpellingError),
-            "view-transition" => Some(Self::ViewTransition),
-            _ => {
-                if let Some(name) = functional_pseudo_name(pseudo_element, "highlight") {
-                    return Some(Self::Highlight(name.to_owned()));
-                }
-                if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-group")
-                {
-                    return Some(Self::ViewTransitionGroup(name.to_owned()));
-                }
-                if let Some(name) =
-                    functional_pseudo_name(pseudo_element, "view-transition-image-pair")
-                {
-                    return Some(Self::ViewTransitionImagePair(name.to_owned()));
-                }
-                if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-old") {
-                    return Some(Self::ViewTransitionOld(name.to_owned()));
-                }
-                if let Some(name) = functional_pseudo_name(pseudo_element, "view-transition-new") {
-                    return Some(Self::ViewTransitionNew(name.to_owned()));
-                }
-                None
-            }
-        }
-    }
-}
-
-use moli_css_parse::functional_pseudo_name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ComputedStyleTargetKey {
@@ -153,12 +87,15 @@ pub(super) enum DomTokenListKind {
     Rel,
     HtmlFor,
     Sizes,
+    Sandbox,
+    Controls,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum CollectionKind {
     NodeList,
     HtmlCollection,
+    HtmlAllCollection,
     FormControlsCollection,
     OptionsCollection,
     RadioNodeList,
@@ -227,7 +164,7 @@ impl LiveCollectionQueryKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct LiveCollectionDescriptor {
     pub(super) collection_kind: CollectionKind,
     pub(super) query_kind: LiveCollectionQueryKind,
@@ -238,15 +175,30 @@ pub(super) struct LiveCollectionDescriptor {
     pub(super) resolution_cache: LiveCollectionResolutionCache,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(super) struct LiveCollectionResolutionCache(
-    Rc<RefCell<Option<LiveCollectionResolutionCacheEntry>>>,
+    RefCell<Option<LiveCollectionResolutionCacheEntry>>,
 );
 
 #[derive(Debug)]
 struct LiveCollectionResolutionCacheEntry {
     query_version: u64,
-    handles: Rc<[DomHandle]>,
+    result: LiveCollectionResolution,
+}
+
+#[derive(Clone, Debug)]
+enum LiveCollectionResolution {
+    Children(ChildCursor),
+    Snapshot(Rc<[DomHandle]>),
+}
+
+impl LiveCollectionResolution {
+    fn item(&mut self, host: &PageScriptHost, index: u32) -> Option<DomHandle> {
+        match self {
+            Self::Children(cursor) => cursor.item(host.dom_host(), index),
+            Self::Snapshot(handles) => handles.get(index as usize).copied(),
+        }
+    }
 }
 
 impl PartialEq for LiveCollectionDescriptor {
@@ -274,19 +226,61 @@ impl Hash for LiveCollectionDescriptor {
 }
 
 impl LiveCollectionDescriptor {
-    pub(super) fn resolve(&self, host: &PageScriptHost) -> Rc<[DomHandle]> {
-        let query_version = host.dom_host().query_version();
-        if let Some(handles) = self
-            .resolution_cache
-            .0
-            .borrow()
-            .as_ref()
-            .filter(|entry| entry.query_version == query_version)
-            .map(|entry| entry.handles.clone())
-        {
-            return handles;
+    pub(super) fn item(&self, host: &PageScriptHost, index: u32) -> Option<DomHandle> {
+        self.resolve(host).item(host, index)
+    }
+
+    pub(super) fn len(&self, host: &PageScriptHost) -> usize {
+        match &mut *self.resolve(host) {
+            LiveCollectionResolution::Children(cursor) => cursor.len(host.dom_host()),
+            LiveCollectionResolution::Snapshot(handles) => handles.len(),
         }
-        let handles = if self.query_kind == LiveCollectionQueryKind::TagName {
+    }
+
+    pub(super) fn iter<'a>(
+        &self,
+        host: &'a PageScriptHost,
+    ) -> impl Iterator<Item = DomHandle> + 'a {
+        // Named lookups walk independently of the last indexed read.
+        let mut members = self.resolve(host).clone();
+        (0..).map_while(move |index| members.item(host, index))
+    }
+
+    /// Inspector serialization needs stable membership across calls into V8.
+    /// Never retain that temporary list in a child collection.
+    pub(super) fn snapshot(&self, host: &PageScriptHost) -> Rc<[DomHandle]> {
+        match &*self.resolve(host) {
+            LiveCollectionResolution::Children(cursor) => cursor.iter(host.dom_host()).collect(),
+            LiveCollectionResolution::Snapshot(handles) => handles.clone(),
+        }
+    }
+
+    fn resolve(&self, host: &PageScriptHost) -> RefMut<'_, LiveCollectionResolution> {
+        let query_version = host.dom_host().query_version();
+        let mut cache = self.resolution_cache.0.borrow_mut();
+        cache.take_if(|entry| entry.query_version != query_version);
+        RefMut::map(cache, |slot| {
+            let entry = slot.get_or_insert_with(|| LiveCollectionResolutionCacheEntry {
+                query_version,
+                result: self.resolve_uncached(host),
+            });
+            &mut entry.result
+        })
+    }
+
+    fn resolve_uncached(&self, host: &PageScriptHost) -> LiveCollectionResolution {
+        use LiveCollectionQueryKind::{ChildNodes, Children};
+        match self.query_kind {
+            Children | ChildNodes => LiveCollectionResolution::Children(ChildCursor::new(
+                self.root,
+                self.query_kind == Children,
+            )),
+            _ => LiveCollectionResolution::Snapshot(self.collect_handles(host).into()),
+        }
+    }
+
+    fn collect_handles(&self, host: &PageScriptHost) -> Vec<DomHandle> {
+        if self.query_kind == LiveCollectionQueryKind::TagName {
             let query = self.query.as_deref().unwrap_or("*");
             match self.tag_name_html_document {
                 // HTML tag-name collections are often resolved repeatedly through
@@ -329,6 +323,7 @@ impl LiveCollectionDescriptor {
         } else if self.query_kind == LiveCollectionQueryKind::DocumentAllNamedItems {
             crate::native_bridge::named_access::document_all_named_item_handles(
                 host.dom_host(),
+                self.root,
                 self.query.as_deref().unwrap_or_default(),
             )
         } else {
@@ -340,55 +335,37 @@ impl LiveCollectionDescriptor {
                     self.include_root,
                 )
                 .unwrap_or_default()
-        };
-        let handles = Rc::<[DomHandle]>::from(handles);
-        *self.resolution_cache.0.borrow_mut() = Some(LiveCollectionResolutionCacheEntry {
-            query_version,
-            handles: handles.clone(),
-        });
-        handles
-    }
-}
-
-#[derive(Debug)]
-struct LiveCollectionStore {
-    next_id: u32,
-    descriptors: HashMap<u32, LiveCollectionDescriptor>,
-}
-
-impl Default for LiveCollectionStore {
-    fn default() -> Self {
-        Self {
-            next_id: 1,
-            descriptors: HashMap::new(),
         }
     }
 }
 
+#[derive(Debug, Default)]
+struct LiveCollectionStore {
+    // Append-only. Identical live queries share a stable, one-based ID even
+    // when a named getter must return a new wrapper on every access.
+    descriptors: IndexSet<Rc<LiveCollectionDescriptor>>,
+}
+
 impl LiveCollectionStore {
     fn register(&mut self, descriptor: LiveCollectionDescriptor) -> u32 {
-        let collection_id = self.next_id;
-        self.next_id = self
-            .next_id
-            .checked_add(1)
-            .expect("live collection id overflow");
-        let replaced = self.descriptors.insert(collection_id, descriptor);
-        assert!(
-            replaced.is_none(),
-            "live collection ids must never be reused"
-        );
-        collection_id
+        // Borrow for lookups. Repeated children/childNodes reads need no allocation.
+        let index = self
+            .descriptors
+            .get_index_of(&descriptor)
+            .unwrap_or_else(|| self.descriptors.insert_full(Rc::new(descriptor)).0);
+        u32::try_from(index + 1).expect("live collection id overflow")
     }
 
-    fn descriptor(&self, collection_id: u32) -> Option<&LiveCollectionDescriptor> {
-        self.descriptors.get(&collection_id)
+    fn descriptor(&self, collection_id: u32) -> Option<&Rc<LiveCollectionDescriptor>> {
+        self.descriptors
+            .get_index(collection_id.checked_sub(1)? as usize)
     }
 }
 
 #[derive(Debug)]
 pub(in crate::native_bridge) struct StaticHandleCollectionStore {
     next_id: u32,
-    handles: HashMap<u32, Rc<[DomHandle]>>,
+    handles: HashMap<u32, Arc<[DomHandle]>>,
 }
 
 impl Default for StaticHandleCollectionStore {
@@ -401,16 +378,13 @@ impl Default for StaticHandleCollectionStore {
 }
 
 impl StaticHandleCollectionStore {
-    pub(in crate::native_bridge) fn register(
-        &mut self,
-        handles: impl Into<Rc<[DomHandle]>>,
-    ) -> u32 {
+    pub(in crate::native_bridge) fn register(&mut self, handles: Arc<[DomHandle]>) -> u32 {
         let collection_id = self.next_id;
         self.next_id = self
             .next_id
             .checked_add(1)
             .expect("static handle collection id overflow");
-        let replaced = self.handles.insert(collection_id, handles.into());
+        let replaced = self.handles.insert(collection_id, handles);
         assert!(
             replaced.is_none(),
             "static handle collection ids must never be reused"
@@ -422,28 +396,37 @@ impl StaticHandleCollectionStore {
         self.handles.remove(&collection_id);
     }
 
-    fn len(&self, collection_id: u32) -> Option<usize> {
-        self.handles
-            .get(&collection_id)
-            .map(|handles| handles.len())
+    pub(in crate::native_bridge) fn handles(
+        &self,
+        collection_id: u32,
+    ) -> Option<&Arc<[DomHandle]>> {
+        self.handles.get(&collection_id)
     }
+}
 
-    pub(in crate::native_bridge) fn handles(&self, collection_id: u32) -> Option<Rc<[DomHandle]>> {
-        self.handles.get(&collection_id).cloned()
+// A registered query has one allocation for the lifetime of its bridge.
+// Use that identity in realm caches. Numeric collection IDs are host-local.
+#[derive(Debug)]
+struct LiveCollectionKey(Rc<LiveCollectionDescriptor>);
+
+impl PartialEq for LiveCollectionKey {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
+}
 
-    fn handle_at(&self, collection_id: u32, index: usize) -> Option<DomHandle> {
-        self.handles
-            .get(&collection_id)
-            .and_then(|handles| handles.get(index))
-            .copied()
+impl Eq for LiveCollectionKey {}
+
+impl Hash for LiveCollectionKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::ptr::hash(Rc::as_ptr(&self.0), state);
     }
 }
 
 #[derive(Debug, Default)]
 struct BridgeContextWrapperCache {
     wrappers: DenseReflectorMap<BridgeCachedWrapper>,
-    live_collection_wrappers: HashMap<LiveCollectionDescriptor, BridgeCachedWrapper>,
+    live_collection_wrappers: HashMap<LiveCollectionKey, BridgeCachedWrapper>,
 }
 
 #[derive(Debug)]
@@ -483,10 +466,20 @@ struct BridgeCachedWrapper {
 
 impl BridgeCachedWrapper {
     fn new(scope: &mut v8::PinScope<'_, '_>, wrapper: v8::Local<'_, v8::Object>) -> Self {
+        use crate::util::RealmObjectHandle;
+
+        let context = scope.get_current_context();
+        // Teardown already retained the wrappers that existed at that point.
+        // New wrappers should be reusable while JS holds them, without growing
+        // the retired realm's root set on every lookup.
+        let wrapper = if crate::util::page_context_is_detached_document(context) {
+            RealmObjectHandle::weak(scope, wrapper)
+        } else {
+            RealmObjectHandle::Strong(v8::Global::new(scope, wrapper))
+        };
         Self {
-            wrapper: crate::util::RealmObjectHandle::new(scope, wrapper),
-            creation_realm: scope
-                .get_current_context()
+            wrapper,
+            creation_realm: context
                 .get_slot::<RuntimeObservableContextToken>()
                 .as_deref()
                 .copied()
@@ -764,32 +757,39 @@ impl BridgeIdentityStore {
     pub(super) fn live_collection_descriptor(
         &self,
         collection_id: u32,
-    ) -> Option<&LiveCollectionDescriptor> {
+    ) -> Option<&Rc<LiveCollectionDescriptor>> {
         self.live_collections.descriptor(collection_id)
     }
 
     pub(super) fn cached_live_collection_wrapper<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        descriptor: &LiveCollectionDescriptor,
+        collection_id: u32,
     ) -> Option<v8::Local<'s, v8::Object>> {
+        let key = LiveCollectionKey(self.live_collection_descriptor(collection_id)?.clone());
         context_wrapper_cache(scope)
             .borrow()
             .live_collection_wrappers
-            .get(descriptor)
+            .get(&key)
             .and_then(|entry| entry.wrapper.to_local(scope))
     }
 
     pub(super) fn cache_live_collection_wrapper(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
-        descriptor: LiveCollectionDescriptor,
+        collection_id: u32,
         wrapper: v8::Local<'_, v8::Object>,
     ) {
+        let descriptor = self
+            .live_collection_descriptor(collection_id)
+            .expect("registered live collection");
         context_wrapper_cache(scope)
             .borrow_mut()
             .live_collection_wrappers
-            .insert(descriptor, BridgeCachedWrapper::new(scope, wrapper));
+            .insert(
+                LiveCollectionKey(descriptor.clone()),
+                BridgeCachedWrapper::new(scope, wrapper),
+            );
     }
 
     pub(super) fn retire_default_world_wrappers_for_realm(
@@ -812,20 +812,6 @@ impl BridgeIdentityStore {
     ) -> Rc<RefCell<StaticHandleCollectionStore>> {
         self.static_handle_collections.clone()
     }
-
-    pub(super) fn static_handle_collection_len(&self, collection_id: u32) -> Option<usize> {
-        self.static_handle_collections.borrow().len(collection_id)
-    }
-
-    pub(super) fn static_handle_collection_handle_at(
-        &self,
-        collection_id: u32,
-        index: usize,
-    ) -> Option<DomHandle> {
-        self.static_handle_collections
-            .borrow()
-            .handle_at(collection_id, index)
-    }
 }
 
 #[cfg(test)]
@@ -833,6 +819,46 @@ mod tests {
     use std::{cell::RefCell, mem::size_of, rc::Rc};
 
     use super::{BridgeCachedWrapper, BridgeHandle, BridgeIdentityStore, ReflectorId};
+
+    #[test]
+    fn live_collection_ids_are_shared_by_query_and_stable_across_new_wrappers() {
+        use super::{
+            CollectionKind, DomHandle, LiveCollectionDescriptor, LiveCollectionQueryKind,
+            LiveCollectionStore,
+        };
+
+        let mut store = LiveCollectionStore::default();
+        let group = |root, name: &str| LiveCollectionDescriptor {
+            root: DomHandle::new(root),
+            collection_kind: CollectionKind::RadioNodeList,
+            query_kind: LiveCollectionQueryKind::FormControlsByName,
+            query: Some(name.to_owned()),
+            include_root: false,
+            tag_name_html_document: None,
+            resolution_cache: Default::default(),
+        };
+        let first = store.register(group(1, "pair"));
+        assert_eq!(first, 1);
+        assert_ne!(store.register(group(2, "pair")), first);
+        assert_ne!(store.register(group(1, "other")), first);
+        assert_eq!(store.register(group(1, "pair")), first);
+        assert_eq!(store.descriptors.len(), 3);
+        assert_eq!(
+            store.descriptor(first).map(Rc::as_ref),
+            Some(&group(1, "pair"))
+        );
+        assert!(store.descriptor(0).is_none());
+        assert!(store.descriptor(4).is_none());
+
+        let mut other = LiveCollectionStore::default();
+        let other_id = other.register(group(1, "pair"));
+        assert_eq!(first, other_id);
+        let key = |store: &LiveCollectionStore| {
+            super::LiveCollectionKey(store.descriptor(first).unwrap().clone())
+        };
+        assert_eq!(key(&store), key(&store));
+        assert_ne!(key(&store), key(&other));
+    }
 
     #[test]
     fn static_handle_collection_releases_its_snapshot_on_wrapper_gc() {
@@ -847,7 +873,7 @@ mod tests {
             let wrapper = v8::Object::new(scope);
             let id = store
                 .borrow_mut()
-                .register(vec![super::DomHandle::new(0), super::DomHandle::new(1)]);
+                .register([super::DomHandle::new(0), super::DomHandle::new(1)].into());
             let finalizer_store = store.clone();
             let finalizer = v8::Weak::with_guaranteed_finalizer(
                 scope,
@@ -858,21 +884,13 @@ mod tests {
         };
         isolate.low_memory_notification();
         assert_eq!(
-            store.borrow().len(id),
-            Some(2),
+            store.borrow().handles(id).unwrap().as_ref(),
+            &[super::DomHandle::new(0), super::DomHandle::new(1)],
             "live wrapper retains its snapshot"
-        );
-        assert_eq!(
-            store.borrow().handle_at(id, 1),
-            Some(super::DomHandle::new(1))
         );
         drop(wrapper);
         isolate.low_memory_notification();
-        assert_eq!(
-            store.borrow().len(id),
-            None,
-            "GC releases the handle vector"
-        );
+        assert!(store.borrow().handles(id).is_none());
         assert!(store.borrow().handles.is_empty());
         drop(finalizer);
     }

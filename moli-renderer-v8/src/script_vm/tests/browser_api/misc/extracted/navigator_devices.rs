@@ -216,6 +216,48 @@ fn navigator_geolocation_is_same_object_and_rejects_insecure_requests_asynchrono
     );
 }
 #[test]
+fn borrowed_positions_and_coordinates_preserve_nulls_and_json() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let context = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context, |scope, _| {
+        let value = moli_webapi::geolocation::build_position(
+            scope,
+            &moli_webapi::geolocation::Coordinates {
+                latitude: 10.5,
+                longitude: -1.25,
+                altitude: None,
+                accuracy: 4.0,
+                altitude_accuracy: None,
+                heading: Some(90.0),
+                speed: Some(3.0),
+            },
+            1234.0,
+        );
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "sample");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), value.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    let result = vm.eval(r#"(() => {
+        const sampleProto = Object.getPrototypeOf(sample);
+        const coords = sample.coords;
+        const coordsProto = Object.getPrototypeOf(coords);
+        if (Reflect.get(sampleProto, 'coords', sample) !== sample.coords || Reflect.get(sampleProto, 'timestamp', sample) !== 1234) return 'position';
+        if (Reflect.get(coordsProto, 'latitude', coords) !== 10.5 || Reflect.get(coordsProto, 'longitude', coords) !== -1.25) return 'location';
+        if (Reflect.get(coordsProto, 'altitude', coords) !== null || Reflect.get(coordsProto, 'altitudeAccuracy', coords) !== null) return 'nullable';
+        const result = sampleProto.toJSON.call(sample);
+        if (result.coords.speed !== 3 || result.coords.heading !== 90 || result.timestamp !== 1234) return 'json';
+        if (JSON.stringify(result.coords) !== JSON.stringify(coordsProto.toJSON.call(coords))) return 'coords';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn navigator_geolocation_zero_timeout_reports_timeout_in_secure_context() {
     let mut vm = new_storage_test_vm("https://secure-geolocation.test/");
     vm.set_permission_overrides(&[crate::protocol_types::PermissionOverrideRegistration {
@@ -251,6 +293,35 @@ fn navigator_geolocation_zero_timeout_reports_timeout_in_secure_context() {
         "3"
     );
 }
+#[test]
+fn borrowed_position_errors_retain_code_and_message() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let context = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context, |scope, _| {
+        let value = moli_webapi::geolocation::build_error(scope, 3, "expired").unwrap();
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "sample");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), value.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    let result = vm.eval(r#"(() => {
+        const proto = Object.getPrototypeOf(sample);
+        if (Reflect.get(proto, 'code', sample) !== Reflect.get(proto, 'TIMEOUT', sample) || Reflect.get(proto, 'message', sample) !== 'expired') return 'timeout';
+        for (const field of ['code', 'message']) {
+            const get = Object.getOwnPropertyDescriptor(GeolocationPositionError.prototype, field).get;
+            if (get.call(sample) !== sample[field]) return field;
+            try { get.call(Object.create(sample)); return 'prototype'; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+        }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn navigator_geolocation_error_uses_webidl_callback_function_semantics() {
     let mut vm = new_storage_test_vm("https://geolocation-callback-semantics.test/");

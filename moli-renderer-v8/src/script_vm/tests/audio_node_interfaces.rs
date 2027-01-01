@@ -15,6 +15,69 @@ fn audio_nodes_share_native_inheritance_channels_and_receiver_validation() {
 }
 
 #[test]
+fn borrowed_audio_node_options_apply_each_channel_member_once() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://audio-options.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        for (const Ctor of [GainNode, PannerNode]) {
+            const reads = [];
+            const node = new Ctor(ctx, {
+                get channelCount() { reads.push('count'); return 1; },
+                get channelCountMode() { reads.push('mode'); return 'explicit'; },
+                get channelInterpretation() { reads.push('interpretation'); return 'discrete'; }
+            });
+            if (reads.join() !== 'count,mode,interpretation') return Ctor.name + ' ' + reads;
+            if (node.channelCount !== 1 || node.channelCountMode !== 'explicit' ||
+                node.channelInterpretation !== 'discrete') return Ctor.name + ' state';
+            try {
+                new Ctor(ctx, {channelCount: 0});
+                return Ctor.name + ' accepted zero';
+            } catch (e) {
+                if (e.name !== 'NotSupportedError') return Ctor.name + ' ' + e.name;
+            }
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn borrowed_audio_nodes_use_target_channels_and_graph_edges() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const from = ctx.createGain();
+        const to = ctx.createGain();
+        const fromProto = Object.getPrototypeOf(from);
+        const sink = ctx.destination;
+        const sinkProto = Object.getPrototypeOf(sink);
+        if (Reflect.get(fromProto, 'context', from) !== ctx || Reflect.get(fromProto, 'numberOfInputs', from) !== 1 || Reflect.get(fromProto, 'numberOfOutputs', from) !== 1 ||
+            Reflect.get(sinkProto, 'maxChannelCount', sink) !== ctx.destination.maxChannelCount) return 'metadata';
+        Reflect.set(fromProto, 'channelCount', 1, from);
+        Reflect.set(fromProto, 'channelCountMode', 'explicit', from);
+        Reflect.set(fromProto, 'channelInterpretation', 'discrete', from);
+        if (from.channelCount !== 1 || from.channelCountMode !== 'explicit' ||
+            from.channelInterpretation !== 'discrete') return 'channels';
+        if (fromProto.connect.call(from, to) !== to) return 'return';
+        from.disconnect(to);
+        try { fromProto.disconnect.call(from, to); return 'duplicate'; }
+        catch (error) { if (error.name !== 'InvalidAccessError') throw error; }
+        from.connect(to);
+        fromProto.disconnect.call(from, to);
+        try { fromProto.connect.call(from, to, 1); return 'port'; }
+        catch (error) { if (error.name !== 'IndexSizeError') throw error; }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn offline_destination_channels_come_from_native_context_state() {
     let mut vm = new_storage_page_task_executor_test_vm("https://audio-node-channels.test/");
     assert_eq!(vm.eval(r#"(() => {

@@ -24,14 +24,6 @@ fn install_frames(vm: &mut ScriptVm) {
                 global.create_data_property(scope, crate::util::v8str(scope, name).into(), frame.into()),
                 Some(true)
             );
-            let handler = crate::util::new_null_prototype_object(scope);
-            let proxy = v8::Proxy::new(scope, frame, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            let proxy_name = format!("native{name}");
-            assert_eq!(
-                global.create_data_property(scope, crate::util::v8_string(scope, &proxy_name).unwrap().into(), proxy.into()),
-                Some(true)
-            );
         }
         Ok(())
     }).unwrap();
@@ -200,7 +192,7 @@ fn rtc_encoded_frame_cross_isolate_clone_respects_worker_exposure_and_private_in
             );
         } else {
             assert!(
-                value.is_none(),
+                value.is_err(),
                 "frames are not exposed in shared/service workers"
             );
             let error = scope.exception().unwrap().to_object(scope).unwrap();

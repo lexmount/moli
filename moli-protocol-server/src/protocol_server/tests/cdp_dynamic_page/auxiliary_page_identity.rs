@@ -98,6 +98,94 @@ pub(super) async fn resume_auxiliary(browser: &mut TestCdpSocket, target_id: &st
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn borrowed_window_event_methods_use_the_receiver_page_for_listeners_and_dispatch() {
+    let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
+        Router::new().fallback(get(|| async { axum::response::Html("<p>opener</p>") })),
+        "borrowed-window-events",
+    );
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(
+        discover_browser_websocket_url(addr)
+            .await
+            .expect("discover browser endpoint"),
+    )
+    .await
+    .unwrap();
+    let opener_id = create_dynamic_target(&mut browser, 1).await;
+    let mut opener = connect_dynamic_page(addr, &opener_id).await;
+    send_cdp_command(&mut opener, 1, "Page.enable", None, json!({})).await;
+    navigate_dynamic_page_and_wait_for_load(&mut opener, 2, &format!("http://{fixture_addr}/"))
+        .await;
+    let (_id, _popup) = open_auxiliary(addr, &mut opener, "").await;
+    assert_eq!(
+        evaluate_window_name_probe(
+            &mut opener,
+            3,
+            r#"
+            (() => {
+                const results = [];
+                for (const [realm, target] of [[window, p], [p, window]]) {
+                    const {addEventListener, dispatchEvent, removeEventListener} = realm.EventTarget.prototype;
+                    const seen = [];
+                    function listener(event) {
+                        seen.push(this === target && event.target === target &&
+                            event.currentTarget === target && event.composedPath()[0] === target);
+                    }
+                    addEventListener.call(target, 'verify', listener);
+                    realm.dispatchEvent(new realm.Event('verify'));
+                    const event = new realm.Event('verify');
+                    dispatchEvent.call(target, event);
+                    target.dispatchEvent(new target.Event('verify'));
+                    removeEventListener.call(target, 'verify', listener);
+                    dispatchEvent.call(target, new realm.Event('verify'));
+                    results.push(event.target === target && event.currentTarget === null, seen);
+                }
+                return results;
+            })()
+            "#,
+        )
+        .await,
+        json!([true, [true, true], true, [true, true]])
+    );
+    // Both the event name and the listener options can run script. The
+    // destination Page owns the node by the time registration takes place.
+    assert_eq!(
+        evaluate_window_name_probe(
+            &mut opener,
+            4,
+            r#"
+            (() => {
+                const results = [];
+                for (const [home, other] of [[window, p], [p, window]]) {
+                    const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} =
+                        other.EventTarget.prototype;
+                    const target = home.document.createElement('button');
+                    home.document.body.append(target);
+                    const seen = [];
+                    function listener(event) {
+                        seen.push(this === target && event.currentTarget === target && event.target === target);
+                    }
+                    add.call(target, 'move', listener, {
+                        get capture() { other.document.body.append(target); return false; }
+                    });
+                    dispatch.call(target, new home.Event('move'));
+                    remove.call(target, {
+                        toString() { home.document.body.append(target); return 'move'; }
+                    }, listener);
+                    dispatch.call(target, new other.Event('move'));
+                    results.push(seen, target.ownerDocument === home.document);
+                }
+                return results;
+            })()
+            "#,
+        )
+        .await,
+        json!([[true], true, [true], true])
+    );
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auxiliary_page_borrowed_close_uses_the_window_receiver() {
     let (addr, server) = spawn_test_protocol_server().await;
     let (mut browser, _) = connect_async(
@@ -459,6 +547,44 @@ async fn auxiliary_page_messages_and_rejections_reach_the_actual_page() {
     wait_for_value(&mut opener, "rejected", json!(["child-rejection"])).await;
     evaluate_window_name_probe(&mut child, 3, "opener.postMessage('reply','*');true").await;
     wait_for_value(&mut opener, "received", json!([["reply", base, true]])).await;
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opener_listener_runs_on_the_initial_blank_window_with_its_inherited_origin() {
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(
+        discover_browser_websocket_url(addr)
+            .await
+            .expect("discover browser endpoint"),
+    )
+    .await
+    .unwrap();
+    let opener_id = create_dynamic_target(&mut browser, 1).await;
+    let mut opener = connect_dynamic_page(addr, &opener_id).await;
+    let (_id, _popup) = open_auxiliary(addr, &mut opener, "").await;
+    assert_eq!(
+        evaluate_window_name_probe(
+            &mut opener,
+            2,
+            r#"
+            (() => {
+                const calls = [];
+                const listener = function(event) {
+                    calls.push(this === p && event.target === p && event.currentTarget === p &&
+                        event.composedPath()[0] === p);
+                };
+                p.addEventListener('verify', listener);
+                p.dispatchEvent(new p.Event('verify'));
+                p.removeEventListener('verify', listener);
+                p.dispatchEvent(new p.Event('verify'));
+                return [p.opener === window, p.origin === origin, calls];
+            })()
+            "#,
+        )
+        .await,
+        json!([true, true, [true]])
+    );
     abort_test_cdp_server(server).await;
 }
 
@@ -1477,7 +1603,7 @@ async fn initial_isolated_popup_commit_keeps_its_performance_clock() {
     send_cdp_command(&mut opener, 1, "Page.enable", None, json!({})).await;
     navigate_dynamic_page_and_wait_for_load(&mut opener, 2, &format!("{base}/opener")).await;
 
-    let (_, mut child) = open_auxiliary_with_url(
+    let child_id = open_auxiliary_target(
         addr,
         &mut opener,
         &format!("{base}/child"),
@@ -1498,7 +1624,12 @@ async fn initial_isolated_popup_commit_keeps_its_performance_clock() {
         "#,
     )
     .await;
+    // Page.enable can start the navigation and wait for the gated response.
+    // Release it after the opener has sampled the initial Window.
+    let mut child = connect_dynamic_page(addr, &child_id).await;
+    send_cdp_command_without_wait(&mut child, 1, "Page.enable", None, json!({})).await;
     response_gate.notify_one();
+    recv_until_id(&mut child, 1).await;
     wait_for_value(
         &mut child,
         "document.getElementById('committed')?.textContent",

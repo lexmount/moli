@@ -2,10 +2,10 @@ use crate::native::host::StylesheetCandidateChanges;
 use crate::native::{NativeDom, NativeNodeId, Node};
 
 #[derive(Clone, Copy)]
-enum StylesheetCandidateRegistryMutation {
+enum TreeScopeChange {
     None,
-    Register,
-    Unregister,
+    Inserted(NativeNodeId),
+    Removed(NativeNodeId),
 }
 
 #[derive(Default)]
@@ -25,8 +25,7 @@ impl OwnerLifecycleChanges {
 }
 
 struct OwnerLifecycleTraversal {
-    registry_mutation: StylesheetCandidateRegistryMutation,
-    candidate_tree_scope: Option<NativeNodeId>,
+    scope_change: TreeScopeChange,
     collect_stylesheet_owners: bool,
     detect_base_state_owner: bool,
     // Internal detach/insert phases of a validated moveBefore() operation.
@@ -36,14 +35,12 @@ struct OwnerLifecycleTraversal {
 
 impl OwnerLifecycleTraversal {
     fn new(
-        registry_mutation: StylesheetCandidateRegistryMutation,
-        candidate_tree_scope: Option<NativeNodeId>,
+        scope_change: TreeScopeChange,
         collect_stylesheet_owners: bool,
         detect_base_state_owner: bool,
     ) -> Self {
         Self {
-            registry_mutation,
-            candidate_tree_scope,
+            scope_change,
             collect_stylesheet_owners,
             detect_base_state_owner,
             is_atomic_move: false,
@@ -129,11 +126,12 @@ impl NativeDom {
             None => self.last_child(parent),
         };
 
-        let source = self.node_mut(fragment).expect("validated fragment");
+        self.title_children_changed(parent, roots);
+        let source = self.tree_node_mut(fragment);
         source.set_first_child(None);
         source.set_last_child(None);
         for &root in roots {
-            let node = self.node_mut(root).expect("validated fragment child");
+            let node = self.tree_node_mut(root);
             let prev = if root == first {
                 previous
             } else {
@@ -147,14 +145,14 @@ impl NativeDom {
             node.adopt_into(parent, prev, next);
         }
         if let Some(prev) = previous {
-            self.node_mut(prev).unwrap().set_next_sibling(Some(first));
+            self.tree_node_mut(prev).set_next_sibling(Some(first));
         } else {
-            self.node_mut(parent).unwrap().set_first_child(Some(first));
+            self.tree_node_mut(parent).set_first_child(Some(first));
         }
         if let Some(next) = reference {
-            self.node_mut(next).unwrap().set_prev_sibling(Some(last));
+            self.tree_node_mut(next).set_prev_sibling(Some(last));
         } else {
-            self.node_mut(parent).unwrap().set_last_child(Some(last));
+            self.tree_node_mut(parent).set_last_child(Some(last));
         }
 
         let target = self.node(parent).expect("validated insertion parent");
@@ -289,6 +287,7 @@ impl NativeDom {
         let mut changes =
             self.detach_from_parent_with_owner_lifecycle_changes(child, is_atomic_move);
 
+        self.title_children_changed(parent, &[child]);
         self.link_child_before(parent, child, reference_child);
 
         let owner_document = if self.node(parent).and_then(Node::as_document).is_some() {
@@ -299,8 +298,8 @@ impl NativeDom {
         let parent_connected = self
             .node(parent)
             .is_some_and(|node| node.flags().connected());
-        let inserted_changes = self.retarget_subtree_and_register_stylesheet_candidates(
-            child,
+        let inserted_changes = self.retarget_subtrees_and_register_stylesheet_candidates(
+            &[child],
             owner_document,
             parent_connected,
             parent_connected,
@@ -318,6 +317,13 @@ impl NativeDom {
         changes
     }
 
+    // A splice notifies each parent once. Updating a link on an adjacent
+    // text node does not edit that node's character data.
+    fn tree_node_mut(&mut self, handle: NativeNodeId) -> &mut Node {
+        self.node_mut_preserving_text(handle)
+            .expect("validated tree node")
+    }
+
     // Structural operations only. The caller validates the insertion and
     // handles any change in ownership, connectivity or tree scope.
     pub(in crate::native::host) fn link_child_before(
@@ -331,33 +337,26 @@ impl NativeDom {
             None => self.last_child(parent),
         };
         {
-            let child_node = self.node_mut(child).expect("child must exist");
+            let child_node = self.tree_node_mut(child);
             child_node.adopt_into(parent, previous, reference_child);
         }
 
         match previous {
             Some(previous) => {
-                self.node_mut(previous)
-                    .expect("previous sibling must exist")
-                    .set_next_sibling(Some(child));
+                self.tree_node_mut(previous).set_next_sibling(Some(child));
             }
             None => {
-                self.node_mut(parent)
-                    .expect("parent must exist")
-                    .set_first_child(Some(child));
+                self.tree_node_mut(parent).set_first_child(Some(child));
             }
         }
 
         match reference_child {
             Some(reference_child) => {
-                self.node_mut(reference_child)
-                    .expect("reference child must exist")
+                self.tree_node_mut(reference_child)
                     .set_prev_sibling(Some(child));
             }
             None => {
-                self.node_mut(parent)
-                    .expect("parent must exist")
-                    .set_last_child(Some(child));
+                self.tree_node_mut(parent).set_last_child(Some(child));
             }
         }
 
@@ -366,9 +365,7 @@ impl NativeDom {
                 .node(parent)
                 .is_some_and(|node| node.last_child().is_none())
         {
-            self.node_mut(parent)
-                .expect("parent must exist")
-                .set_last_child(Some(child));
+            self.tree_node_mut(parent).set_last_child(Some(child));
         }
     }
 
@@ -377,28 +374,18 @@ impl NativeDom {
         let next = self.next_sibling(child);
 
         if let Some(previous) = previous {
-            self.node_mut(previous)
-                .expect("previous sibling must exist")
-                .set_next_sibling(next);
+            self.tree_node_mut(previous).set_next_sibling(next);
         } else {
-            self.node_mut(parent)
-                .expect("parent must exist")
-                .set_first_child(next);
+            self.tree_node_mut(parent).set_first_child(next);
         }
 
         if let Some(next) = next {
-            self.node_mut(next)
-                .expect("next sibling must exist")
-                .set_prev_sibling(previous);
+            self.tree_node_mut(next).set_prev_sibling(previous);
         } else {
-            self.node_mut(parent)
-                .expect("parent must exist")
-                .set_last_child(previous);
+            self.tree_node_mut(parent).set_last_child(previous);
         }
 
-        self.node_mut(child)
-            .expect("child must exist")
-            .clear_tree_links();
+        self.tree_node_mut(child).clear_tree_links();
     }
 
     pub(crate) fn remove_child_with_stylesheet_candidate_changes(
@@ -446,6 +433,7 @@ impl NativeDom {
         let owner_document = self.node(child).and_then(Node::owner_document);
         let base_document = self.document_tree_owner(child);
         self.unlink_child(parent, child);
+        self.title_children_changed(parent, &[child]);
         let changes = self.retarget_subtree_and_unregister_stylesheet_candidates(
             child,
             owner_document,
@@ -470,12 +458,7 @@ impl NativeDom {
         connected: bool,
         in_document_tree: bool,
     ) -> Vec<NativeNodeId> {
-        let mut traversal = OwnerLifecycleTraversal::new(
-            StylesheetCandidateRegistryMutation::None,
-            None,
-            true,
-            false,
-        );
+        let mut traversal = OwnerLifecycleTraversal::new(TreeScopeChange::None, true, false);
         self.retarget_owner_lifecycle_subtrees(
             &[node_id],
             owner_document,
@@ -493,12 +476,7 @@ impl NativeDom {
         connected: bool,
         in_document_tree: bool,
     ) {
-        let mut traversal = OwnerLifecycleTraversal::new(
-            StylesheetCandidateRegistryMutation::None,
-            None,
-            false,
-            false,
-        );
+        let mut traversal = OwnerLifecycleTraversal::new(TreeScopeChange::None, false, false);
         self.retarget_owner_lifecycle_subtrees(
             &[node_id],
             owner_document,
@@ -508,26 +486,7 @@ impl NativeDom {
         );
     }
 
-    pub(in crate::native::host) fn retarget_subtree_and_register_stylesheet_candidates(
-        &mut self,
-        root: NativeNodeId,
-        owner_document: Option<NativeNodeId>,
-        connected: bool,
-        in_document_tree: bool,
-        commit_registration: bool,
-        detect_base_state_owner: bool,
-    ) -> OwnerLifecycleChanges {
-        self.retarget_subtrees_and_register_stylesheet_candidates(
-            &[root],
-            owner_document,
-            connected,
-            in_document_tree,
-            commit_registration,
-            detect_base_state_owner,
-        )
-    }
-
-    fn retarget_subtrees_and_register_stylesheet_candidates(
+    pub(in crate::native::host) fn retarget_subtrees_and_register_stylesheet_candidates(
         &mut self,
         roots: &[NativeNodeId],
         owner_document: Option<NativeNodeId>,
@@ -538,10 +497,9 @@ impl NativeDom {
     ) -> OwnerLifecycleChanges {
         let tree_scope = self.stylesheet_candidate_tree_scope_for_node(roots[0]);
         let mutation = tree_scope
-            .map(|_| StylesheetCandidateRegistryMutation::Register)
-            .unwrap_or(StylesheetCandidateRegistryMutation::None);
-        let mut traversal =
-            OwnerLifecycleTraversal::new(mutation, tree_scope, false, detect_base_state_owner);
+            .map(TreeScopeChange::Inserted)
+            .unwrap_or(TreeScopeChange::None);
+        let mut traversal = OwnerLifecycleTraversal::new(mutation, false, detect_base_state_owner);
         self.retarget_owner_lifecycle_subtrees(
             roots,
             owner_document,
@@ -569,10 +527,9 @@ impl NativeDom {
         is_atomic_move: bool,
     ) -> OwnerLifecycleChanges {
         let mutation = old_tree_scope
-            .map(|_| StylesheetCandidateRegistryMutation::Unregister)
-            .unwrap_or(StylesheetCandidateRegistryMutation::None);
-        let mut traversal =
-            OwnerLifecycleTraversal::new(mutation, old_tree_scope, false, detect_base_state_owner);
+            .map(TreeScopeChange::Removed)
+            .unwrap_or(TreeScopeChange::None);
+        let mut traversal = OwnerLifecycleTraversal::new(mutation, false, detect_base_state_owner);
         traversal.is_atomic_move = is_atomic_move;
         self.retarget_owner_lifecycle_subtrees(
             &[root],
@@ -604,45 +561,31 @@ impl NativeDom {
             .iter()
             .map(|&root| (root, owner_document, connected, in_document_tree, true));
         let mut stack = Vec::new();
-        while let Some((handle, owner_document, connected, in_document_tree, track_candidates)) =
+        while let Some((handle, owner_document, connected, in_document_tree, in_scope)) =
             stack.pop().or_else(|| roots.next())
         {
-            let registry_mutation = if track_candidates {
-                traversal.registry_mutation
+            let scope_change = if in_scope {
+                traversal.scope_change
             } else {
-                StylesheetCandidateRegistryMutation::None
+                TreeScopeChange::None
             };
             let maintains_candidates = traversal.collect_stylesheet_owners
-                || !matches!(registry_mutation, StylesheetCandidateRegistryMutation::None);
+                || !matches!(scope_change, TreeScopeChange::None);
             let is_candidate = maintains_candidates && self.is_stylesheet_candidate(handle);
             if is_candidate {
                 if traversal.collect_stylesheet_owners {
                     traversal.changes.stylesheet_owners.push(handle);
                 }
-                match registry_mutation {
-                    StylesheetCandidateRegistryMutation::None => {}
-                    StylesheetCandidateRegistryMutation::Register => {
-                        if let Some(tree_scope) = traversal.candidate_tree_scope {
-                            traversal
-                                .changes
-                                .stylesheet_candidates
-                                .record_registered(handle, tree_scope);
-                        }
-                    }
-                    StylesheetCandidateRegistryMutation::Unregister => {
-                        if let Some(tree_scope) = traversal.candidate_tree_scope {
-                            traversal
-                                .changes
-                                .stylesheet_candidates
-                                .record_unregistered(handle, tree_scope);
-                        }
+                let candidates = &mut traversal.changes.stylesheet_candidates;
+                match scope_change {
+                    TreeScopeChange::None => {}
+                    TreeScopeChange::Inserted(scope) => candidates.record_registered(handle, scope),
+                    TreeScopeChange::Removed(scope) => {
+                        candidates.record_unregistered(handle, scope)
                     }
                 }
             }
-            if track_candidates
-                && traversal.detect_base_state_owner
-                && self.is_base_state_owner(handle)
-            {
+            if in_scope && traversal.detect_base_state_owner && self.is_base_state_owner(handle) {
                 traversal.changes.contains_base_state_owner = true;
             }
             let adopted_contents = (self.node(handle).and_then(Node::owner_document)
@@ -664,7 +607,7 @@ impl NativeDom {
                 || current.is_connected() != connected
                 || current.flags().in_document_tree() != in_document_tree
             {
-                let node = self.node_mut(handle).expect("node must exist");
+                let node = self.tree_node_mut(handle);
                 if connected
                     && !node.is_connected()
                     && let Some(element) = node.data_mut().as_element_mut()
@@ -673,23 +616,37 @@ impl NativeDom {
                 }
                 node.set_tree_scope(owner_document, connected, in_document_tree);
             }
-            // Deliver metadata after installing its actual Document ancestry,
-            // including windowless documents whose connected flag is false.
-            if matches!(
-                traversal.registry_mutation,
-                StylesheetCandidateRegistryMutation::Register
-            ) {
-                self.process_meta_referrer(handle);
+            // Document metadata follows light-tree membership, including in
+            // windowless Documents. A ShadowRoot has its own tree scope.
+            if let Some(element) = self.element(handle) {
+                match (scope_change, element.local_name()) {
+                    (TreeScopeChange::Inserted(scope), "title")
+                        if Some(scope) == owner_document
+                            && (element.is_html_element("title")
+                                || (element.is_svg_element("title")
+                                    && self
+                                        .parent_node(handle)
+                                        .and_then(|p| self.parent_node(p))
+                                        == Some(scope))) =>
+                    {
+                        self.invalidate_title_selection(scope);
+                    }
+                    (TreeScopeChange::Removed(scope), "title")
+                        if self.could_be_document_title(scope, handle) =>
+                    {
+                        self.invalidate_title_selection(scope);
+                    }
+                    (TreeScopeChange::Inserted(_), "meta") if element.is_html_element("meta") => {
+                        self.note_meta_csp_candidate(handle);
+                        self.process_meta_referrer(handle);
+                    }
+                    _ => {}
+                }
             }
-            stack.extend(self.child_ids_reversed(handle).map(|child| {
-                (
-                    child,
-                    owner_document,
-                    connected,
-                    in_document_tree,
-                    track_candidates,
-                )
-            }));
+            stack.extend(
+                self.child_ids_reversed(handle)
+                    .map(|child| (child, owner_document, connected, in_document_tree, in_scope)),
+            );
             if let Some(document) = owner_document
                 && let Some(contents) = adopted_contents
             {

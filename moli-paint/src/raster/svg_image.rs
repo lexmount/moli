@@ -49,9 +49,13 @@ impl RasterizedSvg {
     }
 }
 
-/// Bounded, least-recently-used pixels for a sequence of raster jobs.
+/// Reusable resources for a sequence of raster jobs.
 #[derive(Default)]
 pub struct RasterCache {
+    #[cfg(feature = "molio")]
+    pub(super) viewport: Option<super::ViewportRenderer>,
+    #[cfg(feature = "molio")]
+    pub(super) text_shadows: super::text_shadow::ShadowCache,
     images: LinkedHashMap<SvgRasterKey, RasterizedSvg>,
     bytes: usize,
     paint: u64,
@@ -65,7 +69,7 @@ impl RasterPaintResources<'_> {
         content: [u32; 2],
         placement: LayoutTransform2D,
     ) -> Result<Option<Arc<RgbaImage>>, PaintError> {
-        let Some(cache) = self.svg_images.as_deref_mut() else {
+        let Some(cache) = self.cache.as_deref_mut() else {
             return Ok(None);
         };
         cache.rasterize(
@@ -89,7 +93,7 @@ impl RasterCache {
             alive
         });
         RasterPaintResources {
-            svg_images: Some(self),
+            cache: Some(self),
             fill_rounded_borders: true,
             ..RasterPaintResources::new(surface_bytes)
         }

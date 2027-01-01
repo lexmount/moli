@@ -49,6 +49,7 @@ pub(crate) use stylesheet::{
     StylesheetFontFaceProjection, StylesheetFontFaceRuleProjection,
     declarations_may_have_css_lifecycle, initial_font_size_px,
     native_font_face_projection_for_stylesheet, native_font_face_rules_for_stylesheet,
+    native_font_sources,
 };
 #[cfg(test)]
 pub(crate) use stylesheet::{
@@ -86,22 +87,21 @@ pub(crate) use computed::{
     ComputedDisplayKind, ComputedRenderedStyleFacts, ComputedTextTransformKind,
     ComputedTextWrapModeKind, ComputedWhiteSpaceCollapseKind, ElementComputedValues,
     MarkerStyleDecision, StyleObservationSnapshot, StyleResolutionPass, StyloAnonymousBoxKind,
-    StyloComputedStyleSnapshot, animation_pseudo_element, has_animation_style, hides_contents,
-    marker_style_decision, published_style_difference,
+    StyloComputedStyleSnapshot, has_animation_style, hides_contents, marker_style_decision,
+    published_style_difference,
 };
 use document_world::{DocumentStyleWorld, DocumentStyleWorlds};
 pub(in crate::style_engine) use drain::StyleInvalidationDrainBoundary;
 pub(crate) use drain::StyleInvalidationTurnExitBoundary;
 pub(crate) use mutation_effect::{StyleMutationEffect, normalized_style_attribute_name};
 pub(crate) use property_metadata::{
-    computed_longhand_count, computed_longhand_name_at, computed_property_is_queryable,
+    StyleMapProperty, computed_longhand_count, computed_longhand_name_at, computed_longhands,
     transition_property_order,
 };
 pub(crate) use registered_properties::{
     CssCustomPropertyRegistration, CssCustomPropertyRegistrationRecord,
 };
 pub(crate) use source::adopted::AdoptedStyleSheetInstallation;
-pub(crate) use source::inline::InlineStyleCspState;
 pub(crate) use source::store::{
     OwnerStyleSheetSource, StylesheetFontFaceDescriptor, StyloStylesheetSource,
 };
@@ -308,8 +308,8 @@ impl MoliStyleEngine {
         let state = &world.document_state;
         state.finish_screen_style_invalidation();
         ensure!(!state.screen_restyle_is_full(), "full_restyle");
-        let targets = state.screen_damage_nodes.borrow();
-        for &handle in targets.iter() {
+        let targets = state.screen_damage_scopes.borrow();
+        for &handle in targets.keys() {
             let damage = self
                 .dom_adapter
                 .element_restyle_damage(document, handle)
@@ -319,7 +319,7 @@ impl MoliStyleEngine {
                 "layout_damage"
             );
         }
-        Ok(targets.iter().copied().collect())
+        Ok(targets.keys().copied().collect())
     }
 
     #[cfg(test)]
@@ -330,38 +330,11 @@ impl MoliStyleEngine {
         let world = self.world_for_document(document);
         world
             .document_state
-            .screen_damage_nodes
+            .screen_damage_scopes
             .borrow()
-            .iter()
+            .keys()
             .filter_map(|&handle| self.dom_adapter.element_restyle_damage(document, handle))
             .fold(ServoRestyleDamage::empty(), |all, damage| all | damage)
-    }
-
-    pub(crate) fn screen_layout_style_targets(
-        &self,
-        host: &DomHost,
-        document: DomHandle,
-    ) -> Option<Vec<(DomHandle, StyleInvalidationScope)>> {
-        let world = self.document_worlds.active_world(document)?;
-        let state = &world.document_state;
-        if !state.screen_style_dependencies_are_current() {
-            return None;
-        }
-        state.finish_screen_style_invalidation();
-        let mut targets = state.screen_restyle_targets(host, document)?.targets;
-        targets.extend(
-            state
-                .screen_damage_nodes
-                .borrow()
-                .iter()
-                .copied()
-                .filter(|&target| {
-                    host.is_connected(target)
-                        && host.owner_document_handle(target) == Some(document)
-                })
-                .map(|target| (target, StyleInvalidationScope::Subtree)),
-        );
-        Some(targets)
     }
 
     #[cfg(test)]
@@ -419,50 +392,6 @@ impl MoliStyleEngine {
             .active_world(document)?
             .document_state
             .stylesheet_resource_snapshot(document)
-    }
-
-    /// Returns the source projection already installed in the retained world
-    /// for compatibility queries that need stylesheet provenance.
-    ///
-    /// This clones cheap source handles; it does not walk stylesheet owners,
-    /// serialize CSS, parse a sheet, or mutate the style world.
-    pub(crate) fn retained_stylesheet_query_snapshot_for_document(
-        &self,
-        document: DomHandle,
-    ) -> Option<Rc<FullStyleWorldSnapshot>> {
-        let world = self.document_worlds.active_world(document)?;
-        world
-            .document_state
-            .try_with_retained_style_system(|retained| {
-                Rc::new(FullStyleWorldSnapshot {
-                    document_stylesheet_sources: retained
-                        .document_stylesheets
-                        .entries()
-                        .iter()
-                        .map(|entry| entry.source().clone())
-                        .collect(),
-                    shadow_stylesheet_sources: retained
-                        .shadow_scopes
-                        .iter()
-                        .map(|scope| {
-                            (
-                                scope.root(),
-                                scope
-                                    .active_stylesheets()
-                                    .entries()
-                                    .iter()
-                                    .map(|entry| entry.source().clone())
-                                    .collect(),
-                            )
-                        })
-                        .collect(),
-                    script_custom_property_registrations: retained
-                        .script_custom_property_registrations
-                        .clone(),
-                    environment: retained.key.environment,
-                    quirks_mode: retained.key.quirks_mode,
-                })
-            })
     }
 
     #[cfg(debug_assertions)]
@@ -1044,12 +973,13 @@ impl MoliStyleEngine {
         document_url: &url::Url,
         handle: DomHandle,
         property: &str,
-        pseudo_element: Option<&str>,
+        pseudo_element: Option<&style::selector_parser::PseudoElement>,
         inputs: &FullStyleWorldSnapshot,
         viewport: impl Into<StyleViewport>,
     ) -> Option<String> {
         let owner_document = host.owner_document_handle(handle)?;
-        self.computed_style_property_value_with_document_context(
+        computed::computed_style_property_value(
+            self,
             host,
             document_url,
             handle,
@@ -1059,32 +989,6 @@ impl MoliStyleEngine {
             StyleSourceDocumentContext::for_root_document(owner_document),
             owner_document,
             viewport.into(),
-        )
-    }
-
-    pub(crate) fn computed_style_property_value_with_document_context(
-        &self,
-        host: &DomHost,
-        document_url: &url::Url,
-        handle: DomHandle,
-        property: &str,
-        pseudo_element: Option<&str>,
-        inputs: &FullStyleWorldSnapshot,
-        document_context: StyleSourceDocumentContext<'_>,
-        read_document: DomHandle,
-        viewport: StyleViewport,
-    ) -> Option<String> {
-        computed::computed_style_property_value(
-            self,
-            host,
-            document_url,
-            handle,
-            property,
-            pseudo_element,
-            inputs,
-            document_context,
-            read_document,
-            viewport,
         )
     }
 
@@ -1219,7 +1123,7 @@ impl MoliStyleEngine {
         host: &DomHost,
         document_url: &url::Url,
         handle: DomHandle,
-        pseudo_element: &str,
+        pseudo_element: &style::selector_parser::PseudoElement,
         document_context: StyleSourceDocumentContext<'_>,
         read_document: DomHandle,
     ) -> Option<StyloComputedStyleSnapshot> {

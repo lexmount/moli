@@ -2133,3 +2133,76 @@ fn popup_frame_indexes_keep_light_children_when_shadow_frames_are_present() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn window_named_properties_ignore_inherited_proxy_traps() {
+    let mut vm = new_storage_test_vm("https://window-named-properties.test/");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                if (!document.documentElement) {
+                    document.appendChild(document.createElement("html"));
+                }
+                if (!document.body) {
+                    document.documentElement.appendChild(document.createElement("body"));
+                }
+                const frame = document.createElement("iframe");
+                (document.body || document.documentElement || document).appendChild(frame);
+                const probe = w => {
+                    const wp = Object.getPrototypeOf(w.Window.prototype);
+                    const prototype = w.Object.prototype;
+                    const constructor = w.HTMLDivElement;
+                    const elementPrototype = constructor.prototype;
+                    const named = w.document.createElement("div");
+                    named.id = "namedProbe";
+                    w.document.body.appendChild(named);
+                    const operations = [
+                        ["get", () => wp.namedProbe === named &&
+                            constructor.prototype === elementPrototype],
+                        ["has", () => "namedProbe" in wp],
+                        ["getOwnPropertyDescriptor", () =>
+                            Object.getOwnPropertyDescriptor(wp, "namedProbe").value === named],
+                        ["ownKeys", () => {
+                            const keys = Reflect.ownKeys(wp);
+                            return keys.length === 1 && keys[0] === Symbol.toStringTag;
+                        }],
+                        ["getPrototypeOf", () => Object.getPrototypeOf(wp) === w.EventTarget.prototype],
+                        ["isExtensible", () => Reflect.isExtensible(wp)],
+                        ["preventExtensions", () => !Reflect.preventExtensions(wp)]
+                    ];
+                    const checks = [];
+                    for (const [trap, operation] of operations) {
+                        for (const accessor of [false, true]) {
+                            let calls = 0;
+                            const poison = () => { calls++; throw new Error("inherited " + trap); };
+                            const descriptor = Object.create(null);
+                            descriptor.configurable = true;
+                            descriptor[accessor ? "get" : "value"] = poison;
+                            Object.defineProperty(prototype, trap, descriptor);
+                            let passed = false;
+                            try {
+                                passed = operation();
+                            } catch (_) {
+                                // Preserve the result so every trap and both realms are checked.
+                            } finally {
+                                delete prototype[trap];
+                            }
+                            checks.push(passed && calls === 0);
+                        }
+                    }
+                    named.remove();
+                    return checks;
+                };
+                const result = [probe(window), probe(frame.contentWindow)];
+                frame.remove();
+                return JSON.stringify(result);
+            })()
+            "#,
+        )
+        .expect("WindowProperties should not observe inherited proxy traps");
+
+    let checks: Vec<Vec<bool>> = serde_json::from_str(&result).expect("proxy trap probe results");
+    assert_eq!(checks, vec![vec![true; 14]; 2]);
+}

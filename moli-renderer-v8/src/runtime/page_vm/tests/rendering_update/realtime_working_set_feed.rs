@@ -48,6 +48,7 @@ fn metrics_json(metrics: NativeLayoutWorkingSetMetrics) -> serde_json::Value {
     serde_json::json!({
         "box_count": metrics.box_count,
         "retained_box_count": metrics.retained_box_count,
+        "retained_numeric_layout_hits": metrics.retained_numeric_layout_hits,
         "retained_inline_layout_hits": metrics.retained_inline_layout_hits,
     })
 }
@@ -356,9 +357,11 @@ fn realtime_text_feed_matches_cold_warm_and_evicted_work_without_capture() {
         assert_eq!(evicted.snapshots, cold.snapshots);
         for (_, metrics) in &cold.publications {
             assert_eq!(metrics.retained_box_count, 0);
+            assert_eq!(metrics.retained_numeric_layout_hits, 0);
             assert_eq!(metrics.retained_inline_layout_hits, 0);
         }
-        // The width-only update proves the retained path can skip work.
+        // Only the first of eight rows changed width. A numeric cache hit
+        // bypasses the paragraph layouter and its inline hit counter.
         for run in [&warm, &evicted] {
             let metrics = run
                 .publications
@@ -367,11 +370,12 @@ fn realtime_text_feed_matches_cold_warm_and_evicted_work_without_capture() {
                 .unwrap()
                 .1;
             assert!(metrics.retained_box_count > 0, "{metrics:?}");
-            assert!(metrics.retained_inline_layout_hits > 0, "{metrics:?}");
+            assert!(metrics.retained_numeric_layout_hits >= 7, "{metrics:?}");
         }
         for (phase, metrics) in &evicted.publications {
             if phase.starts_with("append-") {
                 assert_eq!(metrics.retained_box_count, 0);
+                assert_eq!(metrics.retained_numeric_layout_hits, 0);
                 assert_eq!(metrics.retained_inline_layout_hits, 0);
             }
         }

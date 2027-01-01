@@ -37,6 +37,25 @@ async fn navigation_timing_inherits_native_resource_bindings_across_realms() {
 }
 
 #[test]
+fn borrowed_navigation_entries_keep_their_lifecycle_in_json() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const entry = performance.getEntriesByType('navigation')[0];
+        const proto = Object.getPrototypeOf(entry);
+        const snapshot = entry.toJSON();
+        if (Reflect.get(proto, 'type', entry) !== entry.type || Reflect.get(proto, 'type', entry) !== 'navigate') return 'type';
+        if (Reflect.get(proto, 'domComplete', entry) !== entry.domComplete || Reflect.get(proto, 'loadEventEnd', entry) !== entry.loadEventEnd) return 'lifecycle';
+        Object.defineProperty(entry, 'redirectCount', {value: 300});
+        Object.freeze(entry);
+        const actual = proto.toJSON.call(entry);
+        if (actual.redirectCount !== snapshot.redirectCount || actual.type !== snapshot.type) return 'shadow';
+        if (actual.name !== snapshot.name || actual.entryType !== 'navigation') return 'base';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn navigation_timing_json_reads_native_inherited_state_after_freezing_and_lifecycle() {
     let mut vm = new_storage_test_vm("https://navigation-timing-native.test/");
     vm.eval(
@@ -111,6 +130,24 @@ fn navigation_timing_json_reads_native_inherited_state_after_freezing_and_lifecy
         result,
         r#"{"identity":true,"inheritedContentType":true,"interfaceKeySets":true,"lifecycleUpdated":true,"snapshotsAgree":true,"authorReads":0,"frozen":true}"#
     );
+}
+
+#[test]
+fn resource_timing_prototype_reads_navigation_snapshots() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const entry = performance.getEntriesByType('navigation')[0];
+        const proto = PerformanceResourceTiming.prototype;
+        for (const key of ['initiatorType', 'fetchStart', 'responseEnd', 'transferSize', 'deliveryType']) {
+            const get = Object.getOwnPropertyDescriptor(proto, key).get;
+            if (!Object.is(get.call(entry), get.call(entry))) return key;
+        }
+        const expected = proto.toJSON.call(entry);
+        if (JSON.stringify(proto.toJSON.call(entry)) !== JSON.stringify(expected)) return 'JSON';
+        if (expected.initiatorType !== 'navigation') return 'type';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]

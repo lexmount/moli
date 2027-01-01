@@ -28,6 +28,7 @@ mod proxy;
 mod proxy_connect;
 mod referrer_policy;
 mod request;
+mod request_body;
 mod request_policy;
 mod response;
 mod response_effects;
@@ -61,11 +62,12 @@ pub use error::{
 pub use fetch_url_list::FetchUrlList;
 pub use headers::{
     DefaultAcceptKind, cors_unsafe_request_header_names, default_accept_header,
-    encode_redirect_location, is_cors_safelisted_method, is_cors_safelisted_request_content_type,
-    is_cors_safelisted_request_header, is_cors_safelisted_request_range,
-    is_cors_unsafe_request_header_byte, is_forbidden_request_header_name,
-    is_forbidden_request_header_override_value, is_forbidden_response_header_name,
-    is_no_cors_safelisted_request_header, split_http_header_list,
+    encode_redirect_location, identity_encoded_content_length, is_cors_safelisted_method,
+    is_cors_safelisted_request_content_type, is_cors_safelisted_request_header,
+    is_cors_safelisted_request_range, is_cors_unsafe_request_header_byte,
+    is_forbidden_request_header_name, is_forbidden_request_header_override_value,
+    is_forbidden_response_header_name, is_no_cors_safelisted_request_header,
+    split_http_header_list,
 };
 pub use moli_cookie_jar::SharedBrowserCookieStore as SharedCookieStore;
 pub use moli_curl::websocket::CurlWebSocketConnector;
@@ -98,6 +100,7 @@ pub use request::{
     RequestRedirectMode, RequestRedirectPolicy, RequestResourceType, ResourceLoadPriority,
     ScriptFetchRequestMetadata, ScriptFetchSchedulerPriority, SubresourceRequestMetadata,
 };
+pub use request_body::{RequestBody, UploadSource};
 pub use request_policy::{is_bad_port, should_request_be_blocked_due_to_bad_port};
 pub use response::{
     DispatchedRequest, InternalRedirectKind, MaterializedResponseBody, NegotiatedHttpVersion,

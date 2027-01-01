@@ -571,8 +571,7 @@ async fn get_request_post_data_returns_main_document_navigation_post_body() {
         announced_redirects: 0,
         requested_url,
         request_method: "POST".to_owned(),
-        request_body: Some("username=alice&pw=s3cret".to_owned()),
-        request_body_bytes: Some(bytes::Bytes::from_static(b"username=alice&pw=s3cret")),
+        request_body: Some(bytes::Bytes::from_static(b"username=alice&pw=s3cret").into()),
         request_headers: Vec::new().into(),
         request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
         timestamp: 0.0,
@@ -668,8 +667,13 @@ async fn get_request_post_data_uses_text_projection_while_bidi_collector_keeps_t
         announced_redirects: 0,
         requested_url,
         request_method: "POST".to_owned(),
-        request_body: Some(multipart_text.to_owned()),
-        request_body_bytes: Some(transport_bytes.clone()),
+        request_body: Some(
+            moli_fetch::RequestBody::new(
+                transport_bytes.clone(),
+                moli_fetch::UploadSource::ContainsBlob,
+            )
+            .with_text(Some(multipart_text.into())),
+        ),
         request_headers: Vec::new().into(),
         request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
         timestamp: 0.0,

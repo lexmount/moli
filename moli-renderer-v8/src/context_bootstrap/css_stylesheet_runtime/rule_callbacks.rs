@@ -1,5 +1,7 @@
 use super::*;
 use crate::web_api_interfaces;
+use style::stylesheets::container_rule::ContainerCondition;
+use style_traits::ToCss;
 
 #[cfg(test)]
 thread_local! {
@@ -21,52 +23,6 @@ pub(crate) fn css_rule_wrapper_construction_count_for_test() -> usize {
 pub(crate) fn note_css_rule_wrapper_construction() {
     #[cfg(test)]
     CSS_RULE_WRAPPER_CONSTRUCTION_COUNT.with(|count| count.set(count.get() + 1));
-}
-
-#[cfg(test)]
-pub(crate) fn css_at_rule_stylo_rule_type(kind: CssAtRuleKind) -> CssRuleType {
-    match kind {
-        CssAtRuleKind::Import => CssRuleType::Import,
-        CssAtRuleKind::Media => CssRuleType::Media,
-        CssAtRuleKind::CustomMedia => CssRuleType::CustomMedia,
-        CssAtRuleKind::FontFace => CssRuleType::FontFace,
-        CssAtRuleKind::FontFeatureValues => CssRuleType::FontFeatureValues,
-        CssAtRuleKind::Keyframes => CssRuleType::Keyframes,
-        CssAtRuleKind::Page => CssRuleType::Page,
-        CssAtRuleKind::Namespace => CssRuleType::Namespace,
-        CssAtRuleKind::CounterStyle => CssRuleType::CounterStyle,
-        CssAtRuleKind::Supports => CssRuleType::Supports,
-        CssAtRuleKind::Layer => CssRuleType::LayerBlock,
-        CssAtRuleKind::Container => CssRuleType::Container,
-        CssAtRuleKind::Scope => CssRuleType::Scope,
-        CssAtRuleKind::StartingStyle => CssRuleType::StartingStyle,
-        CssAtRuleKind::Property => CssRuleType::Property,
-        CssAtRuleKind::Unknown | CssAtRuleKind::Function => CssRuleType::LayerStatement,
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn css_at_rule_kind_for_stylo_rule_type(
-    rule_type: CssRuleType,
-) -> Option<CssAtRuleKind> {
-    match rule_type {
-        CssRuleType::Import => Some(CssAtRuleKind::Import),
-        CssRuleType::Media => Some(CssAtRuleKind::Media),
-        CssRuleType::CustomMedia => Some(CssAtRuleKind::CustomMedia),
-        CssRuleType::FontFace => Some(CssAtRuleKind::FontFace),
-        CssRuleType::FontFeatureValues => Some(CssAtRuleKind::FontFeatureValues),
-        CssRuleType::Keyframes => Some(CssAtRuleKind::Keyframes),
-        CssRuleType::Page => Some(CssAtRuleKind::Page),
-        CssRuleType::Namespace => Some(CssAtRuleKind::Namespace),
-        CssRuleType::CounterStyle => Some(CssAtRuleKind::CounterStyle),
-        CssRuleType::Supports => Some(CssAtRuleKind::Supports),
-        CssRuleType::LayerBlock | CssRuleType::LayerStatement => Some(CssAtRuleKind::Layer),
-        CssRuleType::Container => Some(CssAtRuleKind::Container),
-        CssRuleType::Scope => Some(CssAtRuleKind::Scope),
-        CssRuleType::StartingStyle => Some(CssAtRuleKind::StartingStyle),
-        CssRuleType::Property => Some(CssAtRuleKind::Property),
-        _ => None,
-    }
 }
 
 pub(crate) fn css_rule_nested_rules_slot_for_stylo_rule_type(
@@ -92,23 +48,18 @@ pub(crate) fn build_css_generic_at_rule_object_from_stylo_rule_type<'s>(
     parent_style_sheet: Option<v8::Local<'s, v8::Object>>,
     parent_rule: Option<v8::Local<'s, v8::Object>>,
 ) -> v8::Local<'s, v8::Object> {
-    let prototype_name = css_at_rule_prototype_name_for_stylo_rule_type(stylo_rule_type);
+    let object = css_at_rule_interface(stylo_rule_type)
+        .new_instance(scope)
+        .expect("CSS at-rule instance should bind");
     let rule_type = css_rule_type_from_stylo_rule_type(stylo_rule_type);
     let declaration = CssAtRuleDeclaration {
         rule_type,
         parent_rule,
         parent_style_sheet,
     };
-    let object = bind_css_at_rule_declaration(
-        scope,
-        declaration,
-        stylo_rule_type == CssRuleType::Keyframes,
-    );
-    web_api_interfaces::initialize(scope, object, prototype_name)
-        .expect("CSS rule interface identity should initialize");
-    if let Some(prototype) = global_constructor_prototype(scope, prototype_name) {
-        let _ = object.set_prototype(scope, prototype.into());
-    }
+    declaration
+        .initialize(scope, object)
+        .expect("CSS at-rule slots should initialize");
     object
 }
 
@@ -227,155 +178,26 @@ pub(crate) fn retire_css_rule_list_for_stylesheet_replacement<'s>(
     reset_css_rule_list_materialized_items(scope, rules);
 }
 
-#[cfg(test)]
-pub(crate) fn css_rule_text_order_kind(css_text: &str) -> CssRuleOrderKind {
-    match css_text_single_stylo_rule_type(css_text) {
-        Some(CssRuleType::Import) => return CssRuleOrderKind::Import,
-        Some(CssRuleType::Namespace) => return CssRuleOrderKind::Namespace,
-        Some(_) => return CssRuleOrderKind::Other,
-        None => {}
-    }
-    let trimmed = css_text.trim_start();
-    if css_text_starts_with_at_keyword(trimmed, "import") {
-        CssRuleOrderKind::Import
-    } else if css_text_starts_with_at_keyword(trimmed, "namespace") {
-        CssRuleOrderKind::Namespace
-    } else {
-        CssRuleOrderKind::Other
-    }
-}
-
-// Generated receiver checks run before these callbacks. Resolve registered
-// native Proxies to the object that owns the rule's native slots.
-pub(crate) fn css_rule_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-) -> v8::Local<'s, v8::Object> {
-    moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("CSS rule receiver was validated by the binding")
-}
-
-pub(crate) fn ensure_css_rule_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    interface: &'static str,
-    member: &'static str,
-) -> bool {
-    if web_api_interfaces::CSSRule::is_instance(scope, object) {
-        return true;
-    }
-    throw_type_error(
-        scope,
-        &format!("Failed to get '{member}' on '{interface}': Illegal invocation."),
-    );
-    false
-}
-
-pub(crate) fn ensure_css_rule_type_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    interface: &str,
-    member: &str,
-    expected_type: u32,
-) -> bool {
-    if web_api_interfaces::CSSRule::is_instance(scope, object)
-        && css_rule_type_from_object(scope, object) == Some(expected_type)
-    {
-        return true;
-    }
-    throw_type_error(
-        scope,
-        &format!("Failed to get '{member}' on '{interface}': Illegal invocation."),
-    );
-    false
-}
-
-fn bind_css_at_rule_declaration<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    declaration: CssAtRuleDeclaration<'s>,
-    indexed_keyframes: bool,
-) -> v8::Local<'s, v8::Object> {
-    if !indexed_keyframes {
-        return declaration
-            .bind(scope)
-            .expect("CSS at-rule declaration should bind");
-    }
-    let object = new_css_keyframes_rule_object(scope);
-    declaration
-        .bind_into(scope, object)
-        .expect("CSSKeyframesRule declaration should bind into indexed wrapper");
-    object
-}
-
-#[cfg(test)]
-pub(crate) fn css_at_rule_kind(css_text: &str) -> CssAtRuleKind {
-    css_text_single_stylo_rule_type(css_text)
-        .and_then(css_at_rule_kind_for_stylo_rule_type)
-        .or_else(|| {
-            single_custom_css_function_projection(css_text).map(|_| CssAtRuleKind::Function)
-        })
-        .unwrap_or(CssAtRuleKind::Unknown)
-}
-
-pub(crate) fn css_at_rule_prototype_name_for_stylo_rule_type(
-    rule_type: CssRuleType,
-) -> &'static str {
+fn css_at_rule_interface(rule_type: CssRuleType) -> moli_webapi_declare::WebApiInterfaceDescriptor {
     match rule_type {
-        CssRuleType::Import => "CSSImportRule",
-        CssRuleType::Media => "CSSMediaRule",
-        CssRuleType::CustomMedia => "CSSCustomMediaRule",
-        CssRuleType::FontFace => "CSSFontFaceRule",
-        CssRuleType::FontFeatureValues => "CSSFontFeatureValuesRule",
-        CssRuleType::FontPaletteValues => "CSSFontPaletteValuesRule",
-        CssRuleType::Keyframes => "CSSKeyframesRule",
-        CssRuleType::Page => "CSSPageRule",
-        CssRuleType::Namespace => "CSSNamespaceRule",
-        CssRuleType::CounterStyle => "CSSCounterStyleRule",
-        CssRuleType::Supports => "CSSSupportsRule",
-        CssRuleType::LayerBlock => "CSSLayerBlockRule",
-        CssRuleType::LayerStatement => "CSSLayerStatementRule",
-        CssRuleType::Container => "CSSContainerRule",
-        CssRuleType::Scope => "CSSScopeRule",
-        CssRuleType::StartingStyle => "CSSStartingStyleRule",
-        _ => "CSSRule",
+        CssRuleType::Import => web_api_interfaces::CSSImportRule::DESCRIPTOR,
+        CssRuleType::Media => web_api_interfaces::CSSMediaRule::DESCRIPTOR,
+        CssRuleType::CustomMedia => web_api_interfaces::CSSCustomMediaRule::DESCRIPTOR,
+        CssRuleType::FontFace => web_api_interfaces::CSSFontFaceRule::DESCRIPTOR,
+        CssRuleType::FontFeatureValues => web_api_interfaces::CSSFontFeatureValuesRule::DESCRIPTOR,
+        CssRuleType::FontPaletteValues => web_api_interfaces::CSSFontPaletteValuesRule::DESCRIPTOR,
+        CssRuleType::Keyframes => web_api_interfaces::CSSKeyframesRule::DESCRIPTOR,
+        CssRuleType::Page => web_api_interfaces::CSSPageRule::DESCRIPTOR,
+        CssRuleType::Namespace => web_api_interfaces::CSSNamespaceRule::DESCRIPTOR,
+        CssRuleType::CounterStyle => web_api_interfaces::CSSCounterStyleRule::DESCRIPTOR,
+        CssRuleType::Supports => web_api_interfaces::CSSSupportsRule::DESCRIPTOR,
+        CssRuleType::LayerBlock => web_api_interfaces::CSSLayerBlockRule::DESCRIPTOR,
+        CssRuleType::LayerStatement => web_api_interfaces::CSSLayerStatementRule::DESCRIPTOR,
+        CssRuleType::Container => web_api_interfaces::CSSContainerRule::DESCRIPTOR,
+        CssRuleType::Scope => web_api_interfaces::CSSScopeRule::DESCRIPTOR,
+        CssRuleType::StartingStyle => web_api_interfaces::CSSStartingStyleRule::DESCRIPTOR,
+        _ => web_api_interfaces::CSSRule::DESCRIPTOR,
     }
-}
-
-#[cfg(test)]
-pub(crate) fn css_at_rule_keyword(kind: CssAtRuleKind) -> &'static str {
-    match kind {
-        CssAtRuleKind::Unknown => "unknown",
-        CssAtRuleKind::Layer => "layer",
-        CssAtRuleKind::Import => "import",
-        CssAtRuleKind::Media => "media",
-        CssAtRuleKind::CustomMedia => "custom-media",
-        CssAtRuleKind::Scope => "scope",
-        CssAtRuleKind::FontFace => "font-face",
-        CssAtRuleKind::FontFeatureValues => "font-feature-values",
-        CssAtRuleKind::Keyframes => "keyframes",
-        CssAtRuleKind::Page => "page",
-        CssAtRuleKind::Namespace => "namespace",
-        CssAtRuleKind::CounterStyle => "counter-style",
-        CssAtRuleKind::Supports => "supports",
-        CssAtRuleKind::Container => "container",
-        CssAtRuleKind::StartingStyle => "starting-style",
-        CssAtRuleKind::Property => "property",
-        CssAtRuleKind::Function => "function",
-    }
-}
-
-pub(crate) fn css_condition_rule_read_from_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<crate::live_stylesheet::LiveStylesheetConditionRuleRead> {
-    css_rule_native_condition_read(scope, object)
-}
-
-pub(crate) fn css_layer_rule_read_from_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<crate::live_stylesheet::LiveStylesheetLayerRuleRead> {
-    css_rule_native_layer_read(scope, object)
 }
 
 pub(crate) fn css_rule_current_stylo_rule_type_from_object<'s>(
@@ -430,23 +252,8 @@ pub(crate) fn css_rule_type_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSRule", "type") {
-        return;
-    }
     let value = css_rule_type_from_object(scope, args.this()).unwrap_or(CSS_RULE_UNKNOWN_RULE_TYPE);
     rv.set(v8::Integer::new_from_unsigned(scope, value).into());
-}
-
-pub(crate) fn css_rule_is_at_rule_wrapper<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> bool {
-    css_rule_native_rule_type(scope, rule).is_some_and(|kind| {
-        !matches!(
-            kind,
-            CssRuleType::Style | CssRuleType::Keyframe | CssRuleType::NestedDeclarations
-        )
-    })
 }
 
 pub(crate) fn css_rule_parent_rule_getter_callback<'s>(
@@ -454,44 +261,10 @@ pub(crate) fn css_rule_parent_rule_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSRule", "parentRule") {
-        return;
-    }
     rv.set(
         get_private_value(scope, args.this(), CSS_RULE_PARENT_RULE_SLOT)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
-}
-
-#[cfg(test)]
-pub(crate) fn css_rule_child_snapshots_from_stylo_stylesheet_context(
-    parent_stylesheet_rule_texts: &[String],
-    rule_type: CssRuleType,
-    css_text: &str,
-    constructed: bool,
-) -> Option<Vec<CssRuleSnapshot>> {
-    let stylesheet_text = parent_stylesheet_rule_texts.join(" ");
-    let rule_snapshots = parse_top_level_rule_snapshots_with_stylo(&stylesheet_text, constructed);
-    css_rule_child_snapshots_from_snapshots(&rule_snapshots, rule_type, css_text.trim())
-}
-
-#[cfg(test)]
-pub(crate) fn css_rule_child_snapshots_from_snapshots(
-    rule_snapshots: &[CssRuleSnapshot],
-    rule_type: CssRuleType,
-    css_text: &str,
-) -> Option<Vec<CssRuleSnapshot>> {
-    for rule_snapshot in rule_snapshots {
-        if rule_snapshot.rule_type == rule_type && rule_snapshot.css_text == css_text {
-            return Some(rule_snapshot.child_rules.clone());
-        }
-        if let Some(child_rules) =
-            css_rule_child_snapshots_from_snapshots(&rule_snapshot.child_rules, rule_type, css_text)
-        {
-            return Some(child_rules);
-        }
-    }
-    None
 }
 
 pub(crate) fn css_rule_current_css_text<'s>(
@@ -506,58 +279,82 @@ pub(crate) fn css_condition_rule_condition_text_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSConditionRule", "conditionText") {
-        return;
-    }
-    let condition_text = css_condition_rule_read_from_object(scope, args.this())
-        .map(|view| view.condition_text)
-        .unwrap_or_default();
+    let condition_text =
+        with_css_rule_native_binding(scope, args.this(), |binding| binding.condition_text())
+            .flatten()
+            .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &condition_text));
+}
+
+fn container_name(condition: &ContainerCondition) -> String {
+    if condition.name().is_none() {
+        String::new()
+    } else {
+        condition.name().to_css_string()
+    }
+}
+
+fn container_query(condition: &ContainerCondition) -> String {
+    condition
+        .query_condition()
+        .map(ToCss::to_css_string)
+        .unwrap_or_default()
+}
+
+fn single_container_field<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    read: fn(&ContainerCondition) -> String,
+) -> String {
+    with_css_rule_native_binding(scope, object, |binding| {
+        match binding.container_conditions() {
+            [condition] => read(condition),
+            _ => String::new(),
+        }
+    })
+    .unwrap_or_default()
 }
 
 pub(crate) fn css_container_rule_container_name_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let name = css_condition_rule_read_from_object(scope, args.this())
-        .filter(|view| view.rule_type == CssRuleType::Container)
-        .filter(|view| view.container_conditions.len() == 1)
-        .and_then(|view| view.container_conditions.into_iter().next())
-        .map(|condition| condition.name)
-        .unwrap_or_default();
+    let name = single_container_field(scope, instance.target(), container_name);
     rv.set(v8_dynamic_string_value(scope, &name));
 }
 
 pub(crate) fn css_container_rule_container_query_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let query = css_condition_rule_read_from_object(scope, args.this())
-        .filter(|view| view.rule_type == CssRuleType::Container)
-        .filter(|view| view.container_conditions.len() == 1)
-        .and_then(|view| view.container_conditions.into_iter().next())
-        .map(|condition| condition.query)
-        .unwrap_or_default();
+    let query = single_container_field(scope, instance.target(), container_query);
     rv.set(v8_dynamic_string_value(scope, &query));
 }
 
 pub(crate) fn css_container_rule_conditions_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let conditions = css_condition_rule_read_from_object(scope, args.this())
-        .filter(|view| view.rule_type == CssRuleType::Container)
-        .map(|view| view.container_conditions)
-        .unwrap_or_default();
+    let conditions = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding
+            .container_conditions()
+            .iter()
+            .map(|condition| (container_name(condition), container_query(condition)))
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
     // WebIDL converts each fresh dictionary and FrozenArray in the getter's
     // realm. Use data properties so authored prototype setters cannot run.
     let mut values = Vec::with_capacity(conditions.len());
-    for condition in conditions {
+    for (name, query) in conditions {
         let dictionary = v8::Object::new(scope);
-        for (name, value) in [("name", condition.name), ("query", condition.query)] {
+        for (name, value) in [("name", name), ("query", query)] {
             let key = v8str(scope, name);
             let value = v8_dynamic_string_value(scope, &value);
             if dictionary.create_data_property(scope, key.into(), value) != Some(true) {
@@ -575,45 +372,46 @@ pub(crate) fn css_container_rule_conditions_getter_callback<'s>(
 
 pub(crate) fn css_layer_block_rule_name_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSLayerBlockRule", "name") {
-        return;
-    }
-    let name = css_layer_rule_read_from_object(scope, args.this())
-        .filter(|view| view.rule_type == CssRuleType::LayerBlock)
-        .and_then(|view| view.name)
-        .unwrap_or_default();
+    let name = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding.layer_block_name()
+    })
+    .flatten()
+    .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &name));
 }
 
 pub(crate) fn css_layer_statement_rule_name_list_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSLayerStatementRule", "nameList") {
-        return;
-    }
-    let names = css_layer_rule_read_from_object(scope, args.this())
-        .filter(|view| view.rule_type == CssRuleType::LayerStatement)
-        .map(|view| view.names)
-        .unwrap_or_default();
+    let names = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding.layer_statement_names()
+    })
+    .unwrap_or_default();
     rv.set(v8_string_array(scope, &names).into());
 }
 
 pub(crate) fn css_scope_rule_start_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSScopeRule", "start") {
-        return;
-    }
-    let start = css_condition_rule_read_from_object(scope, args.this())
-        .filter(|view| view.rule_type == CssRuleType::Scope)
-        .and_then(|view| view.scope_start);
+    let start = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding
+            .scope_rule()?
+            .bounds
+            .start
+            .as_ref()
+            .map(cssparser::ToCss::to_css_string)
+    })
+    .flatten();
     match start {
         Some(start) => rv.set(v8_dynamic_string_value(scope, &start)),
         None => rv.set(v8::null(scope).into()),
@@ -622,15 +420,19 @@ pub(crate) fn css_scope_rule_start_getter_callback<'s>(
 
 pub(crate) fn css_scope_rule_end_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSScopeRule", "end") {
-        return;
-    }
-    let end = css_condition_rule_read_from_object(scope, args.this())
-        .filter(|view| view.rule_type == CssRuleType::Scope)
-        .and_then(|view| view.scope_end);
+    let end = with_css_rule_native_binding(scope, instance.target(), |binding| {
+        binding
+            .scope_rule()?
+            .bounds
+            .end
+            .as_ref()
+            .map(cssparser::ToCss::to_css_string)
+    })
+    .flatten();
     match end {
         Some(end) => rv.set(v8_dynamic_string_value(scope, &end)),
         None => rv.set(v8::null(scope).into()),

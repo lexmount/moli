@@ -38,7 +38,9 @@ jobs:
   check:
     name: ARMv7 build and runtime
     runs-on: ubuntu-latest
-    container: public.ecr.aws/docker/library/rust:1.100.0-bookworm
+    # The cross toolchain needs Bookworm multiarch packages. Keep the same
+    # official Rust image on the Google mirror, pinned to its manifest digest.
+    container: mirror.gcr.io/library/rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
     timeout-minutes: 180
     steps:
       - name: Checkout repository

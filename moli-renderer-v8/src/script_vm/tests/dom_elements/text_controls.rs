@@ -1,6 +1,107 @@
 use super::*;
 
 #[test]
+fn text_control_values_follow_the_receiver_across_document_realms() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-control-values.test/",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(include_str!("text_control_value_realms.js"))
+        .unwrap();
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify({errors:__uiEventResults.errors,failures:__uiEventResults.rows.filter(row=>Object.values(row.checks).some(value=>value!==true))})").unwrap()
+    );
+}
+
+#[test]
+fn input_default_indeterminate_reflects_until_overridden_and_clones_the_override() {
+    let mut vm = new_storage_html_test_vm("https://forms-default-indeterminate.test/");
+    let result = vm.eval(r#"
+        (() => {
+            for (const doc of [document, document.implementation.createHTMLDocument()]) {
+                const box = doc.createElement('input');
+                box.type = 'checkbox';
+                if (Object.hasOwn(box, 'defaultIndeterminate') || box.defaultIndeterminate !== false)
+                    return 'prototype';
+                box.setAttributeNS('urn:test', 'x:defaultindeterminate', '');
+                if (box.defaultIndeterminate || box.indeterminate) return 'namespace';
+                box.checked = true;
+                box.defaultIndeterminate = true;
+                if (!box.indeterminate || box.getAttribute('defaultindeterminate') !== '') return 'reflect';
+                const clean = box.cloneNode();
+                clean.defaultIndeterminate = false;
+                if (clean.indeterminate || !box.indeterminate) return 'clean clone';
+                clean.defaultChecked = true;
+                clean.defaultChecked = false;
+                if (!clean.checked) return 'checked clone';
+                for (const value of [false, true]) {
+                    clean.defaultIndeterminate = value;
+                    clean.indeterminate = value;
+                    const dirty = clean.cloneNode();
+                    dirty.defaultIndeterminate = !value;
+                    if (dirty.indeterminate !== value || dirty.defaultIndeterminate === value)
+                        return 'dirty clone';
+                }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn checkbox_default_indeterminate_tracks_activation_and_form_reset() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms-default-indeterminate-reset.test/",
+        r#"<style>span {color:red} input:indeterminate + span {color:green}</style>
+           <form id=f></form><input form=f type=checkbox defaultindeterminate="false"><span></span>"#,
+    );
+    let result = vm.eval(r#"
+        (() => {
+            const box = document.querySelector('input');
+            const form = box.form;
+            const style = getComputedStyle(box.nextElementSibling);
+            function check(mixed, checked) {
+                if (box.indeterminate !== mixed || box.checked !== checked) throw Error('input state');
+                if (box.matches(':indeterminate') !== mixed) throw Error('selector');
+                return style.color;
+            }
+            const colors = [check(true, false)];
+            box.removeAttribute('defaultindeterminate');
+            colors.push(check(false, false));
+            box.defaultIndeterminate = true;
+            box.onclick = event => event.preventDefault();
+            box.click();
+            box.defaultIndeterminate = false;
+            colors.push(check(true, false));
+            form.reset();
+            colors.push(check(false, false));
+            box.defaultIndeterminate = true;
+            colors.push(check(true, false));
+            box.onclick = null;
+            box.click();
+            box.defaultChecked = false;
+            form.addEventListener('reset', e => e.preventDefault(), { once: true });
+            form.reset();
+            colors.push(check(false, true));
+            form.reset();
+            colors.push(check(true, false));
+            return colors.join('|');
+        })()
+    "#).unwrap();
+    let mixed = "rgb(0, 128, 0)";
+    let clear = "rgb(255, 0, 0)";
+    assert_eq!(
+        result,
+        [mixed, clear, mixed, clear, mixed, clear, mixed].join("|")
+    );
+}
+
+#[test]
 fn cloned_and_imported_inputs_preserve_dirty_values_and_checkedness() {
     let mut vm = new_storage_html_test_vm("https://input-clone.test/");
     let result = vm
@@ -464,6 +565,75 @@ fn text_control_selection_accessors_use_owner_prototypes() {
 }
 
 #[test]
+fn same_value_writes_retain_backward_selection_after_blur() {
+    let mut vm = new_parsed_test_vm(
+        "https://control-same-value-selection.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const name of ['input', 'textarea']) {
+    const control = document.body.appendChild(document.createElement(name));
+    control.value = 'apple';
+    const initialDirection = control.selectionDirection;
+    control.setSelectionRange(2, 4, 'backward');
+    control.focus();
+    control.blur();
+    const range = () => [control.selectionStart, control.selectionEnd, control.selectionDirection].join();
+    control.value = 'apple';
+    if (range() !== '2,4,backward') return name + ':same:' + range();
+    control.value = 'app';
+    if (range() !== '3,3,' + initialDirection) return name + ':short:' + range();
+    control.focus();
+    if (range() !== '3,3,' + initialDirection) return name + ':focus:' + range();
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("preserve cached backward selections on equivalent value writes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn text_control_foreign_value_setters_preserve_selection_on_failure() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-control-foreign-value-setters-preserve.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                for (const [tag, type] of [["input", child.HTMLInputElement], ["textarea", child.HTMLTextAreaElement]]) {
+                    const control = document.createElement(tag);
+                    const set = Object.getOwnPropertyDescriptor(type.prototype, "value").set;
+                    set.call(control, "a\r\nbc");
+                    const expected = tag === "textarea" ? "a\nbc" : "abc";
+                    control.setSelectionRange(1, 3, "backward");
+                    const sentinel = {};
+                    const failure = caught(() => set.call(control, {toString() { throw sentinel; }}));
+                    check(failure === sentinel, "original exception");
+                    check(caught(() => set.call(control, Symbol())) instanceof child.TypeError, "setter realm");
+                    check(control.value === expected, tag + " value");
+                    check(control.selectionStart === 1 && control.selectionEnd === 3 &&
+                          control.selectionDirection === "backward", tag + " selection");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn text_control_value_setters_reset_selection_only_when_api_value_changes() {
     let mut vm = new_storage_test_vm("https://forms-selection-value-reset.test/");
 
@@ -517,6 +687,50 @@ fn text_control_value_setters_reset_selection_only_when_api_value_changes() {
 
     assert_eq!(result, "1:3:backward|6:6:none|1:3:backward|6:6:none");
 }
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_edit_events_use_the_edited_documents_window_as_view() {
+    let mut vm = new_parsed_test_vm(
+        "https://keyboard-input-event-view.test/",
+        "<!doctype html><body>",
+    );
+    vm.eval(
+        r#"
+        function startEditing(owner) {
+          const doc = owner.document;
+          const field = doc.body.appendChild(doc.createElement('input'));
+          const events = [];
+          field.focus();
+          for (const type of ['beforeinput', 'input']) {
+            field.addEventListener(type, event => {
+              events.push(event.type + ':' + (event.view === owner));
+              if (event.type === 'beforeinput' && event.data === 'y') event.preventDefault();
+            });
+          }
+          window.editResult = () => [field.value, ...events].join(',');
+        }
+    "#,
+    )
+    .unwrap();
+    for owner in [
+        "window",
+        "document.body.appendChild(document.createElement('iframe')).contentWindow",
+    ] {
+        vm.eval(&format!("startEditing({owner})")).unwrap();
+        for (key, code) in [("x", "KeyX"), ("y", "KeyY")] {
+            vm.dispatch_key_event("keydown", key, code, key, 0, false, true)
+                .unwrap();
+            vm.dispatch_key_event("keyup", key, code, "", 0, false, false)
+                .unwrap();
+        }
+        assert_eq!(
+            vm.eval("editResult()").unwrap(),
+            "x,beforeinput:true,input:true,beforeinput:true",
+            "{owner}"
+        );
+    }
+}
+
 #[test]
 fn select_and_form_reset_use_utf16_offsets_in_text_controls() {
     let mut vm = new_parsed_test_vm(
@@ -545,6 +759,36 @@ fn select_and_form_reset_use_utf16_offsets_in_text_controls() {
         )
         .unwrap();
     assert_eq!(result, "😀😃:0:4|😀😃:0:4/a😀b:4:4|a😀b:4:4");
+}
+
+#[test]
+fn range_value_resanitizes_ties_and_impossible_bounds() {
+    let mut vm = new_parsed_test_vm(
+        "https://range-step-bound-changes.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const range = document.createElement('input');
+  range.type = 'range';
+  range.min = '10';
+  range.max = '30';
+  range.step = '4';
+  range.value = '20';
+  const snapshot = () => [range.value, range.valueAsNumber, range.validity.stepMismatch].join();
+  const values = [snapshot()];
+  range.max = '18';
+  values.push(snapshot());
+  range.min = '23';
+  values.push(snapshot());
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("resanitize range values on conflicting bound changes");
+    assert_eq!(result, "22,22,false|18,18,false|23,23,false");
 }
 
 #[test]
@@ -2545,6 +2789,38 @@ fn select_setters_only_make_the_matching_option_dirty() {
 }
 
 #[test]
+fn options_selected_index_uses_the_list_after_numeric_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://options-index-reentrant-removal.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const select = document.createElement('select');
+  select.innerHTML = '<option>a</option><option>b</option><option>c</option>';
+  const options = select.options;
+  const chosen = select.selectedOptions;
+  const last = options[2];
+  let conversions = 0;
+  options.selectedIndex = {valueOf() {
+    ++conversions;
+    select.firstElementChild.remove();
+    return 1;
+  }};
+  const before = [conversions, options.selectedIndex, select.selectedIndex,
+                  select.value, chosen.length, chosen[0] === last];
+  options.selectedIndex = 8;
+  return [...before, select.selectedIndex, options.selectedIndex, chosen.length].join('|');
+})()
+"#,
+        )
+        .expect("resolve the live option index after valueOf removes an option");
+    assert_eq!(result, "1|1|1|c|1|true|-1|-1|0");
+}
+
+#[test]
 fn select_options_length_uses_the_select_owner_document() {
     let mut vm = new_storage_test_vm("https://select-options-owner.test/");
     let result = vm
@@ -2597,4 +2873,84 @@ fn boolean_form_properties_ignore_foreign_attributes_before_and_after_insertion(
         })()
     "#).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn automatic_option_deselection_preserves_only_existing_dirty_flags() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const select = document.createElement('select');
+        select.size = 3;
+        const dirty = new Option('dirty');
+        const clean = document.createElement('option');
+        dirty.selected = true;
+        select.append(dirty, clean);
+        document.body.append(select);
+        clean.defaultSelected = true;
+        if (dirty.selected || !clean.selected) return 'peer';
+        dirty.defaultSelected = true;
+        if (dirty.selected || !clean.selected) return 'dirty';
+        const incoming = new Option('new', 'value', true, true);
+        select.append(incoming);
+        if (clean.selected || !incoming.selected) return 'insert';
+        clean.defaultSelected = false;
+        clean.defaultSelected = true;
+        if (!clean.selected || incoming.selected) return 'clean';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn input_value_setter_reflects_both_default_modes_without_dirtying_the_control() {
+    let mut vm = new_storage_html_test_vm("https://input-value-reflection.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const type of ['hidden', 'submit', 'image', 'reset', 'button', 'checkbox', 'radio']) {
+    const input = document.createElement('input');
+    input.type = type;
+    const observer = new MutationObserver(() => {});
+    observer.observe(input, {attributes: true, attributeOldValue: true});
+    input.value = 'first';
+    if (input.getAttribute('value') !== 'first' || input.defaultValue !== 'first')
+      return type + ' reflection';
+    const records = observer.takeRecords();
+    if (records.length !== 1 || records[0].attributeName !== 'value' || records[0].oldValue !== null)
+      return type + ' mutation';
+    input.setAttribute('value', 'second');
+    if (input.value !== 'second') return type + ' stale value';
+    input.removeAttribute('value');
+    const fallback = type === 'checkbox' || type === 'radio' ? 'on' : '';
+    if (input.value !== fallback) return type + ' missing attribute';
+    observer.disconnect();
+
+    const edited = document.createElement('input');
+    edited.value = 'old text';
+    edited.type = type;
+    edited.value = 'new value';
+    if (edited.value !== 'new value' || edited.defaultValue !== 'new value')
+      return type + ' dirty replacement';
+    edited.defaultValue = 'new default';
+    if (edited.value !== 'new default') return type + ' dirty reflection';
+    edited.removeAttribute('value');
+    if (edited.value !== fallback) return type + ' dirty fallback';
+  }
+  const text = document.createElement('input');
+  text.value = 'edited';
+  text.defaultValue = 'default';
+  return text.value === 'edited' && text.getAttribute('value') === 'default' ? 'ok' : 'text';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }

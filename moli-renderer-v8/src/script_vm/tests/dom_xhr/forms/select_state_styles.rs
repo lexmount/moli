@@ -339,3 +339,59 @@ fn autofill_commits_user_validity_only_when_the_choice_changes() {
         "false"
     );
 }
+
+#[test]
+fn bulk_removal_preserves_explicit_option_state_and_one_observer_record() {
+    let mut vm = new_parsed_test_vm(
+        "https://bulk-child-removal.test/",
+        "<!doctype html><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(include_str!(
+            "../../../../../tests/fixtures/bulk-child-removal.js"
+        ))
+        .expect("bulk child removal matrix should complete");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "1152");
+    assert_eq!(
+        result,
+        "true",
+        "{}",
+        vm.eval("JSON.stringify(__uiEventResults.rows.filter(row => !row.passed))")
+            .unwrap(),
+    );
+}
+
+#[test]
+fn selectedcontent_option_display_is_scoped_and_overridable() {
+    let mut vm = new_parsed_test_vm(
+        "https://selectedcontent-display.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        const select = document.createElement('select');
+        select.multiple = true;
+        const content = document.createElement('selectedcontent');
+        select.append(content);
+        document.body.append(select);
+        const option = new Option('Extra');
+        content.append(option);
+        const style = getComputedStyle(option);
+        const displays = [style.display];
+        option.selected = true;
+        displays.push(style.display);
+        option.selected = false;
+        option.style.display = 'inline';
+        displays.push(style.display);
+        option.style.removeProperty('display');
+        const outside = document.createElement('selectedcontent');
+        document.body.append(outside);
+        outside.append(option);
+        displays.push(style.display);
+        displays.join(',');
+        "#,
+        )
+        .expect("an authored option should use the normal cascade");
+    assert_eq!(result, "none,block,inline,block");
+}

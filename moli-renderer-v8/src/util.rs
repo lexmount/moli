@@ -9,10 +9,10 @@ pub use moli_v8_util::{
     get_private_value, get_property, global_constructor_object, global_constructor_prototype,
     initialize_ecmascript_intrinsic_registry, new_null_prototype_object, object_bool_property,
     object_chain_contains, object_defined_string_property, object_non_empty_string_property,
-    object_number_property, object_own_static_string_property, object_property_as_object,
-    object_string_property, private_key, register_ecmascript_intrinsic,
-    registered_ecmascript_constructor, registered_ecmascript_prototype, set_null_prototype,
-    set_private_value, throw_range_error, throw_type_error, v8_string, v8str, walk_object_chain,
+    object_number_property, object_property_as_object, object_string_property, private_key,
+    register_ecmascript_intrinsic, registered_ecmascript_constructor,
+    registered_ecmascript_prototype, set_null_prototype, set_private_value, throw_range_error,
+    throw_type_error, v8_string, v8str, walk_object_chain,
 };
 pub(crate) use moli_webapi_declare::define_array_data_property as define_v8_array_data_property;
 use std::{
@@ -39,6 +39,17 @@ struct ContextHostPointerSlot {
     retained_realm_owner: RefCell<Option<RetainedDocumentRealmHostOwner>>,
 }
 
+impl ContextHostPointerSlot {
+    fn connected_host(&self) -> Option<*mut PageScriptHost> {
+        let connected = match self.host_lifecycle.get() {
+            ContextHostLifecycle::Active => true,
+            ContextHostLifecycle::Detached => self.retained_realm_owner.borrow().is_some(),
+            ContextHostLifecycle::Destroyed => false,
+        };
+        connected.then_some(self.host_ptr.as_ptr())
+    }
+}
+
 struct RetainedDocumentRealmHostOwner {
     host: Option<Rc<RefCell<PageScriptHost>>>,
     deferred_release_queue: crate::script_vm::RendererDeferredContextHostReleaseQueue,
@@ -60,16 +71,6 @@ pub(crate) enum ContextHostLifecycle {
     Detached,
     Destroyed,
 }
-
-/// Marks a V8 Context whose native Document host has been retired.
-///
-/// Navigation can keep the stable WindowProxy while replacing its Context and
-/// `PageScriptHost`; final Page close also parks that proxy on a host-free
-/// facade. In both cases retained functions and wrappers can outlive the Rust
-/// host, so every raw-pointer entry point must fail closed before inspecting
-/// embedder data.
-#[derive(Debug)]
-struct DisconnectedPageContext;
 
 /// Marks a real Document realm whose browsing-context execution authority has
 /// ended while its ordinary JS and DOM objects remain usable if author code
@@ -509,10 +510,13 @@ pub(super) fn call_global_bridge_method<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     name: &str,
     args: &[v8::Local<'s, v8::Value>],
-) -> Option<v8::Local<'s, v8::Value>> {
-    let bridge = global_bridge_object(scope)?;
-    let method = bridge.get(scope, v8_string(scope, name)?.into())?;
-    let method = v8::Local::<v8::Function>::try_from(method).ok()?;
+) -> moli_v8_util::js::PendingResult<v8::Local<'s, v8::Value>> {
+    use moli_v8_util::js::{JsFailure, pending};
+    let bridge = global_bridge_object(scope).ok_or(JsFailure::Exception(()))?;
+    let key = v8_string(scope, name).ok_or(JsFailure::Exception(()))?;
+    let method = pending::get(scope, bridge, key.into())?;
+    let method =
+        v8::Local::<v8::Function>::try_from(method).map_err(|_| JsFailure::Exception(()))?;
     crate::script_execution::call_function(scope, method, bridge.into(), args)
 }
 
@@ -541,17 +545,14 @@ pub(super) fn context_host_ptr_from_global_bridge(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<*mut PageScriptHost> {
     let context = scope.get_current_context();
-    if page_context_is_disconnected(context) {
-        return None;
-    }
-    if let Some(host_ptr) = context_host_ptr_from_context_slot(context) {
-        return Some(host_ptr);
+    if let Some(slot) = context.get_slot::<ContextHostPointerSlot>() {
+        // A retired slot is authoritative. Only a context without this slot
+        // can obtain its host from the common runtime binding.
+        return slot.connected_host();
     }
     // A Worker or an unbound Context has no Window host. Do not probe its
     // global, including when cleanup has an exception pending.
-    context
-        .get_slot::<crate::common_runtime::CommonRuntimeBinding>()?
-        .window_host_ptr()
+    crate::common_runtime::CommonRuntimeBinding::installed(context)?.window_host_ptr()
 }
 
 pub(super) fn install_context_host_pointer_slot(
@@ -590,12 +591,9 @@ pub(super) fn install_context_host_pointer_slot(
 pub(super) fn context_host_ptr_from_context_slot(
     context: v8::Local<'_, v8::Context>,
 ) -> Option<*mut PageScriptHost> {
-    if page_context_is_disconnected(context) {
-        return None;
-    }
     context
-        .get_slot::<ContextHostPointerSlot>()
-        .map(|slot| slot.host_ptr.as_ptr())
+        .get_slot::<ContextHostPointerSlot>()?
+        .connected_host()
 }
 
 pub(crate) fn retain_context_host_for_document_realm(
@@ -651,14 +649,9 @@ pub(crate) fn retain_context_v8_handle_state_for_safe_release<T: 'static>(
 }
 
 pub(crate) fn page_context_is_disconnected(context: v8::Local<'_, v8::Context>) -> bool {
-    context.get_slot::<DisconnectedPageContext>().is_some()
-        || context
-            .get_slot::<ContextHostPointerSlot>()
-            .is_some_and(|slot| match slot.host_lifecycle.get() {
-                ContextHostLifecycle::Active => false,
-                ContextHostLifecycle::Detached => slot.retained_realm_owner.borrow().is_none(),
-                ContextHostLifecycle::Destroyed => true,
-            })
+    context
+        .get_slot::<ContextHostPointerSlot>()
+        .is_some_and(|slot| slot.connected_host().is_none())
 }
 
 pub(crate) fn page_context_is_detached_document(context: v8::Local<'_, v8::Context>) -> bool {
@@ -715,7 +708,7 @@ pub(crate) fn call_script_visible_function<'s>(
     receiver: v8::Local<'s, v8::Value>,
     args: &[v8::Local<'s, v8::Value>],
     action: &str,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> moli_v8_util::js::PendingResult<v8::Local<'s, v8::Value>> {
     debug_assert_script_visible_callback_outside_structural_mutation(scope, action);
     crate::script_execution::call_function(scope, function, receiver, args)
 }
@@ -731,7 +724,7 @@ pub(super) fn context_host_ptr_from_window_object(
     {
         return None;
     }
-    if let Some(value) = object.get_internal_field(scope, 0)
+    if let Some(value) = object.get_internal_field(scope, crate::native_bridge::WRAPPER_HOST_FIELD)
         && let Ok(external) = v8::Local::<v8::External>::try_from(value)
     {
         let ptr = external.value() as *mut PageScriptHost;

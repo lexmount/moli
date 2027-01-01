@@ -32,6 +32,43 @@ async fn hidden_content_remembers_inner_size_only_at_rendering_updates() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_range_clamp_queues_scroll_once_and_does_not_restore_the_old_position() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://scroll-clamp.test/");
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(
+        r#"
+        document.body.style.cssText = "margin:0; height:4000px";
+        scrollTo(0, 300);
+        requestAnimationFrame(() => {});
+    "#,
+    )
+    .unwrap();
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    vm.eval(
+        r#"
+        globalThis.events = [];
+        document.addEventListener("scroll", () => events.push("scroll:" + scrollY));
+        document.addEventListener("scrollend", () => events.push("end:" + scrollY));
+        requestAnimationFrame(() => {
+            document.body.style.height = "20px";
+            requestAnimationFrame(() => { document.body.style.height = "4000px"; });
+        });
+    "#,
+    )
+    .unwrap();
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    assert_eq!(vm.eval("events.length + ',' + scrollY").unwrap(), "0,0");
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    vm.eval("requestAnimationFrame(() => {})").unwrap();
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    assert_eq!(
+        vm.eval("[...events, scrollY].join(',')").unwrap(),
+        "scroll:0,end:0,0"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn window_scroll_coalesces_into_one_rendering_update_without_a_timer() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm("https://scroll-rendering-update.test/");
@@ -818,5 +855,39 @@ fn fullscreen_handlers_are_idl_properties_without_content_handlers() {
         )
         .unwrap(),
         "element:fullscreenerror|document:fullscreenerror|element:fullscreenchange|document:fullscreenchange"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn removing_a_disabled_child_discards_pending_focus_work() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm("https://focus-fixup-owner.test/");
+    vm.eval(
+        r#"
+const root = document.documentElement || document.appendChild(document.createElement('html'));
+const body = document.body || root.appendChild(document.createElement('body'));
+globalThis.__focusFixupLifecycle = [];
+document.body.innerHTML = '<iframe id="retired"></iframe><button id="parent-focus">parent</button>';
+const retired = document.getElementById('retired');
+const child = retired.contentWindow;
+child.document.body.innerHTML = '<button id="child-focus">child</button>';
+const childFocus = child.document.getElementById('child-focus');
+childFocus.focus();
+childFocus.disabled = true;
+childFocus.addEventListener('blur', () => __focusFixupLifecycle.push('child-blur'));
+child.requestAnimationFrame(() => __focusFixupLifecycle.push('retired-child-frame'));
+retired.remove();
+document.getElementById('parent-focus').focus();
+__focusFixupLifecycle.length = 0;
+"#,
+    )
+    .expect("retire a child with focus fixup and callbacks pending");
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .expect("retired child work should be discarded");
+    assert_eq!(vm.eval("__focusFixupLifecycle.join('|')").unwrap(), "");
+    assert_eq!(
+        vm.eval("document.activeElement.id").unwrap(),
+        "parent-focus"
     );
 }

@@ -1,6 +1,6 @@
 use super::super::*;
-use crate::network_host::body::URL_SEARCH_PARAMS_CONTENT_TYPE;
 use crate::network_host::url_helpers::ResolveContextUrlError;
+use moli_webapi_declare::WebApiInstance;
 
 const CONTENT_TYPE_HEADER: &str = "Content-Type";
 const TEXT_CONTENT_TYPE: &str = "text/plain;charset=UTF-8";
@@ -27,7 +27,7 @@ pub(super) struct PreparedXhrSendRequest {
     pub(super) method: String,
     pub(super) request_headers: moli_fetch::RequestHeaders,
     pub(super) cors_preflight_request_headers: Vec<(String, String)>,
-    pub(super) send_body: Option<bytes::Bytes>,
+    pub(super) send_body: Option<moli_fetch::RequestBody>,
     pub(super) credentials_mode: moli_fetch::RequestCredentialsMode,
     pub(super) use_cors_preflight: bool,
     pub(super) initiator_url: String,
@@ -40,10 +40,11 @@ impl PreparedXhrSendRequest {
         moli_fetch::Request::new_bytes(
             &self.method,
             self.resolved_url.as_str(),
-            self.send_body.clone(),
+            None,
             self.request_headers.clone(),
         )
         .expect("xhr request url was already resolved")
+        .with_body(self.send_body.clone())
         .with_fetch_referrer(self.referrer_source.as_ref().map_or("", url::Url::as_str))
         .expect("XHR referrer source is a captured Document URL")
         .with_initiator_url(&self.document_url)
@@ -145,13 +146,15 @@ pub(super) fn prepare_xhr_send_request<'s>(
 }
 
 pub(crate) struct PreparedXhrSendBody {
-    pub(crate) body: Option<bytes::Bytes>,
+    pub(crate) body: Option<moli_fetch::RequestBody>,
     pub(crate) default_content_type: Option<String>,
     rewrite_content_type_charset: bool,
 }
 
 pub(crate) enum ConvertedXhrSendBody<'s> {
-    Native(v8::Local<'s, v8::Value>),
+    Empty,
+    Buffer(v8::Local<'s, v8::Value>),
+    Object(WebApiInstance<'s>),
     Text(String),
 }
 
@@ -165,13 +168,53 @@ impl<'s> ConvertedXhrSendBody<'s> {
         if matches!(method, "GET" | "HEAD") {
             return Ok(PreparedXhrSendBody::empty());
         }
-        match self {
-            Self::Native(value) => prepare_xhr_send_body(scope, value),
-            Self::Text(text) => Ok(PreparedXhrSendBody::utf8_text(
-                text.into_bytes(),
-                TEXT_CONTENT_TYPE,
-            )),
-        }
+        let fallback = match self {
+            Self::Empty => return Ok(PreparedXhrSendBody::empty()),
+            Self::Text(text) => {
+                return Ok(PreparedXhrSendBody::utf8_text(
+                    text.into_bytes(),
+                    TEXT_CONTENT_TYPE,
+                ));
+            }
+            Self::Buffer(value) => {
+                if let Some(bytes) = blob::buffer_source_bytes_from_value(scope, value) {
+                    return Ok(PreparedXhrSendBody::new(bytes, None));
+                }
+                value
+            }
+            Self::Object(instance) => {
+                if instance.implements(scope, web_api_interfaces::Document::DESCRIPTOR)
+                    && let Some(body) = prepare_xhr_document_body(scope, instance.target())
+                {
+                    return Ok(body);
+                }
+                if let Some((data, content_type)) =
+                    moli_webapi::blob::blob_upload_from_instance(scope, instance)
+                {
+                    return Ok(PreparedXhrSendBody {
+                        body: Some(moli_fetch::RequestBody::new(
+                            crate::network_host::body::materialize_blob_for_upload(&data)?,
+                            moli_fetch::UploadSource::ContainsBlob,
+                        )),
+                        default_content_type: content_type,
+                        rewrite_content_type_charset: false,
+                    });
+                }
+                if let Some(body) = crate::network_host::body::object_body_init(scope, instance)? {
+                    return Ok(PreparedXhrSendBody {
+                        body: Some(body.source.into_request_body(scope)?),
+                        default_content_type: body.content_type,
+                        rewrite_content_type_charset: instance
+                            .implements(scope, web_api_interfaces::URLSearchParams::DESCRIPTOR),
+                    });
+                }
+                instance.target().into()
+            }
+        };
+        Ok(PreparedXhrSendBody::utf8_text(
+            xhr_body_text(scope, fallback)?.into_bytes(),
+            TEXT_CONTENT_TYPE,
+        ))
     }
 }
 
@@ -186,7 +229,7 @@ impl PreparedXhrSendBody {
 
     fn new(body: Vec<u8>, default_content_type: Option<String>) -> Self {
         Self {
-            body: Some(body.into()),
+            body: Some(bytes::Bytes::from(body).into()),
             default_content_type,
             rewrite_content_type_charset: false,
         }
@@ -194,56 +237,19 @@ impl PreparedXhrSendBody {
 
     fn utf8_text(body: Vec<u8>, content_type: &str) -> Self {
         Self {
-            body: Some(body.into()),
+            body: Some(bytes::Bytes::from(body).into()),
             default_content_type: Some(content_type.to_owned()),
             rewrite_content_type_charset: true,
         }
     }
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_xhr_send_body<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
 ) -> Result<PreparedXhrSendBody, crate::webidl::WebIdlError> {
-    if value.is_null_or_undefined() {
-        return Ok(PreparedXhrSendBody::empty());
-    }
-
-    if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-        if let Some(body) = prepare_xhr_document_body(scope, object) {
-            return Ok(body);
-        }
-        if let Some(body) = crate::context_bootstrap::url_search_params_request_body(scope, object)
-        {
-            return Ok(PreparedXhrSendBody::utf8_text(
-                body.into_bytes(),
-                URL_SEARCH_PARAMS_CONTENT_TYPE,
-            ));
-        }
-        if let Some(body) = crate::network_host::body::object_body_init(scope, object)? {
-            return Ok(PreparedXhrSendBody {
-                body: Some(body.source.into_buffered_bytes(scope)?),
-                default_content_type: body.content_type,
-                rewrite_content_type_charset: false,
-            });
-        }
-    }
-
-    validate_xhr_buffer_source(value)?;
-
-    if let Some(bytes) = blob::buffer_source_bytes_from_value(scope, value) {
-        return Ok(PreparedXhrSendBody::new(bytes, None));
-    }
-
-    let body = crate::webidl::convert::<crate::webidl::UsvString>(
-        scope,
-        value,
-        crate::webidl::Context::argument("XMLHttpRequest.send", 1),
-    )?;
-    Ok(PreparedXhrSendBody::utf8_text(
-        body.0.into_bytes(),
-        TEXT_CONTENT_TYPE,
-    ))
+    convert_xhr_send_body(scope, value)?.prepare(scope, "POST")
 }
 
 fn prepare_xhr_document_body<'s>(
@@ -282,24 +288,47 @@ pub(crate) fn convert_xhr_send_body_from_args<'s>(
 ) -> Result<ConvertedXhrSendBody<'s>, crate::webidl::WebIdlError> {
     let parsed = crate::webidl::try_parse_args::<XhrSendArgs<'s>>(scope, args)?;
     let body = parsed.body.unwrap_or_else(|| v8::null(scope).into());
+    convert_xhr_send_body(scope, body)
+}
+
+fn convert_xhr_send_body<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    body: v8::Local<'s, v8::Value>,
+) -> Result<ConvertedXhrSendBody<'s>, crate::webidl::WebIdlError> {
     validate_xhr_buffer_source(body)?;
-    if body.is_null_or_undefined() || body.is_array_buffer() || body.is_array_buffer_view() {
-        return Ok(ConvertedXhrSendBody::Native(body));
+    if body.is_null_or_undefined() {
+        return Ok(ConvertedXhrSendBody::Empty);
+    }
+    if body.is_array_buffer() || body.is_array_buffer_view() {
+        return Ok(ConvertedXhrSendBody::Buffer(body));
     }
     if let Ok(object) = v8::Local::<v8::Object>::try_from(body)
-        && (web_api_interfaces::Document::is_instance(scope, object)
-            || web_api_interfaces::Blob::is_instance(scope, object)
-            || web_api_interfaces::FormData::is_instance(scope, object)
-            || web_api_interfaces::URLSearchParams::is_instance(scope, object))
+        && let Some(instance) = WebApiInstance::resolve_any(
+            scope,
+            object,
+            &[
+                web_api_interfaces::Document::DESCRIPTOR,
+                web_api_interfaces::Blob::DESCRIPTOR,
+                web_api_interfaces::FormData::DESCRIPTOR,
+                web_api_interfaces::URLSearchParams::DESCRIPTOR,
+            ],
+        )
     {
-        return Ok(ConvertedXhrSendBody::Native(body));
+        return Ok(ConvertedXhrSendBody::Object(instance));
     }
+    Ok(ConvertedXhrSendBody::Text(xhr_body_text(scope, body)?))
+}
+
+fn xhr_body_text<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    body: v8::Local<'s, v8::Value>,
+) -> Result<String, crate::webidl::WebIdlError> {
     let text = crate::webidl::convert::<crate::webidl::UsvString>(
         scope,
         body,
         crate::webidl::Context::argument("XMLHttpRequest.send", 1),
     )?;
-    Ok(ConvertedXhrSendBody::Text(text.0))
+    Ok(text.0)
 }
 
 fn validate_xhr_buffer_source(

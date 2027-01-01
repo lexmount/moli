@@ -24,7 +24,11 @@ impl ChildFrameDocumentNetworkSnapshot {
                     .as_ref()
                     .map_or(0, |body| body.renderer_transport_retained_memory_bytes()),
             )
-            .saturating_add(self.request_body.as_deref().map_or(0, string_charge))
+            .saturating_add(
+                self.request_body
+                    .as_ref()
+                    .map_or(0, moli_fetch::RequestBody::retained_bytes),
+            )
             .saturating_add(
                 self.redirect_chain
                     .iter()
@@ -193,12 +197,10 @@ impl PendingSubresourceFetchInfo {
             .saturating_add(url_charge(&self.url))
             .saturating_add(string_charge(&self.method))
             .saturating_add(request_headers_charge(&self.request_headers))
-            .saturating_add(self.request_body.as_deref().map(string_charge).unwrap_or(0))
             .saturating_add(
-                self.request_body_bytes
+                self.request_body
                     .as_ref()
-                    .map(bytes::Bytes::len)
-                    .unwrap_or(0),
+                    .map_or(0, moli_fetch::RequestBody::retained_bytes),
             )
     }
 }
@@ -318,13 +320,11 @@ fn request_data_charge(request: &SubresourceRequestData) -> usize {
     url_charge(&request.url)
         .saturating_add(string_charge(&request.method))
         .saturating_add(request_headers_charge(&request.headers))
-        .saturating_add(request.body.as_deref().map(string_charge).unwrap_or(0))
         .saturating_add(
             request
-                .body_bytes
+                .body
                 .as_ref()
-                .map(bytes::Bytes::len)
-                .unwrap_or(0),
+                .map_or(0, moli_fetch::RequestBody::retained_bytes),
         )
 }
 
@@ -375,8 +375,12 @@ fn redirect_charge(redirect: &NavigationRedirect) -> usize {
         .saturating_add(redirect.dispatched_request.as_ref().map_or(0, |request| {
             string_charge(&request.method)
                 .saturating_add(headers_charge(&request.headers))
-                .saturating_add(request.body.as_ref().map_or(0, bytes::Bytes::len))
-                .saturating_add(request.body_text.as_deref().map_or(0, string_charge))
+                .saturating_add(
+                    request
+                        .body
+                        .as_ref()
+                        .map_or(0, moli_fetch::RequestBody::retained_bytes),
+                )
         }))
         .saturating_add(
             redirect

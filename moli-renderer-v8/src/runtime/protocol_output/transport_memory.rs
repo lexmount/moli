@@ -491,8 +491,8 @@ fn service_worker_event_transport_charge_bytes(
             total = total.saturating_add(
                 diagnostic
                     .request_body
-                    .as_deref()
-                    .map(string_charge)
+                    .as_ref()
+                    .map(moli_fetch::RequestBody::retained_bytes)
                     .unwrap_or(0),
             );
             match &diagnostic.result {

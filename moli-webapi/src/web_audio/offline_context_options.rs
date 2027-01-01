@@ -20,7 +20,16 @@ fn render_size_member<'s>(
     object: v8::Local<'s, v8::Object>,
     name: &'static str,
 ) -> Result<RenderSizeHint, webidl::WebIdlError> {
-    let context = webidl::Context::member("OfflineAudioContextOptions", name);
+    parse_render_size_hint(scope, object, name, "OfflineAudioContextOptions")
+}
+
+pub(super) fn parse_render_size_hint<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    name: &'static str,
+    dictionary: &'static str,
+) -> Result<RenderSizeHint, webidl::WebIdlError> {
+    let context = webidl::Context::member(dictionary, name);
     let Some(value) = webidl::property_result(scope, object, name, context)?
         .filter(|value| !value.is_undefined())
     else {

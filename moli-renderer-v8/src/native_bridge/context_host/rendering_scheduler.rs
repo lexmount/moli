@@ -245,7 +245,7 @@ impl PageScriptHost {
         state.environment.borrow_mut().rebind(retired, current);
         self.rebind_realtime_font_readiness(retired, current);
         self.rebind_animation_frame_document(retired, current);
-        crate::observer_runtime::rebind_realtime_resize_observer_document(self, retired, current);
+        crate::observer_runtime::rebind_resize_observer_document(self, retired, current);
         {
             let mut frame = state.frame.borrow_mut();
             // A frame ticket belongs to the Web Document. Individual phase
@@ -292,7 +292,7 @@ impl PageScriptHost {
                 .retain(|target| target.owner() != retired);
             state.rendering_events.borrow_mut().retire(self, retired);
         }
-        crate::observer_runtime::retire_realtime_resize_observer_document(self, retired);
+        crate::observer_runtime::retire_resize_observer_document(self, retired);
         self.refresh_rendering_opportunity();
     }
 
@@ -465,25 +465,30 @@ impl PageScriptHost {
         if sample_all_intersections && pending.is_some_and(|frame| frame.sample_all_intersections) {
             return;
         }
-        let deadline = if sample_all_intersections {
-            let tick = if !realtime
-                && frame.last_deadline.is_none()
-                && (environment_pending || events_pending)
-            {
-                frame.sampled_now()
-            } else {
-                frame.next_frame_deadline()
-            };
-            Some(pending.map_or(tick, |pending| tick.min(pending.deadline)))
-        } else if realtime {
-            crate::observer_runtime::next_realtime_intersection_deadline(self)
+        let deadline = if realtime && sample_all_intersections {
+            // One rendering opportunity also runs every pending rAF. A short
+            // CSS iteration must not create an extra frame between ticks,
+            // even if its wake was armed before the first rAF registration.
+            // The animation phase samples all due events at the frame time.
+            Some(frame.next_frame_deadline())
         } else {
-            None
+            let wake = if realtime {
+                crate::observer_runtime::next_realtime_intersection_deadline(self)
+            } else if sample_all_intersections {
+                let tick =
+                    if frame.last_deadline.is_none() && (environment_pending || events_pending) {
+                        frame.sampled_now()
+                    } else {
+                        frame.next_frame_deadline()
+                    };
+                Some(pending.map_or(tick, |pending| tick.min(pending.deadline)))
+            } else {
+                None
+            };
+            wake.into_iter()
+                .chain(self.rendering_event_deadline())
+                .min()
         };
-        let deadline = deadline
-            .into_iter()
-            .chain(self.rendering_event_deadline())
-            .min();
         let Some(deadline) = deadline else {
             frame.phase = FramePhase::Idle;
             frame.clear_cadence();

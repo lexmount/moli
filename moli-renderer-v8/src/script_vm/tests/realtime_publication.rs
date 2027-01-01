@@ -136,14 +136,9 @@ fn realtime_canonical_capture_resumes_layout_with_the_latest_scroll() {
     // Sample a native scroll commit before its observable work publishes geometry.
     let scroller = vm.document_runtime.get_element_by_id("scroller").unwrap();
     assert!(
-        vm.document_runtime
-            .dom_host_mut()
-            .node_mut(scroller)
-            .unwrap()
-            .data_mut()
-            .as_element_mut()
-            .unwrap()
-            .set_scroll_top(20.0)
+        vm._context_host
+            .borrow_mut()
+            .set_scroll_position(scroller, 0., 20.)
     );
     vm._context_host
         .borrow()

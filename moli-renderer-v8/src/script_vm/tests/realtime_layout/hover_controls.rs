@@ -118,6 +118,9 @@ async fn realtime_hover_reuses_geometry_across_text_controls_and_generated_boxes
             #move::before {content:'item '}
             #move:hover {transform:translateX(10px)}
             #move:hover::before {text-shadow:3px 4px 1px red}
+            #mixed {transform:translateX(1px)}
+            #mixed::before {content:'inline '}
+            #mixed:hover {transform:translateX(12px)}
             td:hover, button:hover, input:hover {background-color:lime; color:red}
             #round:hover {border-radius:8px; box-shadow:1px 3px 2px orange; background:linear-gradient(red,blue)}
             #round {background:black; height:40px}
@@ -129,6 +132,7 @@ async fn realtime_hover_reuses_geometry_across_text_controls_and_generated_boxes
         </style>
         <div id=decor>outer <span>inner</span></div><div id=ink>ink</div>
         <div id=label>label</div><div id=move>move</div>
+        <div id=mixed>text<div>block</div>tail</div>
         <button id=action>Button</button><input id=field value=Text>
         <table><tr><td id=cell>table</td></tr></table><div id=round></div>
         <div id=geometry>geometry</div><div id=generated>generated</div><div id=sized>size</div>"#,
@@ -141,6 +145,7 @@ async fn realtime_hover_reuses_geometry_across_text_controls_and_generated_boxes
                 ("ink", false),
                 ("label", false),
                 ("move", false),
+                ("mixed", false),
                 ("action", false),
                 ("field", false),
                 ("cell", false),
@@ -483,6 +488,50 @@ async fn realtime_hover_starts_and_removes_effects_on_the_same_visible_boxes() {
                     assert_eq!(vm.layout_pass_observability_for_test().1, builds, "{ms}ms");
                     check_fresh_paint(&vm, &snapshot, &format!("new effect {ms}ms"));
                 }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_equal_calc_inputs_survive_reparsed_paint_styles() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0;position:relative;width:200px;height:80px}
+                    #panel {position:absolute;height:20px;background:orange}
+                </style><div id=panel style="width:calc(100% - 10px);top:calc(100% + 8px)"></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            paint(&mut vm, &session);
+            let before = solves();
+            for (inset, gap, opacity, expected) in [
+                (8, 10, 0.5, "88,190"),
+                (8, 10, 0.8, "88,190"),
+                (12, 10, 0.8, "92,190"),
+                (12, 25, 0.4, "92,175"),
+            ] {
+                let edit = format!(
+                    "width:calc(100% - {gap}px);top:calc(100% + {inset}px);opacity:{opacity}"
+                );
+                assert_eq!(
+                    vm.eval(&format!(
+                        r#"
+                        panel.style.cssText='{edit}';
+                        var r=panel.getBoundingClientRect(); [r.top,r.width].join(',')
+                    "#
+                    ))
+                    .unwrap(),
+                    expected
+                );
+                let snapshot = paint(&mut vm, &session);
+                if inset == 8 {
+                    assert_eq!(solves(), before, "{edit}");
+                }
+                check_fresh_paint(&vm, &snapshot, &edit);
             }
         })
         .await;
@@ -897,6 +946,78 @@ async fn realtime_hover_controls_reuse_settled_popover_styles_after_scrolling() 
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_positioned_tooltip_keeps_generated_text_inside_its_layout_scope() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0; height:1500px }
+                    #tip { position:absolute; left:180px; top:100px }
+                    #tip.open::after { content:attr(data-text); position:absolute;
+                        right:50%; bottom:6px; transform:translateX(50%); white-space:pre;
+                        padding:4px; color:white; background:black }
+                </style><span id=tip data-text="Member"></span>
+                <main>Unrelated text outside the tooltip</main>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            let closed = paint(&mut vm, &session);
+            for (edit, open) in [
+                ("tip.className='open'", true),
+                ("tip.dataset.text='Organization member'", true),
+                ("tip.className=''", false),
+            ] {
+                vm.eval(edit).unwrap();
+                let snapshot = paint(&mut vm, &session);
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 1, "{edit} {metrics:?}");
+                check_fresh_paint(&vm, &snapshot, edit);
+                assert_eq!(snapshot != closed, open, "{edit}");
+            }
+        })
+        .await;
+}
+
+#[test]
+fn realtime_closing_an_animating_tooltip_reuses_the_settled_geometry() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            #tip { position:absolute; left:100px; top:80px }
+            @keyframes appear { from { opacity:0 } to { opacity:1 } }
+            #tip.open::after { content:"Member"; position:absolute; bottom:4px;
+                right:0; padding:4px; animation:appear 1s linear }
+        </style><span id=tip></span><main>Other content</main>"#,
+    );
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let clock = host.borrow().common.clone();
+    let start = std::time::Instant::now();
+    let initial = clock.animation_clock.enter_script_time(start);
+    vm.eval("tip.getBoundingClientRect()").unwrap();
+    vm.eval("tip.className='open'; tip.getBoundingClientRect()")
+        .unwrap();
+    assert!(host.borrow().animation_service().has_ticking_effects());
+    let opened = vm.layout_pass_observability_for_test().1;
+    let visual = host.borrow().visual_state_generation();
+    drop(initial);
+
+    // Move off the badge between frames while its pseudo is still fading in.
+    let _sample = clock
+        .animation_clock
+        .enter_script_time(start + std::time::Duration::from_millis(50));
+    vm.eval("tip.getBoundingClientRect()").unwrap();
+    assert_eq!(vm.layout_pass_observability_for_test().1, opened);
+    assert_ne!(host.borrow().visual_state_generation(), visual);
+    vm.eval("tip.className=''; tip.getBoundingClientRect()")
+        .unwrap();
+    assert!(!host.borrow().animation_service().has_ticking_effects());
+    let (_, passes, _, metrics) = vm.layout_pass_observability_for_test();
+    assert_eq!(passes, opened + 1);
+    assert_eq!(metrics.unwrap().subtree_layout_root_count, 1);
+    vm.eval("document.elementFromPoint(100,80); tip.getBoundingClientRect()")
+        .unwrap();
+    assert_eq!(vm.layout_pass_observability_for_test().1, passes);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_reposition_generated_content_without_rebuilding_the_document() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -1207,6 +1328,71 @@ async fn realtime_hover_controls_top_layer_paints_over_positioned_cells() {
                 } else {
                     assert_eq!(colors, [cell, hint], "{edit}");
                 }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn z_index_and_will_change_isolate_descendants_only_where_applicable() {
+    use moli_layout::PaintColor;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin: 0 }
+                    #host { position: relative; width: 96px; height: 40px }
+                    #leaf, #cover { width: 96px; height: 40px }
+                    #leaf { position: relative; z-index: 2; background: lime }
+                    #cover { position: absolute; inset: 0; z-index: 1; background: blue }
+                </style>
+                <div id="host"><div id="wrapper"><div id="leaf"></div></div><div id="cover"></div></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            let green = PaintColor::new(0., 1., 0., 1.);
+            let blue = PaintColor::new(0., 0., 1., 1.);
+            // The leaf outranks the cover unless the wrapper isolates it at level zero.
+            for (display, style, expected, computed_z) in [
+                ("block", "z-index:0", "leaf", "0"),
+                ("block", "will-change:z-index", "leaf", "auto"),
+                ("block", "will-change:z-index;z-index:3", "leaf", "3"),
+                ("block", "will-change:opacity,z-index", "cover", "auto"),
+                ("block", "position:relative;will-change:z-index", "cover", "auto"),
+                ("block", "position:relative;will-change:z-index;z-index:3", "leaf", "3"),
+                ("block", "position:relative;z-index:auto", "leaf", "auto"),
+                ("block", "position:relative;z-index:0", "cover", "0"),
+                ("block", "position:sticky", "cover", "auto"),
+                ("block", "transform:translateX(0);z-index:3", "cover", "3"),
+                ("flex", "transform:translateX(0);z-index:3", "leaf", "3"),
+                ("flex", "will-change:z-index", "cover", "auto"),
+                ("grid", "will-change:z-index", "cover", "auto"),
+                ("block", "will-change:z-index", "leaf", "auto"),
+            ] {
+                let edit = format!(
+                    "document.getElementById('host').style.display='{display}';
+                     document.getElementById('wrapper').style.cssText='{style}';"
+                );
+                let hit = vm
+                    .eval(&format!("{edit} document.elementFromPoint(10,10).id"))
+                    .unwrap();
+                assert_eq!(hit, expected, "{edit}");
+                assert_eq!(
+                    vm.eval("getComputedStyle(document.getElementById('wrapper')).zIndex")
+                        .unwrap(),
+                    computed_z,
+                    "{edit}"
+                );
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, &edit);
+                let colors = snapshot
+                    .fragments
+                    .iter()
+                    .filter_map(|f| f.solid_fill().map(|(_, color, _)| color))
+                    .filter(|&c| c == green || c == blue)
+                    .collect::<Vec<_>>();
+                let order = if expected == "leaf" { [blue, green] } else { [green, blue] };
+                assert_eq!(colors, order, "{edit}");
             }
         })
         .await;
@@ -1824,6 +2010,123 @@ async fn realtime_repaint_tracks_shared_inline_styles_across_text_replacement() 
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_mixed_styles_only_solve_the_dependent_branch() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    #panel {display:flow-root;overflow:hidden;width:120px;height:40px}
+                    #size {width:50px;height:25px;background:orange}
+                    #tile,#ink {width:40px;height:20px;background:red}
+                    #tile {transform:translateX(1px)}
+                </style><div id=panel><div id=size></div></div>
+                <div id=tile></div><div id=ink></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (width, x) in [(70, 60), (45, 80)] {
+                let edit = format!(
+                    "size.style.width='{width}px'; ink.style.opacity='0.{width}';
+                     tile.style.transform='translateX({x}px)'; size.offsetWidth"
+                );
+                assert_eq!(vm.eval(&edit).unwrap(), width.to_string());
+                let hit = format!("document.elementFromPoint({},50)===tile", x + 5);
+                assert_eq!(vm.eval(&hit).unwrap(), "true");
+                let snapshot = paint(&mut vm, &session);
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 1, "{metrics:?}");
+                check_fresh_paint(&vm, &snapshot, &edit);
+            }
+
+            // Creating the first inline formatting context can require a
+            // wider layout. Its text must still survive the style edit.
+            vm.eval(
+                "size.textContent='first'; size.style.opacity='0.35';
+                 tile.style.transform='translateX(10px)'",
+            )
+            .unwrap();
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "first inline content and placement");
+
+            // Replacing existing text keeps the local root. The native edit
+            // on this source must win over its simultaneous opacity change.
+            vm.eval(
+                "size.textContent='new'; size.style.opacity='0.5';
+                 tile.style.transform='translateX(12px)'",
+            )
+            .unwrap();
+            let snapshot = paint(&mut vm, &session);
+            let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+            assert_eq!(metrics.subtree_layout_root_count, 1, "{metrics:?}");
+            check_fresh_paint(&vm, &snapshot, "native edit and placement");
+
+            // A later placement edit must retain the earlier observed width damage.
+            vm.eval(
+                "tile.style.width='90px'; getComputedStyle(tile).color;
+                 size.style.width='65px'; tile.style.transform='translateX(20px)'",
+            )
+            .unwrap();
+            let snapshot = paint(&mut vm, &session);
+            assert_eq!(
+                vm.eval("[size.offsetWidth,tile.offsetWidth].join(',')")
+                    .unwrap(),
+                "65,90"
+            );
+            check_fresh_paint(&vm, &snapshot, "mixed layout");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_mixed_animation_samples_use_the_same_dirty_paths_as_inline_styles() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let loader = crate::network::ResourceRequestClient::new(
+                &moli_fetch::FetchConfig::default(),
+            ).unwrap();
+            let mut vm = new_parsed_page_task_executor_test_vm(
+                "https://animation.test/",
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    #panel {display:flow-root;overflow:hidden;width:160px;height:40px}
+                    #size {width:50px;height:20px;transition:width 1s linear;background:blue}
+                    #tile {width:30px;height:20px;background:red;transform:translateX(0);
+                           transition:transform 1s linear}
+                </style><div id=panel><div id=size></div></div><div id=tile></div>"#,
+                &loader,
+            );
+            vm.set_layout_policy(LayoutPolicy::Realtime);
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let clock = host.borrow().common.clone();
+            let start = std::time::Instant::now();
+            for ms in [0, 500, 1000] {
+                let _time = clock.animation_clock.enter_script_time(
+                    start + std::time::Duration::from_millis(ms),
+                );
+                if ms == 0 {
+                    paint(&mut vm, &session);
+                    vm.eval("size.style.width='150px'; tile.style.transform='translateX(100px)'").unwrap();
+                }
+                vm.run_animation_frame_for_test(&loader).await.unwrap();
+                let snapshot = paint(&mut vm, &session);
+                if ms != 0 {
+                    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                    assert_eq!(metrics.subtree_layout_root_count, 1, "{ms} {metrics:?}");
+                    assert_eq!(
+                        vm.eval(
+                            "[size.offsetWidth, Math.round(tile.getBoundingClientRect().left)].join(',')"
+                        ).unwrap(),
+                        format!("{},{}", 50 + ms / 10, ms / 10)
+                    );
+                }
+                check_fresh_paint(&vm, &snapshot, &ms.to_string());
+            }
+        }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_retain_paint_across_transition_samples() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -2014,6 +2317,111 @@ async fn realtime_auto_height_retry_keeps_outside_paragraphs_and_moves_their_hit
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_project_transform_boundaries_without_positioned_dependents() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    #tile {width:80px;height:40px;background:orange;transform-origin:top left}
+                    #tile::before {content:"";display:block;width:10px;height:2px;background:red}
+                    #tile.wide::before {height:12px}
+                </style><div id=tile><div id=label>text</div></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            paint(&mut vm, &session);
+            let before = solves();
+            for (edit, expected) in [
+                ("transform:translateX(60px)", "60,80,true"),
+                ("transform:none", "0,80,false"),
+                ("scale:2", "0,160,true"),
+                ("scale:none", "0,80,false"),
+            ] {
+                let script = format!(r#"
+                    tile.style.cssText='{edit}';
+                    var rect = tile.getBoundingClientRect();
+                    [rect.left,rect.width,tile.contains(document.elementFromPoint(110,25))].join(',')
+                "#);
+                assert_eq!(vm.eval(&script).unwrap(), expected);
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(solves(), before, "{edit}");
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+            let resized = vm.eval(
+                "tile.style.cssText='width:90px;transform:translateX(2px)';tile.getBoundingClientRect().width"
+            ).unwrap();
+            assert_eq!(resized, "90");
+            assert!(solves() > before);
+            let moved = vm.eval(
+                "tile.className='wide';tile.style.transform='none';label.getBoundingClientRect().top"
+            ).unwrap();
+            assert_eq!(moved, "12");
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "pseudo height");
+        })
+        .await;
+}
+
+#[test]
+fn realtime_transform_boundaries_recheck_positioned_descendants() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body {margin:0}
+            #box {margin-left:50px}
+            i {left:20px;top:10px;width:10px;height:10px}
+        </style><div id=box><i id=a style="position:absolute"></i><div><i id=b style="position:fixed"></i></div></div>"#,
+    );
+    let read = "[a,b].map(n=>n.getBoundingClientRect().left).join(',')";
+    assert_eq!(vm.eval(read).unwrap(), "20,20");
+    assert_eq!(
+        vm.eval(&format!("box.style.transform='translateX(5px)';{read}"))
+            .unwrap(),
+        "75,75"
+    );
+    assert_eq!(
+        vm.eval(&format!("box.style.transform='none';{read}"))
+            .unwrap(),
+        "20,20"
+    );
+}
+
+#[test]
+fn realtime_projected_styles_preserve_image_and_pseudo_dependencies() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+          #tile { width:80px }
+          #tile::before { content:""; display:block; height:12px }
+          #tile.move::before { transform:translateX(15px); mask-image:linear-gradient(red,blue) }
+          #tile.grow::before { height:30px }
+        </style><div id=tile></div>"#,
+    );
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    assert_eq!(vm.eval("tile.offsetHeight").unwrap(), "12");
+    let before = solves();
+    assert_eq!(
+        vm.eval("tile.className='move';tile.offsetHeight").unwrap(),
+        "12"
+    );
+    assert_eq!(solves(), before);
+    assert_eq!(
+        vm.eval("tile.className='grow';tile.offsetHeight").unwrap(),
+        "30"
+    );
+    assert!(solves() > before);
+    for value in ["url(#mask)", "linear-gradient(red,blue)"] {
+        let before = solves();
+        vm.eval(&format!(
+            "tile.style.maskImage='{value}';tile.getBoundingClientRect().width"
+        ))
+        .unwrap();
+        assert!(solves() > before, "{value}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_gradient_mask_samples_repaint_without_hiding_width_damage() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -2100,6 +2508,40 @@ async fn realtime_inline_edit_replays_constraints_until_the_paragraph_grows() {
                 let snapshot = paint(&mut vm, &session);
                 check_fresh_paint(&vm, &snapshot, &edit);
             }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_offset_reads_validate_inline_projection_before_measuring() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    #tile {width:80px;height:40px;background:orange;transform:translateX(1px)}
+                </style><div id=tile></div><div id=sibling></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            paint(&mut vm, &session);
+            let before = solves();
+            for x in [35, 67, 1] {
+                let edit = format!(r#"
+                    tile.style.transform='translateX({x}px)';
+                    [tile.offsetWidth, sibling.offsetHeight, tile.getBoundingClientRect().left].join(',')
+                "#);
+                assert_eq!(vm.eval(&edit).unwrap(), format!("80,0,{x}"));
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(solves(), before, "translate {x}");
+                check_fresh_paint(&vm, &snapshot, "offset");
+            }
+            let width = vm.eval("tile.style.width='103px'; tile.offsetWidth").unwrap();
+            assert_eq!(width, "103");
+            assert!(solves() > before);
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "width");
         })
         .await;
 }
@@ -2213,6 +2655,85 @@ async fn realtime_background_samples_skip_an_unaffected_svg_and_respect_explicit
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_layout_settles_all_dirty_branches_before_reusing_children() {
+    tokio::task::LocalSet::new().run_until(async {
+        let mut vm = realtime_vm(
+            r#"<!doctype html><style>
+            #panel {font-size:10px;--size:12px}
+            #leaf {width:var(--size);height:2em;background:blue}
+            #other {width:80px}
+            #inheritor {width:inherit;height:10px;background:red}
+            #row span {width:40px;height:20px;background:orange}
+        </style><div id=panel><div><div id=leaf></div></div></div>
+        <div id=other><div id=inheritor></div></div><div id=row><span></span><span id=item></span></div>
+        <div id=last></div>"#,
+        );
+        let session = RendererScreencastPaintSession::default();
+        paint(&mut vm, &session);
+        let read = "[leaf.offsetWidth,leaf.offsetHeight,inheritor.offsetWidth,item.offsetWidth].join(',')";
+        // Projection can reject an early edit before the other targets have cascaded.
+        // Do not force style resolution with CSSOM reads before painting.
+        for (display, size, expected) in [("flex", 20, "21,40,100,40"), ("block", 13, "14,26,93,0")] {
+            let edit = format!(
+                "last.style.height='{size}px';
+                 panel.style.fontSize='{size}px'; panel.style.setProperty('--size','{}px');
+                 other.style.width='{}px'; row.style.display='{display}'",
+                size + 1, 80 + size,
+            );
+            vm.eval(&edit).unwrap();
+            let snapshot = paint(&mut vm, &session);
+            assert_eq!(vm.eval(read).unwrap(), expected);
+            check_fresh_paint(&vm, &snapshot, &edit);
+        }
+        let edit = "last.style.height='2px'; panel.style.setProperty('--size','37px')";
+        vm.eval(edit).unwrap();
+        let snapshot = paint(&mut vm, &session);
+        assert_eq!(vm.eval(read).unwrap(), "37,26,93,0");
+        check_fresh_paint(&vm, &snapshot, edit);
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_sampled_font_propagates_without_another_inline_edit() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let loader =
+                crate::network::ResourceRequestClient::new(&moli_fetch::FetchConfig::default())
+                    .unwrap();
+            let mut vm = new_parsed_page_task_executor_test_vm(
+                "https://animation.test/",
+                r#"<!doctype html><style>
+                #panel {font-size:10px;transition:font-size 1s linear}
+                #leaf {height:2em;background:blue}
+            </style><div id=panel><div><div id=leaf></div></div></div>"#,
+                &loader,
+            );
+            vm.set_layout_policy(LayoutPolicy::Realtime);
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let clock = host.borrow().common.clone();
+            let start = std::time::Instant::now();
+            for ms in [0, 250, 500, 1000] {
+                let _time = clock
+                    .animation_clock
+                    .enter_script_time(start + std::time::Duration::from_millis(ms));
+                if ms == 0 {
+                    paint(&mut vm, &session);
+                    vm.eval("panel.style.fontSize='30px'").unwrap();
+                }
+                vm.run_animation_frame_for_test(&loader).await.unwrap();
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(
+                    vm.eval("leaf.offsetHeight").unwrap(),
+                    (20 + ms / 25).to_string()
+                );
+                check_fresh_paint(&vm, &snapshot, &ms.to_string());
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_large_paint_group_does_not_consume_the_next_contexts_hit_order() {
     tokio::task::LocalSet::new().run_until(async {
         let html = format!(r#"<!doctype html><style>
@@ -2288,4 +2809,351 @@ async fn realtime_shadow_animation_samples_follow_distributed_children() {
                 check_fresh_paint(&vm, &snapshot, &ms.to_string());
             }
         }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_script_animation_commands_refresh_both_targets_without_erasing_layout() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    section {display:flow-root;overflow:hidden;width:200px;height:50px}
+                    div {width:80px;height:40px;transform:translateX(1px);background:red}
+                </style><section><div id=first></div></section><div id=other></div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            let session = RendererScreencastPaintSession::default();
+            let _sample = vm.enter_animation_task_time(false);
+            let initial = paint(&mut vm, &session);
+            let before = solves();
+            vm.eval(
+                r#"
+                const effect = first.animate({transform:['translateX(1px)','translateX(101px)']},
+                                             {duration:1000,fill:'both'});
+                effect.pause();
+                const positions = () => [first,other].map(e=>e.getBoundingClientRect().x).join(',');
+            "#,
+            )
+            .unwrap();
+            for (edit, expected) in [
+                ("effect.currentTime = 250", "26,1"),
+                ("effect.currentTime = 750", "76,1"),
+                ("effect.effect.target = other", "1,76"),
+                ("effect.effect.target = null", "1,1"),
+                ("effect.effect.target = first; effect.finish()", "101,1"),
+                ("effect.cancel()", "1,1"),
+                (
+                    "document.createElement('div').animate({width:['5px','7px']},1000)",
+                    "1,1",
+                ),
+            ] {
+                assert_eq!(vm.eval(&format!("{edit}; positions()")).unwrap(), expected);
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(solves(), before, "{edit}");
+                assert_eq!(snapshot == initial, expected == "1,1");
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+            assert_eq!(
+                vm.eval(
+                    r#"
+                const resize = first.animate({width:['80px','160px']},1000);
+                resize.pause(); resize.currentTime=500;
+                first.getBoundingClientRect().width
+            "#
+                )
+                .unwrap(),
+                "120"
+            );
+            assert_eq!(solves(), before + 1);
+            let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+            assert_eq!(metrics.subtree_layout_root_count, 1, "{metrics:?}");
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "resize");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_nested_animations_replay_their_own_layout_roots() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let loader = crate::network::ResourceRequestClient::new(
+                &moli_fetch::FetchConfig::default(),
+            ).unwrap();
+            let mut vm = new_parsed_page_task_executor_test_vm(
+                "https://animation.test/",
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    main, section {display:flow-root;overflow:hidden;width:180px;height:100px}
+                    section {height:40px}
+                    div {height:20px;width:40px;background:blue;transition:width 1s linear}
+                </style><main><section><div id=a></div></section>
+                   <section><div id=b></div></section><aside></aside></main>"#,
+                &loader,
+            );
+            vm.set_layout_policy(LayoutPolicy::Realtime);
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let clock = host.borrow().common.clone();
+            let start = std::time::Instant::now();
+            for ms in [0, 250, 500, 1000] {
+                let _time = clock.animation_clock.enter_script_time(
+                    start + std::time::Duration::from_millis(ms),
+                );
+                if ms == 0 {
+                    paint(&mut vm, &session);
+                    vm.eval("a.style.width='240px'; b.style.width='140px'").unwrap();
+                }
+                vm.run_animation_frame_for_test(&loader).await.unwrap();
+                let snapshot = paint(&mut vm, &session);
+                if ms != 0 {
+                    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                    assert_eq!(metrics.subtree_layout_root_count, 2, "{ms} {metrics:?}");
+                    let width = 40 + ms / 5;
+                    let hit = if width > 120 { "a" } else { "" };
+                    assert_eq!(
+                        vm.eval("[a.offsetWidth, b.offsetWidth, a.parentNode.scrollWidth, document.elementFromPoint(120, 10).id].join(',')").unwrap(),
+                        format!("{width},{},{},{hit}", 40 + ms / 10, width.max(180))
+                    );
+                }
+                check_fresh_paint(&vm, &snapshot, &ms.to_string());
+            }
+        }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_disjoint_roots_publish_one_fragment_update_or_retry_together() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    section {display:flow-root;overflow:hidden;width:140px;height:40px}
+                    div {height:20px;width:40px;background:blue}
+                    #b {position:relative;background:red}
+                </style><section id=left><div id=a></div></section>
+                <aside style="height:10px">untouched</aside>
+                <section id=right><div id=b></div></section>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (w, v, reorder) in [(210, 120, false), (100, 175, false), (85, 90, true), (180, 70, false)] {
+                let before = host.borrow().fragment_updates_for_test();
+                let edit = format!("a.style.width='{w}px'; b.style.width='{v}px';{}",
+                    if reorder {"b.style.zIndex='5'"} else {""});
+                vm.eval(&edit).unwrap();
+                let snapshot = paint(&mut vm, &session);
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 2, "{edit}: {metrics:?}");
+                assert_eq!(host.borrow().fragment_updates_for_test(), before + usize::from(!reorder), "{edit}");
+                assert_eq!(
+                    vm.eval("[left.scrollWidth, right.scrollWidth, document.elementFromPoint(105, 10).id, document.elementFromPoint(105, 60).id].join(',')").unwrap(),
+                    format!("{},{},{},{}", w.max(140), v.max(140), if w>105 {"a"} else {"left"}, if v>105 {"b"} else {"right"})
+                );
+                check_fresh_paint(&vm, &snapshot, &edit);
+            }
+        }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_projected_styles_preserve_independent_replay_constraints() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    section {display:flow-root;width:160px;height:30px;overflow:hidden}
+                    div {height:20px;width:50px;background:red}
+                </style><section id=x><div id=a></div></section>
+                <section id=y><div id=b></div></section>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (edit, width) in [
+                ("x.style.backgroundColor='green'", 190),
+                ("x.style.opacity='.5'", 90),
+                ("x.style.transform='translateX(2px)'", 210),
+            ] {
+                let builds = vm.layout_pass_observability_for_test().1;
+                vm.eval(edit).unwrap();
+                let painted = paint(&mut vm, &session);
+                assert_eq!(vm.layout_pass_observability_for_test().1, builds, "{edit}");
+                check_fresh_paint(&vm, &painted, edit);
+
+                vm.eval(&format!("a.style.width='{width}px';b.style.width='{}px'", width / 2)).unwrap();
+                let resized = paint(&mut vm, &session);
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 2, "{edit}: {metrics:?}");
+                assert_eq!(
+                    vm.eval("[a.offsetWidth, b.offsetWidth, x.scrollWidth, document.elementFromPoint(100, 10).id].join(',')").unwrap(),
+                    format!("{width},{},{},{}", width/2, width.max(160), if width>100 {"a"} else {"x"})
+                );
+                check_fresh_paint(&vm, &resized, edit);
+            }
+        }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_pointer_events_follow_inheritance_without_numeric_layout() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0}
+                    #under, #over {position:absolute;inset:0 auto auto 0;width:180px;height:50px}
+                    #under {background:green}
+                    #over {background:orange}
+                    #over div {width:80px;height:20px}
+                    #allow {pointer-events:auto}
+                </style><div id=under></div><div id=over><div id=label>sample</div><div id=allow></div></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (edit, hit) in [
+                ("over.style.pointerEvents='none'", "under,allow,under"),
+                ("over.style.pointerEvents='auto'", "label,allow,over"),
+                ("over.style.cssText='pointer-events:none;transform:translateX(10px)'", "under,allow,under"),
+                ("over.style.pointerEvents='auto'", "label,allow,over"),
+            ] {
+                let before = vm.layout_pass_observability_for_test().1;
+                assert_eq!(
+                    vm.eval(&format!("{edit}; [[22,8],[22,26],[120,10]].map(([x,y])=>document.elementFromPoint(x,y).id).join(',')")).unwrap(),
+                    hit, "{edit}"
+                );
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(vm.layout_pass_observability_for_test().1, before, "{edit}");
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+            // Real sizing damage in the same update must still be resolved.
+            let before = vm.layout_pass_observability_for_test().1;
+            assert_eq!(vm.eval("over.style.cssText='pointer-events:none;width:65px'; [over.offsetWidth, document.elementFromPoint(22,8).id].join(',')").unwrap(), "65,under");
+            assert!(vm.layout_pass_observability_for_test().1 > before);
+            assert_eq!(vm.layout_pass_observability_for_test().3.unwrap().subtree_layout_root_count, 1);
+        }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_visibility_updates_inherited_hits_and_split_text_without_layout() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0;font:14px/20px monospace}
+                    #under,#over {position:absolute;left:0;top:0;width:180px;height:60px}
+                    #under {background:green}
+                    #over {background:orange}
+                    #label,#allow {width:150px;height:20px}
+                    #allow {visibility:visible;background:blue}
+                </style><div id=under></div><div id=over><div id=label>sample</div><div id=allow>kept</div></div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            let before = solves();
+            for (edit, hit) in [
+                ("over.style.visibility='hidden'", "under,allow,under"),
+                ("over.style.visibility='visible'", "label,allow,over"),
+                ("over.style.cssText='visibility:hidden;pointer-events:none'", "under,under,under"),
+                ("over.style.cssText='visibility:visible;transform:translateX(8px)'", "label,allow,over"),
+            ] {
+                assert_eq!(
+                    vm.eval(&format!("{edit}; [8,26,51].map(y=>document.elementFromPoint(22,y).id).join(',')")).unwrap(),
+                    hit, "{edit}"
+                );
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(solves(), before, "{edit}");
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+            vm.eval("label.innerHTML='left <span id=middle>middle</span> end'").unwrap();
+            let original = paint(&mut vm, &session);
+            let before = solves();
+            // Different visibilities split the paragraph into paint events.
+            // Restoring the same visibility must also restore the old order.
+            for edit in [
+                "middle.style.visibility='hidden'",
+                "label.style.visibility='hidden';middle.style.visibility='visible'",
+                "label.style.visibility='visible'",
+            ] {
+                vm.eval(edit).unwrap();
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(solves(), before, "{edit}");
+                check_fresh_paint(&vm, &snapshot, edit);
+                assert_eq!(snapshot == original, edit == "label.style.visibility='visible'");
+            }
+            assert_eq!(vm.eval("over.style.cssText='visibility:hidden;width:90px';over.offsetWidth").unwrap(), "90");
+            assert!(solves() > before);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_filter_damage_repaints_and_preserves_simultaneous_sizing() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0;background:linear-gradient(blue,white)}
+                    #tile {width:80px;height:40px;background:rgba(200,100,0,.5)}
+                </style><div id=tile>label</div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            let session = RendererScreencastPaintSession::default();
+            let original = paint(&mut vm, &session);
+            let before = solves();
+            for property in ["filter", "backdrop-filter"] {
+                for value in ["blur(1px)", "blur(3px)", "none"] {
+                    let edit = format!("tile.style.setProperty('{property}','{value}')");
+                    assert_eq!(
+                        vm.eval(&format!("{edit};tile.getBoundingClientRect().width"))
+                            .unwrap(),
+                        "80"
+                    );
+                    let snapshot = paint(&mut vm, &session);
+                    assert_eq!(solves(), before, "{edit}");
+                    assert_eq!(snapshot == original, value == "none", "{edit}");
+                    check_fresh_paint(&vm, &snapshot, &edit);
+                }
+            }
+            assert_eq!(
+                vm.eval("tile.style.cssText='filter:blur(1px);width:104px';tile.offsetWidth")
+                    .unwrap(),
+                "104"
+            );
+            assert!(solves() > before);
+        })
+        .await;
+}
+
+#[test]
+fn realtime_filter_damage_rechecks_positioned_descendants_with_opacity() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body {margin:0}
+            #box {margin-left:50px;opacity:.5}
+            i {left:20px;top:10px;width:10px;height:10px}
+        </style><div id=box><i id=a style="position:absolute"></i><div><i id=b style="position:fixed"></i></div></div>"#,
+    );
+    let read = "[a,b].map(n=>n.getBoundingClientRect().left).join(',')";
+    assert_eq!(vm.eval(read).unwrap(), "20,20");
+    for property in ["filter", "backdrop-filter"] {
+        for (value, expected) in [
+            ("blur(2px)", "70,70"),
+            ("blur(1px)", "70,70"),
+            ("none", "20,20"),
+        ] {
+            assert_eq!(
+                vm.eval(&format!(
+                    "box.style.setProperty('{property}','{value}');{read}"
+                ))
+                .unwrap(),
+                expected,
+                "{property}={value}"
+            );
+        }
+    }
 }

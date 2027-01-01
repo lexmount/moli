@@ -1,10 +1,9 @@
 use super::*;
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_selector::StyleRuleNamespaceContext;
 pub use moli_webapi::css_stylesheet::{
-    CSS_AT_RULE_TYPE_SLOT, CSS_MEDIA_LIST_OWNER_KIND_SLOT, CSS_MEDIA_LIST_OWNER_RULE_SLOT,
-    CSS_RULE_CONTAINER_RULE_TYPE, CSS_RULE_COUNTER_STYLE_RULE_TYPE, CSS_RULE_FONT_FACE_RULE_TYPE,
+    CSS_AT_RULE_TYPE_SLOT, CSS_MEDIA_LIST_OWNER_RULE_SLOT, CSS_RULE_CONTAINER_RULE_TYPE,
+    CSS_RULE_COUNTER_STYLE_RULE_TYPE, CSS_RULE_FONT_FACE_RULE_TYPE,
     CSS_RULE_FONT_FEATURE_VALUES_RULE_TYPE, CSS_RULE_IMPORT_RULE_TYPE, CSS_RULE_KEYFRAME_RULE_TYPE,
     CSS_RULE_KEYFRAMES_RULE_TYPE, CSS_RULE_MARGIN_RULE_TYPE, CSS_RULE_MEDIA_RULE_TYPE,
     CSS_RULE_NAMESPACE_RULE_TYPE, CSS_RULE_PAGE_RULE_TYPE, CSS_RULE_PARENT_RULE_SLOT,
@@ -29,9 +28,7 @@ pub const CSS_STYLE_SHEET_BASE_URL_SLOT: &str = "__moliCssStyleSheetBaseUrl";
 
 pub const CSS_STYLE_SHEET_HREF_SLOT: &str = "__moliCssStyleSheetHref";
 
-pub const CSS_STYLE_SHEET_ADOPTED_OWNER_KEYS_SLOT: &str = "__moliCssStyleSheetAdoptedOwnerKeys";
-
-pub const CSS_STYLE_SHEET_ADOPTED_OWNER_ARRAYS_SLOT: &str = "__moliCssStyleSheetAdoptedOwnerArrays";
+pub const CSS_STYLE_SHEET_ADOPTED_OWNERS_SLOT: &str = "__moliCssStyleSheetAdoptedOwners";
 
 pub const CSS_STYLE_SHEET_ID_SLOT: &str = "__moliCssStyleSheetId";
 
@@ -87,55 +84,17 @@ pub const CSS_IMPORT_RULE_MEDIA_LIST_SLOT: &str = "__moliCssImportRuleMediaList"
 
 pub const CSS_IMPORT_RULE_STYLE_SHEET_SLOT: &str = "__moliCssImportRuleStyleSheet";
 
-pub const CSS_MEDIA_LIST_LENGTH_SLOT: &str = "__moliCssMediaListLength";
-
 pub const CSS_RULE_LIST_MATERIALIZED_ITEMS_SLOT: &str = "__moliCssRuleListMaterializedItems";
 
 pub const CSS_RULE_LIST_PARENT_STYLE_SHEET_SLOT: &str = "__moliCssRuleListParentStyleSheet";
 
 pub const CSS_RULE_LIST_PARENT_RULE_SLOT: &str = "__moliCssRuleListParentRule";
 
-pub const CSS_MEDIA_LIST_OWNER_MEDIA_RULE: &str = "mediaRule";
-pub const CSS_MEDIA_LIST_OWNER_CUSTOM_MEDIA_RULE: &str = "customMediaRule";
-
-pub const CSS_MEDIA_LIST_OWNER_IMPORT_RULE: &str = "importRule";
-
-pub const CSS_MEDIA_LIST_OWNER_STYLE_SHEET: &str = "styleSheet";
-
 pub const ADOPTED_STYLE_SHEETS_ARRAY_TRACKED_SHEETS_SLOT: &str =
     "__moliAdoptedStyleSheetsArrayTrackedSheets";
 
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CssAtRuleKind {
-    Unknown,
-    Import,
-    Layer,
-    Media,
-    CustomMedia,
-    Scope,
-    FontFace,
-    FontFeatureValues,
-    Keyframes,
-    Page,
-    Namespace,
-    CounterStyle,
-    Supports,
-    Container,
-    StartingStyle,
-    Property,
-    Function,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CssStyleRuleTextParts {
-    pub css_text: String,
-    pub selector_text: String,
-    pub style_text: String,
-}
-
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::StyleSheet, enumerable)]
+#[webapi(interface = web_api_interfaces::StyleSheet, enumerable, signature)]
 pub struct StyleSheetBasePrototypeDeclaration {
     #[webapi(accessor_property, getter = css_style_sheet_type_getter_callback)]
     r#type: (),
@@ -162,34 +121,34 @@ pub struct StyleSheetBasePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSStyleSheet, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSStyleSheet, enumerable, signature)]
 pub struct CssStyleSheetPrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_style_sheet_css_rules_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_style_sheet_css_rules_getter_callback)]
     pub css_rules: (),
-    #[webapi(accessor_property, getter = css_style_sheet_css_rules_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_style_sheet_css_rules_getter_callback)]
     pub rules: (),
-    #[webapi(accessor_property, getter = css_style_sheet_owner_rule_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_style_sheet_owner_rule_getter_callback)]
     pub owner_rule: (),
-    #[webapi(method, length = 1, callback = css_style_sheet_insert_rule_callback)]
+    #[webapi(method, length = 1, resolved_callback = css_style_sheet_insert_rule_callback)]
     pub insert_rule: (),
-    #[webapi(method, length = 1, callback = css_style_sheet_delete_rule_callback)]
+    #[webapi(method, length = 1, resolved_callback = css_style_sheet_delete_rule_callback)]
     pub delete_rule: (),
-    #[webapi(method, length = 1, returns_promise, callback = css_style_sheet_replace_callback)]
+    #[webapi(method, length = 1, returns_promise, resolved_callback = css_style_sheet_replace_callback)]
     pub replace: (),
-    #[webapi(method, length = 1, callback = css_style_sheet_replace_sync_callback)]
+    #[webapi(method, length = 1, resolved_callback = css_style_sheet_replace_sync_callback)]
     pub replace_sync: (),
-    #[webapi(method, length = 0, callback = css_style_sheet_remove_rule_callback)]
+    #[webapi(method, length = 0, resolved_callback = css_style_sheet_remove_rule_callback)]
     pub remove_rule: (),
-    #[webapi(method, length = 0, callback = css_style_sheet_add_rule_callback)]
+    #[webapi(method, length = 0, resolved_callback = css_style_sheet_add_rule_callback)]
     pub add_rule: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::StyleSheetList, enumerable)]
+#[webapi(interface = web_api_interfaces::StyleSheetList, enumerable, signature)]
 pub struct StyleSheetListPrototypeDeclaration {
-    #[webapi(accessor_property, getter = style_sheet_list_length_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = style_sheet_list_length_getter_callback)]
     pub length: (),
-    #[webapi(method, length = 1, callback = style_sheet_list_item_callback)]
+    #[webapi(method, length = 1, resolved_callback = style_sheet_list_item_callback)]
     pub item: (),
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
@@ -199,11 +158,11 @@ pub struct StyleSheetListPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSRuleList, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSRuleList, enumerable, signature)]
 pub struct CssRuleListPrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_rule_list_length_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_rule_list_length_getter_callback)]
     pub length: (),
-    #[webapi(method, length = 1, callback = css_rule_list_item_callback)]
+    #[webapi(method, length = 1, resolved_callback = css_rule_list_item_callback)]
     pub item: (),
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
@@ -213,23 +172,23 @@ pub struct CssRuleListPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaList, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaList, enumerable, signature)]
 pub struct MediaListPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = media_list_media_text_getter_callback,
-        setter = media_list_media_text_setter_callback
+        resolved_getter = media_list_media_text_getter_callback,
+        resolved_setter = media_list_media_text_setter_callback
     )]
     pub media_text: (),
-    #[webapi(accessor_property, getter = media_list_length_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = media_list_length_getter_callback)]
     pub length: (),
-    #[webapi(method, length = 1, callback = media_list_item_callback)]
+    #[webapi(method, length = 1, resolved_callback = media_list_item_callback)]
     pub item: (),
-    #[webapi(method, length = 1, callback = media_list_delete_medium_callback)]
+    #[webapi(method, length = 1, resolved_callback = media_list_delete_medium_callback)]
     pub delete_medium: (),
-    #[webapi(method, length = 1, callback = media_list_append_medium_callback)]
+    #[webapi(method, length = 1, resolved_callback = media_list_append_medium_callback)]
     pub append_medium: (),
-    #[webapi(method = "toString", length = 0, callback = media_list_to_string_callback)]
+    #[webapi(method = "toString", length = 0, resolved_callback = media_list_media_text_getter_callback)]
     pub to_string: (),
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
@@ -238,15 +197,28 @@ pub struct MediaListPrototypeDeclaration {
     pub iterator: (),
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "LinkStyle", enumerable)]
-pub struct LinkStylePrototypeDeclaration {
-    #[webapi(accessor_property, getter = crate::native_bridge::element::style_sheet_getter_function)]
-    pub sheet: (),
+macro_rules! declare_link_style {
+    ($($declaration:ident => $owner:ident),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
+            pub struct $declaration {
+                #[webapi(accessor_property, getter = crate::native_bridge::element::style_sheet_getter_function)]
+                pub sheet: (),
+            }
+        )+
+    };
+}
+
+declare_link_style! {
+    HtmlStyleSheetDeclaration => HTMLStyleElement,
+    HtmlLinkSheetDeclaration => HTMLLinkElement,
+    SvgStyleSheetDeclaration => SVGStyleElement,
+    ProcessingInstructionSheetDeclaration => ProcessingInstruction,
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSRule, enumerable, signature)]
 pub struct CssRulePrototypeDeclaration {
     #[webapi(accessor_property, getter = css_rule_type_getter_callback)]
     r#type: (),
@@ -263,7 +235,7 @@ pub struct CssRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSGroupingRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSGroupingRule, enumerable, signature)]
 pub struct CssGroupingRulePrototypeDeclaration {
     #[webapi(accessor_property, getter = css_grouping_rule_css_rules_getter_callback)]
     pub css_rules: (),
@@ -274,170 +246,170 @@ pub struct CssGroupingRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSConditionRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSConditionRule, enumerable, signature)]
 pub struct CssConditionRulePrototypeDeclaration {
     #[webapi(accessor_property, getter = css_condition_rule_condition_text_getter_callback)]
     pub condition_text: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSMediaRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSMediaRule, enumerable, signature)]
 pub struct CssMediaRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_media_rule_media_getter_callback,
-        setter = css_media_rule_media_setter_callback
+        resolved_getter = css_media_rule_media_getter_callback,
+        resolved_setter = css_media_rule_media_setter_callback
     )]
     pub media: (),
-    #[webapi(accessor_property, getter = css_media_rule_matches_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_media_rule_matches_getter_callback)]
     pub matches: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSSupportsRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSSupportsRule, enumerable, signature)]
 pub struct CssSupportsRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_supports_rule_matches_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_supports_rule_matches_getter_callback)]
     pub matches: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSContainerRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSContainerRule, enumerable, signature)]
 pub struct CssContainerRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_container_rule_conditions_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_container_rule_conditions_getter_callback)]
     pub conditions: (),
-    #[webapi(accessor_property, getter = css_container_rule_container_name_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_container_rule_container_name_getter_callback)]
     pub container_name: (),
-    #[webapi(accessor_property, getter = css_container_rule_container_query_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_container_rule_container_query_getter_callback)]
     pub container_query: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSLayerBlockRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSLayerBlockRule, enumerable, signature)]
 pub struct CssLayerBlockRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_layer_block_rule_name_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_layer_block_rule_name_getter_callback)]
     pub name: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSLayerStatementRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSLayerStatementRule, enumerable, signature)]
 pub struct CssLayerStatementRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_layer_statement_rule_name_list_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_layer_statement_rule_name_list_getter_callback)]
     pub name_list: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSScopeRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSScopeRule, enumerable, signature)]
 pub struct CssScopeRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_scope_rule_start_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_scope_rule_start_getter_callback)]
     pub start: (),
-    #[webapi(accessor_property, getter = css_scope_rule_end_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_scope_rule_end_getter_callback)]
     pub end: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSImportRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSImportRule, enumerable, signature)]
 pub struct CssImportRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_import_rule_href_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_import_rule_href_getter_callback)]
     pub href: (),
     #[webapi(
         accessor_property,
-        getter = css_import_rule_media_getter_callback,
-        setter = css_import_rule_media_setter_callback
+        resolved_getter = css_import_rule_media_getter_callback,
+        resolved_setter = css_import_rule_media_setter_callback
     )]
     pub media: (),
-    #[webapi(accessor_property, getter = css_import_rule_style_sheet_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_import_rule_style_sheet_getter_callback)]
     pub style_sheet: (),
-    #[webapi(accessor_property, getter = css_import_rule_layer_name_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_import_rule_layer_name_getter_callback)]
     pub layer_name: (),
-    #[webapi(accessor_property, getter = css_import_rule_supports_text_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_import_rule_supports_text_getter_callback)]
     pub supports_text: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSFontFaceRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSFontFaceRule, enumerable, signature)]
 pub struct CssFontFaceRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_font_face_rule_style_getter_callback,
-        setter = css_font_face_rule_style_setter_callback
+        resolved_getter = css_font_face_rule_style_getter_callback,
+        resolved_setter = css_font_face_rule_style_setter_callback
     )]
     pub style: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSMarginRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSMarginRule, enumerable, signature)]
 pub struct CssMarginRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_margin_rule_name_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_margin_rule_name_getter_callback)]
     pub name: (),
     #[webapi(
         accessor_property,
-        getter = css_margin_rule_style_getter_callback,
-        setter = css_margin_rule_style_setter_callback
+        resolved_getter = css_margin_rule_style_getter_callback,
+        resolved_setter = css_margin_rule_style_setter_callback
     )]
     pub style: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSFontFeatureValuesRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSFontFeatureValuesRule, enumerable, signature)]
 pub struct CssFontFeatureValuesRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_font_feature_values_rule_font_family_getter_callback,
-        setter = css_font_feature_values_rule_font_family_setter_callback
+        resolved_getter = css_font_feature_values_rule_font_family_getter_callback,
+        resolved_setter = css_font_feature_values_rule_font_family_setter_callback
     )]
     pub font_family: (),
-    #[webapi(accessor_property, getter = css_font_feature_values_rule_annotation_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_font_feature_values_rule_annotation_getter_callback)]
     pub annotation: (),
-    #[webapi(accessor_property, getter = css_font_feature_values_rule_ornaments_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_font_feature_values_rule_ornaments_getter_callback)]
     pub ornaments: (),
-    #[webapi(accessor_property, getter = css_font_feature_values_rule_stylistic_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_font_feature_values_rule_stylistic_getter_callback)]
     pub stylistic: (),
-    #[webapi(accessor_property, getter = css_font_feature_values_rule_styleset_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_font_feature_values_rule_styleset_getter_callback)]
     pub styleset: (),
     #[webapi(
         accessor_property,
-        getter = css_font_feature_values_rule_character_variant_getter_callback
+        resolved_getter = css_font_feature_values_rule_character_variant_getter_callback
     )]
     pub character_variant: (),
-    #[webapi(accessor_property, getter = css_font_feature_values_rule_swash_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_font_feature_values_rule_swash_getter_callback)]
     pub swash: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSPropertyRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSPropertyRule, enumerable, signature)]
 pub struct CssPropertyRulePrototypeDeclaration {
-    #[webapi(accessor_property, getter = css_property_rule_name_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_property_rule_name_getter_callback)]
     pub name: (),
-    #[webapi(accessor_property, getter = css_property_rule_syntax_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_property_rule_syntax_getter_callback)]
     pub syntax: (),
-    #[webapi(accessor_property, getter = css_property_rule_inherits_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_property_rule_inherits_getter_callback)]
     pub inherits: (),
     #[webapi(
         accessor_property = "initialValue",
-        getter = css_property_rule_initial_value_getter_callback
+        resolved_getter = css_property_rule_initial_value_getter_callback
     )]
     pub initial_value: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSPageRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSPageRule, enumerable, signature)]
 pub struct CssPageRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_page_rule_style_getter_callback,
-        setter = css_page_rule_style_setter_callback
+        resolved_getter = css_page_rule_style_getter_callback,
+        resolved_setter = css_page_rule_style_setter_callback
     )]
     pub style: (),
     #[webapi(
         accessor_property,
-        getter = css_page_rule_selector_text_getter_callback,
-        setter = css_page_rule_selector_text_setter_callback
+        resolved_getter = css_page_rule_selector_text_getter_callback,
+        resolved_setter = css_page_rule_selector_text_setter_callback
     )]
     pub selector_text: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSKeyframesRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSKeyframesRule, enumerable, signature)]
 pub struct CssKeyframesRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -463,7 +435,7 @@ pub struct CssKeyframesRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSKeyframeRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSKeyframeRule, enumerable, signature)]
 pub struct CssKeyframeRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -480,57 +452,45 @@ pub struct CssKeyframeRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSNamespaceRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSNamespaceRule, enumerable, signature)]
 pub struct CssNamespaceRulePrototypeDeclaration {
     #[webapi(
         accessor_property = "namespaceURI",
-        getter = css_namespace_rule_namespace_uri_getter_callback
+        resolved_getter = css_namespace_rule_namespace_uri_getter_callback
     )]
     pub namespace_uri: (),
-    #[webapi(accessor_property, getter = css_namespace_rule_prefix_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_namespace_rule_prefix_getter_callback)]
     pub prefix: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSStyleRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSStyleRule, enumerable, signature)]
 pub struct CssStyleRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_style_rule_selector_text_getter_callback,
-        setter = css_style_rule_selector_text_setter_callback
+        resolved_getter = css_style_rule_selector_text_getter_callback,
+        resolved_setter = css_style_rule_selector_text_setter_callback
     )]
     pub selector_text: (),
     #[webapi(
         accessor_property,
-        getter = css_style_rule_style_getter_callback,
-        setter = css_style_rule_style_setter_callback
+        resolved_getter = css_style_rule_style_getter_callback,
+        resolved_setter = css_style_rule_style_setter_callback
     )]
     pub style: (),
-    #[webapi(accessor_property, getter = css_style_rule_css_rules_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_style_rule_css_rules_getter_callback)]
     pub css_rules: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSNestedDeclarations, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSNestedDeclarations, enumerable, signature)]
 pub struct CssNestedDeclarationsPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = css_nested_declarations_style_getter_callback,
-        setter = css_nested_declarations_style_setter_callback
+        resolved_getter = css_nested_declarations_style_getter_callback,
+        resolved_setter = css_nested_declarations_style_setter_callback
     )]
     pub style: (),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CssStyleSheetAdoptedOwnerKey {
-    Document(DomHandle),
-    ShadowRoot(DomHandle),
-}
-
-#[derive(Clone, Copy)]
-pub struct CssStyleSheetAdoptedOwner<'s> {
-    pub key: CssStyleSheetAdoptedOwnerKey,
-    pub array: v8::Local<'s, v8::Object>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -639,52 +599,4 @@ pub struct MediaListAppendMediumArgs {
 pub struct CssomSelectorNamespaceContext {
     pub default_namespace_uri: Option<String>,
     pub namespace_prefixes: Vec<(String, String)>,
-}
-
-impl CssomSelectorNamespaceContext {
-    #[cfg(test)]
-    pub(crate) fn record_rule_text(&mut self, css_text: &str) {
-        let Some(namespace) = parse_namespace_rule_view_with_stylo(css_text) else {
-            return;
-        };
-        self.record_namespace_rule_view(&namespace);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn record_namespace_rule_view(&mut self, namespace: &CssNamespaceRuleView) {
-        if namespace.prefix.is_empty() {
-            self.default_namespace_uri = Some(namespace.namespace_uri.clone());
-        } else {
-            self.namespace_prefixes
-                .push((namespace.prefix.clone(), namespace.namespace_uri.clone()));
-        }
-    }
-
-    pub(crate) fn style_rule_namespace_context(&self) -> StyleRuleNamespaceContext {
-        StyleRuleNamespaceContext {
-            default_namespace_uri: self.default_namespace_uri.clone(),
-            namespace_prefixes: self.namespace_prefixes.clone(),
-        }
-    }
-
-    pub(crate) fn stylo_parent_rule_texts(&self) -> Vec<String> {
-        let mut rule_texts = Vec::new();
-        if let Some(uri) = &self.default_namespace_uri {
-            rule_texts.push(css_namespace_rule_text_for_stylo_context(None, uri));
-        }
-        rule_texts.extend(
-            self.namespace_prefixes
-                .iter()
-                .map(|(prefix, uri)| css_namespace_rule_text_for_stylo_context(Some(prefix), uri)),
-        );
-        rule_texts
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CssRuleOrderKind {
-    Import,
-    Namespace,
-    Other,
 }

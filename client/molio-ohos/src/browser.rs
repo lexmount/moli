@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use moli_browser_profile::{BrowserIdentityProfile, BrowserUserAgentMetadataOverride};
 use moli_core::{
     LayoutPolicy, OptionalResourceFetchMask, RendererDocumentLifecycleIdentity, RendererOutputItem,
     RendererOutputTransportMessage, RendererOwnerAction,
@@ -31,27 +32,94 @@ use crate::{
 
 pub fn run(
     profile: PathBuf,
-    commands: mpsc::UnboundedReceiver<Command>,
+    mut commands: mpsc::UnboundedReceiver<Command>,
     shared: Arc<Shared>,
 ) -> Result<()> {
     fs::create_dir_all(&profile).context("create the Molio profile")?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    tokio::task::LocalSet::new().block_on(&runtime, run_browser(profile, commands, shared))
+    let mut geometry = Geometry::default();
+    loop {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let next = tokio::task::LocalSet::new().block_on(
+            &runtime,
+            run_browser(profile.clone(), &mut commands, shared.clone(), geometry),
+        )?;
+        let Some(next) = next else { return Ok(()) };
+        geometry = next;
+        *shared.viewport.lock() = None;
+        shared.update(|state| {
+            let revision = state.revision;
+            *state = model::BrowserState {
+                revision,
+                ..Default::default()
+            };
+        });
+    }
+}
+
+fn desktop_device() -> bool {
+    unsafe extern "C" {
+        fn OH_GetDeviceType() -> *const std::ffi::c_char;
+    }
+    // SAFETY: deviceinfo.h returns a system-owned NUL-terminated string.
+    unsafe {
+        let ptr = OH_GetDeviceType();
+        !ptr.is_null()
+            && matches!(
+                std::ffi::CStr::from_ptr(ptr).to_bytes(),
+                b"2in1" | b"pc" | b"desktop" | b"laptop"
+            )
+    }
 }
 
 async fn run_browser(
     profile: PathBuf,
-    mut commands: mpsc::UnboundedReceiver<Command>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
     shared: Arc<Shared>,
-) -> Result<()> {
+    geometry: Geometry,
+) -> Result<Option<Geometry>> {
+    let session_path = profile.join("mobile-session.json");
+    let saved = Session::load(&session_path);
+    let desktop = desktop_device();
+    let mut restart = false;
     let mut config = BrowserConfig::default()
         .with_layout_policy(LayoutPolicy::Realtime)
         .with_native_max_touch_points(crate::touch::max_touch_points())
         .with_optional_resource_fetch_mask(
             OptionalResourceFetchMask::IMAGE | OptionalResourceFetchMask::FONT,
         );
+    if saved.ua_mode.mobile(desktop) {
+        let base = config.fetch().browser_identity();
+        let mobile = BrowserIdentityProfile::from_devtools_override(
+            base,
+            format!(
+                "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{}.0.0.0 Mobile Safari/537.36",
+                base.major_version()
+            ),
+            None,
+            Some("Linux armv8l".into()),
+            Some(BrowserUserAgentMetadataOverride {
+                brands: None,
+                full_version_list: None,
+                full_version: None,
+                platform: "Android".into(),
+                platform_version: "10.0.0".into(),
+                architecture: "arm".into(),
+                model: String::new(),
+                mobile: true,
+                bitness: Some("64".into()),
+                wow64: Some(false),
+                form_factors: Some(vec!["Mobile".into()]),
+            }),
+        );
+        config.fetch_mut().set_browser_identity(mobile);
+    }
+    shared.update(|state| {
+        state.desktop = desktop;
+        state.ua_mode = saved.ua_mode;
+        state.user_agent = config.fetch().browser_identity().user_agent().to_owned();
+    });
     config.set_realtime_max_fps(60);
     config.set_profile_dir(Some(profile.clone()));
     let browser = Browser::new(config).context("initialize the Moli engine")?;
@@ -67,8 +135,6 @@ async fn run_browser(
     let mut download_updates = download_client.entries.clone();
     download_updates.mark_changed();
     let (tab_events, mut tab_updates) = mpsc::unbounded_channel();
-    let session_path = profile.join("mobile-session.json");
-    let saved = Session::load(&session_path);
     let picker_directory = profile.join("FilePicker");
     fs::create_dir_all(&picker_directory).context("create the file chooser directory")?;
     let mut host = BrowserHost {
@@ -83,7 +149,7 @@ async fn run_browser(
         next_tab: 1,
         selected: 0,
         visible: true,
-        geometry: Geometry::default(),
+        geometry,
         prompts: VecDeque::new(),
         next_prompt: 1,
     };
@@ -125,6 +191,24 @@ async fn run_browser(
         tokio::select! {
             command = commands.recv() => match command {
                 None | Some(Command::Shutdown) => break,
+                Some(Command::SetUa { mode }) => {
+                    let previous = host.shared.state.lock().ua_mode;
+                    if mode == previous { continue; }
+                    host.shared.update(|state| state.ua_mode = mode);
+                    if let Err(error) = host.persist_session() {
+                        host.shared.update(|state| {
+                            state.ua_mode = previous;
+                            state.error = Some(format!("Could not save user agent: {error}"));
+                        });
+                        continue;
+                    }
+                    // Both fetch and the renderer derive their identity at browser creation.
+                    // Recreate them together, restoring the saved tab order and geometry.
+                    if mode.mobile(desktop) != previous.mobile(desktop) {
+                        restart = true;
+                        break;
+                    }
+                }
                 Some(command) => { needs_save |= host.command(command); }
             },
             event = tab_updates.recv() => if let Some(event) = event {
@@ -174,7 +258,7 @@ async fn run_browser(
     host.tabs.clear();
     tokio::task::yield_now().await;
     let _ = tokio::time::timeout(Duration::from_secs(2), host.downloads.shutdown()).await;
-    Ok(())
+    Ok(restart.then_some(host.geometry))
 }
 
 struct BrowserHost {
@@ -257,10 +341,18 @@ impl BrowserHost {
             window.close();
         }
         drop(tab);
-        self.shared
-            .update(|state| state.tabs.retain(|tab| tab.id != id));
+        let mut next = None;
+        self.shared.update(|state| {
+            if let Some(i) = state.tabs.iter().position(|t| t.id == id) {
+                state.tabs.remove(i);
+                next = state
+                    .tabs
+                    .get(i)
+                    .or_else(|| state.tabs.last())
+                    .map(|t| t.id);
+            }
+        });
         if self.selected == id {
-            let next = self.shared.state.lock().tabs.last().map(|tab| tab.id);
             if let Some(id) = next {
                 self.select_tab(id);
             } else {
@@ -314,6 +406,18 @@ impl BrowserHost {
                     1.0,
                     true,
                 );
+                return true;
+            }
+            Command::MoveTab { id, target } => {
+                self.shared.update(|s| {
+                    if let (Some(i), Some(j)) = (
+                        s.tabs.iter().position(|t| t.id == id),
+                        s.tabs.iter().position(|t| t.id == target),
+                    ) {
+                        let tab = s.tabs.remove(i);
+                        s.tabs.insert(j, tab);
+                    }
+                });
                 return true;
             }
             Command::SelectTab { id } => {
@@ -553,9 +657,16 @@ impl BrowserHost {
     }
 
     fn save(&self) {
+        if let Err(error) = self.persist_session() {
+            eprintln!("Molio: save browsing session: {error:#}");
+        }
+    }
+
+    fn persist_session(&self) -> Result<()> {
         let session = {
             let state = self.shared.state.lock();
             Session {
+                ua_mode: state.ua_mode,
                 selected: state
                     .tabs
                     .iter()
@@ -580,9 +691,7 @@ impl BrowserHost {
                 bookmarks: state.bookmarks.clone(),
             }
         };
-        if let Err(error) = session.save(&self.session_path) {
-            eprintln!("Molio: save browsing session: {error:#}");
-        }
+        session.save(&self.session_path)
     }
 }
 

@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn custom_element_construction_requires_the_matching_html_interface() {
+    let mut vm = new_storage_html_test_vm("https://example.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  window.addEventListener('error', event => event.preventDefault());
+  const autonomous = document.body.appendChild(document.createElement('x-wrong-interface'));
+  const builtIn = document.body.appendChild(document.createElement('button', {is: 'x-wrong-button'}));
+  const valid = document.body.appendChild(document.createElement('button', {is: 'x-right-button'}));
+  let badCalls = 0;
+  class WrongAutonomous extends HTMLParagraphElement {
+    constructor() { super(); ++badCalls; }
+  }
+  class WrongBuiltIn extends HTMLElement {
+    constructor() { super(); ++badCalls; }
+  }
+  class RightButton extends HTMLButtonElement {}
+  customElements.define('x-wrong-interface', WrongAutonomous);
+  customElements.define('x-wrong-button', WrongBuiltIn, {extends: 'button'});
+  customElements.define('x-right-button', RightButton, {extends: 'button'});
+  return JSON.stringify([
+    autonomous.matches(':defined'), builtIn instanceof WrongBuiltIn, badCalls,
+    document.createElement('x-wrong-interface') instanceof WrongAutonomous,
+    valid instanceof RightButton,
+    document.createElement('button', {is: 'x-right-button'}) instanceof RightButton,
+  ]);
+})()
+"#,
+        )
+        .expect("custom element construction reports invalid super calls");
+    assert_eq!(result, "[false,false,0,false,true,true]");
+}
+
+#[test]
 fn scoped_registry_define_upgrades_associated_connected_nodes() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
@@ -957,6 +992,38 @@ fn custom_element_registry_associations_survive_with_retained_detached_nodes() {
 }
 
 #[test]
+fn when_defined_publishes_the_definition_before_then_lookup() {
+    let mut vm = new_parsed_test_vm(
+        "https://when-defined-publishes-the-definition.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const registry = window.customElements;
+  const pending = registry.whenDefined('x-outer');
+  const log = [];
+  class Outer extends HTMLElement {}
+  Object.defineProperty(Outer, 'then', {get() {
+    const name = 'x-nested-' + log.length;
+    log.push(registry.get('x-outer') === Outer);
+    class Nested extends HTMLElement {}
+    registry.define(name, Nested);
+    log.push(registry.get(name) === Nested);
+    return undefined;
+  }});
+  registry.define('x-outer', Outer);
+  const ready = registry.whenDefined('x-outer');
+  return [pending !== ready, ...log].join('|');
+})()
+"#,
+        )
+        .expect("reenter custom element registration during whenDefined resolution");
+    assert_eq!(result, "true|true|true|true|true");
+}
+
+#[test]
 fn custom_elements_upgrade_fails_when_definition_disables_existing_shadow() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
@@ -1615,5 +1682,17 @@ fn range_clone_and_contextual_fragment_deliver_initial_attribute_reactions() {
     assert_eq!(
         result,
         "constructed|id:null:source||true||source||constructed|id:null:fragment||true||fragment"
+    );
+}
+
+#[test]
+fn custom_element_registry_promise_resolution_allows_constructor_then_getter_reentry() {
+    let mut vm = new_storage_test_vm("https://registry-promise-reentry.test/");
+    vm.eval(include_str!("registry_promise_reentry.js"))
+        .expect("constructor.then may re-enter both registry resolution paths");
+    assert_eq!(
+        vm.eval("registryPromiseReentryFacts()")
+            .expect("promise resolution facts after the checkpoint"),
+        r#"{"reads":2,"observations":[true,true,true,true],"fulfilled":2}"#
     );
 }

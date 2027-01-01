@@ -65,14 +65,15 @@ pub(super) fn vary_headers_match(
     })
 }
 
-pub(super) fn request_headers_allow_http_cache(headers: &[(String, String)]) -> bool {
-    headers.iter().enumerate().all(|(index, (name, value))| {
+pub(super) fn request_headers_allow_http_cache(headers: &[(String, Vec<u8>)]) -> bool {
+    headers.iter().enumerate().all(|(index, (name, bytes))| {
+        let value = crate::headers::decode_http_header_bytes(bytes);
         // Revalidation controls select the existing conditional-cache path;
         // they must not turn a fresh entry into an unconditional cache miss.
         // Other unsupported controls keep the conservative bypass policy.
-        (supported_cache_request_header(name) || request_header_requires_validation(name, value))
+        (supported_cache_request_header(name) || request_header_requires_validation(name, &value))
             && !(name.eq_ignore_ascii_case("cache-control")
-                && request_cache_control_forbids_storage(value))
+                && request_cache_control_forbids_storage(&value))
             && !headers[..index]
                 .iter()
                 .any(|(previous, _)| previous.eq_ignore_ascii_case(name))
@@ -110,4 +111,25 @@ fn supported_cache_request_header(name: &str) -> bool {
     SUPPORTED_CACHE_REQUEST_HEADERS
         .iter()
         .any(|supported| name.eq_ignore_ascii_case(supported))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::request_headers_allow_http_cache;
+
+    #[test]
+    fn raw_request_headers_keep_revalidation_and_duplicate_rules() {
+        let allow = |name: &str, value: &[u8]| {
+            request_headers_allow_http_cache(&[(name.to_owned(), value.to_vec())])
+        };
+        assert!(allow("Accept-Language", b"fr"));
+        assert!(allow("Cache-Control", b"\xa0no-cache\x85"));
+        assert!(allow("pRaGmA", b"no-cache"));
+        assert!(!allow("Cache-Control", b"no-cache, no-store"));
+        assert!(!allow("X-Unknown", b"\xff"));
+        assert!(!request_headers_allow_http_cache(&[
+            ("Accept".to_owned(), b"text/html".to_vec()),
+            ("ACCEPT".to_owned(), b"text/plain".to_vec()),
+        ]));
+    }
 }

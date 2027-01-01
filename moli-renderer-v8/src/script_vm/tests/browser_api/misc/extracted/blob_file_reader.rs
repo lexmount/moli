@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn borrowed_blobs_preserve_slice_ranges_types_and_independent_streams() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const blob = new Blob(['abc', 'def'], {type:'text/plain'});
+        const proto = Object.getPrototypeOf(blob);
+        const part = proto.slice.call(blob, -4, -1, 'TEXT/CSV');
+        if (!(part instanceof Blob) || part.size !== 3 || part.type !== 'text/csv') return 'slice';
+        if (proto.slice.call(blob, 5, 1).size !== 0 || Reflect.get(proto, 'size', blob) !== 6) return 'bounds';
+        const a = proto.stream.call(blob), b = blob.stream();
+        if (a === b || a.locked || b.locked) return 'streams';
+        const reader = a.getReader();
+        if (!a.locked || b.locked) return 'lock';
+        reader.releaseLock();
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn file_reader_read_as_text_symbol_encoding_throws_before_reading() {
     let mut vm = new_storage_test_vm("https://filereader-symbol-encoding.test/");
 
@@ -1074,8 +1094,10 @@ fn blob_url_revocation_respects_browser_partitions_and_allows_same_origin_realms
             .eval(&format!("URL.revokeObjectURL({url_literal})"))
             .expect("foreign partition revocation is a silent no-op");
         assert_eq!(
-            crate::blob::object_url_body_and_type(&url).unwrap().0,
-            "payload"
+            crate::blob::top_level_navigation_blob_bytes(&url)
+                .unwrap()
+                .0,
+            b"payload"
         );
         // The initial about:blank child inherits even its opaque parent's key.
         creator
@@ -1088,7 +1110,7 @@ fn blob_url_revocation_respects_browser_partitions_and_allows_same_origin_realms
                 }})()"#
             ))
             .expect("same-origin child can revoke parent URL");
-        assert!(crate::blob::object_url_body_and_type(&url).is_none());
+        assert!(crate::blob::top_level_navigation_blob_bytes(&url).is_none());
     }
 }
 
@@ -1169,4 +1191,56 @@ fn blob_members_enforce_webidl_receiver_contracts() {
             .expect("Blob receiver contract result should evaluate"),
         r#"{"syncThrows":[true,true,true,true],"promiseRejections":["TypeError","TypeError","TypeError"]}"#
     );
+}
+
+#[test]
+fn file_reader_state_tracks_reads_and_abort_with_borrowed_methods() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const reader = new FileReader();
+        const peer = new FileReader();
+        const proto = Object.getPrototypeOf(reader);
+        if (Reflect.get(proto, 'readyState', reader) !== FileReader.EMPTY || Reflect.get(proto, 'error', reader) !== null || Reflect.get(proto, 'result', reader) !== null) return 'initial';
+        reader.readAsText(new Blob(['payload']));
+        if (Reflect.get(proto, 'readyState', reader) !== FileReader.LOADING || Reflect.get(proto, 'result', reader) !== null) return 'loading';
+        proto.abort.call(reader);
+        if (Reflect.get(proto, 'readyState', reader) !== FileReader.DONE || reader.readyState !== Reflect.get(proto, 'readyState', reader) ||
+            Reflect.get(proto, 'result', reader) !== null || Reflect.get(proto, 'error', reader) !== reader.error) return 'abort';
+        if (peer.readyState !== FileReader.EMPTY) return 'peer';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn blob_and_file_reject_oversized_buffer_parts_but_allow_small_views() {
+    let mut vm = new_storage_html_test_vm("https://large-array-buffer.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  // A fixed-length Wasm backing store exercises large views without filling the buffer.
+  const buffer = new WebAssembly.Memory({initial: 16385}).buffer;
+  const length = buffer.byteLength;
+  const view = new DataView(buffer);
+  function copyResult(construct) {
+    try {
+      return construct().size;
+    } catch (error) {
+      return error.name;
+    }
+  }
+  const blobCopies = [
+    copyResult(() => new Blob([buffer])),
+    copyResult(() => new Blob(['x', new Uint8Array(buffer, 18)])),
+    copyResult(() => new File([view], 'large.bin')),
+    copyResult(() => new Blob([new DataView(buffer, length - 4, 4)])),
+  ];
+  return JSON.stringify(blobCopies);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["RangeError","RangeError","RangeError",4]"#);
 }

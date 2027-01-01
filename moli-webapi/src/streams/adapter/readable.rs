@@ -208,10 +208,15 @@ pub fn maybe_pull_stream<'s>(scope: &mut v8::PinScope<'s, '_>, stream: v8::Local
         READABLE_STREAM_PULL_STATE_CALLBACK_ACTIVE,
         false,
     );
-    match invocation {
+    let Ok(result) = js::catch(invocation) else {
+        return;
+    };
+    match result {
         Ok(result) => {
             if let Some(result) = result {
-                attach_readable_stream_pull_reaction_handlers(scope, stream, result);
+                if !attach_readable_stream_pull_reaction_handlers(scope, stream, result) {
+                    return;
+                }
             } else {
                 readable_stream_pull_fulfilled(scope, stream, false);
             }
@@ -274,10 +279,10 @@ fn attach_readable_stream_pull_reaction_handlers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     pull_result: v8::Local<'s, v8::Value>,
-) {
+) -> bool {
     let Ok(promise) = v8::Local::<v8::Promise>::try_from(pull_result) else {
         readable_stream_pull_fulfilled(scope, stream, false);
-        return;
+        return true;
     };
     publish_required_stream_promise_reactions(
         scope,
@@ -288,7 +293,7 @@ fn attach_readable_stream_pull_reaction_handlers<'s>(
         "readable pull rejection",
         "readable pull",
     )
-    .finish_at_owner_boundary();
+    .is_ok()
 }
 
 fn readable_stream_pull_fulfilled_callback<'s>(
@@ -388,61 +393,77 @@ pub fn cancel_readable_stream<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
     reason: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    disturb_readable_stream(scope, stream);
-    let finish_requested_close = match readable_stream_snapshot(scope, stream).plan_cancel() {
-        moli_streams::readable::CancelPlan::RejectStoredError => {
-            if let Some(error) = readable_stream_error(scope, stream) {
-                return rejected_promise_value(scope, error);
+) -> js::PendingResult<v8::Local<'s, v8::Value>> {
+    js::pending::invoke(scope, |scope| {
+        disturb_readable_stream(scope, stream);
+        let finish_requested_close = match readable_stream_snapshot(scope, stream).plan_cancel() {
+            moli_streams::readable::CancelPlan::RejectStoredError => {
+                if let Some(error) = readable_stream_error(scope, stream) {
+                    return require_stream_operation_promise(
+                        scope,
+                        "cancel errored stream",
+                        |scope| rejected_promise_value(scope, error),
+                    );
+                }
+                false
             }
-            false
+            moli_streams::readable::CancelPlan::Resolve => {
+                return require_stream_operation_promise(scope, "cancel closed stream", |scope| {
+                    resolved_promise_value(scope, v8::undefined(scope).into())
+                });
+            }
+            moli_streams::readable::CancelPlan::RunAlgorithm {
+                finish_requested_close,
+            } => finish_requested_close,
+        };
+        reset_readable_stream_queue(scope, stream);
+        if readable_stream_is_byte_stream(scope, stream) {
+            reset_byte_stream_pending_pull_intos(scope, stream);
         }
-        moli_streams::readable::CancelPlan::Resolve => {
-            return resolved_promise_value(scope, v8::undefined(scope).into());
-        }
-        moli_streams::readable::CancelPlan::RunAlgorithm {
-            finish_requested_close,
-        } => finish_requested_close,
-    };
-    reset_readable_stream_queue(scope, stream);
-    if readable_stream_is_byte_stream(scope, stream) {
-        reset_byte_stream_pending_pull_intos(scope, stream);
-    }
-    if finish_requested_close {
-        finish_readable_stream_close(scope, stream);
-    } else {
-        close_stream(scope, stream);
-    }
-    if let Some(cancel_algorithm) = readable_stream_controller_algorithm_value(
-        scope,
-        stream,
-        READABLE_STREAM_ALGORITHM_CANCEL_INDEX,
-    ) && let Some(source) = readable_stream_controller_algorithm_object(
-        scope,
-        stream,
-        READABLE_STREAM_ALGORITHM_SOURCE_INDEX,
-    ) {
-        let webidl_callback = stored_stream_algorithm_is_webidl(cancel_algorithm);
-        let invocation = if webidl_callback {
-            invoke_stored_stream_promise_algorithm(
-                scope,
-                cancel_algorithm,
-                source.into(),
-                &[reason],
-            )
+        if finish_requested_close {
+            finish_readable_stream_close(scope, stream);
         } else {
-            invoke_stored_stream_algorithm(scope, cancel_algorithm, source.into(), &[reason])
-        };
-        let result = match invocation {
-            Ok(result) => result.unwrap_or_else(|| v8::undefined(scope).into()),
-            Err(error) => return rejected_promise_value(scope, error),
-        };
-        if let Ok(promise) = v8::Local::<v8::Promise>::try_from(result) {
-            let on_fulfilled =
-                v8::Function::builder(super::utils::promise_return_undefined_callback)
-                    .build(scope)?;
-            return promise.then(scope, on_fulfilled).map(Into::into);
+            close_stream(scope, stream);
         }
-    }
-    resolved_promise_value(scope, v8::undefined(scope).into())
+        if let Some(cancel_algorithm) = readable_stream_controller_algorithm_value(
+            scope,
+            stream,
+            READABLE_STREAM_ALGORITHM_CANCEL_INDEX,
+        ) && let Some(source) = readable_stream_controller_algorithm_object(
+            scope,
+            stream,
+            READABLE_STREAM_ALGORITHM_SOURCE_INDEX,
+        ) {
+            let webidl_callback = stored_stream_algorithm_is_webidl(cancel_algorithm);
+            let invocation = if webidl_callback {
+                invoke_stored_stream_promise_algorithm(
+                    scope,
+                    cancel_algorithm,
+                    source.into(),
+                    &[reason],
+                )
+            } else {
+                invoke_stored_stream_algorithm(scope, cancel_algorithm, source.into(), &[reason])
+            };
+            let result = match js::catch(invocation)? {
+                Ok(result) => result.unwrap_or_else(|| v8::undefined(scope).into()),
+                Err(error) => {
+                    return require_stream_operation_promise(scope, "cancel exception", |scope| {
+                        rejected_promise_value(scope, error)
+                    });
+                }
+            };
+            if let Ok(promise) = v8::Local::<v8::Promise>::try_from(result) {
+                let on_fulfilled = build_required_stream_callback(
+                    scope,
+                    v8::Function::builder(super::utils::promise_return_undefined_callback),
+                    "cancel fulfillment",
+                )?;
+                return js::pending::then(scope, promise, on_fulfilled).map(Into::into);
+            }
+        }
+        require_stream_operation_promise(scope, "cancel", |scope| {
+            resolved_promise_value(scope, v8::undefined(scope).into())
+        })
+    })
 }

@@ -36,8 +36,26 @@ fn font_face_descriptors_parse_css_and_convert_dictionaries_in_main_and_child_re
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
     for realm in ["main", "child"] {
         assert_eq!(result[realm]["failures"], serde_json::json!([]), "{result}");
-        assert_eq!(result[realm]["checks"], 420, "{result}");
+        assert_eq!(result[realm]["checks"], 421, "{result}");
     }
     assert_eq!(result["borrowedValues"], serde_json::json!(["20%", "30%"]));
     assert_eq!(result["borrowedError"], true, "{result}");
+}
+
+#[test]
+fn borrowed_font_face_descriptor_changes_reach_the_original_face() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const face = new FontFace('OriginalFace', 'local("Example")');
+        const loaded = face.loaded;
+        const proto = Object.getPrototypeOf(face);
+        if (Reflect.get(proto, 'status', face) !== 'unloaded' || Reflect.get(proto, 'loaded', face) !== loaded || Reflect.get(proto, 'family', face) !== face.family) return 'initial';
+        Reflect.set(proto, 'weight', '600', face);
+        face.family = 'ReplacementFace';
+        if (face.weight !== '600' || Reflect.get(proto, 'family', face) !== face.family) return 'edit';
+        try { Reflect.set(proto, 'weight', 'bad-value', face); return 'accepted'; } catch (e) { if (e.name !== 'SyntaxError') throw e; }
+        if (Reflect.get(proto, 'weight', face) !== '600' || Reflect.get(proto, 'loaded', face) !== loaded) return 'rollback';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }

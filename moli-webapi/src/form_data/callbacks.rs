@@ -1,4 +1,4 @@
-use super::iterators::{FormDataIteratorKind, live_form_data_iterator};
+use super::iterators::live_form_data_iterator;
 use super::storage::{
     form_data_entries, initialize_form_data_entries, mutate_form_data_entries,
     normalize_form_data_value, push_form_data_entry,
@@ -6,6 +6,7 @@ use super::storage::{
 use super::*;
 use crate::callbacks::invoke_synchronous_webidl_callback_function;
 use crate::interfaces as web_api_interfaces;
+use crate::webidl_iterator::MaplikeWebIdlIteratorMethod as IteratorMethod;
 use moli_webapi_declare::serialize_v8_iter_array;
 use moli_webidl as webidl;
 
@@ -103,10 +104,11 @@ pub(super) fn form_data_constructor_callback<'s>(
 
 pub(super) fn form_data_append_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<FormDataMutationArgs>(scope, &args) else {
         return;
     };
@@ -123,10 +125,11 @@ pub(super) fn form_data_append_callback<'s>(
 
 pub(super) fn form_data_set_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<FormDataMutationArgs>(scope, &args) else {
         return;
     };
@@ -160,10 +163,11 @@ pub(super) fn form_data_set_callback<'s>(
 
 pub(super) fn form_data_get_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<FormDataNameArgs>(scope, &args) else {
         return;
     };
@@ -178,10 +182,11 @@ pub(super) fn form_data_get_callback<'s>(
 
 pub(super) fn form_data_get_all_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<FormDataNameArgs>(scope, &args) else {
         return;
     };
@@ -190,16 +195,21 @@ pub(super) fn form_data_get_all_callback<'s>(
         .into_iter()
         .filter_map(|(key, value)| (key == parsed.name).then(|| v8::Local::new(scope, &value)))
         .collect::<Vec<_>>();
+    let Some(context) = object.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let array = serialize_v8_iter_array(scope, values).unwrap_or_else(|| v8::Array::new(scope, 0));
     rv.set(array.into());
 }
 
 pub(super) fn form_data_has_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<FormDataNameArgs>(scope, &args) else {
         return;
     };
@@ -210,10 +220,11 @@ pub(super) fn form_data_has_callback<'s>(
 
 pub(super) fn form_data_delete_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<FormDataNameArgs>(scope, &args) else {
         return;
     };
@@ -225,11 +236,12 @@ pub(super) fn form_data_delete_callback<'s>(
 
 pub(super) fn form_data_keys_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
-    if let Some(iter) = live_form_data_iterator(scope, object, FormDataIteratorKind::Keys) {
+    let object = instance.target();
+    if let Some(iter) = live_form_data_iterator(scope, object, IteratorMethod::Keys) {
         rv.set(iter);
     } else {
         rv.set(v8::undefined(scope).into());
@@ -238,11 +250,12 @@ pub(super) fn form_data_keys_callback<'s>(
 
 pub(super) fn form_data_values_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
-    if let Some(iter) = live_form_data_iterator(scope, object, FormDataIteratorKind::Values) {
+    let object = instance.target();
+    if let Some(iter) = live_form_data_iterator(scope, object, IteratorMethod::Values) {
         rv.set(iter);
     } else {
         rv.set(v8::undefined(scope).into());
@@ -251,11 +264,12 @@ pub(super) fn form_data_values_callback<'s>(
 
 pub(super) fn form_data_entries_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
-    if let Some(iter) = live_form_data_iterator(scope, object, FormDataIteratorKind::Entries) {
+    let object = instance.target();
+    if let Some(iter) = live_form_data_iterator(scope, object, IteratorMethod::Entries) {
         rv.set(iter);
     } else {
         rv.set(v8::undefined(scope).into());
@@ -264,10 +278,11 @@ pub(super) fn form_data_entries_callback<'s>(
 
 pub(super) fn form_data_for_each_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = args.this();
+    let object = instance.target();
     let Some(parsed) = webidl::parse_args::<FormDataForEachArgs>(scope, &args) else {
         return;
     };
@@ -292,7 +307,7 @@ pub(super) fn form_data_for_each_callback<'s>(
             this_arg,
             &[value, key.into(), object.into()],
         )
-        .is_none()
+        .is_err()
         {
             return;
         }

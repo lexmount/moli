@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     fmt::Debug,
     hash::Hash,
@@ -18,8 +18,17 @@ use crate::{
     inline::InlineFormattingContext, replaced::ReplacedContext, style::LayoutOverflowMode,
 };
 
+/// Multiple solver writes can target the same live box during one trial.
+#[derive(Clone, Copy)]
+pub(crate) enum NumericWrite {
+    Unrounded = 1,
+    Final = 2,
+    Cache = 4,
+}
+
 mod storage;
 mod svg_references;
+mod viewports;
 use slotmap::{Key, KeyData};
 pub(crate) use storage::LayoutBoxes;
 use svg_references::SvgReferenceIndex;
@@ -176,6 +185,9 @@ pub enum LayoutAnonymousReason {
     MissingTableRow,
     MissingTableCell,
     FormControlContent,
+    TextFieldEditor,
+    TextFieldPlaceholder,
+    TextAreaPlaceholder,
     ListboxContent,
     OptgroupLabel,
     ImageFallbackContent,
@@ -192,7 +204,10 @@ impl LayoutAnonymousReason {
             Self::MissingTableRowGroup => "missing-table-row-group",
             Self::MissingTableRow => "missing-table-row",
             Self::MissingTableCell => "missing-table-cell",
-            Self::FormControlContent => "form-control-content",
+            Self::FormControlContent
+            | Self::TextFieldEditor
+            | Self::TextFieldPlaceholder
+            | Self::TextAreaPlaceholder => "form-control-content",
             Self::ListboxContent => "listbox-content",
             Self::OptgroupLabel => "optgroup-label",
             Self::ImageFallbackContent => "image-fallback-content",
@@ -271,6 +286,9 @@ pub struct LayoutBox<N> {
     /// is contained by a flattened inline box. `layout_parent` remains a real
     /// numeric-tree node; this field retains the semantic containing block.
     pub(crate) positioned_containing_block: Option<LayoutBoxId>,
+    /// Accepted absolute/fixed positioning area in the numeric owner's space.
+    /// Taffy's input callback borrows the tree immutably while resolving it.
+    pub(crate) positioning_area: Cell<Option<taffy::OofPositioningArea>>,
     pub(crate) style: ResolvedLayoutStyle,
     pub(crate) text: Option<Arc<str>>,
     pub(crate) text_selection: Option<crate::LayoutTextSelection>,
@@ -428,6 +446,16 @@ impl Default for ViewportLayoutState {
 }
 
 impl<N> LayoutBox<N> {
+    /// Plain text has one fixed set of paint events per paragraph. Mixed
+    /// content may instead interleave glyphs with inline or atomic boxes.
+    pub(crate) fn has_stable_inline_order(&self) -> bool {
+        !self.inline_formatting_context
+            || self
+                .inline_layout
+                .as_ref()
+                .is_some_and(|context| context.objects.is_empty())
+    }
+
     pub(crate) fn is_block_in_flow(&self) -> bool {
         !self.style.is_out_of_flow()
             && !self.kind.is_text()
@@ -575,6 +603,37 @@ impl<N> LayoutBox<N> {
             .is_some_and(LayoutElementSemantics::is_select_listbox)
     }
 
+    pub(crate) fn is_text_field_content(&self) -> bool {
+        matches!(
+            self.anonymous_reason,
+            Some(
+                LayoutAnonymousReason::TextFieldEditor
+                    | LayoutAnonymousReason::TextFieldPlaceholder
+            )
+        )
+    }
+
+    pub(crate) fn is_vertical_text_field_content(&self) -> bool {
+        self.is_text_field_content() && !self.style.uses_horizontal_writing_mode()
+    }
+
+    pub(crate) fn is_form_control_content(&self) -> bool {
+        self.is_text_field_content()
+            || matches!(
+                self.anonymous_reason,
+                Some(
+                    LayoutAnonymousReason::FormControlContent
+                        | LayoutAnonymousReason::TextAreaPlaceholder
+                )
+            )
+    }
+
+    pub(crate) fn is_text_area(&self) -> bool {
+        self.element_semantics
+            .as_ref()
+            .is_some_and(LayoutElementSemantics::is_text_area)
+    }
+
     /// Resolve the used ratio at the layout-node boundary, after both authored
     /// style and natural replaced-element sizing are available.
     pub(crate) fn resolved_aspect_ratio(&self) -> Option<taffy::ResolvedAspectRatio> {
@@ -612,6 +671,11 @@ where
     pub(crate) source_mapping: HashMap<N, LayoutBoxId>,
     /// Rendered top-layer boxes in opening order, retained for style-only projections.
     pub(crate) top_layer: Vec<LayoutBoxId>,
+    /// Numeric links can survive a change to stacking context or z-order.
+    pub(crate) changed_paint_order: bool,
+    /// The last document preparation saw only in-flow, source-backed
+    /// blocks. A general construction or a scoped edit consumes this proof.
+    pub(crate) ordinary_blocks: bool,
     pub(crate) image_box_changes: crate::ImageBoxChanges<N>,
     /// Password shadows share their mask offsets between selection and projection.
     pub(crate) password_offsets: HashMap<N, crate::form::PasswordOffsetMap>,
@@ -621,6 +685,7 @@ where
     /// The root is the document element only for a complete document source.
     /// Subtree and synthetic sources still use the same internal root slot.
     pub(crate) root_is_document_element: bool,
+    pub(crate) unboxed_root_uses_dark_scheme: bool,
     pub(crate) quirks_mode: style::context::QuirksMode,
     pub(crate) environment: crate::LayoutEnvironment,
     pub(crate) viewport_scroll_policy: ViewportScrollPolicy,
@@ -638,6 +703,8 @@ where
     pub(crate) css_image_references: Vec<LayoutCssImageReference<N>>,
     pub(crate) inline_numeric_reuse: Option<Box<crate::inline::InlineNumericReuse>>,
     pub(crate) retained_inline_fonts: Option<Box<crate::text::LayoutFontInputs>>,
+    pub(crate) frame_owners: viewports::FrameOwners,
+    pub(crate) svg_roots: viewports::SvgRoots,
     pub(crate) inline_svg_layouts: RefCell<InlineSvgLayouts<N>>,
     /// Full numeric measurement retains baselines without publishing layouts.
     pub(crate) measure_baselines: bool,
@@ -649,7 +716,7 @@ where
     pub(crate) uncached_layout_calls: usize,
     numeric_layout_tracking: bool,
     numeric_layout_touched: Vec<LayoutBoxId>,
-    numeric_layout_touched_marks: Vec<bool>,
+    numeric_layout_touched_marks: Vec<u8>,
     retained_cache_reads: Option<Box<RetainedCacheReads>>,
 }
 
@@ -822,6 +889,9 @@ pub(crate) enum InlineSvgInvalidation<N> {
 #[derive(Debug)]
 pub(crate) struct InlineSvgLayouts<N: Copy + Debug + Eq + Hash> {
     layouts: HashMap<LayoutBoxId, InlineSvgLayout<N>>,
+    // Paint and geometry queries can populate the working cache between
+    // publications. Only those entries need checking against the next tree.
+    unpaired: HashSet<LayoutBoxId>,
     references: Option<Box<SvgReferenceIndex<N>>>,
 }
 
@@ -829,6 +899,7 @@ impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgLayouts<N> {
     fn default() -> Self {
         Self {
             layouts: HashMap::new(),
+            unpaired: HashSet::new(),
             references: None,
         }
     }
@@ -841,15 +912,17 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgLayouts<N> {
         size: crate::LayoutSize,
         update: impl FnOnce(&mut InlineSvgLayout<N>) -> R,
     ) -> R {
-        let layout = self
-            .layouts
-            .entry(id)
-            .or_insert_with(|| InlineSvgLayout::new(size));
+        let layout = self.layouts.entry(id).or_insert_with(|| {
+            self.unpaired.insert(id);
+            InlineSvgLayout::new(size)
+        });
+        debug_assert_eq!(size, layout.size);
         let before = layout.input.clone();
         let value = update(layout);
         if before.as_deref().map(std::ptr::from_ref)
             != layout.input.as_deref().map(std::ptr::from_ref)
         {
+            self.unpaired.insert(id);
             if layout.input.as_ref().is_some_and(|result| {
                 !result.reference_dependencies.is_empty() || !result.embedded.is_empty()
             }) {
@@ -864,6 +937,18 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgLayouts<N> {
 
     pub(crate) fn contains(&self, id: LayoutBoxId) -> bool {
         self.layouts.contains_key(&id)
+    }
+
+    pub(crate) fn mark_published(&mut self, id: LayoutBoxId) {
+        self.unpaired.remove(&id);
+    }
+
+    pub(crate) fn prune_unpaired(&mut self, mut paired: impl FnMut(LayoutBoxId) -> bool) {
+        for id in std::mem::take(&mut self.unpaired) {
+            if !paired(id) {
+                self.remove(id);
+            }
+        }
     }
 
     /// Embedded CSS and references from other viewports require the layout
@@ -888,11 +973,13 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgLayouts<N> {
         changes: Arc<[crate::LayoutSourceChange<N>]>,
     ) {
         if let Some(layout) = self.layouts.get_mut(&id) {
+            self.unpaired.insert(id);
             layout.invalidate_nodes(changes, Vec::new());
         }
     }
 
     pub(crate) fn remove(&mut self, id: LayoutBoxId) {
+        self.unpaired.remove(&id);
         if let Some(layout) = self.layouts.remove(&id)
             && let Some(index) = &mut self.references
         {
@@ -900,14 +987,13 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgLayouts<N> {
         }
     }
 
-    pub(crate) fn retain(
-        &mut self,
-        mut retain: impl FnMut(LayoutBoxId, &InlineSvgLayout<N>) -> bool,
-    ) {
-        for (id, layout) in self.layouts.extract_if(|&id, layout| !retain(id, layout)) {
-            if let Some(index) = &mut self.references {
-                index.replace(id, layout.input.as_deref(), None);
-            }
+    pub(crate) fn discard_resized(&mut self, id: LayoutBoxId, size: crate::LayoutSize) {
+        if self
+            .layouts
+            .get(&id)
+            .is_some_and(|layout| layout.size != size)
+        {
+            self.remove(id);
         }
     }
 
@@ -938,12 +1024,14 @@ where
         &mut self,
         source: &impl crate::LayoutSource<NodeId = N>,
         changes: Option<&[crate::LayoutSourceChange<N>]>,
+        inside: Option<&HashSet<LayoutBoxId>>,
     ) {
         let svg = self.inline_svg_layouts.get_mut();
         if svg.layouts.is_empty() {
             return;
         }
         let Some(changes) = changes else {
+            self.svg_roots.rebind = true;
             svg.clear();
             return;
         };
@@ -961,14 +1049,35 @@ where
         let mut dependents = svg.references.as_ref().map_or_else(HashMap::new, |index| {
             index.dirty_consumers(source, &changed, &changed_branches)
         });
+        // A CSS leaf can affect its own scene and explicit consumers, but
+        // cannot contain other CSS viewports. Structural edits still have to
+        // check former scene membership, including detached descendants.
+        let mut candidates = if let Some(inside) = inside {
+            // The paired tree supplies both old and new scene owners. Inputs
+            // solved by paint alone do not yet have a published owner index.
+            let mut ids = inside.clone();
+            ids.extend(svg.unpaired.iter().copied());
+            Some(ids)
+        } else {
+            changed
+                .iter()
+                .map(|node| {
+                    let id = *self.source_mapping.get(node)?;
+                    self.boxes[id].children.is_empty().then_some(id)
+                })
+                .collect::<Option<HashSet<_>>>()
+        };
+        if let Some(ids) = &mut candidates {
+            ids.extend(dependents.keys().copied());
+        }
         let mut shared_changes = None;
-        for (&id, layout) in &mut svg.layouts {
+        let mut invalidate = |id, layout: &mut InlineSvgLayout<N>| {
             let Some(root) = self
                 .boxes
                 .get(id)
                 .and_then(|layout_box| layout_box.source())
             else {
-                continue;
+                return;
             };
             if ancestors(root).any(|ancestor| changed.contains(&ancestor)) {
                 layout.invalidation = InlineSvgInvalidation::Rebuild;
@@ -984,15 +1093,29 @@ where
                     Arc::clone(shared_changes.get_or_insert_with(|| Arc::from(changes))),
                     dependents.remove(&id).unwrap_or_default(),
                 );
+            } else {
+                return;
+            }
+            svg.unpaired.insert(id);
+            self.svg_roots.changed.insert(id);
+        };
+        if let Some(ids) = candidates {
+            for id in ids {
+                if let Some(layout) = svg.layouts.get_mut(&id) {
+                    invalidate(id, layout);
+                }
+            }
+        } else {
+            for (&id, layout) in &mut svg.layouts {
+                invalidate(id, layout);
             }
         }
-        svg.retain(|id, layout| self.boxes.get(id).is_some() && layout.input.is_some());
     }
 
     pub(crate) fn new(root: LayoutBox<N>, root_is_document_element: bool) -> Self {
         let mut boxes = LayoutBoxes::default();
         let root = boxes.insert(root);
-        Self {
+        let mut world = Self {
             boxes,
             box_caches: Vec::new(),
             vacant_caches: Vec::new(),
@@ -1002,11 +1125,14 @@ where
             native_grid_details: HashMap::new(),
             source_mapping: HashMap::new(),
             top_layer: Vec::new(),
+            changed_paint_order: false,
+            ordinary_blocks: false,
             image_box_changes: crate::ImageBoxChanges::new(true),
             password_offsets: HashMap::new(),
             display_contents_mapping: HashMap::new(),
             root,
             root_is_document_element,
+            unboxed_root_uses_dark_scheme: false,
             quirks_mode: style::context::QuirksMode::NoQuirks,
             environment: crate::LayoutEnvironment::default(),
             viewport_scroll_policy: ViewportScrollPolicy::default(),
@@ -1020,6 +1146,8 @@ where
             css_image_references: Vec::new(),
             inline_numeric_reuse: None,
             retained_inline_fonts: None,
+            frame_owners: Default::default(),
+            svg_roots: Default::default(),
             inline_svg_layouts: RefCell::default(),
             measure_baselines: false,
             complete_measurements: None,
@@ -1027,9 +1155,11 @@ where
             uncached_layout_calls: 0,
             numeric_layout_tracking: false,
             numeric_layout_touched: Vec::new(),
-            numeric_layout_touched_marks: vec![false],
+            numeric_layout_touched_marks: vec![0],
             retained_cache_reads: None,
-        }
+        };
+        world.register_frame(root);
+        world
     }
 
     pub(crate) fn clear_layout_caches(&mut self, id: LayoutBoxId) {
@@ -1043,6 +1173,10 @@ where
         if let Some(boundaries) = &mut self.relayout_boundaries {
             boundaries.remove(id);
         }
+        self.clear_measurement_caches(id);
+    }
+
+    pub(crate) fn clear_measurement_caches(&mut self, id: LayoutBoxId) {
         self.note_retained_cache_access(id, false);
         let layout_box = &mut self.boxes[id];
         if let Some(slot) = layout_box.cache_slot {
@@ -1155,6 +1289,10 @@ where
                 .as_ref()
                 .is_some_and(|layouts| !layouts.is_empty());
         let retain_published_paint = retain_published_paint && paint_inputs_survive;
+        if self.ordinary_blocks {
+            // No inline contexts, table caches or pass-local images.
+            return paint_inputs_survive;
+        }
         for (id, layout_box) in self.boxes.keyed_mut() {
             let preserve_paint_lines = retain_published_paint
                 && layout_box
@@ -1185,6 +1323,9 @@ where
     }
 
     pub(crate) fn replace_retained_leaf(&mut self, id: LayoutBoxId, source: N) {
+        let last = self.boxes.id_at(self.boxes.len() - 1);
+        // The builder's temporary leaf has never owned a published SVG.
+        self.frame_owners.owners.remove(&last);
         let replacement = self.boxes.pop().expect("the new leaf was appended");
         self.numeric_layout_touched_marks.pop();
         self.replace_retained_box(id, replacement);
@@ -1192,15 +1333,17 @@ where
     }
 
     pub(crate) fn replace_retained_box(&mut self, id: LayoutBoxId, mut replacement: LayoutBox<N>) {
+        let previous_role = crate::stacking::role(self, id);
         let previous = &mut self.boxes[id];
         if previous.kind == replacement.kind
-            && previous.inline_layout.is_some()
+            && let Some(mut context) = previous.inline_layout.take()
             && previous.style.same_inline_preparation(&replacement.style)
         {
             // New sizing inputs invalidate measurements and line placement.
             // The shaped runs remain valid when the inline inputs match and
             // construction retains the children.
-            replacement.inline_layout = previous.inline_layout.take();
+            context.prepare_for_retention(false);
+            replacement.inline_layout = Some(context);
         }
         self.invalidate_retained_inline(id);
         self.clear_layout_caches(id);
@@ -1222,7 +1365,17 @@ where
                 crate::taffy_tree::NumericTree::invalidate(&mut self.numeric_tree);
             }
         }
+        let kind = old.element_semantics().and_then(|s| s.replaced);
+        if kind != replacement.element_semantics().and_then(|s| s.replaced)
+            || old.source() != replacement.source()
+        {
+            self.retire_viewport(id);
+        } else if kind == Some(crate::LayoutReplacedKind::Svg) {
+            self.svg_viewport_changed(id);
+        }
         self.boxes[id] = replacement;
+        self.changed_paint_order |= previous_role != crate::stacking::role(self, id);
+        self.register_frame(id);
     }
 
     /// Retained paragraphs borrow their identity from the current box graph.
@@ -1234,9 +1387,9 @@ where
         self.boxes[id].inline_layout = None;
     }
 
-    pub(crate) fn numeric_cache(&mut self, id: LayoutBoxId) -> Option<&mut Cache> {
+    pub(crate) fn numeric_cache_index(&self, id: LayoutBoxId) -> Option<usize> {
         let slot = self.boxes.get(id)?.cache_slot?;
-        self.box_caches.get_mut((slot.get() - 1) as usize)
+        Some((slot.get() - 1) as usize)
     }
 
     pub(crate) fn numeric_cache_mut(&mut self, id: LayoutBoxId) -> &mut Cache {
@@ -1432,18 +1585,21 @@ where
         );
         assert!(self.numeric_layout_touched.is_empty());
         self.numeric_layout_touched_marks
-            .resize(self.boxes.len(), false);
+            .resize(self.boxes.len(), 0);
         self.numeric_layout_tracking = true;
     }
 
-    pub(crate) fn record_numeric_layout_touch(&mut self, id: LayoutBoxId) {
-        if !self.numeric_layout_tracking
-            || self.numeric_layout_touched_marks[self.boxes.index_of(id)]
-        {
+    pub(crate) fn record_numeric_layout_touch(&mut self, id: LayoutBoxId, reason: NumericWrite) {
+        if !self.numeric_layout_tracking {
             return;
         }
-        self.numeric_layout_touched_marks[self.boxes.index_of(id)] = true;
-        self.numeric_layout_touched.push(id);
+        // Membership cannot change inside a solver trial. Keep the complete
+        // generational key in the queue and reuse the dense byte for reasons.
+        let mark = &mut self.numeric_layout_touched_marks[self.boxes.index_of(id)];
+        if *mark == 0 {
+            self.numeric_layout_touched.push(id);
+        }
+        *mark |= reason as u8;
     }
 
     pub(crate) fn finish_numeric_layout_tracking(&mut self) -> Vec<LayoutBoxId> {
@@ -1453,15 +1609,28 @@ where
         );
         self.numeric_layout_tracking = false;
         let touched = std::mem::take(&mut self.numeric_layout_touched);
-        for id in touched.iter().copied() {
-            self.numeric_layout_touched_marks[self.boxes.index_of(id)] = false;
+        let profile = moli_trace::cpu_profile_enabled();
+        let (mut unrounded, mut final_writes, mut cache_only) = (0usize, 0usize, 0usize);
+        for &id in &touched {
+            let flags =
+                std::mem::take(&mut self.numeric_layout_touched_marks[self.boxes.index_of(id)]);
+            if profile {
+                unrounded += usize::from(flags & NumericWrite::Unrounded as u8 != 0);
+                final_writes += usize::from(flags & NumericWrite::Final as u8 != 0);
+                cache_only += usize::from(flags == NumericWrite::Cache as u8);
+            }
+        }
+        if profile {
+            tracing::info!(target: "moli_cpu_profile", stage = "layout_numeric_writes",
+                candidates = touched.len(), unrounded, final_writes, cache_only);
         }
         touched
     }
 
     pub(crate) fn allocate(&mut self, layout_box: LayoutBox<N>) -> LayoutBoxId {
         let id = self.boxes.insert(layout_box);
-        self.numeric_layout_touched_marks.push(false);
+        self.register_frame(id);
+        self.numeric_layout_touched_marks.push(0);
         id
     }
 
@@ -1512,6 +1681,7 @@ where
         self.inline_static_positions.remove(&id);
         self.inline_containing_edges.remove(&id);
         self.grid_layout_outputs.remove(&id);
+        self.retire_viewport(id);
         let item = self.boxes.remove(id);
         // Normalization can discard a freshly mapped box, e.g. whitespace
         // between flex items. Keep any replacement for the same source.
@@ -1537,12 +1707,21 @@ where
         let started = moli_trace::cpu_profile_enabled().then(std::time::Instant::now);
         self.numeric_tree = None;
         self.source_mapping.retain(|_, id| live.contains_key(*id));
+        self.frame_owners.owners.retain(|&id| live.contains_key(id));
+        self.frame_owners.published = None;
+        self.svg_roots.changed.retain(|&id| live.contains_key(id));
         self.boxes.retain(|id, item| {
             if live.contains_key(id) {
                 return true;
             }
             if let Some(results) = &mut self.layout_results {
                 results.retire(id);
+            }
+            if item.element_semantics().and_then(|s| s.replaced)
+                == Some(crate::LayoutReplacedKind::Svg)
+            {
+                self.svg_roots.rebind = true;
+                self.inline_svg_layouts.get_mut().remove(id);
             }
             // A rebuilt principal can already have a different live ID.
             if let Some(node) = item.source
@@ -1593,7 +1772,7 @@ where
         self.compact_cache_slots();
         self.numeric_layout_touched_marks.clear();
         self.numeric_layout_touched_marks
-            .resize(self.boxes.len(), false);
+            .resize(self.boxes.len(), 0);
         if let Some(started) = started {
             tracing::info!(target: "moli_cpu_profile", stage="layout_box_retention",
                 total_us=started.elapsed().as_micros(), previous_len, live_count=self.boxes.len());
@@ -1972,6 +2151,7 @@ where
             layout_parent: None,
             layout_children: Vec::new(),
             positioned_containing_block: None,
+            positioning_area: Cell::new(None),
             style,
             text,
             text_selection: None,

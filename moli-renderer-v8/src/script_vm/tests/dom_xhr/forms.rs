@@ -8,6 +8,143 @@ mod select_state_styles;
 mod wrappers;
 
 #[test]
+fn range_overflow_uses_the_same_effective_maximum_as_sanitization() {
+    let mut vm = new_parsed_test_vm(
+        "https://range-overflow-effective-max.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.body.appendChild(document.createElement('input'));
+  input.type = 'range';
+  input.min = '10';
+  input.max = '5';
+  const read = () => [
+    input.value, input.validity.rangeOverflow, input.checkValidity(),
+    input.matches(':in-range'), input.matches(':out-of-range'),
+  ].join();
+  const results = [read()];
+  input.removeAttribute('min');
+  input.max = '-2';
+  results.push(read());
+  input.type = 'number';
+  input.value = '0';
+  results.push(read());
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("use the effective range maximum for overflow checks");
+    assert_eq!(
+        result,
+        "10,false,true,true,false|0,false,true,true,false|0,true,false,false,true"
+    );
+}
+
+#[test]
+fn range_decimal_steps_round_from_the_minimum_without_binary_drift() {
+    let mut vm = new_parsed_test_vm(
+        "https://range-decimal-step-base.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.min = '0.1';
+  input.max = '0.9';
+  input.step = '0.2';
+  input.value = '0.4';
+  const read = () => input.value + ':' + input.validity.stepMismatch;
+  const up = [read()];
+  input.stepUp();
+  up.push(read());
+  input.stepDown(3);
+  up.push(read());
+  return up.join('|');
+})()
+"#,
+        )
+        .expect("step fractional range controls from a nonzero minimum");
+    assert_eq!(result, "0.5:false|0.7:false|0.1:false");
+}
+
+#[test]
+fn form_data_recomputes_the_first_legend_exception_after_reordering() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-first-legend-reorder.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.createElement('form');
+  form.innerHTML = '<fieldset disabled><legend><input name=first value=a></legend>' +
+    '<input name=body value=b><legend><input name=second value=c></legend></fieldset>';
+  const fieldset = form.firstChild;
+  const read = () => [...new FormData(form)].map(entry => entry.join('=')).join();
+  const results = [read()];
+  fieldset.insertBefore(fieldset.lastChild, fieldset.firstChild);
+  results.push(read());
+  fieldset.disabled = false;
+  results.push(read());
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("follow the first legend when serializing a disabled fieldset");
+    assert_eq!(result, "first=a|second=c|second=c,first=a,body=b");
+}
+
+#[test]
+fn changing_the_first_legend_refreshes_styles_in_the_other_legend() {
+    let mut vm = new_parsed_test_vm(
+        "https://legend-style.test/",
+        r#"<!doctype html><style>
+        input:enabled + span { --state: enabled }
+        input:disabled + span { --state: disabled }
+        </style><body>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const group = document.createElement('fieldset');
+  group.disabled = true;
+  group.innerHTML = '<legend><input><span></span></legend>'.repeat(2);
+  document.body.append(group);
+  const [first, second] = group.children;
+  const states = [];
+  function record() {
+    for (const legend of [first, second])
+      states.push(getComputedStyle(legend.lastElementChild).getPropertyValue('--state').trim());
+  }
+  record();
+  const empty = document.createElement('legend');
+  group.prepend(empty);
+  record();
+  empty.remove();
+  record();
+  group.moveBefore(second, first);
+  record();
+  group.remove();
+  return states.join('|');
+})()
+"#,
+        )
+        .expect("both legends should reflect the updated exemption");
+    assert_eq!(
+        result,
+        "enabled|disabled|disabled|disabled|enabled|disabled|disabled|enabled",
+    );
+}
+
+#[test]
 fn disabled_fieldset_clicks_follow_the_first_legend_after_reordering() {
     let mut vm = new_storage_html_test_vm("https://disabled-fieldset-legend.test/");
     let result = vm.eval(r##"
@@ -56,6 +193,55 @@ fn form_submission_target_reflection() {
         )
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn date_and_time_controls_only_trigger_implicit_submission_via_the_default_button() {
+    let mut vm = new_parsed_test_vm(
+        "https://date-time-enter-activation.test/",
+        r#"<!doctype html><form><input id="query"><input id="picker"><button>Go</button></form>"#,
+    );
+    vm.eval(
+        r#"
+        const form = document.querySelector('form');
+        const button = form.querySelector('button');
+        const picker = form.querySelector('#picker');
+        const events = [];
+        form.onbeforeinput = e => events.push('edit:' + e.target.id);
+        button.onclick = () => events.push('click');
+        form.onsubmit = e => {
+          e.preventDefault();
+          events.push(e.submitter === button ? 'button' : 'direct');
+        };
+        function prepare(kind, target, withButton) {
+          picker.type = kind;
+          if (withButton) form.append(button);
+          else button.remove();
+          document.getElementById(target).focus();
+          events.length = 0;
+        }
+    "#,
+    )
+    .unwrap();
+
+    for kind in ["date", "month", "week", "time", "datetime-local"] {
+        for (target, button, expected) in [
+            ("query", false, "edit:query,direct"),
+            ("picker", false, ""),
+            ("picker", true, "click,button"),
+        ] {
+            vm.eval(&format!("prepare('{kind}', '{target}', {button})"))
+                .unwrap();
+            vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+                .unwrap();
+            assert_eq!(
+                vm.eval("events.join()").unwrap(),
+                expected,
+                "{kind} {target} {button}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -614,6 +800,41 @@ fn url_reflected_setters_apply_usvstring_conversion() {
         "throw:TypeError|throw:RangeError|null|throw:TypeError|undefined|throw:TypeError|null|throw:RangeError|65533,120|throw:TypeError|null|undefined|true:|65533,115,99,114,105,112,116|throw:TypeError|65533,112,111,115,116,101,114"
     );
 }
+
+#[test]
+fn input_pattern_uses_whole_value_matching_across_validity_apis() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-pattern-uses-whole-value-matching.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const input = document.createElement("input");
+                const form = document.createElement("form");
+                form.appendChild(input);
+                for (const [pattern, value, mismatch] of [
+                    ["\\d+", "123", false], ["\\d+", "x123", true],
+                    ["([a-z])\\1", "aa", false], ["([a-z])\\1", "ab", true],
+                    ["(?=.*[0-9]).+", "abc1", false], ["(?=.*[0-9]).+", "abc", true],
+                ]) {
+                    input.pattern = pattern;
+                    input.value = value;
+                    check(input.validity.patternMismatch === mismatch, value + " mismatch");
+                    check(input.checkValidity() === !mismatch && form.checkValidity() === !mismatch, value);
+                    check(input.matches(":invalid") === mismatch, value + " selector");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
 #[test]
 fn live_input_pattern_uses_ecmascript_regexp_semantics() {
     let mut vm = new_storage_test_vm("https://live-pattern-regexp.test/");
@@ -689,6 +910,41 @@ fn live_input_pattern_uses_native_regexp_after_global_mutation() {
 }
 
 #[test]
+fn input_pattern_unicode_sets_and_captures_leave_regexp_statics_intact() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://input-mark.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const realm of [window, child]) {
+    const input = realm.document.createElement('input');
+    for (const [pattern, value, mismatch] of [
+      [String.raw`([a-z])\1`, 'aa', false], [String.raw`([a-z])\1`, 'ab', true],
+      ['(?=.*[0-9]).+', 'abc1', false], ['(?=.*[0-9]).+', 'abc', true],
+      [String.raw`[\p{ASCII}&&\p{Letter}]+`, 'abc', false],
+      [String.raw`[\p{ASCII}&&\p{Letter}]+`, 'é', true],
+      [String.raw`[\q{ab|cd}]`, 'ab', false], [String.raw`[\q{ab|cd}]`, 'a', true],
+      [String.raw`\p{Emoji}`, '😀', false],
+    ]) {
+      input.pattern = pattern;
+      input.value = value;
+      const sentinel = new realm.RegExp('(sentinel)');
+      sentinel.exec('a-sentinel-b');
+      if (input.validity.patternMismatch !== mismatch || input.checkValidity() === mismatch ||
+          realm.RegExp.$1 !== 'sentinel' || realm.RegExp.input !== 'a-sentinel-b') throw Error(pattern + '/' + value);
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("input pattern unicode sets and captures leave regexp statics intact");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn live_input_pattern_preserves_non_ascii_whitespace_in_email_values() {
     let mut vm = new_storage_test_vm("https://email-pattern-whitespace.test/");
     let result = vm
@@ -725,6 +981,107 @@ fn live_input_pattern_preserves_non_ascii_whitespace_in_email_values() {
             ["\u{a0}a@site.test", true, true],
         ])
     );
+}
+
+#[test]
+fn input_incremental_follows_presence_and_survives_type_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-incremental-reflection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const input = document.createElement('input');
+  if (input.incremental !== false || 'incremental' in document.createElement('textarea')) return 'default';
+  input.setAttribute('incremental', 'false');
+  input.type = 'search';
+  if (!input.incremental || !input.cloneNode().incremental) return 'presence';
+  input.incremental = 0;
+  if (input.hasAttribute('incremental')) return 'remove';
+  input.incremental = 'false';
+  if (input.getAttribute('incremental') !== '') return 'reflect';
+  input.removeAttribute('incremental');
+  const {get} = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'incremental');
+  try { get.call(document.body); return 'receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  return get.call(input) === false ? 'ok' : 'removed';
+})()
+"##,
+        )
+        .expect("reflect incremental across input type changes");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn pattern_applicability_tracks_input_type_and_multiple_email_values_across_documents() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://pattern-pattyp.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const rows = [], H = 'http://www.w3.org/1999/xhtml';
+  const realms = [['main', globalThis], ['child', document.querySelector('#child').contentWindow]];
+  const originals = realms.map(([name, win]) => ({name, ctor: win.RegExp, exec: win.RegExp.prototype.exec}));
+  const statics = ['input', 'lastMatch', 'lastParen', 'leftContext', 'rightContext', '$1', '$2', '$3', '$4', '$5', '$6', '$7', '$8', '$9'];
+  const seed = () => {
+    for (const {name, ctor, exec} of originals) exec.call(new ctor('(sentinel)-('+name+')'), 'before-sentinel-'+name+'-after');
+    return originals.map(({ctor}) => statics.map(key => ctor[key]));
+  };
+  const unchanged = before => originals.every(({ctor}, index) => statics.every((key, field) => ctor[key] === before[index][field]));
+  const check = (name, body) => {
+    try {rows.push({name, passed: body() === true});}
+    catch (error) {rows.push({name, passed: false, error: String(error)});}
+  };
+  for (const [ownerName, owner] of realms) for (const flavor of ['live', 'html', 'parsed', 'xml']) {
+    const doc = flavor === 'live' ? owner.document : flavor === 'html' ? owner.document.implementation.createHTMLDocument('patterns') :
+      flavor === 'parsed' ? new owner.DOMParser().parseFromString('<!doctype html><body>', 'text/html') :
+      owner.document.implementation.createDocument(H, 'html');
+    const holder = (doc.body || doc.documentElement).appendChild(doc.createElementNS(H, 'div'));
+    const form = holder.appendChild(doc.createElementNS(H, 'form'));
+    const input = form.appendChild(doc.createElementNS(H, 'input'));
+    input.addEventListener('invalid', event => event.preventDefault());
+    try {
+      for (const [calleeName, callee] of realms) {
+        const typed = [
+          ...['text', 'search', 'tel', 'password'].flatMap(type => [[type, '(a)\\1', 'aa', false], [type, '(a)\\1', 'ab', true]]),
+          ['url', 'https://example\\.test/', 'https://example.test/', false],
+          ['url', 'https://example\\.test/', 'https://other.test/', true],
+          ['email', '[a-z]+@example\\.test', 'a@example.test', false],
+          ['email', '[a-z]+@example\\.test', 'a@other.test', true],
+          ...[['number', '123'], ['date', '2026-10-22'], ['color', '#ff0000'], ['range', '50'], ['checkbox', 'x'], ['hidden', 'x']].map(([type, value]) => [type, 'never-matches', value, false]),
+        ];
+        for (const [type, pattern, value, expected] of typed) {
+          input.type = type; input.multiple = false; input.pattern = pattern; input.value = value;
+          check(`${ownerName}/${flavor}/${calleeName}/type/${type}/${value}`, () => {
+            const before = seed();
+            const state = Object.getOwnPropertyDescriptor(callee.HTMLInputElement.prototype, 'validity').get.call(input);
+            return state.patternMismatch === expected && state.valid !== expected &&
+              callee.HTMLInputElement.prototype.checkValidity.call(input) !== expected && unchanged(before);
+          });
+        }
+        input.type = 'email'; input.multiple = true; input.pattern = '[a-z]+@example\\.test';
+        for (const [value, expected] of [['a@example.test,b@example.test', false], ['a@example.test, b@other.test', true], ['', false]]) {
+          input.value = value;
+          check(`${ownerName}/${flavor}/${calleeName}/multiple/${value}`, () => {
+            const before = seed();
+            const state = Object.getOwnPropertyDescriptor(callee.HTMLInputElement.prototype, 'validity').get.call(input);
+            return state.patternMismatch === expected && state.valid !== expected &&
+              callee.HTMLInputElement.prototype.checkValidity.call(input) !== expected && unchanged(before);
+          });
+        }
+      }
+    } finally {
+      holder.remove();
+    }
+  }
+  return JSON.stringify(rows.filter(row => !row.passed));
+})()
+"#,
+        )
+        .expect("pattern applicability tracks input type and multiple email values across documents");
+    assert_eq!(result, "[]");
 }
 
 #[test]
@@ -806,6 +1163,41 @@ fn detached_select_and_option_track_selection_state() {
         result,
         "1:b:false,true,false|2:Three Text:false,false,true|0:a:true,false,false|0:a:true,false,false|1:b:false,true,false:false:true|-1::false,false,false"
     );
+}
+
+#[test]
+fn form_controls_named_item_owns_the_radio_list_semantics_and_checks_receivers() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-controls-named-item-overload.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const form = document.createElement('form');
+  form.innerHTML = '<input id="pair" name="pair"><button name="pair"></button>';
+  const controls = form.elements;
+  const proto = HTMLFormControlsCollection.prototype;
+  const descriptor = Object.getOwnPropertyDescriptor(proto, 'namedItem');
+  if (!descriptor || !descriptor.enumerable || descriptor.value.length !== 1) return 'descriptor';
+  const base = HTMLCollection.prototype.namedItem;
+  const own = descriptor.value;
+  if (base === own || base.call(controls, 'pair') !== form.firstChild) return 'base lookup';
+  const list = own.call(controls, 'pair');
+  if (!(list instanceof RadioNodeList) || list.length !== 2) return 'duplicates';
+  form.lastChild.remove();
+  if (list.length !== 1 || controls.namedItem('pair') !== form.firstChild) return 'live';
+  if (controls.namedItem('') !== null) return 'empty';
+  let reads = 0;
+  try { own.call(form.children, {toString() { ++reads; return 'pair'; }}); return 'receiver'; }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+  return reads ? 'converted' : 'ok';
+})()
+"##,
+        )
+        .expect("give HTMLFormControlsCollection its own namedItem operation");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -1115,6 +1507,68 @@ fn option_click_default_action_respects_disabled_optgroup_and_select() {
 }
 
 #[test]
+fn borrowed_form_data_collections_keep_foreign_file_identity_and_owner_arrays() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-borrowed-collections.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const data = new w.FormData();
+  const file = new File(['demo'], 'note.txt');
+  data.append('item', 'one');
+  data.append('item', file);
+  const p = FormData.prototype;
+  const snapshot = p.getAll.call(data, 'item');
+  if (!(snapshot instanceof w.Array) || snapshot.length !== 2 || snapshot[1] !== file) return 'snapshot';
+  const pairs = p.entries.call(data);
+  if (Object.getPrototypeOf(pairs) !== Object.getPrototypeOf(data.entries())) return 'prototype';
+  const first = pairs.next().value;
+  if (!(first instanceof w.Array) || first.join() !== 'item,one') return 'entry';
+  data.append('item', 'late');
+  if (pairs.next().value[1] !== file || pairs.next().value[1] !== 'late') return 'cursor';
+  return snapshot.length === 2 && pairs.next().done ? 'ok' : 'mutation';
+})()
+"##,
+        )
+        .expect("keep FormData snapshots and iterators in the form data realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn form_data_validates_submitter_type_and_owner_before_dispatching_formdata() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-invalid-submitter-dispatch.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.createElement('form');
+  const other = document.createElement('form');
+  const submit = form.appendChild(document.createElement('button'));
+  const wrongType = form.appendChild(document.createElement('input'));
+  const wrongOwner = other.appendChild(document.createElement('button'));
+  const log = [];
+  form.onformdata = () => log.push('event');
+  for (const target of [wrongType, wrongOwner]) {
+    try { new FormData(form, target); }
+    catch (error) { log.push(error.name); }
+  }
+  new FormData(form, submit);
+  return log.join();
+})()
+"#,
+        )
+        .expect("reject invalid submitters before dispatching formdata");
+    assert_eq!(result, "TypeError,NotFoundError,event");
+}
+
+#[test]
 fn detached_form_elements_collection_tracks_controls_and_owner_form() {
     let mut vm = new_storage_test_vm("https://detached-form-elements.test/path/page.html");
 
@@ -1195,6 +1649,40 @@ fn detached_form_elements_collection_tracks_controls_and_owner_form() {
         "4:4:true:true:true:true:true:true:true|5:5:true:true|5:5:true:1:true:true|4:4:true:true"
     );
 }
+#[test]
+fn explicit_form_references_share_tree_order_for_builtin_and_custom_controls() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        class Field extends HTMLElement {
+            static formAssociated = true;
+            constructor() { super(); this.state = this.attachInternals(); }
+        }
+        customElements.define('x-owner-field', Field);
+        document.body.innerHTML = '<div id=t></div><form id=t></form><form id=outer></form>';
+        const [target, parent] = document.querySelectorAll('form');
+        const field = document.createElement('x-owner-field');
+        const input = document.createElement('input');
+        parent.append(input, field);
+        const both = expected => input.form === expected && field.state.form === expected;
+        if (!both(parent)) return 'ancestor';
+        for (const control of [field, input]) control.setAttribute('form', 't');
+        if (!both(null)) return 'shadowed';
+        document.querySelector('div').remove();
+        if (!both(target)) return 'explicit';
+        for (const control of [field, input]) control.setAttribute('form', '');
+        if (!both(null)) return 'empty';
+        for (const control of [field, input]) control.removeAttribute('form');
+        return both(parent) ? 'ok' : 'restored';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn shadow_form_control_form_attribute_tracks_shadow_tree_connection() {
     let mut vm = new_parsed_test_vm(
@@ -1293,6 +1781,34 @@ fn html_form_named_properties_include_image_fallback_and_new_builtins() {
         result,
         r#"{"fallback":true,"controlWins":true,"requestSubmit":true,"reportValidity":true}"#
     );
+}
+
+#[test]
+fn form_named_misses_preserve_prototype_and_past_names() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-named-misses.test/",
+        r#"<form id="f"></form><input name="nodeType">"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.getElementById('f');
+  if (form.id !== 'f' || form.nodeType !== 1) return 'prototype';
+  const input = document.createElement('input');
+  input.name = 'id';
+  form.append(input);
+  if (form.id !== input) return 'shadow';
+  input.name = 'renamed';
+  if (form.id !== input || !Object.hasOwn(form, 'id')) return 'past name';
+  input.remove();
+  if (form.id !== 'f' || Object.hasOwn(form, 'id')) return 'removed';
+  return 'ok';
+})()
+"#,
+        )
+        .expect("form lookup should evaluate");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -1676,6 +2192,37 @@ fn form_reset_clears_option_selectedness_dirty_flag() {
         .expect("form reset option dirty-state probe should evaluate");
 
     assert_eq!(result, "true:0|false:-1");
+}
+
+#[test]
+fn form_data_constructor_copies_the_submitter_entry_list_after_formdata_dispatch() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-submitter-event-copy.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.createElement('form');
+  form.innerHTML = '<input name=x value=0><button name=x value=A>A</button>' +
+                   '<input name=y value=3><button name=x value=B>B</button>';
+  let saved;
+  const log = [];
+  form.addEventListener('formdata', event => {
+    saved = event.formData;
+    log.push(saved.getAll('x').join());
+    saved.append('x', 'event');
+  });
+  const data = new FormData(form, form.querySelector('button'));
+  saved.append('x', 'later');
+  log.push(data !== saved, data.getAll('x').join(), saved.getAll('x').join());
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("isolate the FormData result after formdata event dispatch");
+    assert_eq!(result, "0,A|true|0,A,event|0,A,event,later");
 }
 
 #[test]
@@ -3359,6 +3906,30 @@ fn live_form_request_submit_dispatches_submit_event_with_submitter() {
     assert_eq!(result, "true:true:submit:true:true:true|true:true:true");
 }
 #[test]
+fn unclosed_form_control_at_eof_preserves_validation_and_direct_submission() {
+    for (method, expected) in [("requestSubmit", "invalid"), ("submit", "formdata")] {
+        let mut vm = new_parsed_test_vm(
+            "https://form-control-at-eof.test/",
+            "<!doctype html><body><form><input required><select>",
+        );
+        let result = vm
+            .eval(&format!(
+                r#"(() => {{
+                    const form = document.forms[0];
+                    const events = [];
+                    for (const type of ['invalid', 'submit', 'error', 'formdata']) {{
+                        form.addEventListener(type, event => events.push(event.type), true);
+                    }}
+                    form.{method}();
+                    return events.join('|');
+                }})()"#
+            ))
+            .unwrap();
+        assert_eq!(result, expected, "{method}");
+    }
+}
+
+#[test]
 fn request_submit_checks_validation_flags_on_the_actual_submitter() {
     let mut vm = new_parsed_test_vm("https://elements.test/", "<!doctype html><body>");
     let result = vm
@@ -4069,6 +4640,12 @@ fn anchor_click_queues_pending_top_level_location_navigation() {
     )
     .expect("anchor click should execute");
 
+    assert_eq!(
+        vm.eval("location.href")
+            .expect("source Location remains readable"),
+        "https://anchor-click-navigation.test/path/index.html",
+        "a pending hyperlink must not change the source URL before commit"
+    );
     let pending = vm
         .take_pending_location_navigation_with_seed()
         .expect("anchor click should queue a pending location navigation");
@@ -4083,7 +4660,7 @@ fn anchor_click_queues_pending_top_level_location_navigation() {
 }
 
 #[test]
-fn taking_protocol_handoff_location_navigation_restores_source_location() {
+fn taking_protocol_handoff_location_navigation_keeps_source_location() {
     let mut vm = new_storage_test_vm("https://anchor-click-navigation.test/path/index.html");
 
     let assigned_path = vm
@@ -4096,7 +4673,7 @@ fn taking_protocol_handoff_location_navigation_restores_source_location() {
 "#,
         )
         .expect("location assignment should evaluate");
-    assert_eq!(assigned_path, "/download");
+    assert_eq!(assigned_path, "/path/index.html");
 
     let pending_url = vm
         .take_pending_document_location_navigation()
@@ -4107,10 +4684,10 @@ fn taking_protocol_handoff_location_navigation_restores_source_location() {
         "https://anchor-click-navigation.test/download"
     );
 
-    let restored_path = vm
+    let source_path = vm
         .eval("location.pathname")
-        .expect("restored location should evaluate");
-    assert_eq!(restored_path, "/path/index.html");
+        .expect("source location should evaluate");
+    assert_eq!(source_path, "/path/index.html");
 }
 
 #[test]
@@ -5574,6 +6151,71 @@ document.getElementById('query').focus();
 
 #[cfg(feature = "devtools")]
 #[test]
+fn non_text_inputs_can_activate_the_default_button_without_blocking_implicit_submission() {
+    let mut vm = new_parsed_test_vm(
+        "https://implicit-input-types.test/",
+        r#"<!doctype html><form><input id="query"><input id="other"><button id="go">Go</button></form>"#,
+    );
+    vm.eval(
+        r#"
+        const form = document.querySelector("form");
+        const query = document.getElementById("query");
+        const other = document.getElementById("other");
+        const go = document.getElementById("go");
+        const events = [];
+        form.onbeforeinput = e => events.push("beforeinput:" + e.target.id);
+        form.onclick = e => events.push("click:" + e.target.id);
+        form.onsubmit = e => {
+          e.preventDefault();
+          events.push("submit:" + (e.submitter ? e.submitter.id : "none"));
+        };
+        function prepare(type, target, withButton) {
+          other.type = type;
+          if (withButton) form.append(go);
+          else go.remove();
+          target.focus();
+          events.length = 0;
+        }
+    "#,
+    )
+    .unwrap();
+
+    for kind in [
+        "date",
+        "month",
+        "week",
+        "time",
+        "datetime-local",
+        "checkbox",
+        "radio",
+        "range",
+    ] {
+        for (target, button, expected) in [
+            ("query", false, "beforeinput:query,submit:none"),
+            ("other", false, ""),
+            ("other", true, "click:go,submit:go"),
+        ] {
+            vm.eval(&format!("prepare('{kind}', {target}, {button})"))
+                .unwrap();
+            vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+                .unwrap();
+            assert_eq!(
+                vm.eval("events.join()").unwrap(),
+                expected,
+                "{kind} {target} {button}"
+            );
+        }
+    }
+
+    vm.eval("prepare('text', query, true); query.onbeforeinput = () => { query.type = 'date' }")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+        .unwrap();
+    assert_eq!(vm.eval("events.join()").unwrap(), "beforeinput:query");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn enter_does_not_implicitly_submit_multiple_blocking_inputs_without_a_submit_button() {
     let mut vm = new_parsed_test_vm(
         "https://implicit-multiple-inputs.test/",
@@ -6139,6 +6781,39 @@ document.getElementById('editor').focus();
 }
 
 #[test]
+fn required_select_distinguishes_a_placeholder_from_other_empty_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://required-select-empty-options.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const select = document.body.appendChild(document.createElement('select'));
+  select.required = true;
+  select.innerHTML = '<option value="">Pick</option><option value="">Empty</option>' +
+    '<optgroup label="group"><option value="">Grouped</option></optgroup>';
+  const missing = [];
+  for (let index = 0; index < 3; ++index) {
+    select.selectedIndex = index;
+    missing.push(select.validity.valueMissing);
+  }
+  select.selectedIndex = 0;
+  select.multiple = true;
+  missing.push(select.validity.valueMissing);
+  select.multiple = false;
+  select.size = 2;
+  missing.push(select.validity.valueMissing);
+  return missing.join();
+})()
+"#,
+        )
+        .expect("distinguish empty option values from placeholder label options");
+    assert_eq!(result, "true,false,false,false,false");
+}
+
+#[test]
 fn submitter_action_distinguishes_empty_override_from_missing_override() {
     for (action, expected) in [
         ("", "/submit"),
@@ -6337,6 +7012,83 @@ fn get_form_submit_dispatches_cancelable_navigate_event_with_source_element() {
         vm.take_pending_location_navigation_with_seed().is_none(),
         "prevented GET form navigate event should not queue a location navigation"
     );
+}
+
+#[test]
+fn selectedcontent_elements_have_a_distinct_html_interface_in_each_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://selectedcontent-html-interface.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const child = frame.contentWindow;
+  if (HTMLSelectedContentElement === child.HTMLSelectedContentElement) return 'shared interface';
+  for (const w of [window, child]) {
+    const doc = w.document;
+    const C = w.HTMLSelectedContentElement;
+    if (Object.getPrototypeOf(C.prototype) !== w.HTMLElement.prototype) return 'prototype parent';
+    const container = doc.createElement('div');
+    container.innerHTML = '<selectedcontent></selectedcontent>';
+    const parsed = container.firstChild;
+    const detached = doc.implementation.createHTMLDocument();
+    for (const node of [parsed, parsed.cloneNode(true), doc.createElement('SELECTEDCONTENT'),
+                        detached.createElement('selectedcontent')]) {
+      if (Object.getPrototypeOf(node) !== C.prototype) return 'wrong prototype';
+    }
+    if (doc.createElementNS('urn:other', 'selectedcontent') instanceof C) return 'namespace';
+    try { new C(); return 'direct construction'; }
+    catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose the HTMLSelectedContentElement interface");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn pattern_validity_queries_and_validation_methods_have_distinct_invalid_event_behavior() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://pattern-pattern.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const owner of [window, child]) for (const callee of [window, child]) {
+    const form = owner.document.createElement('form');
+    const input = form.appendChild(owner.document.createElement('input'));
+    let events = 0;
+    input.addEventListener('invalid', event => { events++; event.preventDefault(); });
+    for (const [pattern, value, mismatch] of [
+      [String.raw`\d+`, '123', false], [String.raw`\d+`, 'abc123', true],
+      [String.raw`\d+`, '123abc', true], [String.raw`\d+`, '', false],
+      ['', 'x', true], ['', '', false], ['[', 'x', false], [null, 'x', false],
+    ]) {
+      if (pattern === null) input.removeAttribute('pattern');
+      else input.pattern = pattern;
+      input.value = value;
+      events = 0;
+      const proto = callee.HTMLInputElement.prototype;
+      const state = Object.getOwnPropertyDescriptor(proto, 'validity').get.call(input);
+      if (state.patternMismatch !== mismatch || state.valid === mismatch ||
+          (input.validationMessage !== '') !== mismatch || events !== 0) throw Error('state ' + value);
+      if (proto.checkValidity.call(input) === mismatch || proto.reportValidity.call(input) === mismatch ||
+          callee.HTMLFormElement.prototype.checkValidity.call(form) === mismatch ||
+          events !== (mismatch ? 3 : 0)) throw Error('invalid events ' + value);
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("pattern validity queries and validation methods have distinct invalid event behavior");
+    assert_eq!(result, "true");
 }
 #[test]
 fn form_top_and_parent_targets_queue_plain_top_level_navigation() {
@@ -6870,6 +7622,69 @@ fn required_select_recomputes_wrapped_placeholder_after_group_moves() {
 }
 
 #[test]
+fn datalist_options_first_access_from_another_realm_retains_the_owner_collection() {
+    let mut vm = new_parsed_test_vm(
+        "https://datalist-options-creation-realm.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  for (const [owner, other] of [[w, window], [window, w]]) {
+    const data = owner.document.createElement('datalist');
+    const get = Object.getOwnPropertyDescriptor(other.HTMLDataListElement.prototype, 'options').get;
+    const list = get.call(data);
+    if (Object.getPrototypeOf(list) !== owner.HTMLCollection.prototype || list !== data.options) return 'realm';
+    const option = owner.document.createElement('option');
+    data.appendChild(option);
+    if (list[0] !== option || list.length !== 1) return 'insert';
+    option.remove();
+    if (get.call(data) !== list || list.length) return 'remove';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("create datalist options in the receiver realm");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn select_value_chooses_the_first_duplicate_and_clears_unmatched_options() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-value-chooses-the-first.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument('');
+  const select = doc.createElement('select');
+  select.multiple = true;
+  for (const value of ['e\u0301', 'é', 'é']) {
+    const option = doc.createElement('option');
+    option.value = value;
+    option.selected = true;
+    select.append(option);
+  }
+  const selected = select.selectedOptions;
+  let calls = 0;
+  const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+  set.call(select, {toString() { calls++; return 'é'; }});
+  const result = [calls, select.selectedIndex, selected.length, selected[0] === select.options[1]];
+  set.call(select, 'missing');
+  return [...result, select.selectedIndex, selected.length].join('|');
+})()
+"#,
+        )
+        .expect("select the first matching duplicate after value coercion");
+    assert_eq!(result, "1|1|1|true|-1|0");
+}
+
+#[test]
 fn required_select_uses_the_first_empty_option_outside_an_optgroup() {
     let mut vm = new_storage_html_test_vm("https://wrapped-select-placeholder.test/");
     let result = vm
@@ -7131,4 +7946,163 @@ fn empty_submitter_overrides_do_not_fall_through_to_the_form() {
             assert_eq!(pending.url.query(), Some("q=yes"));
         }
     }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn listbox_mouse_click_replaces_the_selection_before_notifying_listeners() {
+    use crate::native_bridge::element::{ClickEventSource, activate_handle_after_pointer_release};
+
+    let mut vm = new_parsed_test_vm("https://listbox-selection.test/", "<!doctype html>");
+    vm.eval(
+        r#"
+        const list = document.createElement('select');
+        list.innerHTML = '<option id=one selected>One</option><option id=two>Two</option>';
+        document.body.append(list);
+        list.multiple = true;
+        const values = nodes => Array.from(nodes, option => option.text).join(',');
+        const log = [];
+        for (const type of ['input', 'change']) {
+            list.addEventListener(type, () => {
+                log.push([type, values(list.selectedOptions), values(Array.from(list.options).filter(o => o.selected))]);
+            });
+        }
+        "#,
+    )
+    .unwrap();
+    let click = |vm: &mut ScriptVm, id: &str, modifiers| {
+        let option = vm
+            ._context_host
+            .borrow()
+            .dom_host()
+            .element_handle_by_id(id)
+            .unwrap();
+        vm.with_default_context_scope_and_checkpoint_for_test(|scope, host| {
+            Ok(activate_handle_after_pointer_release(
+                scope,
+                host,
+                option,
+                Default::default(),
+                0,
+                0,
+                1,
+                modifiers,
+                ClickEventSource::Pointer {
+                    pointer_id: 1,
+                    pointer_type: "mouse",
+                },
+            ))
+        })
+        .unwrap();
+    };
+
+    click(&mut vm, "two", 0);
+    click(&mut vm, "two", 0);
+    assert_eq!(
+        vm.eval("JSON.stringify(log)").unwrap(),
+        r#"[["input","Two","Two"],["change","Two","Two"]]"#
+    );
+
+    vm.eval("list.size = 4; log.length = 0").unwrap();
+    const CTRL: u8 = 2;
+    click(&mut vm, "one", CTRL);
+    click(&mut vm, "two", 0);
+    assert_eq!(
+        vm.eval("JSON.stringify(log)").unwrap(),
+        r#"[["input","One,Two","One,Two"],["change","One,Two","One,Two"],["input","Two","Two"],["change","Two","Two"]]"#
+    );
+
+    vm.eval("list.size = 1; log.length = 0").unwrap();
+    click(&mut vm, "two", 0);
+    assert_eq!(
+        vm.eval("JSON.stringify(log)").unwrap(),
+        r#"[["input","",""],["change","",""]]"#
+    );
+}
+
+#[test]
+fn borrowed_submit_events_retain_the_button_after_it_leaves_the_form() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const form = document.createElement('form'), button = document.createElement('button');
+        form.append(button);
+        document.body.append(form);
+        const submitted = new SubmitEvent('submit',{submitter:button});
+        const implicit = new SubmitEvent('submit');
+        const submittedProto = Object.getPrototypeOf(submitted);
+        const implicitProto = Object.getPrototypeOf(implicit);
+        if (Reflect.get(submittedProto, 'submitter', submitted) !== button || Reflect.get(implicitProto, 'submitter', implicit) !== null) return 'initial';
+        button.remove();
+        if (Reflect.get(submittedProto, 'submitter', submitted) !== button || Reflect.get(submittedProto, 'submitter', submitted) !== submitted.submitter) return 'removed';
+        const getter = Object.getOwnPropertyDescriptor(SubmitEvent.prototype,'submitter').get;
+        try { getter.call(new Event('submit')); return 'brand'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn picking_an_option_dirties_only_the_pick_even_on_reselection() {
+    let mut vm = new_parsed_test_vm(
+        "https://option-pick.test/",
+        "<!doctype html><form><select size=3><option>one</option><option selected>two</option><option>three</option></select></form>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        const select = document.querySelector('select');
+        const [first, second, third] = select.options;
+        const events = [];
+        select.oninput = select.onchange = e => events.push(e.type);
+        second.click();
+        second.defaultSelected = false;
+        const picked = select.value;
+        select.form.reset();
+        const reset = select.selectedIndex;
+        first.defaultSelected = true;
+        second.click();
+        third.defaultSelected = true;
+        const untouched = select.value;
+        first.defaultSelected = false;
+        first.defaultSelected = true;
+        JSON.stringify([picked, reset, untouched, select.value, events])
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["two",-1,"three","one",["input","change"]]"#);
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn arrow_down_dirties_only_the_newly_selected_option() {
+    let mut vm = new_parsed_test_vm(
+        "https://option-keyboard.test/",
+        "<!doctype html><select size=3><option selected>one</option><option>two</option><option>three</option></select>",
+    );
+    vm.eval(
+        r#"
+        const select = document.querySelector('select');
+        const [first, second, third] = select.options;
+        select.focus();
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "ArrowDown", "ArrowDown", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("select.value").unwrap(), "two");
+    assert_eq!(
+        vm.eval("second.defaultSelected = true; second.defaultSelected = false; select.value")
+            .unwrap(),
+        "two"
+    );
+    assert_eq!(
+        vm.eval("first.defaultSelected = false; first.defaultSelected = true; select.value")
+            .unwrap(),
+        "one"
+    );
+    assert_eq!(
+        vm.eval("third.defaultSelected = true; select.value")
+            .unwrap(),
+        "three"
+    );
 }

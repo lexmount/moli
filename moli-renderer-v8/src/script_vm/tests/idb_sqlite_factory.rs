@@ -582,3 +582,57 @@ async fn idb_sqlite_popup_close_retires_its_connection_and_preserves_the_opener(
         r#"{"closed":true,"version":2,"value":"popup","retained":"opener"}"#
     );
 }
+
+#[tokio::test]
+async fn borrowed_stores_and_indexes_read_keys_in_the_active_transaction() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    run(
+        &mut page,
+        &loader,
+        r#"
+        globalThis.db = await open('indexed',1,db => {
+            const items = db.createObjectStore('items');
+            items.createIndex('tag','tag');
+            items.put({tag:'b', code:3}, 8);
+            items.put({tag:'b', code:6}, 9);
+        });
+        return true;
+    "#,
+    )
+    .await;
+    page.eval(
+        r#"
+
+        globalThis.tx = db.transaction('items');
+        globalThis.store = tx.objectStore('items');
+        globalThis.idx = store.index('tag');
+        globalThis.pending = store.get(8);
+        const storeProto = Object.getPrototypeOf(store);
+        const idxProto = Object.getPrototypeOf(idx);
+    "#,
+    )
+    .unwrap();
+    let result = run(
+        &mut page,
+        &loader,
+        r#"
+        const done = complete(tx);
+        await result(pending);
+        const rows = await Promise.all([
+            result(storeProto.get.call(store, 9)), result(storeProto.getKey.call(store, 8)), result(storeProto.count.call(store, 8)),
+            result(idxProto.get.call(idx, 'b')), result(idxProto.getKey.call(idx, 'b')), result(idxProto.count.call(idx, 'b'))
+        ]);
+        if (rows[0].code !== 6 || rows[1] !== 8 || rows[2] !== 1) return 'primary';
+        if (rows[3].code !== 3 || rows[4] !== 8 || rows[5] !== 2) return 'index';
+        await done;
+        try { idxProto.get.call(idx, 'b'); return 'active'; }
+        catch (e) { if (e.name !== 'TransactionInactiveError') throw e; }
+        db.close();
+        return true;
+    "#,
+    )
+    .await;
+    assert_eq!(result, "true");
+}

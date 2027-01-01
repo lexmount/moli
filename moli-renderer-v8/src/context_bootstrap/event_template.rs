@@ -5,19 +5,15 @@ use super::{
         text_event_init_callback, ui_event_init_callback,
     },
     events::{
-        event_bubbles_getter_function, event_cancel_bubble_getter_function,
-        event_cancel_bubble_setter_function, event_cancelable_getter_function,
-        event_composed_getter_function, event_composed_path_callback,
-        event_current_target_getter_function, event_default_prevented_getter_function,
-        event_event_phase_getter_function, event_get_modifier_state_callback,
+        event_cancel_bubble_getter_function, event_cancel_bubble_setter_function,
+        event_composed_path_callback, event_get_modifier_state_callback,
         event_platform_attribute_getter, event_prevent_default_callback,
-        event_return_value_getter_function, event_return_value_setter_function,
-        event_src_element_getter_function, event_stop_immediate_propagation_callback,
-        event_stop_propagation_callback, event_target_getter_function,
-        event_time_stamp_getter_function, event_type_getter_function, event_value_attribute_getter,
-        focus_event_related_target_getter_function, form_data_event_form_data_getter_function,
-        input_event_get_target_ranges_callback, interaction_event_source_getter,
-        keyboard_event_init_callback, mouse_event_related_target_getter_function,
+        event_related_target_getter, event_return_value_getter_function,
+        event_return_value_setter_function, event_stop_immediate_propagation_callback,
+        event_stop_propagation_callback, event_target_attribute_getter,
+        event_time_stamp_getter_function, event_value_attribute_getter,
+        form_data_event_form_data_getter_function, input_event_get_target_ranges_callback,
+        interaction_event_source_getter, keyboard_event_init_callback,
         pointer_event_get_predicted_events_callback, submit_event_submitter_getter_function,
         ui_event_pseudo_target_getter_function, ui_event_which_getter_function,
     },
@@ -30,48 +26,35 @@ use moli_webapi::events::subclasses::EventTemplateDeclaration;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Event, enumerable)]
+#[webapi(interface = web_api_interfaces::Event, enumerable, signature)]
 struct EventBaseTemplateMethodsDeclaration {
-    #[webapi(accessor_property = "type", getter = event_type_getter_function)]
+    // Pass the property name with the template. Target fields also need
+    // projection into the event wrapper's realm on every read.
+    #[webapi(accessor_property = "type", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "type"))]
     event_type: (),
 
-    #[webapi(accessor_property = "target", getter = event_target_getter_function)]
+    #[webapi(accessor_property = "target", getter = event_target_attribute_getter, data = crate::util::v8str(scope, "target"))]
     target: (),
 
-    #[webapi(
-        accessor_property = "currentTarget",
-        getter = event_current_target_getter_function
-    )]
+    #[webapi(accessor_property = "currentTarget", getter = event_target_attribute_getter, data = crate::util::v8str(scope, "currentTarget"))]
     current_target: (),
 
-    #[webapi(
-        accessor_property = "eventPhase",
-        getter = event_event_phase_getter_function
-    )]
+    #[webapi(accessor_property = "eventPhase", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "eventPhase"))]
     event_phase: (),
 
-    #[webapi(accessor_property = "bubbles", getter = event_bubbles_getter_function)]
+    #[webapi(accessor_property = "bubbles", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "bubbles"))]
     bubbles: (),
 
-    #[webapi(
-        accessor_property = "cancelable",
-        getter = event_cancelable_getter_function
-    )]
+    #[webapi(accessor_property = "cancelable", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "cancelable"))]
     cancelable: (),
 
-    #[webapi(
-        accessor_property = "defaultPrevented",
-        getter = event_default_prevented_getter_function
-    )]
+    #[webapi(accessor_property = "defaultPrevented", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "defaultPrevented"))]
     default_prevented: (),
 
-    #[webapi(accessor_property = "composed", getter = event_composed_getter_function)]
+    #[webapi(accessor_property = "composed", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "composed"))]
     composed: (),
 
-    #[webapi(
-        accessor_property = "srcElement",
-        getter = event_src_element_getter_function
-    )]
+    #[webapi(accessor_property = "srcElement", getter = event_target_attribute_getter, data = crate::util::v8str(scope, "srcElement"))]
     src_element: (),
 
     #[webapi(constant = "NONE", value = 0u32)]
@@ -124,35 +107,35 @@ struct EventBaseTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SubmitEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::SubmitEvent, enumerable, signature)]
 struct SubmitEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property, getter = submit_event_submitter_getter_function)]
+    #[webapi(accessor_property, resolved_getter = submit_event_submitter_getter_function)]
     submitter: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TouchEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::TouchEvent, enumerable, signature)]
 struct TouchEventTemplateMethodsDeclaration {
     #[webapi(method, length = 1, callback = event_get_modifier_state_callback)]
     get_modifier_state: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FormDataEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::FormDataEvent, enumerable, signature)]
 struct FormDataEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "formData", getter = form_data_event_form_data_getter_function)]
+    #[webapi(accessor_property = "formData", resolved_getter = form_data_event_form_data_getter_function)]
     form_data: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DragEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::DragEvent, enumerable, signature)]
 struct DragEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "dataTransfer", getter = event_platform_attribute_getter, data = crate::util::v8str(scope, "dataTransfer"))]
     data_transfer: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::UIEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::UIEvent, enumerable, signature)]
 struct UiEventTemplateMethodsDeclaration {
     #[webapi(accessor_property, getter = event_platform_attribute_getter, data = crate::util::v8str(scope, "sourceCapabilities"))]
     source_capabilities: (),
@@ -175,17 +158,17 @@ struct UiEventTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::FocusEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::FocusEvent, enumerable, signature)]
 struct FocusEventTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "relatedTarget",
-        getter = focus_event_related_target_getter_function
+        getter = event_related_target_getter
     )]
     related_target: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TextEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::TextEvent, enumerable, signature)]
 struct TextEventTemplateMethodsDeclaration {
     #[webapi(accessor_property = "data", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "data"))]
     data: (),
@@ -195,7 +178,7 @@ struct TextEventTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CompositionEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::CompositionEvent, enumerable, signature)]
 struct CompositionEventTemplateMethodsDeclaration {
     #[webapi(accessor_property = "data", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "data"))]
     data: (),
@@ -203,18 +186,18 @@ struct CompositionEventTemplateMethodsDeclaration {
     #[webapi(
         method = "initCompositionEvent",
         length = 1,
-        callback = composition_event_init_callback
+        resolved_callback = composition_event_init_callback
     )]
     init_composition_event: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::InputEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::InputEvent, enumerable, signature)]
 struct InputEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "dataTransfer"))]
     data_transfer: (),
 
-    #[webapi(method, length = 0, callback = input_event_get_target_ranges_callback)]
+    #[webapi(method, length = 0, resolved_callback = input_event_get_target_ranges_callback)]
     get_target_ranges: (),
 
     #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "data"))]
@@ -228,7 +211,7 @@ struct InputEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::KeyboardEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::KeyboardEvent, enumerable, signature)]
 struct KeyboardEventTemplateMethodsDeclaration {
     #[webapi(constant = "DOM_KEY_LOCATION_STANDARD", value = 0u32)]
     dom_key_location_standard: (),
@@ -275,7 +258,7 @@ struct KeyboardEventTemplateMethodsDeclaration {
     #[webapi(accessor_property = "keyCode", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "keyCode"))]
     key_code: (),
 
-    #[webapi(method = "initKeyboardEvent", length = 1, callback = keyboard_event_init_callback)]
+    #[webapi(method = "initKeyboardEvent", length = 1, resolved_callback = keyboard_event_init_callback)]
     init_keyboard_event: (),
 
     #[webapi(
@@ -287,7 +270,7 @@ struct KeyboardEventTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MouseEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::MouseEvent, enumerable, signature)]
 struct MouseEventTemplateMethodsDeclaration {
     #[webapi(accessor_property = "screenX", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "screenX"))]
     screen_x: (),
@@ -327,7 +310,7 @@ struct MouseEventTemplateMethodsDeclaration {
 
     #[webapi(
         accessor_property = "relatedTarget",
-        getter = mouse_event_related_target_getter_function
+        getter = event_related_target_getter
     )]
     related_target: (),
 
@@ -348,7 +331,7 @@ struct MouseEventTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WheelEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::WheelEvent, enumerable, signature)]
 struct WheelEventTemplateConstantsDeclaration {
     #[webapi(accessor_property = "deltaMode", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "deltaMode"))]
     delta_mode: (),
@@ -377,7 +360,7 @@ struct WheelEventTemplateConstantsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PointerEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::PointerEvent, enumerable, signature)]
 struct PointerEventTemplateMethodsDeclaration {
     #[webapi(accessor_property = "pointerId", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "pointerId"))]
     pointer_id: (),
@@ -410,13 +393,13 @@ struct PointerEventTemplateMethodsDeclaration {
     #[webapi(
         method = "getPredictedEvents",
         length = 0,
-        callback = pointer_event_get_predicted_events_callback
+        resolved_callback = pointer_event_get_predicted_events_callback
     )]
     get_predicted_events: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::EventTarget, enumerable)]
+#[webapi(interface = web_api_interfaces::EventTarget, enumerable, signature)]
 struct EventTargetTemplateMethodsDeclaration {
     #[webapi(
         method = "addEventListener",
@@ -441,7 +424,7 @@ struct EventTargetTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentEventTemplateMethodsDeclaration {
     #[webapi(method = "createEvent", length = 1, callback = document_create_event_callback)]
     create_event: (),
@@ -456,9 +439,9 @@ struct DocumentEventTemplateMethodsDeclaration {
 // Installation and wrapper placement share the same native declarations. Public
 // prototype mutations cannot change which fields are exposed as own properties.
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CommandEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::CommandEvent, enumerable, signature)]
 struct CommandEventTemplateAccessorsDeclaration {
-    #[webapi(accessor_property, getter = interaction_event_source_getter)]
+    #[webapi(accessor_property, resolved_getter = interaction_event_source_getter)]
     source: (),
 
     #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "command"))]
@@ -466,13 +449,13 @@ struct CommandEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ToggleEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::ToggleEvent, enumerable, signature)]
 struct ToggleEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "oldState", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "oldState"))]
     old_state: (),
     #[webapi(accessor_property = "newState", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "newState"))]
     new_state: (),
-    #[webapi(accessor_property, getter = interaction_event_source_getter)]
+    #[webapi(accessor_property, resolved_getter = interaction_event_source_getter)]
     source: (),
 }
 

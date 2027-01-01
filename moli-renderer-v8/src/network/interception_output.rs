@@ -5,7 +5,6 @@ use parking_lot::Mutex;
 use crate::{
     page_task_queue::RendererResourceCompletionSender,
     runtime::{PendingRendererOutputRecord, RendererOwnerAction, RendererTurnOutputJournal},
-    types::AsyncSubresourceFetchEvent,
 };
 
 mod worker;
@@ -42,12 +41,12 @@ struct InterceptionOutputInner {
 /// Documents can retain the output port without exposing their entire task
 /// queue's recursive Send/Sync graph through every request client.
 trait InterceptionOutputTaskQueue: std::fmt::Debug + Send + Sync {
-    fn send(&self, event: AsyncSubresourceFetchEvent) -> bool;
+    fn send(&self, wake: InterceptionOutputWake) -> bool;
 }
 
 impl InterceptionOutputTaskQueue for RendererResourceCompletionSender {
-    fn send(&self, event: AsyncSubresourceFetchEvent) -> bool {
-        self.send_async_subresource_event(event).is_ok()
+    fn send(&self, wake: InterceptionOutputWake) -> bool {
+        self.send_resource_output(wake).is_ok()
     }
 }
 
@@ -59,21 +58,15 @@ struct InterceptionOutputState {
     pending: VecDeque<PendingRendererOutputRecord>,
 }
 
-/// A coalesced networking task drains native facts only. Erase its captured
-/// publisher so a queued wake does not expose the journal/queue's recursive
-/// implementation types through every resource-completion envelope.
-pub(crate) struct InterceptionOutputWake(Box<dyn FnOnce() + Send>);
-
-impl std::fmt::Debug for InterceptionOutputWake {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InterceptionOutputWake")
-            .finish_non_exhaustive()
-    }
-}
+/// The queue must not keep a retired Document's output port alive.
+#[derive(Debug)]
+pub(crate) struct InterceptionOutputWake(std::sync::Weak<InterceptionOutputInner>);
 
 impl InterceptionOutputWake {
-    pub(crate) fn drain(self) {
-        (self.0)();
+    pub(crate) fn deliver(self) {
+        if let Some(inner) = self.0.upgrade() {
+            InterceptionOutput { inner }.drain();
+        }
     }
 }
 
@@ -103,7 +96,7 @@ impl InterceptionOutput {
     }
 
     pub(crate) fn publish(&self, action: RendererOwnerAction) -> bool {
-        self.publish_record(PendingRendererOutputRecord::owner_action(None, action))
+        self.publish_records([PendingRendererOutputRecord::owner_action(None, action)])
     }
 
     pub(crate) fn publish_network(
@@ -111,7 +104,7 @@ impl InterceptionOutput {
         source_document: crate::runtime::RendererDocumentLifecycleIdentity,
         mut item: moli_page_types::ScriptNetworkOutputItem,
     ) -> bool {
-        self.publish_record(self.network_record(source_document, &mut item))
+        self.publish_records([self.network_record(source_document, &mut item)])
     }
 
     pub(super) fn network_record(
@@ -122,17 +115,20 @@ impl InterceptionOutput {
         PendingRendererOutputRecord::network(None, source_document, item, &self.inner.observers)
     }
 
-    pub(super) fn publish_record(&self, record: PendingRendererOutputRecord) -> bool {
+    pub(super) fn publish_records(
+        &self,
+        records: impl IntoIterator<Item = PendingRendererOutputRecord>,
+    ) -> bool {
         let mut state = self.inner.state.lock();
         if state.closed {
             return false;
         }
         if state.synchronous_wait {
-            self.inner.journal.append(record);
+            self.inner.journal.append_records(records);
             self.inner.journal.publish_pending();
             return true;
         }
-        state.pending.push_back(record);
+        state.pending.extend(records);
         if state.wake_pending {
             return true;
         }
@@ -140,14 +136,7 @@ impl InterceptionOutput {
         if !self
             .inner
             .completion
-            .send(AsyncSubresourceFetchEvent::InterceptionOutputReady({
-                let output = Arc::downgrade(&self.inner);
-                InterceptionOutputWake(Box::new(move || {
-                    if let Some(inner) = output.upgrade() {
-                        InterceptionOutput { inner }.drain();
-                    }
-                }))
-            }))
+            .send(InterceptionOutputWake(Arc::downgrade(&self.inner)))
         {
             state.pending.clear();
             state.wake_pending = false;

@@ -27,6 +27,7 @@ struct CaptureSnapshotState {
 struct CapturedDocumentRoot {
     frame_id: String,
     owner: Option<CapturedContentDocumentOwner>,
+    title: String,
     root: DocumentNodeSnapshot,
     style_source: CapturedDocumentStyleSource,
 }
@@ -156,6 +157,7 @@ impl CapturedDocumentState {
         let CapturedDocumentRoot {
             frame_id,
             owner: _,
+            title,
             root,
             style_source,
         } = document;
@@ -163,7 +165,6 @@ impl CapturedDocumentState {
         let mut nodes = NodeTableBuilder::default();
         nodes.push_tree(&root, None, &frame_id, content_document_indices, strings);
         let document_url = root.document_url.clone();
-        let title = document_title(&root);
         let base_url = root.base_url.clone();
         Self {
             frame_id,
@@ -309,6 +310,7 @@ fn captured_document_roots(
     page_vm: &PageVm,
     top_frame_id: &str,
 ) -> Vec<CapturedDocumentRoot> {
+    let dom = page_vm.vm().document_runtime.dom_host();
     snapshots
         .into_iter()
         .map(|snapshot| CapturedDocumentRoot {
@@ -323,6 +325,7 @@ fn captured_document_roots(
                     ),
                     node_id,
                 }),
+            title: dom.document_title_for_document(snapshot.snapshot.node_id),
             root: snapshot.snapshot,
             style_source: CapturedDocumentStyleSource::Live,
         })
@@ -365,6 +368,7 @@ fn detached_document_root(
         live_document_node_snapshot(&dom_host, dom_host.dom().document_node_id(), -1, None, true)?;
     Some(CapturedDocumentRoot {
         frame_id,
+        title: dom_host.document_title(),
         owner: Some(CapturedContentDocumentOwner {
             parent_frame_id,
             node_id: owner_node_id,
@@ -585,35 +589,6 @@ fn find_document_type(snapshot: &DocumentNodeSnapshot) -> Option<&DocumentNodeSn
         stack.extend(snapshot.children.iter().rev());
     }
     None
-}
-
-fn document_title(root: &DocumentNodeSnapshot) -> String {
-    find_title_node(root).map(text_content).unwrap_or_default()
-}
-
-fn find_title_node(snapshot: &DocumentNodeSnapshot) -> Option<&DocumentNodeSnapshot> {
-    let mut stack = vec![snapshot];
-    while let Some(snapshot) = stack.pop() {
-        if snapshot.is_element && snapshot.local_name.eq_ignore_ascii_case("title") {
-            return Some(snapshot);
-        }
-        stack.extend(snapshot.shadow_roots.iter().rev());
-        stack.extend(snapshot.children.iter().rev());
-    }
-    None
-}
-
-fn text_content(snapshot: &DocumentNodeSnapshot) -> String {
-    let mut value = String::new();
-    let mut stack = vec![snapshot];
-    while let Some(snapshot) = stack.pop() {
-        if snapshot.node_type == 3 {
-            value.push_str(&snapshot.node_value);
-        }
-        stack.extend(snapshot.shadow_roots.iter().rev());
-        stack.extend(snapshot.children.iter().rev());
-    }
-    value
 }
 
 #[cfg(test)]

@@ -97,7 +97,7 @@
 //! - `#[webapi(interface = interfaces::Event)]` binds a native instance.
 //!   `bind` uses the realm's original instance template without calling the
 //!   public constructor. An unmanaged interface can use a standalone prototype.
-//!   An explicit `prototype` selects an ordinary object with the requested shape.
+//!   An explicit `prototype` selects a native holder with the requested shape.
 //!   `bind`, `bind_into` and `initialize` all commit the native identity only
 //!   after the declared fields initialize successfully.
 //! - `#[webapi(plain)]` describes an ordinary unbranded object, defaulting to
@@ -130,6 +130,20 @@
 //! declarations. A template's optional `name` is only its display name and must
 //! not be used to infer the identity of a shared implementation fragment.
 //!
+//! # Native type field
+//!
+//! Every platform instance stores its isolate-local interface number in V8
+//! internal field zero. Payload fields start at one. The receiver check also
+//! verifies the native template, since another embedder can store the same
+//! number in an unrelated object. Ordinary JS dictionaries have no type field.
+//!
+//! Generated constructors and platform object declarations reserve the field.
+//! For a hand-written constructor, call [`register_web_api_constructor`] before
+//! creating its first instance. For a custom holder use [`web_api_object`] or
+//! [`web_api_object_template`]. When a constructor returns a replacement object,
+//! that object must also reserve the field. Attempting to brand an ordinary
+//! object fails and leaves its identity unchanged.
+//!
 //! Identity is independent of realm exposure and mutable JavaScript prototypes.
 //! Use `web_api_object_type` for the primary interface. Native factories can use
 //! `Interface::DESCRIPTOR.initialize(scope, object)`; dynamic factories resolve
@@ -143,37 +157,19 @@
 //! `web_api_constructor!(interfaces::Interface, callback)` when construction does not
 //! already go through a named object declaration. Only successful construction
 //! brands the resulting native object; constructors and prototypes are not
-//! instances. A factory implemented with a native Proxy must brand its target
-//! and call `register_web_api_proxy` with its private handler before publication.
-//! The handler belongs to that exact Proxy; author wrappers and revoked Proxies
-//! fail identity checks without invoking traps. Registration grants no clone
-//! capability. Native factories select names from their own descriptors, never
-//! from JavaScript properties such as `new.target.name`. Include detached nodes,
-//! workers, iterators, fallback events, and deserialization paths when adding a
+//! instances. A JavaScript Proxy has no Web IDL identity, including one
+//! created by the host. Its target is never consulted during a brand check.
+//! Native factories select names from their descriptors, independent of
+//! JavaScript properties such as `new.target.name`. Include detached nodes,
+//! workers, iterators, fallback events and deserialization when adding a
 //! factory. Receiver identity does not replace resource or realm authorization.
 //!
-//! # Backing objects and JavaScript identity
+//! # JavaScript identity
 //!
-//! Native Proxy factories expose a canonical JavaScript wrapper, while
-//! `web_api_object_target` resolves its native backing without running traps.
-//! These identities serve different purposes:
-//!
-//! - JavaScript identity belongs to the canonical wrapper or Proxy. Preserve it
-//!   for returned arguments, cached objects, DOM relations and realm selection.
-//! - Native identity, handles, runtime pointers, delegates and private state
-//!   belong to the backing object. Resolve that object before reading or
-//!   writing private slots; a receiver brand check does not unwrap `this`.
-//! - DOM state belongs to the Rust DOM host. A wrapper is an access path to
-//!   that state, not another independent DOM snapshot.
-//!
-//! A Proxy must not receive mirrored private slots or participate in dual
-//! writes. Keeping the canonical wrapper in a native identity cache is a
-//! separate operation from initializing its backing. Do not remove that
-//! association when eliminating private-state copies. In particular, resolving
-//! a native receiver or argument must not replace the JavaScript argument that
-//! an API is required to return, or publish the backing as a new wrapper.
-//! Factories can initialize ordinary backing objects before branding, but
-//! author and revoked Proxies must never become a fallback state source.
+//! [`WebApiInstance::target`] returns the validated object itself. Preserve
+//! its identity for returned arguments, cached objects and DOM relations.
+//! Different worlds may still have distinct wrappers for the same Rust object.
+//! Keep native state on its owner and select the wrapper for the caller's realm.
 //!
 //! Identity alone grants neither serialization nor transfer capability.
 //! Structured-clone serializers route every identified object through their
@@ -226,6 +222,42 @@
 //! A fragment can use a one-element list. Custom predicates and unchecked
 //! receivers cannot supply a resolved instance.
 //! Resolve mutable host state after any argument conversions that can run JS.
+//!
+//! Put `signature` on an audited function template declaration to allow V8
+//! to check synchronous instance methods and accessors. This also requires
+//! [`enable_web_api_signatures`] or [`enable_web_api_signatures_for`] before
+//! installing the members on the exact registered prototype. The latter lets
+//! a host opt in by owning interface. Use either only if **all** valid
+//! receivers in the isolate use that template. V8 rejects other templates
+//! before entering Rust, including generic shells.
+//! Realm-specific members installed after template construction can use
+//! `#[webapi(fragment, receiver = [interfaces::Crypto], signature)]` when
+//! they have a single audited receiver. The realm still controls exposure.
+//! For own methods and accessors of an audited native instance, use
+//! `#[webapi(interface = interfaces::Worker, signature)]`. The installer
+//! shares one signature for the declaration and keeps checks on generic
+//! shells. The same template requirement applies to borrowed functions.
+//! Install mixin members separately for each including interface. A member's
+//! signature checks the interface whose prototype exposes that member.
+//! A member can opt out with `signature = false`. Per-member receiver overrides,
+//! access policies, receiver access checks, Promise callbacks and exported
+//! callbacks retain their regular checks. A setter is evaluated separately.
+//! An ordinary signed callback or snapshot only checks that initialization
+//! committed a compatible field. It can use `args.this()` without resolving
+//! the concrete subtype. Choose a `resolved_*` handler when the implementation
+//! needs the concrete interface. These handlers also check subtype ownership
+//! before passing out a [`WebApiInstance`]. Late dynamic subtypes keep their
+//! registry checks on both paths.
+//! Ambiguous templates and isolate-local numbering disable new signatures.
+//! Registering another constructor cannot revoke a signature already installed.
+//! Hosts with independent templates for one interface must leave signatures disabled.
+//!
+//! A synchronous, read-only getter or zero-argument method on such a
+//! declaration can use `snapshot = VALUE` with a [`WebApiSnapshot`] constant.
+//! Use this only for immutable results that require no JS execution, argument
+//! conversion or access policy. Receiver checks still apply without a signature.
+//! The factory reserves field zero for the type ID and fills any snapshot
+//! fields before committing that ID. A missing field reads the private slot.
 //!
 //! Custom native predicates have signature
 //! `fn(&mut v8::PinScope, v8::Local<v8::Object>) -> bool`. Use them for checks
@@ -311,6 +343,7 @@ mod interface;
 mod property;
 mod prototype;
 mod reflect;
+mod snapshot;
 mod value;
 
 pub mod __private;
@@ -350,9 +383,11 @@ macro_rules! web_api_constructor {
 }
 
 pub use brand::{
-    WebApiInstance, WebApiObjectTemplate, WebApiType, implements_interface,
-    initialize_web_api_object, register_web_api_interfaces, register_web_api_proxy,
-    register_web_api_type_field, web_api_object_target, web_api_object_type,
+    WebApiInstance, WebApiObjectTemplate, WebApiType, enable_web_api_signatures,
+    enable_web_api_signatures_for, implements_interface, initialize_web_api_object,
+    register_plain_receiver, register_web_api_constructor, register_web_api_interfaces,
+    register_web_api_type_field, web_api_object, web_api_object_target, web_api_object_template,
+    web_api_object_type, web_api_object_with_prototype,
 };
 
 pub use cross_origin::{
@@ -379,6 +414,7 @@ pub use prototype::{
     define_to_string_tag, define_to_string_tag_with_attributes, set_declared_prototype,
     set_interface_prototype, set_required_interface_prototype,
 };
+pub use snapshot::WebApiSnapshot;
 pub use value::{WebApiTemplateValue, WebApiValue, define_array_data_property};
 
 pub use value::{serialize_v8_array, serialize_v8_iter_array};

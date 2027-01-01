@@ -5,9 +5,12 @@ mod arena_identity;
 #[cfg(feature = "devtools")]
 mod hover_controls;
 mod inline_compaction;
+mod inline_floats;
 mod subgrid;
+mod svg_contents;
 #[cfg(feature = "devtools")]
 mod svg_queries;
+mod text_fields;
 mod viewport_reuse;
 
 fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
@@ -884,6 +887,43 @@ fn realtime_hit_testing_follows_pointer_events_and_visibility_changes() {
     }
 }
 
+#[test]
+fn z_index_orders_only_the_boxes_it_applies_to() {
+    for (case, container, first, second, expected) in [
+        ("no z-index", "", "", "", "second"),
+        ("static box above", "", "z-index: 1", "", "second"),
+        ("static box below", "", "", "z-index: -1", "second"),
+        (
+            "positioned box",
+            "",
+            "z-index: 1; position: relative",
+            "",
+            "first",
+        ),
+        ("flex item", "display: flex", "z-index: 1", "", "first"),
+        ("grid item", "display: grid", "z-index: 1", "", "first"),
+    ] {
+        let mut vm = realtime_vm(&format!(
+            r#"<!doctype html><style>
+                 body {{ margin: 0 }}
+                 #container {{ flex-direction: column; {container} }}
+                 #container > div {{ height: 50px; opacity: 0.9 }}
+                 #second {{ margin-top: -50px }}
+               </style>
+               <div id="container">
+                 <div id="first" style="{first}"></div>
+                 <div id="second" style="{second}"></div>
+               </div>"#
+        ));
+
+        assert_eq!(
+            vm.eval("document.elementFromPoint(20, 20).id").unwrap(),
+            expected,
+            "{case}"
+        );
+    }
+}
+
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn realtime_repaints_native_color_damage_without_rebuilding_geometry() {
@@ -1637,6 +1677,40 @@ fn realtime_rebuilds_only_the_changed_box_branch() {
 }
 
 #[test]
+fn realtime_parent_style_reuses_clean_children_but_recascades_inheritance() {
+    let mut vm = realtime_vm(&format!(
+        "<!doctype html><style>
+          #panel {{width:120px;font-size:10px}}
+          #leaf {{width:50%;height:2em}}
+          #inheritor {{width:inherit}}
+        </style>
+        <div id=panel><div id=leaf></div><section>{}</section></div>
+        <div id=other style='width:80px'><div id=inheritor></div></div>",
+        "<div><div></div></div>".repeat(128)
+    ));
+    let read = "[leaf.offsetWidth,leaf.offsetHeight,inheritor.offsetWidth].join(',')";
+    assert_eq!(vm.eval(read).unwrap(), "60,20,80");
+    // A computed style read records damage before the layout pass.
+    vm.eval("panel.style.width='140px'; getComputedStyle(panel).color")
+        .unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "70,20,80");
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.pruned_source_count >= 256, "{metrics:?}");
+
+    // Earlier subtree damage must win over the later local observation.
+    vm.eval(
+        "panel.style.fontSize='20px'; getComputedStyle(panel).color;
+             panel.style.width='160px'; getComputedStyle(panel).color;
+             other.style.width='100px'",
+    )
+    .unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "80,40,100");
+    vm.eval("panel.style.width='180px'; leaf.style.width='25%'")
+        .unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "45,40,100");
+}
+
+#[test]
 fn realtime_dirty_box_tree_skips_clean_sources_and_matches_fresh_layout() {
     let markup = format!(
         "<!doctype html><style>
@@ -2047,6 +2121,70 @@ fn realtime_rootless_queries_clear_old_geometry_and_rebuild_after_restore() {
         "true"
     );
     assert_eq!(vm.layout_pass_observability_for_test().1, builds + 1);
+}
+
+#[test]
+fn realtime_reprojection_preserves_independent_frame_placement() {
+    let mut vm = realtime_vm(
+        "<!doctype html><style>body{margin:0}iframe{display:block;width:200px;height:60px;border:0}</style>
+         <div id=tile style='height:20px;width:50px;background:orange'></div>
+         <div id=outer><iframe id=frame></iframe></div>",
+    );
+    vm.eval(
+        "let child=frame.contentDocument;child.open();
+        child.write('<!doctype html><body style=margin:0><div id=probe style=height:10px></div>');
+        child.close();window.probe=child.getElementById('probe')",
+    )
+    .unwrap();
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    let read = "[document.elementFromPoint(80,10)===tile,frame.getBoundingClientRect().left,probe.offsetWidth].join(',')";
+    assert_eq!(vm.eval(read).unwrap(), "false,0,200");
+    let before = solves();
+    for edit in [
+        "tile.style.background='red'",
+        "tile.style.transform='translateX(60px)'",
+        "tile.style.transform='translateX(70px)'",
+    ] {
+        vm.eval(edit).unwrap();
+        let hit = edit.contains("transform");
+        assert_eq!(vm.eval(read).unwrap(), format!("{hit},0,200"));
+        assert_eq!(solves(), before);
+    }
+    vm.eval("outer.style.transform='translateX(15px)'").unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "true,15,200");
+    assert!(solves() > before);
+    vm.eval("frame.style.width='140px'").unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "true,15,140");
+}
+
+#[test]
+fn realtime_frame_can_reverse_a_width_transition_in_one_sample() {
+    let mut vm = realtime_vm("<!doctype html><iframe id=frame></iframe>");
+    let _sample = vm
+        ._context_host
+        .borrow()
+        .common
+        .animation_clock
+        .enter_script_time(std::time::Instant::now());
+    vm.eval(
+        r#"const child = frame.contentDocument;
+        child.body.innerHTML = `
+            <style>div { width:20px; transition:width 1s linear } .open { width:80px }</style>
+            <div>test</div>`;
+        const box = child.querySelector('div');
+        const width = () => box.getBoundingClientRect().width;"#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("width()").unwrap(), "20");
+    for capture in [false, true] {
+        assert_eq!(vm.eval("box.classList.add('open'); width()").unwrap(), "20");
+        vm.eval("box.classList.remove('open')").unwrap();
+        if capture {
+            vm.publish_layout().unwrap();
+        }
+        assert_eq!(vm.eval("width()").unwrap(), "20");
+    }
 }
 
 #[test]
@@ -2710,4 +2848,170 @@ fn realtime_retained_layout_retires_sources_after_repeated_tail_edits() {
             }
         }
     }
+}
+
+#[test]
+fn shadow_style_only_changes_reuse_layout_until_a_box_changes() {
+    let mut vm = realtime_vm("<!doctype html><style>body{margin:0}</style><div id=counter></div>");
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    assert_eq!(
+        vm.eval(
+            r#"
+        const root = document.getElementById('counter').attachShadow({mode:'open'});
+        root.innerHTML = '<div style="width:40px;transform:translateX(0)"><span>2</span></div>';
+        const digit = root.firstElementChild;
+        const read = () => [digit.getBoundingClientRect().left, digit.offsetWidth].join(',');
+        read()
+    "#
+        )
+        .unwrap(),
+        "0,40"
+    );
+    let before = solves();
+    for x in [12, 23, 7] {
+        assert_eq!(
+            vm.eval(&format!("digit.style.transform='translateX({x}px)';read()"))
+                .unwrap(),
+            format!("{x},40")
+        );
+        assert_eq!(solves(), before);
+    }
+    assert_eq!(vm.eval("digit.style.width='70px';read()").unwrap(), "7,70");
+    assert!(solves() > before);
+}
+
+#[test]
+fn inherited_custom_property_checks_the_consuming_boxes_before_reuse() {
+    let mut vm = realtime_vm("<!doctype html><style>body{margin:0}</style><div id=counter></div>");
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    assert_eq!(
+        vm.eval(r#"
+            const root = document.getElementById('counter').attachShadow({mode:'open'});
+            root.innerHTML = '<div style="--x:0px;--w:40px"><div><div style="transform:translateX(var(--x));width:var(--w)"></div></div></div>';
+            const row = root.firstElementChild;
+            const digit = row.firstChild.firstChild;
+            const position = () => [digit.getBoundingClientRect().left, digit.offsetWidth].join(',');
+            position()
+        "#).unwrap(),
+        "0,40"
+    );
+    let before = solves();
+    assert_eq!(
+        vm.eval("row.style.setProperty('--x','12px'); position()")
+            .unwrap(),
+        "12,40"
+    );
+    assert_eq!(solves(), before);
+    assert_eq!(
+        vm.eval("row.style.setProperty('--w','60px'); position()")
+            .unwrap(),
+        "12,60"
+    );
+    assert!(solves() > before);
+}
+
+#[test]
+fn inherited_custom_property_updates_pseudos_and_slotted_children_after_fallback() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            #outer { --w:24px }
+            #item { width:var(--w) }
+            #badge { display:inline-block }
+            #badge::after { display:inline-block; width:var(--w); content:"" }
+        </style><div id=outer><div id=badge></div><div id=capsule><div id=item></div></div></div>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const root=capsule.attachShadow({mode:'open'});
+            root.innerHTML='<section><slot></slot></section>';
+            const read=()=>[badge.offsetWidth,item.offsetWidth].join(',');
+            read()
+        "#
+        )
+        .unwrap(),
+        "24,24"
+    );
+    assert_eq!(
+        vm.eval("outer.style.setProperty('--w','42px'); read()")
+            .unwrap(),
+        "42,42"
+    );
+    assert_eq!(
+        vm.eval("outer.style.setProperty('--w','16px'); getComputedStyle(outer).getPropertyValue('--w'); read()").unwrap(),
+        "16,16"
+    );
+}
+
+#[test]
+fn shadow_style_changes_still_reach_assigned_children() {
+    let mut vm =
+        realtime_vm("<!doctype html><div id=counter><div id=digit style='width:2em'></div></div>");
+    assert_eq!(
+        vm.eval(
+            r#"
+        const root = document.getElementById('counter').attachShadow({mode:'open'});
+        root.innerHTML = '<section style="font-size:10px"><slot></slot></section>';
+        const section = root.firstElementChild;
+        const digit = document.getElementById('digit');
+        const widths = [digit.offsetWidth];
+        section.style.fontSize = '20px';
+        widths.push(digit.offsetWidth);
+        section.firstChild.style.fontSize = '17px';
+        widths.push(digit.offsetWidth);
+        widths.join(',')
+    "#
+        )
+        .unwrap(),
+        "20,40,34"
+    );
+}
+
+#[test]
+fn unchanged_child_position_reuses_layout_and_reports_both_mutations() {
+    let mut vm = realtime_vm("<!doctype html><style>body{margin:0}</style><div id=counter></div>");
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+    assert_eq!(
+        vm.eval(r#"
+            const root = document.getElementById('counter').attachShadow({mode:'open'});
+            root.innerHTML = '<style>span{display:inline-block;width:10px}span:first-child{width:20px}</style><div><span>1</span><span>2</span></div>';
+            const digits = root.querySelector('div');
+            const [first, last] = digits.children;
+            const observer = new MutationObserver(() => {});
+            observer.observe(digits, {childList:true});
+            const position = () => [last.getBoundingClientRect().left, last.offsetWidth].join(',');
+            const recordsMatch = (node, prev, next) => {
+                const records = observer.takeRecords();
+                return records.length === 2 &&
+                    records[0].removedNodes[0] === node && records[1].addedNodes[0] === node &&
+                    records.every(r => r.previousSibling === prev && r.nextSibling === next);
+            };
+            position()
+        "#).unwrap(),
+        "20,10"
+    );
+    let before = solves();
+    for action in [
+        "digits.appendChild(last); recordsMatch(last, first, null)",
+        "digits.insertBefore(first, last); recordsMatch(first, null, last)",
+        "digits.append(last); recordsMatch(last, first, null)",
+        "digits.prepend(first); recordsMatch(first, null, last)",
+    ] {
+        assert_eq!(vm.eval(action).unwrap(), "true", "{action}");
+        assert_eq!(vm.eval("position()").unwrap(), "20,10", "{action}");
+        assert_eq!(solves(), before, "{action}");
+    }
+    assert_eq!(vm.eval("digits.append(first); position()").unwrap(), "0,20");
+    assert!(solves() > before);
+
+    let reordered = solves();
+    assert_eq!(
+        vm.eval("last.style.width='42px'; digits.insertBefore(last, first); position()")
+            .unwrap(),
+        "0,42"
+    );
+    assert!(solves() > reordered);
 }

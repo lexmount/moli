@@ -44,3 +44,23 @@ fn payment_response_interfaces_preserve_native_inheritance_and_realm_contracts()
 })()"#).unwrap(), "true", "{url}");
     }
 }
+
+#[test]
+fn payment_request_no_handler_show_closes_state_and_rejects_new_promises() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://payment-request.test/");
+    let owner = crate::native_bridge::OwnerDispatchScope::Top;
+    vm._context_host.borrow_mut().notify_user_activation(owner);
+    vm.eval(r#"globalThis.closedPayment=new PaymentRequest([{supportedMethods:'not-available'}],{total:{label:'x',amount:{currency:'USD',value:'1'}}});
+    globalThis.firstPaymentError='';
+    closedPayment.show().catch(error=>{if(error instanceof DOMException)firstPaymentError=error.name;});
+    "#).unwrap();
+    assert_eq!(vm.eval("firstPaymentError").unwrap(), "NotSupportedError");
+
+    vm._context_host.borrow_mut().notify_user_activation(owner);
+    vm.eval(r#"globalThis.paymentShowResult=false;
+    (async()=>{const q=closedPayment;
+      const errors=[];for(const call of [()=>q.show(),()=>q.canMakePayment(),()=>q.abort()]){try{await call();return;}catch(error){if(!(error instanceof DOMException))return;errors.push(error.name);}}
+      paymentShowResult=errors.join()==='InvalidStateError,InvalidStateError,InvalidStateError';
+    })()"#).unwrap();
+    assert_eq!(vm.eval("paymentShowResult").unwrap(), "true");
+}

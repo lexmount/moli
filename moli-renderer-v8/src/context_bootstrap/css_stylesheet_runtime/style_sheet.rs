@@ -24,9 +24,6 @@ pub(crate) fn css_style_sheet_rules_array<'s>(
 ) -> v8::Local<'s, v8::Object> {
     get_private_value(scope, object, CSS_STYLE_SHEET_RULES_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .inspect(|&existing| {
-            install_css_rule_list_surface(scope, existing);
-        })
         .unwrap_or_else(|| {
             let array = new_css_rule_list_object(scope);
             set_private_value(scope, object, CSS_STYLE_SHEET_RULES_SLOT, array.into());
@@ -181,200 +178,73 @@ pub(crate) fn adopted_style_sheet_installations_from_value<'s>(
     installations
 }
 
-pub(crate) fn sync_css_style_sheet_document_adopted_owner_tracking<'s>(
+fn css_style_sheet_adopted_owners<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-    document: DomHandle,
-) {
-    sync_css_style_sheet_adopted_owner_tracking(
-        scope,
-        array,
-        CssStyleSheetAdoptedOwnerKey::Document(document),
-    );
-}
-
-pub(crate) fn sync_css_style_sheet_shadow_root_adopted_owner_tracking<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-    root: DomHandle,
-) {
-    sync_css_style_sheet_adopted_owner_tracking(
-        scope,
-        array,
-        CssStyleSheetAdoptedOwnerKey::ShadowRoot(root),
-    );
+    sheet: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Map>> {
+    get_private_value(scope, sheet, CSS_STYLE_SHEET_ADOPTED_OWNERS_SLOT)?
+        .try_cast()
+        .ok()
 }
 
 pub(crate) fn sync_css_style_sheet_adopted_owner_tracking<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     array: v8::Local<'s, v8::Object>,
-    owner: CssStyleSheetAdoptedOwnerKey,
+    owner: DomHandle,
 ) {
-    let previous_sheets = tracked_adopted_style_sheet_objects_for_array(scope, array);
-    let current_sheets = adopted_style_sheet_objects_from_array_object(scope, array);
-    for previous in previous_sheets {
-        if !object_list_contains(&current_sheets, previous) {
-            remove_css_style_sheet_adopted_owner_key(scope, previous, owner);
+    let Ok(sheets) = v8::Local::<v8::Array>::try_from(array) else {
+        return;
+    };
+    // Documents and shadow roots share the native DOM's node ID space. Keep
+    // the actual array for cascade order and duplicates, but one link per owner.
+    let key = v8::Integer::new_from_unsigned(scope, owner.index_u32()).into();
+    let current = v8::Set::new(scope);
+    for index in 0..sheets.length() {
+        let Some(sheet) = sheets
+            .get_index(scope, index)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        else {
+            continue;
+        };
+        if !web_api_interfaces::CSSStyleSheet::is_instance(scope, sheet)
+            || current.has(scope, sheet.into()) == Some(true)
+        {
+            continue;
+        }
+        current.add(scope, sheet.into());
+        let owners = css_style_sheet_adopted_owners(scope, sheet).unwrap_or_else(|| {
+            let owners = v8::Map::new(scope);
+            set_private_value(
+                scope,
+                sheet,
+                CSS_STYLE_SHEET_ADOPTED_OWNERS_SLOT,
+                owners.into(),
+            );
+            owners
+        });
+        owners.set(scope, key, array.into());
+    }
+    if let Some(previous) =
+        get_private_value(scope, array, ADOPTED_STYLE_SHEETS_ARRAY_TRACKED_SHEETS_SLOT)
+            .and_then(|value| v8::Local::<v8::Set>::try_from(value).ok())
+    {
+        let previous = previous.as_array(scope);
+        for index in 0..previous.length() {
+            if let Some(sheet) = previous.get_index(scope, index)
+                && current.has(scope, sheet) == Some(false)
+                && let Ok(sheet) = v8::Local::<v8::Object>::try_from(sheet)
+                && let Some(owners) = css_style_sheet_adopted_owners(scope, sheet)
+            {
+                owners.delete(scope, key);
+            }
         }
     }
-    for &current in &current_sheets {
-        add_css_style_sheet_adopted_owner(scope, current, owner, array);
-    }
-    set_tracked_adopted_style_sheet_objects_for_array(scope, array, &current_sheets);
-}
-
-pub(crate) fn adopted_style_sheet_objects_from_array_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-) -> Vec<v8::Local<'s, v8::Object>> {
-    let length = array
-        .get(scope, v8str(scope, "length").into())
-        .and_then(|value| value.uint32_value(scope))
-        .unwrap_or(0);
-    (0..length)
-        .filter_map(|index| {
-            let object = array.get_index(scope, index)?.try_into().ok()?;
-            web_api_interfaces::CSSStyleSheet::is_instance(scope, object).then_some(object)
-        })
-        .collect()
-}
-
-pub(crate) fn tracked_adopted_style_sheet_objects_for_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-) -> Vec<v8::Local<'s, v8::Object>> {
-    get_private_value(scope, array, ADOPTED_STYLE_SHEETS_ARRAY_TRACKED_SHEETS_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .map(|snapshot| adopted_style_sheet_objects_from_array_object(scope, snapshot))
-        .unwrap_or_default()
-}
-
-pub(crate) fn set_tracked_adopted_style_sheet_objects_for_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    array: v8::Local<'s, v8::Object>,
-    sheets: &[v8::Local<'s, v8::Object>],
-) {
-    let snapshot = serialize_v8_array(scope, sheets).unwrap_or_else(|| v8::Array::new(scope, 0));
     set_private_value(
         scope,
         array,
         ADOPTED_STYLE_SHEETS_ARRAY_TRACKED_SHEETS_SLOT,
-        snapshot.into(),
+        current.into(),
     );
-}
-
-pub(crate) fn add_css_style_sheet_adopted_owner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    owner: CssStyleSheetAdoptedOwnerKey,
-    owner_array: v8::Local<'s, v8::Object>,
-) {
-    let mut owners = css_style_sheet_adopted_owners(scope, sheet);
-    if let Some(existing) = owners.iter_mut().find(|candidate| candidate.key == owner) {
-        if !existing.array.strict_equals(owner_array.into()) {
-            existing.array = owner_array;
-            set_css_style_sheet_adopted_owners(scope, sheet, &owners);
-        }
-        return;
-    }
-    owners.push(CssStyleSheetAdoptedOwner {
-        key: owner,
-        array: owner_array,
-    });
-    set_css_style_sheet_adopted_owners(scope, sheet, &owners);
-}
-
-pub(crate) fn remove_css_style_sheet_adopted_owner_key<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    owner: CssStyleSheetAdoptedOwnerKey,
-) {
-    let mut owners = css_style_sheet_adopted_owners(scope, sheet);
-    let before = owners.len();
-    owners.retain(|candidate| candidate.key != owner);
-    if owners.len() != before {
-        set_css_style_sheet_adopted_owners(scope, sheet, &owners);
-    }
-}
-
-pub(crate) fn css_style_sheet_adopted_owners<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-) -> Vec<CssStyleSheetAdoptedOwner<'s>> {
-    let Some(keys) = get_private_value(scope, sheet, CSS_STYLE_SHEET_ADOPTED_OWNER_KEYS_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return Vec::new();
-    };
-    let Some(arrays) = get_private_value(scope, sheet, CSS_STYLE_SHEET_ADOPTED_OWNER_ARRAYS_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return Vec::new();
-    };
-    let length = keys
-        .get(scope, v8str(scope, "length").into())
-        .and_then(|value| value.uint32_value(scope))
-        .unwrap_or(0);
-    (0..length)
-        .filter_map(|index| {
-            let key_value = keys.get_index(scope, index)?;
-            let text = key_value.to_string(scope)?.to_rust_string_lossy(scope);
-            let key = css_style_sheet_adopted_owner_key_from_text(&text)?;
-            let array = arrays
-                .get_index(scope, index)
-                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
-            Some(CssStyleSheetAdoptedOwner { key, array })
-        })
-        .collect()
-}
-
-pub(crate) fn set_css_style_sheet_adopted_owners<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    owners: &[CssStyleSheetAdoptedOwner<'s>],
-) {
-    let keys = owners
-        .iter()
-        .map(|owner| css_style_sheet_adopted_owner_key_text(owner.key))
-        .collect::<Vec<_>>();
-    let arrays = owners.iter().map(|owner| owner.array).collect::<Vec<_>>();
-    let keys =
-        serialize_v8_array(scope, keys.as_slice()).unwrap_or_else(|| v8::Array::new(scope, 0));
-    let arrays =
-        serialize_v8_array(scope, arrays.as_slice()).unwrap_or_else(|| v8::Array::new(scope, 0));
-    set_private_value(
-        scope,
-        sheet,
-        CSS_STYLE_SHEET_ADOPTED_OWNER_KEYS_SLOT,
-        keys.into(),
-    );
-    set_private_value(
-        scope,
-        sheet,
-        CSS_STYLE_SHEET_ADOPTED_OWNER_ARRAYS_SLOT,
-        arrays.into(),
-    );
-}
-
-pub(crate) fn css_style_sheet_adopted_owner_key_text(
-    owner: CssStyleSheetAdoptedOwnerKey,
-) -> String {
-    match owner {
-        CssStyleSheetAdoptedOwnerKey::Document(document) => format!("d:{}", document.index()),
-        CssStyleSheetAdoptedOwnerKey::ShadowRoot(root) => format!("s:{}", root.index()),
-    }
-}
-
-pub(crate) fn css_style_sheet_adopted_owner_key_from_text(
-    text: &str,
-) -> Option<CssStyleSheetAdoptedOwnerKey> {
-    let (kind, index) = text.split_once(':')?;
-    let handle = index.parse::<usize>().ok().map(DomHandle::new)?;
-    match kind {
-        "d" => Some(CssStyleSheetAdoptedOwnerKey::Document(handle)),
-        "s" => Some(CssStyleSheetAdoptedOwnerKey::ShadowRoot(handle)),
-        _ => None,
-    }
 }
 
 pub(crate) fn set_css_style_sheet_constructor_document_handle(
@@ -392,28 +262,25 @@ pub(crate) fn set_css_style_sheet_constructor_document_handle(
 
 pub(crate) fn css_style_sheet_css_rules_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "CSSStyleSheet", "cssRules") {
+    if !ensure_css_style_sheet_origin_clean(scope, instance.target(), "Cannot access rules") {
         return;
     }
-    if !ensure_css_style_sheet_origin_clean(scope, args.this(), "Cannot access rules") {
-        return;
-    }
-    let rules = css_style_sheet_rules_array(scope, args.this());
+    let rules = css_style_sheet_rules_array(scope, instance.target());
     rv.set(rules.into());
 }
 
 pub(crate) fn css_style_sheet_owner_rule_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "CSSStyleSheet", "ownerRule") {
-        return;
-    }
-    if let Some(owner_rule) = get_private_value(scope, args.this(), CSS_STYLE_SHEET_OWNER_RULE_SLOT)
+    if let Some(owner_rule) =
+        get_private_value(scope, instance.target(), CSS_STYLE_SHEET_OWNER_RULE_SLOT)
     {
         rv.set(owner_rule);
     } else {
@@ -423,12 +290,9 @@ pub(crate) fn css_style_sheet_owner_rule_getter_callback<'s>(
 
 pub(crate) fn css_style_sheet_type_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "StyleSheet", "type") {
-        return;
-    }
     rv.set(v8str(scope, "text/css").into());
 }
 
@@ -437,9 +301,6 @@ pub(crate) fn css_style_sheet_disabled_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "StyleSheet", "disabled") {
-        return;
-    }
     let disabled = css_style_sheet_disabled(scope, args.this());
     rv.set(v8::Boolean::new(scope, disabled).into());
 }
@@ -449,9 +310,6 @@ pub(crate) fn css_style_sheet_disabled_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "StyleSheet", "disabled") {
-        return;
-    }
     let disabled = args.get(0).boolean_value(scope);
     let change = require_css_style_sheet_live_stylesheet(scope, args.this()).set_disabled(disabled);
     notify_css_style_sheet_runtime_state_change(scope, args.this(), change);
@@ -469,9 +327,6 @@ pub(crate) fn css_style_sheet_owner_node_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "StyleSheet", "ownerNode") {
-        return;
-    }
     if let Some(owner) = css_style_sheet_owner_node(scope, args.this()) {
         rv.set(owner.into());
     } else {
@@ -484,9 +339,6 @@ pub(crate) fn css_style_sheet_parent_style_sheet_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "StyleSheet", "parentStyleSheet") {
-        return;
-    }
     let parent = get_private_value(scope, args.this(), CSS_STYLE_SHEET_OWNER_RULE_SLOT)
         .and_then(|owner_rule| v8::Local::<v8::Object>::try_from(owner_rule).ok())
         .and_then(|owner_rule| owner_rule.get(scope, v8str(scope, "parentStyleSheet").into()));
@@ -501,9 +353,6 @@ pub(crate) fn css_style_sheet_href_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "StyleSheet", "href") {
-        return;
-    }
     if let Some(owner_rule) = get_private_value(scope, args.this(), CSS_STYLE_SHEET_OWNER_RULE_SLOT)
         .and_then(|owner_rule| v8::Local::<v8::Object>::try_from(owner_rule).ok())
         && let Some(href) = owner_rule.get(scope, v8str(scope, "href").into())
@@ -537,16 +386,17 @@ pub(crate) fn css_style_sheet_title_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "StyleSheet", "title") {
-        return;
-    }
     let title = css_style_sheet_owner_node(scope, args.this()).and_then(|owner| {
-        let (host, handle) =
+        let (runtime, handle) =
             crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
                 .ok()?;
-        let dom = unsafe { &*host }.dom_host();
-        let owner = dom.node(handle)?.as_element()?;
-        owner
+        let dom = unsafe { &*runtime }.dom_host();
+        let root = dom.root_node_handle(handle)?;
+        if !dom.node(root)?.is_document() {
+            return None;
+        }
+        dom.node(handle)?
+            .as_element()?
             .attribute("title")
             .filter(|title| !title.is_empty())
             .map(str::to_owned)
@@ -562,20 +412,11 @@ pub(crate) fn css_style_sheet_media_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "StyleSheet", "media") {
-        return;
-    }
     if let Some(list) = get_private_value(scope, args.this(), CSS_STYLE_SHEET_MEDIA_LIST_SLOT) {
         rv.set(list);
         return;
     }
-    let media_text = require_css_style_sheet_live_stylesheet(scope, args.this()).media_text();
-    let list = build_media_list_object(
-        scope,
-        args.this(),
-        &media_text,
-        CSS_MEDIA_LIST_OWNER_STYLE_SHEET,
-    );
+    let list = build_media_list_object(scope, args.this());
     set_private_value(
         scope,
         args.this(),
@@ -590,26 +431,16 @@ pub(crate) fn css_style_sheet_media_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "StyleSheet", "media") {
-        return;
-    }
-    let Some(media_text) =
-        cssom_dom_string_property_value(scope, args.get(0), "CSSStyleSheet", "media")
-    else {
-        return;
-    };
-    sync_style_sheet_media_text(scope, args.this(), &media_text);
+    super::media_list::forward_media_text(scope, &args);
 }
 
 pub(crate) fn css_style_sheet_insert_rule_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = args.this();
-    if !ensure_css_style_sheet_object(scope, this, "CSSStyleSheet", "insertRule") {
-        return;
-    }
+    let this = instance.target();
     if !ensure_css_style_sheet_origin_clean(scope, this, "Cannot access StyleSheet to insertRule") {
         return;
     }
@@ -627,15 +458,13 @@ pub(crate) fn css_style_sheet_insert_rule_callback<'s>(
 
 pub(crate) fn css_style_sheet_delete_rule_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "CSSStyleSheet", "deleteRule") {
-        return;
-    }
     if !ensure_css_style_sheet_origin_clean(
         scope,
-        args.this(),
+        instance.target(),
         "Cannot access StyleSheet to deleteRule",
     ) {
         return;
@@ -644,7 +473,7 @@ pub(crate) fn css_style_sheet_delete_rule_callback<'s>(
         return;
     };
     let index = parsed.index;
-    let this = args.this();
+    let this = instance.target();
     let rules = get_private_value(scope, this, CSS_STYLE_SHEET_RULES_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
     let rules_len = rules
@@ -668,16 +497,14 @@ pub(crate) fn css_style_sheet_delete_rule_callback<'s>(
 
 pub(crate) fn css_style_sheet_remove_rule_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "CSSStyleSheet", "removeRule") {
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<CssStyleSheetRemoveRuleArgs>(scope, &args) else {
         return;
     };
-    let this = args.this();
+    let this = instance.target();
     let rules = css_style_sheet_rules_array(scope, this);
     if parsed.index >= css_rule_list_length(scope, rules) {
         webidl::throw_index_size_error(scope);
@@ -705,19 +532,17 @@ pub(crate) fn css_rule_path_in_parent_style_sheet<'s>(
 
 pub(crate) fn css_style_sheet_add_rule_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "CSSStyleSheet", "addRule") {
-        return;
-    }
     let selector = css_style_sheet_add_rule_string_arg(scope, &args, 0);
     let style = if args.length() > 1 {
         css_style_sheet_add_rule_string_arg(scope, &args, 1)
     } else {
         String::new()
     };
-    let this = args.this();
+    let this = instance.target();
     let rules = css_style_sheet_rules_array(scope, this);
     let index = if args.length() > 2 && !args.get(2).is_undefined() {
         args.get(2).uint32_value(scope).unwrap_or(u32::MAX)
@@ -767,43 +592,6 @@ pub(crate) fn css_style_sheet_selector_namespace_context<'s>(
     }
 }
 
-pub(crate) fn sync_document_adopted_style_sheet_installations<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    host_ptr: *mut crate::native_bridge::PageScriptHost,
-    style_document: crate::document_runtime::DomHandle,
-    sheets: v8::Local<'s, v8::Object>,
-) {
-    if unsafe { &*host_ptr }
-        .dom_host()
-        .node(style_document)
-        .is_none()
-    {
-        return;
-    }
-    let installations = adopted_style_sheet_installations_from_value(scope, sheets.into());
-    unsafe { &mut *host_ptr }
-        .set_document_adopted_style_sheet_installations(style_document, installations);
-    crate::native_bridge::document::sync_document_fonts_for_handle(
-        scope,
-        unsafe { &*host_ptr },
-        style_document,
-    );
-}
-
-pub(crate) fn sync_shadow_root_adopted_style_sheet_installations<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    host_ptr: *mut crate::native_bridge::PageScriptHost,
-    root: crate::document_runtime::DomHandle,
-    sheets: v8::Local<'s, v8::Object>,
-) {
-    if unsafe { &*host_ptr }.dom_host().node(root).is_none() {
-        return;
-    }
-    let installations = adopted_style_sheet_installations_from_value(scope, sheets.into());
-    unsafe { &mut *host_ptr }
-        .set_shadow_root_adopted_style_sheet_installations(root, installations);
-}
-
 pub(crate) fn sync_css_style_sheet_change<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
@@ -843,50 +631,56 @@ fn notify_live_css_style_sheet_change<'s>(
     unsafe { &mut *host_ptr }.note_owner_live_stylesheet_mutation(owner, stylesheet.id());
 }
 
-pub(crate) fn sync_adopted_style_sheet_installations_for_sheet<'s>(
+fn sync_adopted_style_sheet_installations_for_sheet<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
 ) {
+    let Some(owners) = css_style_sheet_adopted_owners(scope, sheet) else {
+        return;
+    };
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    for owner in css_style_sheet_adopted_owners(scope, sheet) {
-        match owner.key {
-            CssStyleSheetAdoptedOwnerKey::Document(document) => {
-                sync_document_adopted_style_sheet_installations(
-                    scope,
-                    host_ptr,
-                    document,
-                    owner.array,
-                );
-            }
-            CssStyleSheetAdoptedOwnerKey::ShadowRoot(root) => {
-                sync_shadow_root_adopted_style_sheet_installations(
-                    scope,
-                    host_ptr,
-                    root,
-                    owner.array,
-                );
-            }
+    // Only sheet mutations need a snapshot of all adopters.
+    let pairs = owners.as_array(scope);
+    for index in (0..pairs.length()).step_by(2) {
+        let Some(handle) = pairs
+            .get_index(scope, index)
+            .and_then(|key| key.uint32_value(scope))
+            .map(|index| DomHandle::new(index as usize))
+        else {
+            continue;
+        };
+        let Some(array) = pairs.get_index(scope, index + 1) else {
+            continue;
+        };
+        let installations = adopted_style_sheet_installations_from_value(scope, array);
+        let host = unsafe { &mut *host_ptr };
+        if host.dom_host().node(handle).is_some_and(Node::is_document) {
+            host.set_document_adopted_style_sheet_installations(handle, installations);
+            crate::native_bridge::document::sync_document_fonts_for_handle(scope, host, handle);
+        } else if host.dom_host().is_shadow_root(handle) {
+            host.set_shadow_root_adopted_style_sheet_installations(handle, installations);
         }
     }
 }
 
 pub(crate) fn css_style_sheet_replace_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<CssStyleSheetReplaceArgs>(scope, &args) else {
         return;
     };
-    if !css_style_sheet_is_constructed(scope, args.this()) {
+    if !css_style_sheet_is_constructed(scope, instance.target()) {
         let promise = rejected_css_style_sheet_not_allowed_promise(scope);
         rv.set(promise.unwrap_or_else(|| v8::undefined(scope).into()));
         return;
     }
-    sync_constructed_css_style_sheet_rules_from_text(scope, args.this(), &parsed.text);
-    sync_css_style_sheet_change(scope, args.this());
+    sync_constructed_css_style_sheet_rules_from_text(scope, instance.target(), &parsed.text);
+    sync_css_style_sheet_change(scope, instance.target());
     match resolved_promise(scope, args.this().into()) {
         Some(promise) => rv.set(v8::Local::<v8::Value>::from(promise)),
         None => rv.set(v8::undefined(scope).into()),
@@ -895,16 +689,14 @@ pub(crate) fn css_style_sheet_replace_callback<'s>(
 
 pub(crate) fn css_style_sheet_replace_sync_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_style_sheet_object(scope, args.this(), "CSSStyleSheet", "replaceSync") {
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<CssStyleSheetReplaceArgs>(scope, &args) else {
         return;
     };
-    if !css_style_sheet_is_constructed(scope, args.this()) {
+    if !css_style_sheet_is_constructed(scope, instance.target()) {
         webidl::throw_dom_exception(
             scope,
             "NotAllowedError",
@@ -912,8 +704,8 @@ pub(crate) fn css_style_sheet_replace_sync_callback<'s>(
         );
         return;
     }
-    sync_constructed_css_style_sheet_rules_from_text(scope, args.this(), &parsed.text);
-    sync_css_style_sheet_change(scope, args.this());
+    sync_constructed_css_style_sheet_rules_from_text(scope, instance.target(), &parsed.text);
+    sync_css_style_sheet_change(scope, instance.target());
     rv.set_undefined();
 }
 
@@ -945,22 +737,6 @@ pub(crate) fn css_style_sheet_base_url<'s>(
         .and_then(|value| value.to_rust_string_lossy(scope).parse().ok())
 }
 
-pub(crate) fn ensure_css_style_sheet_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    interface: &'static str,
-    member: &'static str,
-) -> bool {
-    if web_api_interfaces::CSSStyleSheet::is_instance(scope, object) {
-        return true;
-    }
-    throw_type_error(
-        scope,
-        &format!("Failed to get '{member}' on '{interface}': Illegal invocation."),
-    );
-    false
-}
-
 pub(crate) fn rejected_css_style_sheet_not_allowed_promise<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Value>> {
@@ -971,22 +747,20 @@ pub(crate) fn rejected_css_style_sheet_not_allowed_promise<'s>(
         "NotAllowedError",
         "Cannot replace rules on a non-constructed CSSStyleSheet.",
     );
-    let _ = resolver.reject(scope, reason);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, reason);
     Some(promise.into())
 }
 
 pub(crate) fn style_sheet_list_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_style_sheet_list_object(scope, args.this(), "item") {
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<StyleSheetListItemArgs>(scope, &args) else {
         return;
     };
-    if let Some(value) = args.this().get_index(scope, parsed.index)
+    if let Some(value) = instance.target().get_index(scope, parsed.index)
         && !value.is_undefined()
     {
         rv.set(value);
@@ -997,29 +771,12 @@ pub(crate) fn style_sheet_list_item_callback<'s>(
 
 pub(crate) fn style_sheet_list_length_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_style_sheet_list_object(scope, args.this(), "length") {
-        return;
-    }
-    let length = style_sheet_list_length(scope, args.this());
+    let length = style_sheet_list_length(scope, instance.target());
     rv.set(v8::Integer::new_from_unsigned(scope, length).into());
-}
-
-pub(crate) fn ensure_style_sheet_list_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    member: &'static str,
-) -> bool {
-    if web_api_interfaces::StyleSheetList::is_instance(scope, object) {
-        return true;
-    }
-    throw_type_error(
-        scope,
-        &format!("Failed to get '{member}' on 'StyleSheetList': Illegal invocation."),
-    );
-    false
 }
 
 pub(crate) fn style_sheet_list_length<'s>(
@@ -1081,41 +838,19 @@ pub(crate) fn css_rule_parent_style_sheet_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSRule", "parentStyleSheet") {
-        return;
-    }
     rv.set(
         get_private_value(scope, args.this(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
 }
 
-pub(crate) fn sync_style_sheet_media_text<'s>(
+pub(super) fn set_style_sheet_media<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
-    media_text: &str,
+    media: style::media_queries::MediaList,
 ) {
-    let media_text = normalize_media_query_list(media_text);
-    if let Some(list) = get_private_value(scope, sheet, CSS_STYLE_SHEET_MEDIA_LIST_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        set_media_list_from_text(scope, list, &media_text, false);
-    }
-    let change = require_css_style_sheet_live_stylesheet(scope, sheet).set_media_text(&media_text);
+    let change = require_css_style_sheet_live_stylesheet(scope, sheet).set_media(media);
     notify_css_style_sheet_runtime_state_change(scope, sheet, change);
-}
-
-pub(crate) fn sync_css_style_sheet_media_list_from_owner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    sheet: v8::Local<'s, v8::Object>,
-    media_text: &str,
-) {
-    let media_text = normalize_media_query_list(media_text);
-    if let Some(list) = get_private_value(scope, sheet, CSS_STYLE_SHEET_MEDIA_LIST_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        set_media_list_from_text(scope, list, &media_text, false);
-    }
 }
 
 fn notify_css_style_sheet_runtime_state_change<'s>(
@@ -1144,19 +879,19 @@ fn notify_css_style_sheet_runtime_state_change<'s>(
 
 pub(crate) fn css_import_rule_style_sheet_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !ensure_css_rule_object(scope, args.this(), "CSSImportRule", "styleSheet") {
-        return;
-    }
-    if let Some(sheet) = get_private_value(scope, args.this(), CSS_IMPORT_RULE_STYLE_SHEET_SLOT) {
+    if let Some(sheet) =
+        get_private_value(scope, instance.target(), CSS_IMPORT_RULE_STYLE_SHEET_SLOT)
+    {
         rv.set(sheet);
         return;
     }
 
     let Some(parent_sheet) =
-        get_private_value(scope, args.this(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
+        get_private_value(scope, instance.target(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
         rv.set(v8::null(scope).into());
@@ -1166,10 +901,12 @@ pub(crate) fn css_import_rule_style_sheet_getter_callback<'s>(
         rv.set(v8::null(scope).into());
         return;
     };
-    let Some(rule_lease_id) =
-        private_u64(scope, args.this(), CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT)
-            .and_then(crate::live_stylesheet::StylesheetRuleWrapperLeaseId::from_raw)
-    else {
+    let Some(rule_lease_id) = private_u64(
+        scope,
+        instance.target(),
+        CSS_RULE_NATIVE_WRAPPER_LEASE_ID_SLOT,
+    )
+    .and_then(crate::live_stylesheet::StylesheetRuleWrapperLeaseId::from_raw) else {
         rv.set(v8::null(scope).into());
         return;
     };
@@ -1188,16 +925,15 @@ pub(crate) fn css_import_rule_style_sheet_getter_callback<'s>(
     bind_css_style_sheet_to_live_stylesheet(scope, sheet, stylesheet.clone());
     set_css_style_sheet_href(scope, sheet, stylesheet.base_url());
     set_css_style_sheet_origin_clean(scope, sheet, stylesheet.origin_clean());
-    sync_css_style_sheet_media_list_from_owner(scope, sheet, &stylesheet.media_text());
     set_private_value(
         scope,
         sheet,
         CSS_STYLE_SHEET_OWNER_RULE_SLOT,
-        args.this().into(),
+        instance.target().into(),
     );
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         CSS_IMPORT_RULE_STYLE_SHEET_SLOT,
         sheet.into(),
     );

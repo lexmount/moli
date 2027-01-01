@@ -71,7 +71,6 @@ fn build_detached_character_node<'s>(
         let _ = state.set(scope, v8str(scope, "data").into(), value.into());
         define_detached_state(scope, object, state);
     }
-    install_detached_character_data_instance_properties(scope, object);
     Some(object)
 }
 
@@ -104,7 +103,6 @@ pub(crate) fn build_detached_cdata_section_object<'s>(
         );
         define_detached_state(scope, object, state);
     }
-    install_detached_character_data_instance_properties(scope, object);
     Some(object)
 }
 
@@ -146,6 +144,5 @@ pub(in crate::native_bridge::document) fn build_detached_processing_instruction_
         );
         define_detached_state(scope, object, state);
     }
-    install_detached_processing_instruction_instance_properties(scope, object);
     Some(object)
 }

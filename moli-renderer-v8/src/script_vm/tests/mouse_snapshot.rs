@@ -173,6 +173,32 @@ fn realtime_mouse_selection_respects_page_defaults_and_native_drags() {
 }
 
 #[test]
+fn realtime_mouse_selection_pauses_over_a_user_select_none_gap() {
+    let mut vm = document_mouse_selection_fixture();
+    vm.eval(
+        r#"
+        document.body.style.userSelect = 'none';
+        first.style.userSelect = middle.style.userSelect = 'text';
+        first.style.marginBottom = '60px';
+        "#,
+    )
+    .unwrap();
+
+    selection_mouse(&mut vm, "mousedown", 1.0, 20.0);
+    selection_mouse(&mut vm, "mousemove", 100.0, 55.0);
+    assert_eq!(vm.eval("selection.isCollapsed").unwrap(), "true");
+
+    selection_mouse(&mut vm, "mousemove", 100.0, 20.0);
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one");
+    selection_mouse(&mut vm, "mousemove", 1.0, 55.0);
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one");
+
+    selection_mouse(&mut vm, "mousemove", 100.0, 120.0);
+    selection_mouse(&mut vm, "mouseup", 100.0, 120.0);
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one\ntwo");
+}
+
+#[test]
 fn realtime_mouse_selection_skips_unselectable_text_in_both_paint_and_copy() {
     let mut vm = document_mouse_selection_fixture();
     vm.eval("middle.style.userSelect = 'none'").unwrap();
@@ -303,6 +329,22 @@ fn realtime_mouse_preserves_only_ranges_created_during_focus() {
             "{event} at {x}"
         );
     }
+}
+
+#[test]
+fn borrowed_caret_positions_retain_hit_test_coordinates() {
+    let mut vm = focused_mouse_editor();
+    let result = vm.eval(r#"(() => {
+        const position = document.caretPositionFromPoint(60, 60);
+        const proto = Object.getPrototypeOf(position);
+        if (position.offsetNode !== editor.firstChild || Reflect.get(proto, 'offsetNode', position) !== position.offsetNode ||
+            Reflect.get(proto, 'offset', position) !== position.offset) return 'boundary';
+        const a = position.getClientRect();
+        const b = proto.getClientRect.call(position);
+        if (a === b || a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height) return 'rect';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]

@@ -88,7 +88,7 @@ impl IntrinsicInterfaceRegistry {
         Ok(registry)
     }
 
-    fn validate_size(&self, interface_count: usize) -> Result<()> {
+    pub(super) fn validate_size(&self, interface_count: usize) -> Result<()> {
         let current_count = self.entries.borrow().len();
         if current_count != interface_count {
             return Err(anyhow!(
@@ -100,6 +100,13 @@ impl IntrinsicInterfaceRegistry {
 
     pub(super) const fn realm_kind(&self) -> RealmKind {
         self.realm_kind
+    }
+
+    pub(super) fn is_ready(&self, id: InterfaceId) -> bool {
+        matches!(
+            self.entries.borrow().get(id.index()),
+            Some(RealmInterfaceEntry::Ready)
+        )
     }
 
     pub(super) fn entry(&self, id: InterfaceId) -> Option<Ref<'_, RealmInterfaceEntry>> {

@@ -310,3 +310,75 @@ for(const type of ['beforeinput','input'])target.addEventListener(type, e => {
         ])
     );
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn external_drag_views_hide_payload_until_drop_and_keep_text_default_action() {
+    use crate::runtime::{RendererDragData, RendererDragDataItem};
+    let mut vm = new_rendered_test_vm(
+        "https://external-drag.test/",
+        "<html><body style='margin:0'><input id='target' style='width:200px;height:100px'></body></html>",
+    );
+    vm.eval(r#"
+      globalThis.transfers=[]; globalThis.observations=[];
+      for (const type of ['dragenter','dragover','drop']) target.addEventListener(type,event=>{
+        const dt=event.dataTransfer;
+        observations.push([type,dt.getData('text/plain'),dt.items.length,Array.from(dt.types)]);
+        dt.setData('text/plain','tampered'); dt.clearData();
+        observations.push([dt.getData('text/plain'),transfers.every(old=>old.items.length===0 && old.getData('text/plain')==='')]);
+        transfers.push(dt);
+      }); 'ready'
+    "#).unwrap();
+    let data = RendererDragData {
+        items: vec![RendererDragDataItem {
+            mime_type: "text/plain".to_owned(),
+            data: "external".to_owned(),
+            title: None,
+            base_url: None,
+        }],
+        files: vec![],
+        directories: vec![],
+        drag_operations_mask: 1,
+    };
+    for event in ["dragenter", "dragover", "drop"] {
+        vm.dispatch_drag_event_at_point(10.0, 10.0, event, data.clone(), 0)
+            .unwrap();
+    }
+    assert_eq!(vm.eval("JSON.stringify([observations,target.value,transfers.every(dt=>dt.items.length===0 && dt.types.length===0 && dt.getData('text/plain')==='')])").unwrap(), r#"[[["dragenter","",1,["text/plain"]],["",true],["dragover","",1,["text/plain"]],["",true],["dragover","",1,["text/plain"]],["",true],["drop","external",1,["text/plain"]],["external",true]],"external",true]"#);
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn external_file_drop_uses_backing_store_after_event_view_is_disabled() {
+    use crate::runtime::{RendererDragData, RendererDraggedFile};
+    let mut vm = new_rendered_test_vm(
+        "https://external-file-drag.test/",
+        "<html><body style='margin:0'><input id='target' type='file' style='width:200px;height:100px'></body></html>",
+    );
+    vm.eval(r#"
+      globalThis.saved=null;globalThis.payload=null;globalThis.events=[];
+      target.addEventListener('drop',event=>{
+        saved=event.dataTransfer; payload=saved.items[0];
+        events.push([saved.files.length,payload.getAsFile()===saved.files[0],payload.getAsFile().name]);
+        saved.items.clear(); saved.setData('text/plain','tampered');
+      });
+      target.addEventListener('input',()=>events.push(['input',saved.files.length,saved.items.length]));
+      'ready'
+    "#).unwrap();
+    let data = RendererDragData {
+        items: vec![],
+        files: vec![RendererDraggedFile {
+            bytes: b"contents".to_vec(),
+            mime_type: "text/plain".to_owned(),
+            name: "upload.txt".to_owned(),
+            last_modified: 7.0,
+        }],
+        directories: vec![],
+        drag_operations_mask: 1,
+    };
+    for event in ["dragenter", "dragover", "drop"] {
+        vm.dispatch_drag_event_at_point(10.0, 10.0, event, data.clone(), 0)
+            .unwrap();
+    }
+    assert_eq!(vm.eval("JSON.stringify([events,target.files[0].name,target.files[0].size,saved.files.length,payload.kind,payload.getAsFile()])").unwrap(),r#"[[[1,true,"upload.txt"],["input",0,0]],"upload.txt",8,0,"",null]"#);
+}

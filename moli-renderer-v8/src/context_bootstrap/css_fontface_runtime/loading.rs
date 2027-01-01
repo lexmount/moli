@@ -20,7 +20,7 @@ pub(super) fn load_matching_faces<'s>(
     let resolver = v8::PromiseResolver::new(scope).expect("FontFaceSet.load resolver");
     let promise = resolver.get_promise(scope);
     if faces.length() == 0 {
-        let _ = resolver.resolve(scope, faces.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, faces.into());
         return promise;
     }
     let state = v8::Object::new(scope);
@@ -49,8 +49,10 @@ pub(super) fn load_matching_faces<'s>(
             .get_index(scope, index)
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
             .expect("matched FontFace");
-        if let Some(loaded) = load_font(scope, face) {
-            let _ = loaded.then2(scope, fulfilled, rejected);
+        if let Some(loaded) = load_font(scope, face)
+            && moli_v8_util::js::pending::then2(scope, loaded, fulfilled, rejected).is_err()
+        {
+            return promise;
         }
     }
     promise
@@ -79,7 +81,7 @@ fn query_face_loaded<'s>(
             resolver_from_slot(scope, state, QUERY_RESOLVER).expect("font query resolver");
         let faces = get_private_value(scope, state, QUERY_FACES).expect("font query faces");
         release_query_state(scope, state, resolver);
-        let _ = resolver.resolve(scope, faces);
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, faces);
     }
 }
 
@@ -98,7 +100,7 @@ fn query_face_failed<'s>(
     }
     let resolver = resolver_from_slot(scope, state, QUERY_RESOLVER).expect("font query resolver");
     release_query_state(scope, state, resolver);
-    let _ = resolver.reject(scope, args.get(0));
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, args.get(0));
 }
 
 fn release_query_state<'s>(
@@ -155,38 +157,26 @@ pub(super) fn status<'s>(
         .status()
 }
 
-pub(super) fn new_resource<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    face: v8::Local<'s, v8::Object>,
+pub(super) fn new_resource(
+    descriptor: moli_layout::WebFontFace,
     sources: Vec<moli_css_parse::CssFontSource>,
 ) -> FontFaceLoad {
     let id = NEXT_REGISTRATION.fetch_add(1, Ordering::Relaxed);
-    FontFaceResource::new(
-        format!("js-font-face-{id}"),
-        descriptor(scope, face),
-        sources,
-    )
-}
-
-fn descriptor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    face: v8::Local<'s, v8::Object>,
-) -> moli_layout::WebFontFace {
-    crate::font_loading::script_font_descriptor(
-        &string_slot(scope, face, FONT_FACE_FAMILY_SLOT),
-        &string_slot(scope, face, FONT_FACE_WEIGHT_SLOT),
-        &string_slot(scope, face, FONT_FACE_STRETCH_SLOT),
-        &string_slot(scope, face, FONT_FACE_STYLE_SLOT),
-        &string_slot(scope, face, FONT_FACE_UNICODE_RANGE_SLOT),
-    )
+    FontFaceResource::new(format!("js-font-face-{id}"), descriptor, sources)
 }
 
 pub(super) fn update_descriptor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     face: v8::Local<'s, v8::Object>,
+    family: Option<String>,
 ) {
     let load = super::state::get(scope, face).expect("FontFace has native state");
-    load.borrow_mut().set_descriptor(descriptor(scope, face));
+    let name = family.unwrap_or_else(|| load.borrow().descriptor().family_name().to_owned());
+    let descriptor = super::state::with_descriptors(scope, face, |descriptors| {
+        moli_layout::WebFontFace::new(name).with_font_face_descriptors(&descriptors.native)
+    })
+    .expect("FontFace has native descriptors");
+    load.borrow_mut().set_descriptor(descriptor);
     sync_owners(scope, face);
 }
 
@@ -194,9 +184,10 @@ pub(super) fn initialize<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     face: v8::Local<'s, v8::Object>,
     resource: FontFaceLoad,
+    descriptors: super::state::FaceDescriptors,
     request_context: Option<crate::native_bridge::WindowExecutionContextIdentity>,
 ) {
-    super::state::initialize(scope, face, resource, request_context);
+    super::state::initialize(scope, face, resource, descriptors, request_context);
     publish_state(scope, face);
 }
 
@@ -223,12 +214,12 @@ pub(super) fn loaded_promise<'s>(
     set_private_value(scope, face, FONT_FACE_LOADED_SLOT, promise.into());
     match status {
         FontFaceStatus::Loaded => {
-            let _ = resolver.resolve(scope, face.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, face.into());
         }
         FontFaceStatus::Error => {
             let error = error.expect("native failed font has an error");
             let exception = new_dom_exception_value(scope, error.message, error.name);
-            let _ = resolver.reject(scope, exception);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
         }
         FontFaceStatus::Unloaded | FontFaceStatus::Loading => {
             set_private_value(scope, face, RESOLVER, resolver.into());
@@ -283,13 +274,13 @@ fn settle_loaded_promise<'s>(
     match status {
         FontFaceStatus::Loaded => {
             release_promise_owner(scope, face, resolver);
-            let _ = resolver.resolve(scope, face.into());
+            let _ = moli_v8_util::js::pending::resolve(scope, resolver, face.into());
         }
         FontFaceStatus::Error => {
             let error = error.expect("native failed font has an error");
             let exception = new_dom_exception_value(scope, error.message, error.name);
             release_promise_owner(scope, face, resolver);
-            let _ = resolver.reject(scope, exception);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
         }
         FontFaceStatus::Unloaded | FontFaceStatus::Loading => {}
     }
@@ -464,7 +455,7 @@ fn advance_sources<'s>(
             scope,
             face,
             request_context,
-            &url,
+            url,
             stylesheet_url.as_ref(),
         ) {
             Ok(crate::network_host::FontFaceFetchStart::Pending) => return,

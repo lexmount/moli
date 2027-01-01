@@ -1,6 +1,65 @@
 use super::*;
 
 #[test]
+fn iframe_srcdoc_reads_the_current_unqualified_markup_verbatim() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const doc = document.implementation.createHTMLDocument('');
+        const frame = doc.createElement('iframe');
+        frame.setAttributeNS('urn:test', 'srcdoc', 'other');
+        if (frame.srcdoc !== '') return 'missing';
+        const markup = '<!doctype html>\n<p data-k="&amp;">é 🌿</p>'.repeat(64);
+        frame.setAttributeNS(null, 'srcdoc', markup);
+        if (frame.srcdoc !== markup) return 'markup';
+        frame.setAttributeNS(null, 'srcdoc', '<b>new</b>');
+        if (frame.srcdoc !== '<b>new</b>') return 'replacement';
+        frame.removeAttributeNS(null, 'srcdoc');
+        if (frame.srcdoc !== '' || frame.getAttributeNS('urn:test', 'srcdoc') !== 'other') return 'removed';
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn foreign_element_attribute_mixins_validate_their_own_interfaces() {
+    let mut vm = new_parsed_test_vm(
+        "https://html-foreign-shared-members.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const nodes = [
+    document.createElement('div'),
+    document.createElementNS('http://www.w3.org/2000/svg', 'g'),
+    document.createElementNS('http://www.w3.org/1998/Math/MathML', 'math'),
+  ];
+  const w = frame.contentWindow;
+  for (const [i, C] of [w.HTMLElement, w.SVGElement, w.MathMLElement].entries()) {
+    const right = nodes[i], wrong = nodes[(i + 1) % nodes.length];
+    for (const key of ['dataset', 'autofocus', 'nonce', 'tabIndex']) {
+      const {get, set} = Object.getOwnPropertyDescriptor(C.prototype, key);
+      if (get.call(right) !== right[key]) return 'valid ' + key;
+      for (const fn of [get, set].filter(Boolean)) {
+        try { fn.call(wrong, {valueOf() { throw Error('converted'); }}); return 'accepted ' + key; }
+        catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+      }
+    }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("validate HTMLOrSVGElement mixin accessors per prototype");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn iframe_loading_and_global_keywords_follow_live_attribute_changes() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm
@@ -61,6 +120,37 @@ fn html_reflected_legacy_unsigned_attributes() {
 }
 
 #[test]
+fn marquee_behavior_and_direction_reflect_raw_motion_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://marquee-motion-reflection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.createElement('marquee');
+  for (const [name, value] of [['behavior','AlTeRnAtE'],['direction','LEFT']]) {
+    if (el[name] !== '') return 'missing '+name;
+    el[name]=value;
+    if (el.getAttribute(name)!==value) return 'write '+name;
+    el.setAttribute(name,' unknown ');
+    if (el[name] !== ' unknown ') return 'read '+name;
+    el.removeAttribute(name);
+    if (el[name] !== '') return 'removal';
+    const {set}=Object.getOwnPropertyDescriptor(HTMLMarqueeElement.prototype,name);
+    try {set.call(document.createElement('div'),value); return 'brand';}
+    catch(e) {if (!(e instanceof TypeError)) throw e;}
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("reflect marquee behavior and direction as DOMStrings");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn meta_string_attributes_keep_member_spelling_and_conversion_order() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"
@@ -114,6 +204,45 @@ fn meta_reflection_preserves_namespaced_metadata() {
         })()
     "#).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn borrowed_shared_attribute_accessors_require_the_declaring_html_interface() {
+    let mut vm = new_parsed_test_vm(
+        "https://reflected-legacy-member-owners.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const other = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  let conversions = 0;
+  const input = {toString() { ++conversions; return 'changed'; }};
+  for (const [prop, tags] of [
+    ['name', ['input', 'button', 'select', 'iframe', 'embed', 'textarea']],
+    ['align', ['p', 'div', 'table', 'hr', 'td', 'img', 'input']],
+    ['compact', ['ol', 'ul', 'dl', 'menu', 'dir']],
+  ]) {
+    for (const tag of tags) {
+      const el = document.createElement(tag);
+      const wrong = document.createElement(tag === tags[0] ? tags[1] : tags[0]);
+      const proto = Object.getPrototypeOf(other.document.createElement(tag));
+      const {get, set} = Object.getOwnPropertyDescriptor(proto, prop);
+      set.call(el, 'yes');
+      if (get.call(el) !== (prop === 'compact' ? true : 'yes')) return tag + ' positive';
+      for (const fn of [get, set]) {
+        try { fn.call(wrong, input); return tag + '.' + prop; }
+        catch (e) { if (!(e instanceof other.TypeError)) throw e; }
+      }
+    }
+  }
+  return conversions === 0 ? 'ok' : 'converted';
+})()
+"##,
+        )
+        .expect("check owners of shared name, align and compact accessors");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -399,6 +528,126 @@ fn frame_legacy_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn interest_invoker_links_resolve_ids_and_keep_explicit_element_references() {
+    let mut vm = new_parsed_test_vm(
+        "https://interest-invoker-hyperlink-owners.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const target=document.createElement('div');
+  target.id='target';
+  const other=document.createElement('div');
+  document.body.append(target,other);
+  for (const el of [document.createElement('a'), document.createElement('area'),
+                    document.createElementNS('http://www.w3.org/2000/svg','a'), document.createElement('button')]) {
+    document.body.append(el);
+    el.setAttribute('interestfor','target');
+    if (el.interestForElement!==target) return 'lookup '+el.localName;
+    el.interestForElement=other;
+    if (el.interestForElement!==other || el.getAttribute('interestfor')!=='') return 'explicit';
+    try { el.interestForElement={}; return 'conversion'; }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+    el.interestForElement=null;
+    if (el.interestForElement!==null || el.hasAttribute('interestfor')) return 'clear';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose interestForElement on HTML and SVG hyperlinks");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn ping_lists_preserve_raw_tokens_and_distinguish_attribute_namespaces() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        for (const link of [document.createElement('a'), document.createElement('area'),
+                            document.createElementNS('http://www.w3.org/2000/svg', 'a')]) {
+            link.setAttributeNS('urn:test', 'ping', 'other');
+            if (link.ping !== '') return 'foreign';
+            link.ping = './a  \ud800\t../b';
+            const expected = './a  \ufffd\t../b';
+            if (link.ping !== expected || link.getAttributeNS(null, 'ping') !== expected) return 'tokens';
+            if (link.getAttributeNS('urn:test', 'ping') !== 'other') return 'namespace';
+            const marker = {};
+            try { link.ping = { toString() { throw marker; } }; return 'accepted'; }
+            catch (error) { if (error !== marker || link.ping !== expected) return 'exception'; }
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn details_open_reflection_respects_group_exclusivity_and_presence() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const first = document.createElement('details');
+        const second = document.createElement('details');
+        first.name = second.name = 'group';
+        document.body.append(first, second);
+        first.setAttributeNS('urn:test', 'open', 'foreign');
+        if (first.open) return 'namespace';
+        first.open = 'false';
+        if (!first.open || first.getAttributeNS(null, 'open') !== '') return 'presence';
+        second.open = true;
+        if (first.open || !second.open) return 'exclusivity';
+        first.name = 'other';
+        first.open = true;
+        if (!first.open || !second.open) return 'independent';
+        first.name = 'group';
+        if (first.open || !second.open) return 'rename';
+        second.open = 0;
+        if (second.hasAttribute('open') || first.getAttributeNS('urn:test', 'open') !== 'foreign')
+            return 'removal';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn preload_link_image_sizes_round_trips_independently_from_the_source_set() {
+    let mut vm = new_parsed_test_vm(
+        "https://link-image-sizes-reflection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const link = document.createElement('link');
+  if (link.imageSizes !== '') return 'absent';
+  link.rel='preload';
+  link.as='image';
+  link.imageSrcset='small.png 300w, large.png 900w';
+  link.imageSizes={toString(){return '(width <= 600px) 100vw, 40vw';}};
+  if (link.getAttribute('imagesizes') !== '(width <= 600px) 100vw, 40vw') return 'write';
+  link.setAttribute('imagesizes','  auto, 25vw ');
+  if (link.imageSizes !== '  auto, 25vw ') return 'read';
+  link.removeAttribute('imagesizes');
+  if (link.imageSizes !== '' || link.imageSrcset !== 'small.png 300w, large.png 900w') return 'separation';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose imageSizes on responsive preload links");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn link_image_srcset_reflects_candidates_as_a_usv_string() {
     let mut vm = new_storage_html_test_vm("https://link-image-srcset.test/");
     let result = vm.eval(r##"
@@ -526,6 +775,47 @@ fn resource_legacy_accessors_live_on_owner_prototypes() {
         )
         .expect("resource legacy owner prototype accessors should evaluate");
 
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn input_and_embed_reflect_unsigned_spacing_on_their_own_prototypes() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const input = document.createElement("input");
+              const embed = document.createElement("embed");
+              for (const [element, other] of [[input, embed], [embed, input]]) {
+                for (const name of ["hspace", "vspace"]) {
+                  const { get, set } = Object.getOwnPropertyDescriptor(element.constructor.prototype, name);
+                  if (element[name] !== 0) return "missing attribute";
+                  element.setAttribute(name, " +42px");
+                  if (element[name] !== 42) return "parse";
+                  element[name] = 7.5;
+                  if (element.getAttribute(name) !== "7" || Object.hasOwn(element, name)) return "write";
+                  element.removeAttribute(name);
+                  if (element[name] !== 0) return "remove";
+                  element[name] = 0x80000000;
+                  if (element.getAttribute(name) !== "0") return "overflow";
+
+                  const value = { valueOf() { throw new Error("converted before receiver check"); } };
+                  for (const accessor of [get, set]) {
+                    try {
+                      accessor.call(other, value);
+                      return "wrong receiver accepted";
+                    } catch (e) {
+                      if (!(e instanceof TypeError)) throw e;
+                    }
+                  }
+                }
+              }
+              return "ok";
+            })()
+            "#,
+        )
+        .expect("input and embed spacing reflection should evaluate");
     assert_eq!(result, "ok");
 }
 
@@ -1097,6 +1387,7 @@ fn html_media_element_accessors_reject_incompatible_receivers() {
     }
   }
 
+  globalThis.pendingPlayRejections = mediaBadReceivers.length;
   const mediaMethods = {
     play: [],
     pause: [],
@@ -1110,6 +1401,14 @@ fn html_media_element_accessors_reject_incompatible_receivers() {
     method.call(audio, ...args);
     method.call(video, ...args);
     for (const receiver of mediaBadReceivers) {
+      if (name === "play") {
+        const promise = method.call(receiver);
+        assert(promise instanceof Promise, "play method promise");
+        promise.catch(error => {
+          if (error instanceof TypeError) --pendingPlayRejections;
+        });
+        continue;
+      }
       assert(throwsTypeError(() => method.call(receiver, ...args)), `${name} method receiver`);
     }
   }
@@ -1142,6 +1441,7 @@ fn html_media_element_accessors_reject_incompatible_receivers() {
         .expect("HTML media element receiver brand checks should evaluate");
 
     assert_eq!(result, "ok");
+    assert_eq!(vm.eval("pendingPlayRejections").unwrap(), "0");
 }
 
 #[test]
@@ -1175,6 +1475,7 @@ fn specialized_structural_accessors_live_on_owner_prototypes() {
                 ["shadowRootDelegatesFocus", true],
                 ["shadowRootClonable", true],
                 ["shadowRootSerializable", true],
+                ["shadowRootReferenceTarget", true],
                 ["shadowRootCustomElementRegistry", true],
                 ["shadowRootSlotAssignment", true],
                 ["shadowRootAdoptedStyleSheets", true]
@@ -1868,6 +2169,35 @@ fn table_cell_span_writes_preserve_values_outside_the_getter_limits() {
             return 'ok';
         })()
     "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn detached_image_dimensions_parse_unsigned_prefixes_and_html_whitespace() {
+    let mut vm = new_parsed_test_vm(
+        "https://image-dimension-integer-prefix.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const input=document.createElement('input');
+  input.type='image';
+  for (const el of [new Image(), input]) {
+    for (const [raw, n] of [[' \t+12.5px',12],['50%',50],['4猫',4],['33e3',33],
+                             ['-2',0],['\v65',0],['\u00a07',0],['4294967296',0]]) {
+      for (const name of ['width','height']) {
+        el.setAttribute(name,raw);
+        if (el[name]!==n || el.getAttribute(name)!==raw) return name+' '+raw;
+      }
+    }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("parse HTML integer prefixes in image dimensions");
     assert_eq!(result, "ok");
 }
 

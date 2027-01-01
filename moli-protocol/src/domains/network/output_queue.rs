@@ -3046,20 +3046,15 @@ impl TargetNetworkOutputQueue {
         index: usize,
         body: &SubresourceBodyFinished,
     ) -> bool {
-        let Some(request) = self
-            .staged_subresource_requests
-            .get(&body.handle())
-            .cloned()
-        else {
+        // The terminal owns the snapshots until delivery. Only the completed
+        // handle is needed to reject late or repeated observations.
+        let Some(request) = self.staged_subresource_requests.remove(&body.handle()) else {
             return false;
         };
         if !self.completed_subresource_handles.insert(body.handle()) {
             return false;
         }
-        let response = self
-            .staged_subresource_responses
-            .get(&body.handle())
-            .cloned();
+        let response = self.staged_subresource_responses.remove(&body.handle());
         let delivery_order_index = self.next_delivery_order_index();
         let output = TargetSubresourceBodyFinishedOutput::from_page_body_finished(
             delivery_order_index,
@@ -3565,14 +3560,16 @@ mod tests {
         append_concrete_items_for_test(&mut output_queue, &items, "LOADER-1");
         assert_eq!(output_queue.subresource_record_count(), 3);
 
-        let staged_request = output_queue
-            .staged_subresource_requests
-            .get(&handle)
-            .expect("request should remain staged");
-        let staged_response = output_queue
-            .staged_subresource_responses
-            .get(&handle)
-            .expect("response should remain staged");
+        assert!(
+            !output_queue
+                .staged_subresource_requests
+                .contains_key(&handle)
+        );
+        assert!(
+            !output_queue
+                .staged_subresource_responses
+                .contains_key(&handle)
+        );
         let request_output = match output_queue.delivery_outputs.outputs[0].output() {
             TargetNetworkDeliveryOutput::Subresource(output) => match output.as_ref() {
                 TargetSubresourcePlanOutput::RequestStarted(output) => output,
@@ -3600,15 +3597,13 @@ mod tests {
                 panic!("third output should be a subresource")
             }
         };
-        assert!(Arc::ptr_eq(staged_request, request_output));
-        assert!(Arc::ptr_eq(staged_request, &response_output.request));
-        assert!(Arc::ptr_eq(staged_request, &body_output.request));
-        assert!(Arc::ptr_eq(staged_response, response_output));
+        assert!(Arc::ptr_eq(request_output, &response_output.request));
+        assert!(Arc::ptr_eq(request_output, &body_output.request));
         assert!(
             body_output
                 .response
                 .as_ref()
-                .is_some_and(|response| Arc::ptr_eq(staged_response, response))
+                .is_some_and(|response| Arc::ptr_eq(response_output, response))
         );
 
         let activity = PendingSubresourceNetworkActivity::from_sessions(vec![
@@ -3674,7 +3669,7 @@ mod tests {
             request_url.clone(),
             "PATCH".to_owned(),
             vec![("x-test".to_owned(), "yes".to_owned())].into(),
-            Some("payload".to_owned()),
+            Some("payload".into()),
             SubresourceResourceType::Fetch,
             SubresourceRequestInitiatorType::Script,
             None,
@@ -4238,7 +4233,6 @@ mod tests {
                 method: "GET".to_owned(),
                 headers: request_headers.into(),
                 body: None,
-                body_bytes: None,
                 load_metadata: None,
                 cookie_report: None,
             },

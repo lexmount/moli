@@ -95,7 +95,6 @@ impl PageScriptHost {
                 scrollbars_hidden: self.scrollbars_hidden,
             },
             source_dom_version: self.dom_host().dom_version(),
-            animation_revision: state.animation_revision.get(),
             animation_sample,
         })
     }
@@ -106,7 +105,20 @@ impl PageScriptHost {
         frame: Option<DomHandle>,
         context: ScreenLayoutContext,
     ) -> DocumentLayoutInputs {
+        let sample = self.document_animation_sample(document, context.animation_sample);
+        self.screen_document_inputs_at(document, frame, context, sample)
+    }
+
+    fn screen_document_inputs_at(
+        &self,
+        document: DomHandle,
+        frame: Option<DomHandle>,
+        context: ScreenLayoutContext,
+        animation_sample: Option<Instant>,
+    ) -> DocumentLayoutInputs {
         let scope = frame.map_or(OwnerDispatchScope::Top, OwnerDispatchScope::Child);
+        let layout = self.document_layout_state.borrow();
+        let slot = layout.document_layout(document, context.document);
         DocumentLayoutInputs {
             document,
             frame,
@@ -120,31 +132,32 @@ impl PageScriptHost {
                 stylesheets: self
                     .style_engine
                     .source_set_generation_for_document(document),
-                resources: self
-                    .document_layout_state
-                    .borrow()
-                    .layout_resource_revision(document, self.document_handle()),
+                resources: slot.map_or(0, |slot| slot.resource_revision),
                 environment: context.environment,
-                animation_revision: context.animation_revision,
-                animation_sample: context.animation_sample,
+                animation_revision: slot.map_or(0, |slot| slot.animation_revision),
+                animation_sample,
             },
         }
+    }
+
+    fn screen_capture_documents(
+        &self,
+        main: DomHandle,
+    ) -> impl Iterator<Item = (DomHandle, Option<DomHandle>)> + '_ {
+        std::iter::once((main, None)).chain(
+            self.child_browsing_context_handles_in_document_order()
+                .into_iter()
+                .filter_map(|frame| Some((self.screen_child_document(frame)?, Some(frame)))),
+        )
     }
 
     pub(super) fn screen_capture_inputs(
         &self,
         context: ScreenLayoutContext,
     ) -> Vec<DocumentLayoutInputs> {
-        let mut documents = vec![self.screen_document_inputs(context.document, None, context)];
-        documents.extend(
-            self.child_browsing_context_handles_in_document_order()
-                .into_iter()
-                .filter_map(|frame| {
-                    let document = self.screen_child_document(frame)?;
-                    Some(self.screen_document_inputs(document, Some(frame), context))
-                }),
-        );
-        documents
+        self.screen_capture_documents(context.document)
+            .map(|(document, frame)| self.screen_document_inputs(document, frame, context))
+            .collect()
     }
 
     fn screen_child_document(&self, frame: DomHandle) -> Option<DomHandle> {
@@ -159,12 +172,19 @@ impl PageScriptHost {
         context: ScreenLayoutContext,
         inputs: &[DocumentLayoutInputs],
     ) -> bool {
+        // Style resolution can start or cancel transitions during this pass.
+        // Keep the captured sample for each document and recheck its live revisions.
         matches!(self.screen_layout_context(state, context.animation_sample), Ok(current) if current == context)
             && inputs.iter().all(|input| {
                 input
                     .frame
                     .is_none_or(|frame| self.screen_child_document(frame) == Some(input.document))
-                    && self.screen_document_inputs(input.document, input.frame, context) == *input
+                    && self.screen_document_inputs_at(
+                        input.document,
+                        input.frame,
+                        context,
+                        input.revisions.animation_sample,
+                    ) == *input
             })
     }
 
@@ -303,12 +323,20 @@ impl PageScriptHost {
             {
                 return None;
             }
-            // Read tracked damage directly when a DOM edit has changed the revision.
-            layout.latest_layout.main().is_some_and(|member| {
-                member
-                    .revisions
-                    .is_some_and(|old| old.dom == input.revisions.dom)
-            })
+            // A style attribute edit also advances the DOM revision. Give
+            // it the same style validation as a full geometry query before
+            // resorting to numeric layout. Edits inside an inline SVG can
+            // also reuse the outer layout after checking their scope.
+            (style_dirty
+                && self
+                    .dom_host()
+                    .tracked_layout_changes_allow_projection(document))
+                || layout.latest_layout.main().is_some_and(|member| {
+                    member.tree.has_svg_viewports()
+                        || member
+                            .revisions
+                            .is_some_and(|old| old.dom == input.revisions.dom)
+                })
         } else {
             true
         };
@@ -339,7 +367,10 @@ impl PageScriptHost {
                 numeric_only,
             );
         }
-        if reuse.is_ok() {
+        if let Ok(action) = reuse {
+            if matches!(action, ScreenReuse::Projection) {
+                self.clamp_screen_scroll_positions(document);
+            }
             return None;
         }
         if !style_dirty {
@@ -513,61 +544,64 @@ impl PageScriptHost {
                     retained_embedded_boxes += pass.metrics().retained_box_count;
                 }
                 update.images.extend(pass.take_css_image_references());
-                let mut pass = match pass.into_update() {
-                    Ok(pass) => pass,
+                // Style resolution may start or cancel the last animation in
+                // this document. Both publication paths reflect the resulting
+                // sample. Keep the original inputs for source validation.
+                let mut input = input;
+                input.revisions.animation_sample =
+                    self.document_animation_sample(document, self.animation_layout_sample());
+                match pass.into_update() {
                     Err(patch) => {
-                        // Only the main Document without embedded placements
-                        // can defer ownership transfer until publication.
+                        // Frame membership is stable. Traverse it below using
+                        // the new owner sizes and each child's own dirty input.
                         debug_assert!(frame.is_none());
-                        // Resolving styles in this pass can start or reverse a
-                        // transition. The patch already reflects this sample.
-                        // Leave the original inputs intact for source validation.
-                        let mut input = input;
-                        input.revisions.animation_sample = self.animation_layout_sample();
+                        update.frame_placements_changed |= patch.frame_placements_changed();
                         update.fragments = Some((input, patch));
-                        continue;
                     }
-                };
-                let work = pass.take_retained_layout();
-                let publication = DocumentLayoutPublication::new(
-                    frame,
-                    input.owner(),
-                    pass.into_tree(),
-                    work,
-                    Some(input.revisions),
-                );
-                let member = &publication.geometry;
-                let layout = self.document_layout_state.borrow();
-                let old = layout.latest_layout.get(document);
-                update.frame_placements_changed |= old.is_none()
-                    || old.is_some_and(|old| old.embedded_frames().next().is_some())
-                    || member.tree.embedded_frames().next().is_some();
-                if update.visible.is_none()
-                    && let Some(old) = old
-                    && old.embedded_frames().next().is_some()
-                {
-                    let placed: HashSet<_> = member
-                        .tree
-                        .embedded_frames()
-                        .map(|placement| placement.source)
-                        .collect();
-                    for lost in old
-                        .embedded_frames()
-                        .filter(|old| !placed.contains(&old.source))
-                    {
-                        if self.dom_host().owner_document_handle(lost.source) == Some(document)
-                            && let Some(child) =
-                                self.child_browsing_context_document_handle(lost.source)
+                    Ok(mut pass) => {
+                        let work = pass.take_retained_layout();
+                        let publication = DocumentLayoutPublication::new(
+                            frame,
+                            input.owner(),
+                            pass.into_tree(),
+                            work,
+                            Some(input.revisions),
+                        );
+                        let member = &publication.geometry;
+                        let layout = self.document_layout_state.borrow();
+                        let old = layout.latest_layout.get(document);
+                        update.frame_placements_changed |= old.is_none()
+                            || old.is_some_and(|old| old.embedded_frames().next().is_some())
+                            || member.tree.embedded_frames().next().is_some();
+                        if update.visible.is_none()
+                            && let Some(old) = old
+                            && old.embedded_frames().next().is_some()
                         {
-                            self.retire_screen_subtree(
-                                &layout.latest_layout,
-                                child,
-                                &mut update.retired,
-                            );
+                            let placed: HashSet<_> = member
+                                .tree
+                                .embedded_frames()
+                                .map(|placement| placement.source)
+                                .collect();
+                            for lost in old
+                                .embedded_frames()
+                                .filter(|old| !placed.contains(&old.source))
+                            {
+                                if self.dom_host().owner_document_handle(lost.source)
+                                    == Some(document)
+                                    && let Some(child) =
+                                        self.child_browsing_context_document_handle(lost.source)
+                                {
+                                    self.retire_screen_subtree(
+                                        &layout.latest_layout,
+                                        child,
+                                        &mut update.retired,
+                                    );
+                                }
+                            }
                         }
+                        update.documents.insert(document, publication);
                     }
                 }
-                update.documents.insert(document, publication);
             }
             let layout = self.document_layout_state.borrow();
             let member = update
@@ -579,11 +613,14 @@ impl PageScriptHost {
             if update_style.is_none() && frame.is_some() {
                 retained_embedded_boxes += member.retention.box_count;
             }
+            let patch = update.fragments.as_ref().filter(|_| frame.is_none());
             let child = |placement: &moli_layout::FrozenEmbeddedFrame<DomHandle>| {
                 Some(ScreenDocument {
                     document: self.screen_child_document(placement.source)?,
                     frame: Some(placement.source),
-                    viewport: placement.viewport,
+                    viewport: patch.map_or(placement.viewport, |(_, edit)| {
+                        edit.frame_viewport(placement)
+                    }),
                     depth: depth + 1,
                 })
             };
@@ -646,7 +683,13 @@ impl PageScriptHost {
         let state = self.realtime_layout_state.as_ref().ok_or_else(|| {
             LayoutError::source_contract("screen layout", "layout policy changed during pass")
         })?;
-        if pass.viewport != context.viewport || self.screen_capture_inputs(context) != documents {
+        // A full capture also needs the same documents in the same order.
+        // publish_screen_update validates their individual inputs.
+        if pass.viewport != context.viewport
+            || !self
+                .screen_capture_documents(context.document)
+                .eq(documents.iter().map(|input| (input.document, input.frame)))
+        {
             return Err(screen_source_changed());
         }
         let main = documents[0];
@@ -741,12 +784,14 @@ impl PageScriptHost {
             let layout = self.document_layout_state.borrow();
             // The retention budget covers every retained tree, including
             // Documents whose inputs a scoped read does not inspect.
-            let mut retention = update
-                .documents
-                .values()
-                .fold(LayoutTreeRetentionMetrics::default(), |total, member| {
-                    total.combined(member.geometry.retention)
-                });
+            let mut retention = LayoutTreeRetentionMetrics::default();
+            for publication in update.documents.values() {
+                let member = &publication.geometry;
+                retention = retention.combined(member.retention);
+                sampled_animation |= member
+                    .revisions
+                    .is_some_and(|revisions| revisions.animation_sample.is_some());
+            }
             for (document, member) in layout.latest_layout.members() {
                 if is_retired(document) {
                     retired_geometry = true;
@@ -791,13 +836,15 @@ impl PageScriptHost {
             }
         }
         let mut scroll_changed = false;
+        let mut published = SmallVec::<[DomHandle; 4]>::new();
         {
             let mut layout = self.document_layout_state.borrow_mut();
             for document in scrolled {
                 if let Some(member) = layout.latest_layout.member_mut(document) {
-                    scroll_changed |= member.tree.refresh_scroll_projection(|source| {
-                        crate::layout_renderer::native_scroll_offset(self.dom_host(), source)
-                    })? == ScrollProjectionRefresh::Changed;
+                    scroll_changed |= member
+                        .tree
+                        .refresh_scroll_projection(|source| self.layout_scroll_offset(source))?
+                        == ScrollProjectionRefresh::Changed;
                 }
             }
             if let Some((input, patch)) = update.fragments {
@@ -823,6 +870,7 @@ impl PageScriptHost {
                 );
             }
             if changes_geometry {
+                published.extend(update.documents.keys().copied());
                 layout.latest_layout.apply_updates(
                     context.document,
                     update.documents,
@@ -846,6 +894,9 @@ impl PageScriptHost {
             }
         }
         if changes_geometry {
+            for document in published {
+                self.clamp_screen_scroll_positions(document);
+            }
             // Removing a rootless or hidden Document can also remove existing
             // cross-frame geometry, even when the parent did not need solving.
             self.finish_layout_geometry_publication(
@@ -885,7 +936,7 @@ impl PageScriptHost {
     ) -> anyhow::Result<ScreenReuse> {
         ensure!(input.revisions.permits_reuse(), "untracked_inputs");
         let document = input.document;
-        let (old, can_project) = {
+        let (old, can_project, has_svg) = {
             let layout = self.document_layout_state.borrow();
             if layout
                 .latest_layout
@@ -910,17 +961,30 @@ impl PageScriptHost {
                 bail!("missing_paint");
             }
             let old = member.revisions.context("missing_revisions")?;
-            let can_project = document == self.document_handle()
-                && self.child_browsing_contexts.is_empty()
-                && layout.has_reusable_layout();
-            (old, can_project)
+            let can_project = document == self.document_handle() && layout.has_reusable_layout();
+            (old, can_project, member.tree.has_svg_viewports())
         };
-        let resample = old.animation_sample != input.revisions.animation_sample
-            || old.animation_revision != input.revisions.animation_revision;
+        let clock_changed = old.animation_sample != input.revisions.animation_sample;
+        let resample =
+            clock_changed || old.animation_revision != input.revisions.animation_revision;
         if !style_dirty && old == input.revisions {
             return Ok(ScreenReuse::Current);
         }
         let host = self.dom_host();
+        if can_project
+            && has_svg
+            && old.dom != input.revisions.dom
+            && (DocumentLayoutRevisions {
+                dom: input.revisions.dom,
+                ..old
+            }) == input.revisions
+            && self.refresh_inline_svg_contents(input, viewport).is_some()
+        {
+            self.style_engine.consume_screen_style_work(document);
+            host.track_layout_changes(Some(document));
+            self.clear_layout_rect_cache();
+            return Ok(ScreenReuse::Projection);
+        }
         let tracked_changes = can_project && host.tracked_layout_changes_allow_projection(document);
         if old != input.revisions {
             ensure!(can_project && (style_dirty || resample), "document_inputs");
@@ -946,9 +1010,11 @@ impl PageScriptHost {
                 "untracked_changes"
             );
         }
-        let action = self.refresh_screen_document_styles(document, can_project, resample)?;
+        let action =
+            self.refresh_screen_document_styles(document, can_project, resample, clock_changed)?;
         // Resolving a changed style can itself start or finish a transition.
-        let animation_sample = self.animation_layout_sample();
+        let animation_sample =
+            self.document_animation_sample(document, self.animation_layout_sample());
         if let Some(member) = self
             .document_layout_state
             .borrow_mut()
@@ -965,9 +1031,53 @@ impl PageScriptHost {
             self.dom_host().track_layout_changes(Some(document));
         }
         if resample {
+            // A paint-only animation sample can change pixels without a DOM
+            // edit or a new projection. Publish it to screen consumers too.
+            if matches!(action, ScreenReuse::Paint) {
+                self.document_layout_state
+                    .borrow_mut()
+                    .mark_visual_state_dirty();
+            }
             self.note_realtime_animation_sample();
         }
         Ok(action)
+    }
+
+    fn refresh_inline_svg_contents(
+        &self,
+        input: DocumentLayoutInputs,
+        viewport: LayoutViewport,
+    ) -> Option<()> {
+        let root = input.root?;
+        let host = self.dom_host();
+        let mut targets = host.tracked_layout_targets(input.document)?;
+        let &(first, _) = targets.first()?;
+        if !std::iter::successors(host.flat_tree_parent(first), |&n| host.flat_tree_parent(n))
+            .any(|n| host.svg_element(n).is_some())
+        {
+            return None;
+        }
+        // A text node added and replaced between two reads can already be
+        // detached. Its parent's child list was tracked independently.
+        targets.retain(|&(node, change)| {
+            change != super::LayoutTargetChange::Subtree
+                || !host.node(node).is_some_and(|n| n.is_text())
+                || host.is_connected(node)
+        });
+        let (source, changes) = {
+            let layout = self.document_layout_state.borrow();
+            let work = layout.latest_layout.work(input.document)?;
+            crate::layout_renderer::inline_svg_update_source(self, root, viewport, targets, work)?
+        };
+        let mut layout = self.document_layout_state.borrow_mut();
+        let (member, work) = layout.latest_layout.main.publication_with_work_mut()?;
+        if !work?.refresh_inline_svg_contents(&mut member.tree, &source, &changes) {
+            return None;
+        }
+        member.revisions = Some(input.revisions);
+        member.retention = member.tree.retention_metrics();
+        layout.mark_visual_state_dirty();
+        Some(())
     }
 
     fn refresh_screen_document_styles(
@@ -975,6 +1085,7 @@ impl PageScriptHost {
         document: DomHandle,
         can_project: bool,
         resample: bool,
+        clock_changed: bool,
     ) -> anyhow::Result<ScreenReuse> {
         let supported_damage = if can_project {
             ServoRestyleDamage::RECALCULATE_OVERFLOW
@@ -1011,7 +1122,16 @@ impl PageScriptHost {
             let changes = host
                 .tracked_layout_targets(document)
                 .context("untracked_sample")?;
-            targets.extend(self.animation_service().ticking_targets());
+            // Commands at the current sample already identified their
+            // targets. Only advancing time requires looking at other effects.
+            if clock_changed {
+                targets.extend(
+                    self.animation_service()
+                        .ticking_targets()
+                        .into_iter()
+                        .filter(|&node| host.is_connected(node)),
+                );
+            }
             targets.extend(changes.into_iter().filter_map(|(node, change)| {
                 (change != super::LayoutTargetChange::Scroll).then_some(node)
             }));
@@ -1070,9 +1190,7 @@ impl PageScriptHost {
             }
             self.document_layout_state
                 .borrow_mut()
-                .refresh_screen_styles(styles, resolver, |source| {
-                    crate::layout_renderer::native_scroll_offset(host, source)
-                })
+                .refresh_screen_styles(styles, resolver, |source| self.layout_scroll_offset(source))
         })?;
         if reprojected {
             self.clear_layout_rect_cache();

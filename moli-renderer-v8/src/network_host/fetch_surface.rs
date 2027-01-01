@@ -50,14 +50,14 @@ struct RequestCloneShellDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Request, enumerable)]
+#[webapi(interface = web_api_interfaces::Request, enumerable, signature)]
 struct RequestTemplateMethodsDeclaration {
     #[webapi(method = "clone", length = 0, resolved_callback = request_clone_callback)]
     clone: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Response, enumerable)]
+#[webapi(interface = web_api_interfaces::Response, enumerable, signature)]
 struct ResponseTemplateMethodsDeclaration {
     #[webapi(static_method = "error", length = 0, callback = response_static_error_callback)]
     error: (),
@@ -77,7 +77,7 @@ struct ResponseTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Request, enumerable)]
+#[webapi(interface = web_api_interfaces::Request, enumerable, signature)]
 struct RequestSlotAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = request_slot_attribute_getter_callback, data = callback_data_index_value(scope, 0))]
     method: (),
@@ -118,7 +118,7 @@ struct RequestSlotAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Response, enumerable)]
+#[webapi(interface = web_api_interfaces::Response, enumerable, signature)]
 struct ResponseSlotAccessorsDeclaration {
     #[webapi(accessor_property, name = "type", resolved_getter = response_slot_attribute_getter_callback, data = callback_data_index_value(scope, 18))]
     response_type: (),
@@ -748,7 +748,7 @@ pub(in crate::network_host) fn new_abort_signal_for_request<'s>(
     let ctor =
         crate::context_bootstrap::ensure_intrinsic_interface_constructor(scope, "AbortController")
             .ok()?;
-    let controller = ctor.new_instance(scope, &[])?;
+    let controller = moli_v8_util::js::pending::construct(scope, ctor, &[]).ok()?;
     controller.get(scope, v8str(scope, "signal").into())
 }
 
@@ -767,7 +767,7 @@ pub(in crate::network_host) fn new_abort_signal_for_request_with_source<'s>(
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
     let signals = v8::Array::new(scope, 1);
     let _ = signals.set_index(scope, 0, source.into());
-    any.call(scope, abort_signal_ctor.into(), &[signals.into()])
+    moli_v8_util::js::pending::call(scope, any, abort_signal_ctor.into(), &[signals.into()]).ok()
 }
 
 pub(crate) fn install_request_bindings(

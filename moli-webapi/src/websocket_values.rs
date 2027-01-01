@@ -1,6 +1,6 @@
 //! WebSocket dictionaries and error values; sockets and transport stay with the host.
 use crate::dom_exception::initialize_websocket_error;
-use crate::events::fallback::PlainEventDeclaration;
+use crate::events::fallback::new_plain_event;
 use moli_v8_util::{throw_type_error, v8_string, v8str};
 use moli_webapi_declare::WebApiObject;
 use moli_webidl as webidl;
@@ -153,14 +153,12 @@ pub fn new_websocket_simple_event<'s>(
         .get(scope, v8str(scope, "Event").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
         && let Some(event_type) = v8_string(scope, event_type)
-        && let Some(event) = ctor.new_instance(scope, &[event_type.into()])
+        && let Ok(event) = moli_v8_util::js::pending::construct(scope, ctor, &[event_type.into()])
     {
         return event;
     }
     let event_type = v8_string(scope, event_type).expect("WebSocket event type should allocate");
-    PlainEventDeclaration::new(event_type)
-        .bind(scope)
-        .expect("WebSocket simple event fallback declaration should bind")
+    new_plain_event(scope, event_type).expect("WebSocket simple event fallback should bind")
 }
 
 pub fn new_websocket_close_event<'s>(
@@ -179,7 +177,12 @@ pub fn new_websocket_close_event<'s>(
         let init = WebSocketCloseEventInitDeclaration::new(code, reason, was_clean)
             .bind(scope)
             .ok()?;
-        return ctor.new_instance(scope, &[event_type.into(), init.into()]);
+        return moli_v8_util::js::pending::construct(
+            scope,
+            ctor,
+            &[event_type.into(), init.into()],
+        )
+        .ok();
     }
     let event = new_websocket_simple_event(scope, "close");
     WebSocketCloseEventInitDeclaration::new(code, reason, was_clean)

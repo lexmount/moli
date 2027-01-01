@@ -10,16 +10,18 @@ use crate::{
     LayoutSourceUpdates,
 };
 
+mod blocks;
 #[cfg(test)]
 mod tests;
+pub(crate) use blocks::{ordinary_block, refresh_block_styles};
 
+// Keeping a size container's box does not freeze its size. Document
+// measurement still checks query feedback, and scoped layout rejects
+// size containers in validate_scope_member.
 fn can_refresh_style(style: &ResolvedLayoutStyle) -> bool {
     style.uses_horizontal_writing_mode()
         && (!style.is_out_of_flow() || style.is_absolute_positioned())
         && !style.is_floated()
-        && style
-            .stylo_computed_values()
-            .is_none_or(|values| !values.clone_container_type().is_size_container_type())
 }
 
 /// Reusable boxes can be refreshed without reconstructing their own principal
@@ -29,7 +31,9 @@ pub(super) fn can_refresh_box<N>(layout_box: &crate::LayoutBox<N>) -> bool {
         .element_semantics
         .as_ref()
         .is_some_and(|element| {
-            element.replaced == Some(crate::LayoutReplacedKind::Svg)
+            element
+                .replaced
+                .is_some_and(crate::LayoutReplacedKind::is_viewport_owner)
                 || (element.namespace == LayoutNamespace::Svg
                     && element.local_name.as_ref() == "foreignObject"
                     && layout_box.structural_parent().is_none())
@@ -58,6 +62,7 @@ pub(super) fn can_refresh_box<N>(layout_box: &crate::LayoutBox<N>) -> bool {
             | LayoutBoxKind::TableCell
             | LayoutBoxKind::LineBreak
             | LayoutBoxKind::Text
+            | LayoutBoxKind::FormControl
     ) && layout_box.element_semantics.as_ref().is_none_or(|element| {
         // Image fallback children are generated from resource and attribute
         // state and must be rebuilt with the image box.
@@ -70,6 +75,9 @@ pub(super) fn can_refresh_box<N>(layout_box: &crate::LayoutBox<N>) -> bool {
                     | LayoutElementCategory::Table(_)
                     | LayoutElementCategory::List(_)
                     | LayoutElementCategory::LineBreak
+                    // Buttons lay out their own children. Replaced controls
+                    // synthesize content from native state on every pass.
+                    | LayoutElementCategory::FormControl(LayoutFormControlKind::Button)
             )
     }) && can_refresh_style(&layout_box.style)
         && (!crate::table::is_table_root(layout_box.kind)
@@ -97,10 +105,10 @@ fn construction_semantics_changed<S: LayoutSource>(
     layout_box: &crate::LayoutBox<S::NodeId>,
 ) -> bool {
     layout_box.element_semantics().is_some_and(|previous| {
-        if previous.replaced == Some(crate::LayoutReplacedKind::Svg) {
+        if let Some(kind) = previous.replaced.filter(|kind| kind.is_viewport_owner()) {
             return source.element_semantics(node).as_ref() != Some(previous)
                 || Some(crate::replaced::ReplacedContext::for_element(
-                    crate::LayoutReplacedKind::Svg,
+                    kind,
                     source.replaced_metrics(node),
                 )) != layout_box.replaced_context;
         }
@@ -176,6 +184,7 @@ fn forced_visit_paths<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
     let special_boxes = world.boxes.values().filter_map(|layout_box| {
         let node = layout_box.source?;
         (!can_refresh_box(layout_box)
+            || layout_box.kind == LayoutBoxKind::FormControl
             || layout_box.text_selection.is_some()
             || layout_box.style.display().is_list_item())
         .then_some(node)
@@ -236,6 +245,28 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
         scope: Option<ScopeEdit<N>>,
         mut output_prefix: Option<&mut usize>,
     ) -> Result<Option<(usize, usize, bool)>, LayoutError> {
+        // Normalizing a block stream may discard newly built text between
+        // siblings (e.g. the newline between an SVG and a frame). When the
+        // same owners and numeric links survived, these temporary leaves
+        // never occupied output slots. Remove them before testing topology.
+        if world.boxes.len() > self.original_count
+            && scope.as_ref().is_none_or(|edit| edit.old == edit.new)
+            && world
+                .numeric_tree
+                .as_ref()
+                .is_some_and(|tree| tree.covers(self.original_count))
+            && world.display_contents_mapping.is_empty()
+            && (self.original_count..world.boxes.len()).all(|i| {
+                let leaf = &world.boxes[i];
+                leaf.kind.is_text() && leaf.parent.is_none()
+            })
+        {
+            while world.boxes.len() > self.original_count {
+                world.retire_scoped_box(world.boxes.id_at(world.boxes.len() - 1));
+            }
+        } else if world.boxes.len() > self.original_count {
+            crate::taffy_tree::NumericTree::invalidate(&mut world.numeric_tree);
+        }
         let mut sources = std::mem::take(&mut world.source_mapping);
         let rebuilt_sources = sources.len();
         if let Some(edit) = scope {
@@ -445,12 +476,12 @@ impl<N> BoxEdit<N> {
 
 #[cold]
 #[inline(never)]
-pub(crate) fn select_relayout_scope<S, R>(
+pub(crate) fn select_relayout_scopes<S, R>(
     source: &S,
     styles: &mut R,
     world: &LayoutWorld<S::NodeId>,
     changes: &[LayoutSourceChange<S::NodeId>],
-) -> Option<BoxEdit<S::NodeId>>
+) -> Option<Vec<BoxEdit<S::NodeId>>>
 where
     S: LayoutSource,
     R: LayoutStyleResolver<S::NodeId>,
@@ -475,8 +506,13 @@ where
     } else if layouts.is_empty() {
         return None;
     }
-    let mut common = Vec::new();
-    let mut damage = Vec::new();
+    // Walk the retained numeric owners as well as the current flat paths.
+    // A positioned child can skip its formatting parent. Only stop at a
+    // stable owner that still contains the edit in the source tree.
+    let mut paths = Vec::new();
+    let mut stops = HashSet::new();
+    let mut nested = false;
+    let multiple = changes.clone().nth(1).is_some();
     for change in changes {
         let node = change.node();
         let mut candidates = Vec::new();
@@ -498,10 +534,11 @@ where
             }
             ancestor = source.flat_parent(ancestor)?;
         }
+        let outer = candidates.last().copied();
         // The resolver can report style damage from an intermediate
         // computation even when the current style matches the publication.
         if matches!(change, LayoutSourceChange::ElementStyle(_))
-            && common.first().is_none_or(|root| !candidates.contains(root))
+            && candidates.first().is_none_or(|id| !stops.contains(id))
             && world.source_box(node).is_some_and(|id| {
                 styles.can_reuse_element_style(node, &world.boxes[id].style)
                     && !world
@@ -512,42 +549,131 @@ where
         {
             continue;
         }
-        if damage.is_empty() {
-            common = candidates;
-        } else {
-            common.retain(|root| candidates.contains(root));
-        }
-        damage.push(node);
-        if common.is_empty() && hosts.is_empty() {
+        if outer.is_none() && hosts.is_empty() {
             return None;
         }
+        if let Some(outer) = outer.filter(|_| multiple) {
+            let mut stop = outer;
+            if candidates.len() > 1 {
+                let mut owner = world.source_box(node);
+                while let Some(id) = owner {
+                    if id == outer {
+                        break;
+                    }
+                    let item = &world.boxes[id];
+                    if let Some(snapshot) = layouts.get(id)
+                        && !snapshot.needs_block_constraints(item)
+                        && candidates.contains(&id)
+                    {
+                        stop = id;
+                        nested = true;
+                        break;
+                    }
+                    owner = item.layout_parent;
+                }
+            }
+            stops.insert(stop);
+        }
+        paths.push((node, candidates));
     }
     if !hosts.is_empty()
         && let Some(edit) = positioned_edit(source, styles, world, tree, hosts, nodes)
     {
-        return Some(edit);
+        return Some(vec![edit]);
     }
-    // A content-sized inner box can grow. Prefer an existing fixed or
-    // positioned boundary that can absorb the change without a document retry.
-    common.sort_by_key(|&id| {
-        layouts
-            .get(id)
-            .is_some_and(|b| b.needs_block_constraints(&world.boxes[id]))
-    });
-    let mut rejection = None;
-    for root in common {
-        match prepare_relayout_candidate(source, styles, world, tree, root, damage.iter().copied())
-        {
-            Ok(scope) => return Some(BoxEdit::Boundary(Box::new(scope))),
-            Err(reason) => {
-                rejection.get_or_insert(reason);
-            }
+    if paths.is_empty() {
+        return None;
+    }
+    // A rejected inner root (for example one whose own width changed)
+    // can still be absorbed by a common enclosing boundary.
+    if nested
+        && stops.len() > 1
+        && let Some(edits) =
+            prepare_boundary_groups(source, styles, world, tree, &paths, Some(&stops))
+    {
+        return Some(edits);
+    }
+    prepare_boundary_groups(source, styles, world, tree, &paths, None)
+}
+
+fn prepare_boundary_groups<S, R>(
+    source: &S,
+    styles: &mut R,
+    world: &LayoutWorld<S::NodeId>,
+    tree: &NumericTree,
+    paths: &[(S::NodeId, Vec<LayoutBoxId>)],
+    stops: Option<&HashSet<LayoutBoxId>>,
+) -> Option<Vec<BoxEdit<S::NodeId>>>
+where
+    S: LayoutSource,
+    R: LayoutStyleResolver<S::NodeId>,
+{
+    let layouts = world.relayout_boundaries.as_ref()?;
+    let mut groups = Vec::<(Vec<LayoutBoxId>, Vec<S::NodeId>)>::new();
+    let mut by_root = HashMap::<_, usize>::new();
+    for (node, path) in paths {
+        // The outermost dirty owner covers its descendants regardless of
+        // input order. Keep the first change's order between disjoint roots.
+        let end = path
+            .iter()
+            .rposition(|id| stops.is_none_or(|set| set.contains(id)))?;
+        let candidates = &path[..=end];
+        let index = *by_root.entry(path[end]).or_insert(groups.len());
+        if let Some((common, damage)) = groups.get_mut(index) {
+            common.retain(|root| candidates.contains(root));
+            damage.push(*node);
+        } else {
+            groups.push((candidates.to_vec(), vec![*node]));
         }
     }
-    if let Some(reason) = rejection {
-        reason.trace("selection", None);
+    let multiple = groups.len() > 1;
+    let mut covered = HashSet::new();
+    let mut edits = Vec::with_capacity(groups.len());
+    for (common, damage) in groups {
+        // Try boundaries that absorb changes in content size first. Preserve
+        // path order within each group and stop at the first usable boundary.
+        let candidates = |constrained| {
+            common.iter().copied().filter(move |&id| {
+                layouts
+                    .get(id)
+                    .is_some_and(|b| b.needs_block_constraints(&world.boxes[id]))
+                    == constrained
+            })
+        };
+        let mut rejection = None;
+        let mut selected = None;
+        for root in candidates(false).chain(candidates(true)) {
+            match prepare_relayout_candidate(
+                source,
+                styles,
+                world,
+                tree,
+                root,
+                damage.iter().copied(),
+            ) {
+                Ok(scope) => {
+                    selected = Some(scope);
+                    break;
+                }
+                Err(reason) => {
+                    rejection.get_or_insert(reason);
+                }
+            }
+        }
+        let Some(scope) = selected else {
+            if stops.is_none() {
+                rejection?.trace("selection", None);
+            }
+            return None;
+        };
+        // Flat paths can differ from the retained formatting tree after a
+        // move. Never replay two edits that share a box.
+        if multiple && scope.members.iter().any(|&id| !covered.insert(id)) {
+            return None;
+        }
+        edits.push(BoxEdit::Boundary(Box::new(scope)));
     }
-    None
+    Some(edits)
 }
 
 /// Match the retained stream before removing any old box. This also covers
@@ -655,6 +781,32 @@ where
     })
 }
 
+/// Generated text has static positioning even under an absolute pseudo.
+/// Check its own pseudo box since display:contents can put the text
+/// directly in the host's flow.
+fn root_pseudo_allows_relayout<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
+    world: &LayoutWorld<N>,
+    id: LayoutBoxId,
+    node: N,
+    positioned_root: bool,
+) -> bool {
+    let item = &world.boxes[id];
+    if item.owner != Some(node) || item.pseudo.is_none() {
+        return true;
+    }
+    if !positioned_root {
+        return false;
+    }
+    item.style.is_absolute_positioned()
+        || (item.kind == LayoutBoxKind::Text
+            && item.structural_parent.is_some_and(|parent| {
+                let parent = &world.boxes[parent];
+                parent.owner == item.owner
+                    && parent.pseudo == item.pseudo
+                    && parent.style.is_absolute_positioned()
+            }))
+}
+
 fn prepare_relayout_candidate<S, R>(
     source: &S,
     styles: &mut R,
@@ -687,10 +839,7 @@ where
     // Moves can leave an old contribution elsewhere in the formatting
     // tree even if all the current paths meet at this boundary.
     if members.iter().any(|&id| {
-        let item = &world.boxes[id];
-        item.owner == Some(node)
-            && item.pseudo.is_some()
-            && !(snapshot.permits_root_style_change() && item.style.is_absolute_positioned())
+        !root_pseudo_allows_relayout(world, id, node, snapshot.permits_root_style_change())
     }) || damage.any(|node| {
         let previous = world.source_boxes(node);
         // Prefer the existing containing-block or inline update for an
@@ -727,10 +876,18 @@ where
     S: LayoutSource,
     R: LayoutStyleResolver<S::NodeId>,
 {
-    let target = changes.iter().find_map(|change| match change {
-        LayoutSourceChange::Node(node) | LayoutSourceChange::Subtree(node) => Some(*node),
-        _ => None,
-    })?;
+    let target = changes
+        .iter()
+        .find_map(|change| match change {
+            LayoutSourceChange::Node(node) | LayoutSourceChange::Subtree(node) => Some(*node),
+            _ => None,
+        })
+        .or_else(|| {
+            changes.iter().find_map(|change| match change {
+                LayoutSourceChange::ElementStyle(node) => Some(*node),
+                _ => None,
+            })
+        })?;
     // A child-list edit (including textContent) reports the paragraph
     // itself. Character data changes report its text node.
     let owner = if world.source_box(target).is_some_and(|id| {
@@ -819,9 +976,59 @@ impl<N> BoxScope<N> {
     }
 }
 
+/// A batch shares the accepted numeric graph. Topology changes still use
+/// the single-root path or ordinary construction with the source in hand.
+pub(crate) fn refresh_box_scopes<S, R>(
+    source: &S,
+    styles: &mut R,
+    world: &mut LayoutWorld<S::NodeId>,
+    edits: Vec<BoxEdit<S::NodeId>>,
+    mut prefix: Option<&mut usize>,
+) -> Result<Option<(Vec<BoxScope<S::NodeId>>, usize, usize)>, LayoutError>
+where
+    S: LayoutSource,
+    R: LayoutStyleResolver<S::NodeId>,
+{
+    let multiple = edits.len() > 1;
+    let mut scopes = Vec::with_capacity(edits.len());
+    let (mut retained, mut pruned) = (0, 0);
+    for edit in edits {
+        let boxes = world.len()
+            - world
+                .numeric_tree
+                .as_ref()
+                .map_or(0, NumericTree::static_placeholder_count);
+        let sources = world.source_mapping.len();
+        let Some((scope, count, skipped)) =
+            refresh_box_scope(source, styles, world, edit, prefix.as_deref_mut())?
+        else {
+            return Ok(None);
+        };
+        if multiple
+            && (!matches!(scope, BoxScope::Boundary(_))
+                || !world
+                    .numeric_tree
+                    .as_ref()
+                    .is_some_and(|tree| tree.covers(world.len())))
+        {
+            return Ok(None);
+        }
+        // Each refresh reports reuse for the entire world. Subtract the
+        // boxes and sources already visited by earlier, disjoint edits.
+        if scopes.is_empty() {
+            (retained, pruned) = (count, skipped);
+        } else {
+            retained = count.saturating_sub(boxes.saturating_sub(retained));
+            pruned = skipped.saturating_sub(sources.saturating_sub(pruned));
+        }
+        scopes.push(scope);
+    }
+    Ok(Some((scopes, retained, pruned)))
+}
+
 #[cold]
 #[inline(never)]
-pub(crate) fn refresh_box_scope<S, R>(
+fn refresh_box_scope<S, R>(
     source: &S,
     styles: &mut R,
     world: &mut LayoutWorld<S::NodeId>,
@@ -938,11 +1145,12 @@ where
         scope_members(world, root)
     };
     for &id in &members {
-        if world.boxes[id].owner == Some(node)
-            && world.boxes[id].pseudo.is_some()
-            && !(world.boxes[root].style.is_absolute_positioned()
-                && world.boxes[id].style.is_absolute_positioned())
-        {
+        if !root_pseudo_allows_relayout(
+            world,
+            id,
+            node,
+            world.boxes[root].style.is_absolute_positioned(),
+        ) {
             RelayoutRejection::IncompatibleStructure.trace("refresh", None);
             return Ok(None);
         }
@@ -1050,6 +1258,7 @@ where
     let mut had_floats = false;
     let mut split_inline_sources = HashSet::new();
     for layout_box in world.boxes.values() {
+        world.changed_paint_order |= !layout_box.has_stable_inline_order();
         had_floats = had_floats || layout_box.style.is_floated();
         if layout_box.kind == LayoutBoxKind::InlineContinuation
             && let Some(owner) = layout_box.owner
@@ -1171,17 +1380,23 @@ where
         {
             return None;
         }
-        // Empty positioned decorations have no text leaf after whitespace
+        // Empty decorations may have no text leaf after whitespace
         // normalization. Do not retain arbitrary anonymous wrappers.
         match run.children.as_slice() {
             [] if text.is_empty()
-                && style.display() == LayoutDisplay::Block
-                && style.is_absolute_positioned()
-                && run.style.is_absolute_positioned() =>
+                && (style.display() == LayoutDisplay::InlineBlock
+                    || (style.display() == LayoutDisplay::Block
+                        && style.is_absolute_positioned()
+                        && run.style.is_absolute_positioned())) =>
             {
                 Some((id, None))
             }
-            &[child] if style.display() == LayoutDisplay::Inline && !text.trim().is_empty() => {
+            &[child]
+                if matches!(
+                    style.display(),
+                    LayoutDisplay::Inline | LayoutDisplay::InlineBlock
+                ) && !text.trim().is_empty() =>
+            {
                 let leaf = &world.boxes[child];
                 (leaf.owner == Some(owner)
                     && leaf.pseudo == Some(pseudo)
@@ -1207,12 +1422,17 @@ where
         let restyled = refreshed.is_some();
         let retained = self.retained.as_ref().expect("retained container");
         let split_stream = retained.split_inline_sources.contains(&node);
+        // Only a settled node update can keep clean children after restyling.
+        // A forced visit without a target carries no such guarantee.
         let prune = prune
-            && !restyled
             && retained
                 .hints
                 .as_ref()
-                .is_some_and(|hints| (hints.updates)(node) != Some(LayoutSourceUpdate::Subtree));
+                .is_some_and(|hints| match (hints.updates)(node) {
+                    Some(LayoutSourceUpdate::Subtree) => false,
+                    Some(LayoutSourceUpdate::Node) => true,
+                    _ => !restyled,
+                });
         let layout_box = &mut world.boxes[id];
         layout_box.source_label = self.source.label(node);
         if !restyled && retained.css_image_sources.contains(&node) {
@@ -1289,11 +1509,15 @@ where
         let old = &world.boxes[id];
         let display = style.display();
         let previous_display = old.style.display();
-        // A block list item rebuilds its marker and generated content in
-        // build_element_child_stream. Keep the principal so that its ordinary
-        // children still have the same structural parent on the next pass.
+        // List items rebuild their marker, and inline blocks own a separate
+        // child stream. Recheck generated content in both cases without
+        // replacing the structural parent of their ordinary children.
         let can_refresh_children = (display == previous_display
-            && (!has_eager_pseudos || display == LayoutDisplay::BlockListItem))
+            && (!has_eager_pseudos
+                || matches!(
+                    display,
+                    LayoutDisplay::BlockListItem | LayoutDisplay::InlineBlock
+                )))
             || (has_independent_child_stream(previous_display)
                 && has_independent_child_stream(display));
         if old.element_semantics() != Some(semantics)

@@ -1,14 +1,14 @@
 use super::*;
 use crate::context_bootstrap::indexed_db::{
     indexed_db_database_is_closed, indexed_db_database_sql_client,
-    indexed_db_database_upgrade_transaction, indexed_db_transaction_status,
-    mark_indexed_db_database_closed, object_store_info_from_database_metadata,
+    indexed_db_database_store_metadata, indexed_db_database_upgrade_transaction,
+    indexed_db_transaction_status, mark_indexed_db_database_closed,
     schedule_indexed_db_transaction_deactivation_after_microtask_checkpoint,
     set_indexed_db_transaction_start_request,
 };
 
 use crate::webidl;
-use moli_indexeddb::{DatabaseHandle, IndexedDbError};
+use moli_indexeddb::{DatabaseHandle, IndexedDbError, sqlite::StoreId};
 use moli_webapi::indexed_db_values::options::TransactionModeWebIdl;
 
 #[derive(webidl::WebIdlArgs)]
@@ -22,13 +22,14 @@ struct IdbDatabaseTransactionArgs {
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_database_transaction_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<IdbDatabaseTransactionArgs>(scope, &args) else {
         return;
     };
-    let database = args.this();
+    let database = instance.target();
     let Some(handle) = database_handle_from_value(scope, database.into()) else {
         rv.set_undefined();
         return;
@@ -68,10 +69,13 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_transaction_callbac
     store_names.dedup();
     // Validate before queuing a readwrite transaction as well: its backend
     // handle may only be allocated after an earlier transaction finishes.
-    if store_names
+    let Some(stores) = store_names
         .iter()
-        .any(|name| object_store_info_from_database_metadata(scope, database, name).is_none())
-    {
+        .map(|name| {
+            indexed_db_database_store_metadata(scope, database, name).map(|store| store.id())
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
         let error = dom_exception_value(
             scope,
             "An object store in the transaction scope was not found.",
@@ -79,7 +83,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_transaction_callbac
         );
         scope.throw_exception(error);
         return;
-    }
+    };
     if store_names.is_empty() {
         let error = dom_exception_value(
             scope,
@@ -104,7 +108,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_database_transaction_callbac
     };
     let result = {
         let scope = &mut v8::ContextScope::new(scope, context);
-        create_regular_transaction(scope, database, handle, &store_names, mode)
+        create_regular_transaction(scope, database, handle, &store_names, &stores, mode)
     };
     match result {
         Ok(Some(transaction)) => rv.set(transaction.into()),
@@ -121,6 +125,7 @@ fn create_regular_transaction<'s>(
     database: v8::Local<'s, v8::Object>,
     handle: DatabaseHandle,
     store_names: &[moli_indexeddb::IndexedDbName],
+    stores: &[StoreId],
     mode: TransactionMode,
 ) -> Result<Option<v8::Local<'s, v8::Object>>, IndexedDbError> {
     // Objects and task queues belong to the connection's realm even when the
@@ -134,23 +139,13 @@ fn create_regular_transaction<'s>(
     let client = indexed_db_database_sql_client(scope, database).ok_or_else(|| {
         IndexedDbError::InvalidState("IndexedDB connection is unavailable".into())
     })?;
-    let stores = store_names
-        .iter()
-        .map(|name| {
-            crate::context_bootstrap::indexed_db::indexed_db_database_store_metadata(
-                scope, database, name,
-            )
-            .map(|metadata| metadata.id())
-            .ok_or_else(|| IndexedDbError::NotFound("The object store was not found".into()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     let transaction_handle = client.allocate_transaction_handle()?;
     let request = if let Some(connection) =
         crate::context_bootstrap::indexed_db::indexed_db_database_sql_connection(scope, database)
     {
-        connection.queue_transaction_start(&stores, mode, wake)?
+        connection.queue_transaction_start(stores, mode, wake)?
     } else {
-        client.queue_transaction_start(handle, &stores, mode, wake)?
+        client.queue_transaction_start(handle, stores, mode, wake)?
     };
     let Some(transaction) = create_transaction_object(scope, database, None, mode, store_names)
     else {
@@ -171,10 +166,11 @@ fn create_regular_transaction<'s>(
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_database_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let database = args.this();
+    let database = instance.target();
     let Some(context) = database.get_creation_context(scope) else {
         return;
     };

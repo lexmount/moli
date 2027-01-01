@@ -11,7 +11,7 @@ struct TouchListObjectDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TouchList, enumerable)]
+#[webapi(interface = web_api_interfaces::TouchList, enumerable, signature)]
 struct TouchListPrototypeDeclaration {
     #[webapi(intrinsic_data_property = v8::Intrinsic::ArrayProtoValues, symbol = "iterator")]
     iterator: (),
@@ -57,13 +57,13 @@ pub fn build<'s>(
     touches: &[v8::Local<'s, v8::Object>],
 ) -> v8::Local<'s, v8::Object> {
     let values = moli_webapi_declare::serialize_v8_array(scope, touches).expect("TouchList values");
-    let template = v8::ObjectTemplate::new(scope);
-    install_indexed(template);
-    let object = template.new_instance(scope).expect("TouchList instance");
-    TouchListObjectDeclaration::new(values)
-        .bind_into(scope, object)
-        .expect("TouchList declaration should bind");
-    object
+    web_api_interfaces::TouchList::DESCRIPTOR
+        .bind_indexed(
+            scope,
+            TouchListObjectDeclaration::new(values),
+            install_indexed,
+        )
+        .expect("TouchList declaration should bind")
 }
 
 fn values<'s>(

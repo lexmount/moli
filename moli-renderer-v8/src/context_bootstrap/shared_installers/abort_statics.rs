@@ -30,43 +30,43 @@ struct AbortSignalConstructorDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AbortSignal, enumerable)]
+#[webapi(interface = web_api_interfaces::AbortSignal, enumerable, signature)]
 struct AbortSignalPrototypeDeclaration {
     #[webapi(
         method,
         length = 0,
-        resolved_callback = abort::abort_signal_throw_if_aborted_callback
+        callback = abort::abort_signal_throw_if_aborted_callback
     )]
     throw_if_aborted: (),
     #[webapi(
         accessor_property,
-        resolved_getter = abort::abort_signal_aborted_getter_callback,
+        getter = abort::abort_signal_aborted_getter_callback,
         enumerable
     )]
     aborted: (),
     #[webapi(
         accessor_property,
-        resolved_getter = abort::abort_signal_reason_getter_callback,
+        getter = abort::abort_signal_reason_getter_callback,
         enumerable
     )]
     reason: (),
     #[webapi(
         accessor_property,
-        resolved_getter = abort_signal_events::onabort_getter,
-        resolved_setter = abort_signal_events::onabort_setter,
+        getter = abort_signal_events::onabort_getter,
+        setter = abort_signal_events::onabort_setter,
         enumerable
     )]
     onabort: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AbortController, enumerable)]
+#[webapi(interface = web_api_interfaces::AbortController, enumerable, signature)]
 struct AbortControllerPrototypeDeclaration {
-    #[webapi(method, length = 0, resolved_callback = abort::abort_controller_abort_callback)]
+    #[webapi(method, length = 0, callback = abort::abort_controller_abort_callback)]
     abort: (),
     #[webapi(
         accessor_property,
-        resolved_getter = abort::abort_controller_signal_getter_callback,
+        getter = abort::abort_controller_signal_getter_callback,
         enumerable
     )]
     signal: (),

@@ -30,6 +30,7 @@ impl RendererPageMediaElementEventTaskId {
 pub(crate) enum RendererPageMediaElementEventTaskKind {
     Seeking,
     VolumeChange,
+    RateChange,
     SeekCompletion,
     LoadEventPhase,
     TextTrackListChange,

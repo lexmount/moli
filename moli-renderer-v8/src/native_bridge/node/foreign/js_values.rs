@@ -91,7 +91,7 @@ pub(super) fn js_attribute_names(
     let Ok(get_attribute_names) = v8::Local::<v8::Function>::try_from(get_attribute_names) else {
         return Vec::new();
     };
-    let Some(result) = call_script_visible_function(
+    let Ok(result) = call_script_visible_function(
         scope,
         get_attribute_names,
         object.into(),
@@ -132,7 +132,8 @@ pub(super) fn js_attribute_value(
         object.into(),
         &[name.into()],
         "foreign node getAttribute",
-    )?;
+    )
+    .ok()?;
     if value.is_null_or_undefined() {
         return None;
     }

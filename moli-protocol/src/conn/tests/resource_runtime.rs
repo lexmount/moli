@@ -126,7 +126,6 @@ async fn buffered_navigation_for_inactive_session_retains_its_target_engine() {
         requested_url: requested_url.clone(),
         request_method: "GET".to_owned(),
         request_body: None,
-        request_body_bytes: None,
         request_headers: Vec::new().into(),
         request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
         timestamp: 0.0,
@@ -330,6 +329,68 @@ fn connection_ephemeral_browser_context_uses_isolated_storage_partition() {
     assert_eq!(bc.storage_partition_kind_label(), "ephemeral");
     assert_eq!(bc.storage_partition_id(), "BID-ephemeral");
     assert!(bc.snapshot_cookies().unwrap().is_empty());
+}
+
+#[test]
+#[cfg(unix)]
+fn ephemeral_context_creation_preserves_the_storage_error() -> anyhow::Result<()> {
+    let scratch = StoragePartitionState::open(None)?;
+    let profile = scratch.temporary_directory().join("profile");
+    let partition = Arc::new(StoragePartitionState::open(Some(&profile))?);
+    let conn = CdpConnection::new_with_deferred_navigation_runtime(
+        CdpInitialStoragePartition::from_storage_partition(&partition),
+        NavigationRuntimeConfig::default(),
+    );
+
+    // Make the parent of the next temporary partition unavailable.
+    std::fs::rename(&profile, scratch.temporary_directory().join("moved"))?;
+    let error = conn
+        .new_ephemeral_browser_context("BID-private".into())
+        .unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind),
+        Some(std::io::ErrorKind::NotFound)
+    );
+    Ok(())
+}
+
+#[test]
+fn first_page_reuses_the_ephemeral_context_transport() {
+    let mut conn = CdpConnection::new();
+    let proxy = "http://127.0.0.1:9000";
+    let mut context = conn
+        .new_ephemeral_browser_context_with_overrides(
+            "BID-private".to_owned(),
+            Some(proxy.to_owned()),
+            Some("localhost".to_owned()),
+            Some(false),
+        )
+        .unwrap();
+    let initial = context.renderer_runtime().browser_resource_runtime();
+    assert!(Arc::ptr_eq(
+        &initial.cookie_store(),
+        context.cookie_store_for_test()
+    ));
+    context.set_active_target_id("TID-private");
+    conn.try_insert_browser_context(context).unwrap();
+
+    let client = conn.ensure_resource_request_client().unwrap();
+    assert!(initial.shares_state_with(&client.browser_resource_runtime()));
+    assert_eq!(conn.fetch_config().http_proxy(), Some(proxy));
+    assert_eq!(conn.fetch_config().http_no_proxy(), Some("localhost"));
+    assert!(!conn.fetch_config().tls_verify_host());
+
+    let other = conn
+        .new_ephemeral_browser_context("BID-other".to_owned())
+        .unwrap();
+    let independent = other.renderer_runtime().browser_resource_runtime();
+    assert!(!initial.shares_state_with(&independent));
+    assert!(!Arc::ptr_eq(
+        &initial.cookie_store(),
+        &independent.cookie_store()
+    ));
 }
 
 #[test]
@@ -3830,7 +3891,7 @@ async fn data_image_navigation_loads_from_synthetic_response_without_curl() {
         )
         .await
         .expect("data:image navigation should load without a network fetch");
-    let navigation = commit_navigation_outcome_for_test(&mut conn, outcome).await;
+    let mut navigation = commit_navigation_outcome_for_test(&mut conn, outcome).await;
 
     assert_eq!(navigation.requested_url.as_str(), data_url);
     assert_eq!(navigation.final_url.as_str(), data_url);
@@ -3855,6 +3916,30 @@ async fn data_image_navigation_loads_from_synthetic_response_without_curl() {
     );
     assert!(network_events.response_cookie_reports.is_empty());
     assert!(network_events.redirect_chain.is_empty());
+    let image = navigation
+        .page
+        .evaluate_runtime_expression_async("document.querySelector('img').getAttribute('src')")
+        .await
+        .expect("image document");
+    assert_eq!(image["value"], data_url);
+}
+
+#[tokio::test]
+async fn binary_data_navigation_returns_a_download() {
+    let mut conn = CdpConnection::new();
+    for url in [
+        "data:application/octet-stream,bytes",
+        "data:application/pdf,bytes",
+    ] {
+        let outcome = conn
+            .load_navigation_request_via_runtime_async("GET", url, None, Default::default())
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, NavigationLoadOutcome::Download(_)),
+            "{url}"
+        );
+    }
 }
 
 #[tokio::test]

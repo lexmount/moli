@@ -8,6 +8,10 @@ pub(super) struct DetailsInsertionPlan {
 }
 
 impl DetailsInsertionPlan {
+    pub(super) fn is_empty(&self) -> bool {
+        self.handles_in_tree_order.is_empty()
+    }
+
     pub(super) fn observe_element(&mut self, handle: DomHandle, element: &Element) {
         if element.is_html_element("details") {
             self.handles_in_tree_order.push(handle);
@@ -95,10 +99,11 @@ impl DocumentRuntime {
         };
         let others = self.other_open_details_in_group(handle, &name);
         for other in others {
-            self.remove_attribute_with_reaction_policy(
+            self.remove_attribute_ns_with_reaction_policy(
                 scope,
                 host_ptr,
                 other,
+                None,
                 "open",
                 reaction_policy,
             );
@@ -121,10 +126,11 @@ impl DocumentRuntime {
         if self.other_open_details_in_group(handle, &name).is_empty() {
             return;
         }
-        self.remove_attribute_with_reaction_policy(
+        self.remove_attribute_ns_with_reaction_policy(
             scope,
             host_ptr,
             handle,
+            None,
             "open",
             reaction_policy,
         );

@@ -39,8 +39,7 @@ pub(super) fn record_compatibility_intercepted_xhr(
             websocket_socket_id: None,
             method: prepared.method,
             request_headers: prepared.request_headers,
-            request_body: request_body_text(&prepared.send_body),
-            request_body_bytes: prepared.send_body.clone(),
+            request_body: prepared.send_body.clone(),
             resource_type: SubresourceResourceType::Xhr,
             request_cookie_report,
         },
@@ -80,7 +79,7 @@ pub(super) fn dispatch_service_worker_xhr(
         resource_type: SubresourceResourceType::Xhr,
         policy_context: prepared.policy_context,
     };
-    let request_body_text = request_body_text(&prepared.send_body);
+    let request_body = prepared.send_body.clone();
     let internal_id = host.record_async_subresource_xhr(
         prepared.execution_context.duplicate(scope),
         v8::Global::new(scope, xhr),
@@ -100,8 +99,7 @@ pub(super) fn dispatch_service_worker_xhr(
             websocket_socket_id: None,
             method: prepared.method.clone(),
             request_headers: prepared.request_headers.clone(),
-            request_body: request_body_text.clone(),
-            request_body_bytes: prepared.send_body.clone(),
+            request_body: request_body.clone(),
             resource_type: SubresourceResourceType::Xhr,
             request_cookie_report: request_cookie_report.clone(),
         },
@@ -143,7 +141,7 @@ pub(super) fn dispatch_service_worker_xhr(
                 request_url: prepared.resolved_url.clone(),
                 request_method: prepared.method.clone(),
                 request_headers: prepared.request_headers.clone(),
-                request_body: request_body_text,
+                request_body,
                 response_status_text: None,
                 skip_fetch_security_validation: false,
                 response_filter: None,
@@ -176,7 +174,7 @@ pub(super) fn record_xhr_response_success(
             prepared.resolved_url.clone(),
             prepared.method.clone(),
             prepared.request_headers.clone(),
-            request_body_text(&prepared.send_body),
+            prepared.send_body.clone(),
             SubresourceResourceType::Xhr,
             response.request_cookie_report.clone(),
             response.redirect_chain.clone(),
@@ -239,8 +237,7 @@ pub(super) fn spawn_network_xhr_fetch(
             websocket_socket_id: None,
             method: prepared.method.clone(),
             request_headers: prepared.request_headers.clone(),
-            request_body: request_body_text(&prepared.send_body),
-            request_body_bytes: prepared.send_body.clone(),
+            request_body: prepared.send_body.clone(),
             resource_type: SubresourceResourceType::Xhr,
             request_cookie_report,
         },
@@ -299,12 +296,6 @@ pub(super) fn spawn_network_xhr_fetch(
         prepared.resolved_url,
         prepared.method,
         prepared.request_headers,
-        request_body_text(&prepared.send_body),
     );
     internal_id
-}
-
-pub(super) fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
-    body.as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
 }

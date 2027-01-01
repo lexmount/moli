@@ -17,24 +17,24 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentViewTransitionTemplateDeclaration {
     #[webapi(
         method = "startViewTransition",
         length = 0,
-        resolved_callback = document_start_view_transition_callback
+        callback = document_start_view_transition_callback
     )]
     start_view_transition: (),
 
     #[webapi(
         accessor_property = "activeViewTransition",
-        resolved_getter = document_active_view_transition_getter
+        getter = document_active_view_transition_getter
     )]
     active_view_transition: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ViewTransition, enumerable)]
+#[webapi(interface = web_api_interfaces::ViewTransition, enumerable, signature)]
 struct ViewTransitionTemplateDeclaration {
     #[webapi(method = "skipTransition", length = 0, resolved_callback = view_transition_skip_callback)]
     skip_transition: (),
@@ -42,13 +42,14 @@ struct ViewTransitionTemplateDeclaration {
     #[webapi(method = "waitUntil", length = 1, resolved_callback = view_transition_wait_until_callback)]
     wait_until: (),
 
-    #[webapi(accessor_property, resolved_getter = view_transition_ready_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = view_transition_ready_getter)]
     ready: (),
 
-    #[webapi(accessor_property, resolved_getter = view_transition_finished_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = view_transition_finished_getter)]
     finished: (),
 
     #[webapi(
+        returns_promise,
         accessor_property = "updateCallbackDone",
         resolved_getter = view_transition_update_callback_done_getter
     )]
@@ -59,7 +60,7 @@ struct ViewTransitionTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ViewTransitionTypeSet, enumerable)]
+#[webapi(interface = web_api_interfaces::ViewTransitionTypeSet, enumerable, signature)]
 struct ViewTransitionTypeSetTemplateDeclaration {
     #[webapi(accessor_property, resolved_getter = view_transition_type_set_size_getter)]
     size: (),

@@ -1,5 +1,8 @@
 use super::*;
 
+mod block_refresh;
+mod document_output;
+
 use std::collections::BTreeMap;
 
 use crate::{
@@ -12,6 +15,7 @@ use taffy::{Dimension, LengthPercentageAuto, Overflow, Position, Rect, Size, Sty
 struct Fixture {
     children: BTreeMap<u8, Vec<u8>>,
     styles: BTreeMap<u8, (LayoutDisplay, Style<style::Atom>)>,
+    replaced: BTreeMap<u8, crate::LayoutReplacedKind>,
     text: BTreeMap<u8, &'static str>,
     pseudos: BTreeMap<u8, &'static str>,
     scroll: BTreeMap<u8, LayoutPoint>,
@@ -172,12 +176,13 @@ impl LayoutSource for Fixture {
 
     fn element_semantics(&self, node: u8) -> Option<LayoutElementSemantics> {
         (self.node_kind(node) == LayoutSourceKind::Element).then(|| {
-            LayoutElementSemantics::new(
-                LayoutNamespace::Html,
-                "div",
-                LayoutElementCategory::Generic,
-                None,
-            )
+            let replaced = self.replaced.get(&node).copied();
+            let (namespace, name) = match replaced {
+                Some(crate::LayoutReplacedKind::Svg) => (LayoutNamespace::Svg, "svg"),
+                Some(crate::LayoutReplacedKind::Frame) => (LayoutNamespace::Html, "iframe"),
+                _ => (LayoutNamespace::Html, "div"),
+            };
+            LayoutElementSemantics::new(namespace, name, LayoutElementCategory::Generic, replaced)
         })
     }
 
@@ -306,8 +311,12 @@ fn relayout(
     )
     .unwrap();
     let planned_root = match &prepared.numeric_plan {
-        NumericLayoutPlan::Scoped(BoxScope::Inline(_), _) | NumericLayoutPlan::Document(_) => None,
-        NumericLayoutPlan::Scoped(scope, _) => Some(scope.root()),
+        NumericLayoutPlan::Document(_) => None,
+        NumericLayoutPlan::Scoped(scopes, _) => match scopes.as_slice() {
+            [BoxScope::Inline(_)] => None,
+            [scope] => Some(scope.root()),
+            _ => panic!("expected a single root"),
+        },
     };
     match expected {
         ExpectedLayout::Document => assert_eq!(planned_root, None),
@@ -318,7 +327,7 @@ fn relayout(
         ),
     }
     let measured = measure_prepared_layout_pass(prepared, services).unwrap();
-    let actual_root = measured.numeric_metrics.relayout_root.map(|id| {
+    let actual_root = measured.numeric_metrics.relayout_roots.first().map(|&id| {
         assert_eq!(measured.numeric_metrics.pass_count, 1);
         measured.prepared.world.boxes[id].source.unwrap()
     });
@@ -372,6 +381,57 @@ fn finish_and_compare(
         );
     }
     retained
+}
+
+#[test]
+fn separate_boundaries_replay_once_each_and_fall_back_as_a_batch() {
+    let request = request(true).with_published_paint(true);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(false);
+    before.children.get_mut(&1).unwrap().push(5);
+    before.children.insert(5, vec![6]);
+    before
+        .styles
+        .insert(5, (LayoutDisplay::Block, absolute(70.0, 40.0)));
+    before.set_size(6, 42.0, 20.0);
+    let mut pass = before.cold(&mut services, request);
+    for (width, change_owner) in [(50., false), (200., false), (23., true)] {
+        let mut after = before.clone();
+        after.set_size(4, width, 16.);
+        after.set_size(6, width + 10., 25.);
+        if change_owner {
+            // The second root loses its accepted positioning inputs.
+            after.styles.get_mut(&5).unwrap().1.position = Position::Static;
+        }
+        let changes = [
+            LayoutSourceChange::Node(4),
+            LayoutSourceChange::Node(5),
+            LayoutSourceChange::ElementStyle(6),
+        ];
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            pass.take_retained_layout(),
+            Some(&changes),
+        )
+        .unwrap();
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        let roots: Vec<_> = measured
+            .numeric_metrics
+            .relayout_roots
+            .iter()
+            .map(|&id| measured.prepared.world.boxes[id].source.unwrap())
+            .collect();
+        if change_owner {
+            assert!(roots.is_empty());
+        } else {
+            assert_eq!(roots, [3, 5]);
+        }
+        pass = finish_and_compare(measured, &after, request, &mut services);
+        assert_eq!(pass.metrics.subtree_layout_root_count, roots.len());
+        before = after;
+    }
 }
 
 #[test]
@@ -563,12 +623,12 @@ fn relayout_scope_retains_outside_geometry_across_child_insertion() {
         )
         .unwrap();
         assert!(
-            matches!(&prepared.numeric_plan, NumericLayoutPlan::Scoped(BoxScope::Boundary(scope), _) if scope.root == root)
+            matches!(&prepared.numeric_plan, NumericLayoutPlan::Scoped(scopes, _) if matches!(scopes.as_slice(), [BoxScope::Boundary(scope)] if scope.root == root))
         );
         assert_eq!(prepared.world.source_box(2), Some(outside));
         assert_eq!(prepared.world.source_box(8), None);
         let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
-        assert_eq!(measured.numeric_metrics.relayout_root, Some(root));
+        assert_eq!(measured.numeric_metrics.relayout_roots, [root]);
         assert_eq!(measured.numeric_metrics.pass_count, 1);
         let measured = measured.with_publication_request(request).unwrap();
         let mut retained = finish_and_compare(measured, &after, request, &mut services);
@@ -1158,8 +1218,75 @@ fn document_refresh_reuses_nested_absolute_boxes_and_updates_their_owner() {
     }
 }
 
+#[track_caller]
+fn replay_roots(
+    before: &Fixture,
+    after: &Fixture,
+    previous: &mut LayoutPassResult<u8>,
+    changed: &[u8],
+    expected: &[u8],
+    services: &mut DocumentLayoutServices,
+) -> LayoutPassResult<u8> {
+    let changes = changed
+        .iter()
+        .copied()
+        .map(LayoutSourceChange::ElementStyle)
+        .collect::<Vec<_>>();
+    let request = request(true);
+    let prepared = prepare_layout_pass_reusing(
+        after,
+        &mut after.styles_since(before),
+        request,
+        previous.take_retained_layout(),
+        Some(&changes),
+    )
+    .unwrap();
+    let measured = measure_prepared_layout_pass(prepared, services).unwrap();
+    let roots = measured
+        .numeric_metrics
+        .relayout_roots
+        .iter()
+        .map(|&id| measured.prepared.world.boxes[id].source.unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(roots, expected, "changes {changed:?}");
+    finish_and_compare(measured, after, request, services)
+}
+
 #[test]
-fn finds_the_common_boundary_and_updates_positioned_root_sizes() {
+fn nested_damage_stops_at_independent_owners_and_coalesces_overlaps() {
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(false);
+    before.children.insert(3, vec![4, 5, 9]);
+    for (id, child) in [(4, 6), (5, 8)] {
+        before.styles.insert(id, before.styles[&3].clone());
+        before.children.insert(id, vec![child]);
+        before.set_size(child, 10., 10.);
+    }
+    before.set_size(9, 10., 10.);
+    let mut result = before.cold(&mut services, request(true));
+    for (i, (changes, panel_height, roots)) in [
+        (&[6, 8][..], 80., &[4, 5][..]),
+        (&[8, 6, 8], 80., &[5, 4]),
+        (&[6, 9, 8], 80., &[3]),
+        (&[8, 6, 4], 80., &[3]),
+        // A different block size changes the baseline seen by the parent.
+        (&[4, 8, 6], 10., &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut after = before.clone();
+        for &node in changes {
+            let height = if node == 4 { panel_height } else { 10. };
+            after.set_size(node, 20. + i as f32, height);
+        }
+        result = replay_roots(&before, &after, &mut result, changes, roots, &mut services);
+        before = after;
+    }
+}
+
+#[test]
+fn positioned_siblings_replay_below_a_shared_containing_block() {
     let request = request(true);
     let mut services = DocumentLayoutServices::default();
     let mut before = Fixture::panel(true);
@@ -1181,17 +1308,13 @@ fn finds_the_common_boundary_and_updates_positioned_root_sizes() {
     let mut after = before.clone();
     after.set_size(6, 20.0, 10.0);
     after.set_size(8, 20.0, 10.0);
-    let mut retained = relayout(
+    let mut retained = replay_roots(
         &before,
         &after,
         &mut initial,
-        &[
-            LayoutSourceChange::ElementStyle(6),
-            LayoutSourceChange::ElementStyle(8),
-        ],
-        request,
+        &[6, 8],
+        &[4, 5],
         &mut services,
-        ExpectedLayout::Subtree(3),
     );
     let mut wider = after.clone();
     wider.set_size(4, 50.0, 40.0);
@@ -1354,6 +1477,179 @@ fn handles_transparent_children_and_pseudos_without_retaining_old_mappings() {
         ExpectedLayout::Document,
     );
     assert!(retained.source_output(3).is_some());
+}
+
+#[test]
+fn parent_width_change_reuses_fixed_blocks_but_repositions_auto_margins() {
+    let request = request(true);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture {
+        children: BTreeMap::from([(0, vec![1]), (1, vec![2, 3, 4, 5, 6, 7])]),
+        ..Fixture::default()
+    };
+    before.set_size(1, 160.0, 140.0);
+    for node in 2..=7 {
+        before.set_size(node, 64.0, 16.0);
+    }
+    before.styles.get_mut(&3).unwrap().1.margin.left = LengthPercentageAuto::auto();
+    before.styles.get_mut(&4).unwrap().1.size.width = Dimension::percent(0.5);
+    // Fixed border boxes still consume the inline basis for their edges.
+    before.styles.get_mut(&5).unwrap().1.padding.left = taffy::LengthPercentage::percent(0.1);
+    before.styles.get_mut(&6).unwrap().1.margin.top = LengthPercentageAuto::percent(0.05);
+    before.styles.get_mut(&7).unwrap().1.min_size.width = LengthPercentageAuto::percent(0.4);
+    let mut pass = before.cold(&mut services, request);
+    for (width, resize_leaf) in [(240.0, false), (120.0, true), (200.0, false)] {
+        let mut after = before.clone();
+        after.set_size(1, width, 140.0);
+        let mut changes = vec![LayoutSourceChange::ElementStyle(1)];
+        if resize_leaf {
+            after.set_size(2, 56.0, 16.0);
+            changes.push(LayoutSourceChange::ElementStyle(2));
+        }
+        pass = relayout(
+            &before,
+            &after,
+            &mut pass,
+            &changes,
+            request,
+            &mut services,
+            ExpectedLayout::Document,
+        );
+        assert_eq!(
+            pass.metrics.retained_numeric_layout_hits,
+            if resize_leaf { 1 } else { 2 }
+        );
+        assert_eq!(
+            pass.element_metrics_for_source(3)
+                .unwrap()
+                .offset_position
+                .x,
+            width - 64.0
+        );
+        before = after;
+    }
+}
+
+#[test]
+fn parent_width_change_reuses_independent_formatting_contexts() {
+    let request = request(true);
+    let mut services = DocumentLayoutServices::default();
+    for display in [
+        LayoutDisplay::Block,
+        LayoutDisplay::FlowRoot,
+        LayoutDisplay::Flex,
+        LayoutDisplay::Grid,
+    ] {
+        let mut before = Fixture::in_flow_panel(display);
+        before.children.insert(0, vec![1]);
+        before.children.insert(3, vec![4, 5]);
+        before.set_size(5, 20.0, 20.0);
+        let panel = &mut before.styles.get_mut(&3).unwrap().1;
+        panel.size.height = Dimension::auto();
+        panel.margin.left = LengthPercentageAuto::auto();
+        let mut pass = before.cold(&mut services, request);
+        for width in [240.0, 181.25] {
+            let mut after = before.clone();
+            after.set_size(1, width, 100.0);
+            pass = relayout(
+                &before,
+                &after,
+                &mut pass,
+                &[LayoutSourceChange::ElementStyle(1)],
+                request,
+                &mut services,
+                ExpectedLayout::Document,
+            );
+            // One hit on the panel skips both children. Descending into
+            // the panel would produce two separate child hits.
+            assert_eq!(pass.metrics.retained_numeric_layout_hits, 1, "{display:?}");
+            before = after;
+        }
+
+        // Replaying a descendant edit must still have the panel's actual
+        // layout inputs after the parent repositioned it.
+        let mut after = before.clone();
+        after.set_size(4, 24.0, 20.0);
+        relayout(
+            &before,
+            &after,
+            &mut pass,
+            &[LayoutSourceChange::ElementStyle(4)],
+            request,
+            &mut services,
+            ExpectedLayout::Subtree(3),
+        );
+    }
+}
+
+#[test]
+fn document_relayout_keeps_clean_grid_tracks_and_replaces_changed_ones() {
+    let request = request(true);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(false);
+    before.styles.get_mut(&2).unwrap().1.position = Position::Relative;
+    before.children.insert(2, vec![7, 9]);
+    before.styles.insert(
+        9,
+        (
+            LayoutDisplay::Block,
+            Style {
+                position: Position::Absolute,
+                grid_column: taffy::Line {
+                    start: taffy::style_helpers::line(2),
+                    end: taffy::style_helpers::line(3),
+                },
+                size: size(7.0, 7.0),
+                ..Style::default()
+            },
+        ),
+    );
+    let mut pass = before.cold(&mut services, request);
+    // Change only the first sibling, then both, then only the first again.
+    for (width, grid_width) in [(170.0, None), (180.0, Some(210.0)), (160.0, None)] {
+        let mut after = before.clone();
+        after.set_size(1, width, 100.0);
+        let mut changes = vec![LayoutSourceChange::ElementStyle(1)];
+        if let Some(grid_width) = grid_width {
+            after.set_size(2, grid_width, 40.0);
+            changes.push(LayoutSourceChange::ElementStyle(2));
+        }
+        let retained = pass.take_retained_layout().unwrap();
+        let grid = retained.world.source_box(2).unwrap();
+        let tracks = retained.world.grid_layout_outputs[&grid]
+            .resolved_tracks
+            .clone()
+            .unwrap();
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            Some(retained),
+            Some(&changes),
+        )
+        .unwrap();
+        assert!(matches!(
+            prepared.numeric_plan,
+            NumericLayoutPlan::Document(DocumentLayoutMode::Retained { .. })
+        ));
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        assert!(measured.numeric_metrics.reused_tree);
+        let world = &measured.prepared.world;
+        let current = world.grid_layout_outputs[&grid]
+            .resolved_tracks
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            std::sync::Arc::ptr_eq(&tracks, current),
+            grid_width.is_none()
+        );
+        assert_eq!(
+            world.native_grid_details.contains_key(&grid),
+            grid_width.is_some()
+        );
+        pass = finish_and_compare(measured, &after, request, &mut services);
+        before = after;
+    }
 }
 
 #[test]
@@ -2029,7 +2325,7 @@ fn replacing_a_line_run_validates_the_original_publication() {
         )
         .unwrap();
         let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
-        assert!(measured.numeric_metrics.relayout_root.is_some());
+        assert!(!measured.numeric_metrics.relayout_roots.is_empty());
         let mut tree = initial.into_tree();
         let pass = finish_measured_screen_layout_pass(
             measured,
@@ -2118,5 +2414,174 @@ fn float_damage_stays_in_its_flow_root_across_resize_and_removal() {
             current = next;
             before = after;
         }
+    }
+}
+
+#[test]
+fn local_svg_resize_reuses_slots_and_only_reports_affected_frame_placements() {
+    for (move_frame, resize_frame) in [(false, false), (true, false), (true, true)] {
+        let request = request(false).with_screen_paint(true);
+        let mut services = DocumentLayoutServices::default();
+        let mut before = Fixture::panel(false);
+        before.replaced.insert(4, crate::LayoutReplacedKind::Svg);
+        before.styles.get_mut(&4).unwrap().1.overflow = taffy::Point {
+            x: Overflow::Hidden,
+            y: Overflow::Hidden,
+        };
+        before.replaced.insert(7, crate::LayoutReplacedKind::Frame);
+        before.set_size(7, 40., 16.);
+        if move_frame {
+            before.children.get_mut(&2).unwrap().clear();
+            before.text.insert(6, "\n  ");
+            before.children.get_mut(&3).unwrap().push(6);
+            before.children.get_mut(&3).unwrap().push(7);
+        }
+        for node in 8..108 {
+            before.children.get_mut(&2).unwrap().push(node);
+            before.replaced.insert(node, crate::LayoutReplacedKind::Svg);
+            before.set_size(node, 12., 1.);
+        }
+        let mut initial = before.cold(&mut services, request);
+        let mut after = before.clone();
+        after.set_size(4, 80., 28.);
+        let mut changes = vec![LayoutSourceChange::ElementStyle(4)];
+        if resize_frame {
+            after.set_size(7, 64., 16.);
+            changes.push(LayoutSourceChange::ElementStyle(7));
+        }
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            initial.take_retained_layout(),
+            Some(&changes),
+        )
+        .unwrap();
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        let world = &measured.prepared.world;
+        assert!(!world.svg_roots.rebind);
+        assert_eq!(world.svg_roots.changed.len(), 1);
+        assert!(
+            world
+                .svg_roots
+                .changed
+                .contains(&world.source_box(4).unwrap())
+        );
+        let mut tree = initial.into_tree();
+        let slots = tree
+            .published_svg_layouts
+            .as_ref()
+            .unwrap()
+            .layouts
+            .as_ptr();
+        assert_eq!(tree.pending_svg_viewports().count(), 101);
+        let original_clips = tree.clip_chain.clone();
+        let pass = finish_measured_screen_layout_pass(
+            measured,
+            &after,
+            &mut NoEmbeddedFrames,
+            crate::InlineSvgConsumers::default(),
+            |visit| visit(&tree),
+        )
+        .unwrap();
+        let Err(patch) = pass.into_update() else {
+            panic!("expected a local update")
+        };
+        assert_eq!(patch.frame_placements_changed(), move_frame);
+        let frame = tree.embedded_frames().next().unwrap();
+        assert_eq!(frame.viewport.css_width, 40);
+        assert_eq!(
+            patch.frame_viewport(frame).css_width,
+            if resize_frame { 64 } else { 40 }
+        );
+        assert_eq!(tree.clip_chain, original_clips);
+        assert_eq!(tree.pending_svg_viewport(4).unwrap().width, 20.);
+        let budget = patch.retention_metrics(&tree).unwrap();
+        let tree = patch.commit(&mut tree).unwrap().into_tree();
+        assert_eq!(tree.retention_metrics(), budget);
+        assert_eq!(
+            tree.published_svg_layouts
+                .as_ref()
+                .unwrap()
+                .layouts
+                .as_ptr(),
+            slots
+        );
+        assert_eq!(tree.pending_svg_viewport(4).unwrap().width, 80.);
+        let cold = after.cold(&mut services, request).into_tree();
+        assert!(
+            tree.pending_svg_viewports()
+                .eq(cold.pending_svg_viewports())
+        );
+        assert_ne!(tree.clip_chain, original_clips);
+        assert_eq!(tree.clip_chain, cold.clip_chain);
+        assert_eq!(tree.embedded_frames().count(), 1);
+        let frame = tree.embedded_frames().next().unwrap();
+        let expected = cold.embedded_frames().next().unwrap();
+        assert_eq!(frame.viewport, expected.viewport);
+        assert_eq!(
+            tree.frame_placement(frame.parent_box()),
+            cold.frame_placement(expected.parent_box())
+        );
+    }
+}
+
+#[test]
+fn a_resumed_measurement_rechecks_frame_coverage_and_eager_svg_demand() {
+    let request = request(false).with_screen_paint(true);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(false);
+    before.replaced.insert(7, crate::LayoutReplacedKind::Frame);
+    before.set_size(7, 0., 16.);
+    before.children.get_mut(&2).unwrap().push(8);
+    before.replaced.insert(8, crate::LayoutReplacedKind::Svg);
+    before.set_size(8, 30., 20.);
+    let mut after = before.clone();
+    after.set_size(4, 80., 20.);
+    for require_frame in [true, false] {
+        let mut initial = before.cold(&mut services, request);
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            initial.take_retained_layout(),
+            Some(&[LayoutSourceChange::ElementStyle(4)]),
+        )
+        .unwrap();
+        let tree = initial.into_tree();
+        assert_eq!(tree.embedded_frames().count(), 0);
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        assert!(!measured.numeric_metrics.relayout_roots.is_empty());
+        let mut eager = std::collections::HashSet::new();
+        let publication = if require_frame {
+            request.with_frame_coverage(LayoutFrameCoverage::AllLayoutBoxes)
+        } else {
+            eager.insert(8);
+            request
+        };
+        let calls = std::cell::Cell::new(0);
+        let pass = finish_measured_screen_layout_pass(
+            measured.with_publication_request(publication).unwrap(),
+            &after,
+            &mut NoEmbeddedFrames,
+            crate::InlineSvgConsumers {
+                freeze: crate::InlineSvgDemand::Roots(&eager),
+                solve: Some(&|_, _, node, _, size, _| {
+                    assert_eq!(node, 8);
+                    assert_eq!(size.width, 30.);
+                    calls.set(calls.get() + 1);
+                    None
+                }),
+                paint: None,
+            },
+            |visit| visit(&tree),
+        )
+        .unwrap();
+        let complete = pass.into_complete().unwrap().into_tree();
+        assert_eq!(calls.get(), usize::from(!require_frame));
+        assert_eq!(
+            complete.embedded_frames().count(),
+            usize::from(require_frame)
+        );
     }
 }

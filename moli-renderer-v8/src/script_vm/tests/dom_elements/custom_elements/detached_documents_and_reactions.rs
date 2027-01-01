@@ -266,6 +266,48 @@ fn custom_state_set_invalidates_shadow_source_scopes() {
 }
 
 #[test]
+fn moving_form_associated_elements_publishes_owner_loss_before_reconnection() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-owner-move-reactions.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const log = [];
+  class Associated extends HTMLElement {
+    static formAssociated = true;
+    constructor() { super(); this.internals = this.attachInternals(); }
+    formAssociatedCallback(owner) { log.push(owner ? owner.id : 'none'); }
+    connectedCallback() { log.push('connected'); }
+    disconnectedCallback() { log.push('disconnected'); }
+  }
+  customElements.define('x-form-item', Associated);
+  const a = document.createElement('form');
+  const b = document.createElement('form');
+  a.id = 'first';
+  b.id = 'second';
+  document.body.append(a, b);
+  for (const explicit of [false, true]) {
+    const field = document.createElement('x-form-item');
+    if (explicit) field.setAttribute('form', a.id);
+    a.append(field);
+    log.length = 0;
+    b.append(field);
+    const owner = explicit ? a : b;
+    if (log.join() !== 'disconnected,none,connected,' + owner.id) return log.join();
+    if (field.internals.form !== owner) return 'form owner';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("trace owner changes when moving form-associated custom elements");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn form_associated_custom_element_resolves_form_owner_and_listed_collections() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
@@ -889,6 +931,40 @@ fn failed_existing_upgrade_preserves_definition_prototype_and_clears_reactions()
 }
 
 #[test]
+fn removed_form_associated_element_loses_its_disabled_fieldset() {
+    let mut vm = new_parsed_test_vm(
+        "https://removed-form-associated-element-loses.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const events = [];
+  class Control extends HTMLElement {
+    static formAssociated = true;
+    constructor() { super(); this.internals = this.attachInternals(); }
+    disconnectedCallback() { events.push('disconnect'); }
+    formAssociatedCallback(owner) { events.push(owner ? 'owner' : 'lost'); }
+    formDisabledCallback(disabled) { events.push(disabled ? 'disabled' : 'enabled'); }
+  }
+  customElements.define('x-control', Control);
+  const form = document.body.appendChild(document.createElement('form'));
+  const fieldset = form.appendChild(document.createElement('fieldset'));
+  fieldset.disabled = true;
+  const control = fieldset.appendChild(new Control());
+  if (control.internals.form !== form) return 'setup';
+  events.length = 0;
+  control.remove();
+  return [...events, control.internals.form === null].join('|');
+})()
+"#,
+        )
+        .expect("observe disabled fieldset removal on a form-associated custom element");
+    assert_eq!(result, "disconnect|lost|enabled|true");
+}
+
+#[test]
 fn form_associated_custom_element_disabled_state_and_form_value() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
@@ -1047,6 +1123,34 @@ fn form_associated_custom_element_form_data_value_preserves_entry_list_snapshot(
         result,
         r#"[["line","alpha"],["line","beta"],["meta","first"]]"#
     );
+}
+
+#[test]
+fn scoped_form_callbacks_run_after_inserting_into_a_previously_quiet_document() {
+    let mut vm = new_storage_html_test_vm("https://scoped-form-insertion.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          document.body.innerHTML = '<form id="owner"><fieldset disabled></fieldset></form>';
+          const log = [];
+          const registry = new CustomElementRegistry();
+          registry.define("scoped-control", class extends HTMLElement {
+            static formAssociated = true;
+            constructor() { super(); this.attachInternals(); }
+            formAssociatedCallback(form) { log.push(form.id); }
+            formDisabledCallback(value) { log.push(String(value)); }
+          });
+          const control = document.createElement("scoped-control", {
+            customElementRegistry: registry
+          });
+          document.querySelector("fieldset").appendChild(control);
+          return log.join("|");
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "owner|true");
 }
 
 #[test]
@@ -1242,6 +1346,16 @@ fn form_associated_custom_element_validation_participates_in_forms() {
               const root = document.body || document.documentElement || document;
               root.appendChild(control);
               const missingMessage = probe(() => control.i.setValidity({ valueMissing: true }));
+              const normalizedMessage = "\uD800\nfirst\nsecond\n";
+              control.i.setValidity({ valueMissing: true }, "\uD800\rfirst\r\nsecond\n");
+              if (control.i.validationMessage !== normalizedMessage) {
+                throw new Error("validationMessage did not preserve UTF-16 while normalizing newlines");
+              }
+              const emptyMessage = probe(() => control.i.setValidity({ customError: true }, ""));
+              if (emptyMessage !== "TypeError:0" || !control.i.validity.valueMissing ||
+                  control.i.validity.customError || control.i.validationMessage !== normalizedMessage) {
+                throw new Error("setValidity changed state after rejecting an empty message");
+              }
               control.i.setValidity({ valueMissing: true }, "missing");
               const invalidEvents = [];
               control.addEventListener("invalid", event => {
@@ -2503,6 +2617,36 @@ fn child_document_write_constructs_predefined_custom_elements_without_a_body() {
 }
 
 #[test]
+fn template_shadow_keywords_have_distinct_missing_and_invalid_defaults() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const doc = document.implementation.createHTMLDocument('');
+        const template = doc.createElement('template');
+        const read = () => template.shadowRootMode + '|' + template.shadowRootSlotAssignment;
+        template.setAttributeNS('urn:test', 'shadowrootmode', 'open');
+        template.setAttributeNS('urn:test', 'shadowrootslotassignment', 'manual');
+        if (read() !== '|named') return 'foreign';
+        template.shadowRootMode = 'CloSeD';
+        template.shadowRootSlotAssignment = 'MaNuAl';
+        if (read() !== 'closed|manual') return 'case';
+        template.shadowRootMode = ' open ';
+        template.shadowRootSlotAssignment = 'other';
+        if (read() !== '|named') return 'invalid';
+        template.setAttributeNS(null, 'shadowrootmode', 'OPEN');
+        if (read() !== 'open|named') return 'restore';
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn template_shadow_root_getters_distinguish_strings_and_presence() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm.eval(r##"
@@ -2523,4 +2667,131 @@ fn template_shadow_root_getters_distinguish_strings_and_presence() {
         })()
     "##).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn custom_element_registry_marker_changes_deliver_attribute_reactions() {
+    let mut vm = new_storage_html_test_vm("https://example.com/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const attribute = "customelementregistry";
+              const reactions = [];
+              customElements.define("registry-marker-probe", class extends HTMLElement {
+                static observedAttributes = [attribute];
+                attributeChangedCallback(name, oldValue, newValue) {
+                  reactions.push([name, oldValue, newValue]);
+                }
+              });
+              const dynamic = document.createElement("registry-marker-probe");
+              const defaultValue = dynamic.htmlCustomElementRegistry;
+              dynamic.htmlCustomElementRegistry = "named";
+              const container = document.createElement("div");
+              container.setHTMLUnsafe(
+                "<div customelementregistry='named'><span customelementregistry></span></div>"
+              );
+              const root = container.firstElementChild;
+              const originalValue = root.htmlCustomElementRegistry;
+              return JSON.stringify({defaultValue, reactions, originalValue,
+                dynamicUsesDefault: dynamic.customElementRegistry === customElements
+              });
+            })()
+            "#,
+        )
+        .expect("custom element registry marker probe should evaluate");
+
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+        serde_json::json!({
+            "defaultValue": "",
+            "reactions": [["customelementregistry", null, "named"]],
+            "originalValue": "named",
+            "dynamicUsesDefault": true,
+        })
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_dynamic_markup_counter_exceptions_use_document_realm() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_page_task_executor_test_vm_with_loader(
+        "https://dynamic-markup-exception-realm.test/",
+        &loader,
+    );
+
+    vm.eval(
+        r#"
+            (() => {
+              globalThis.__dynamicMarkupExceptionRealm = "pending";
+              new Promise((resolve) => {
+                const frame = document.createElement("iframe");
+                frame.srcdoc = "";
+                frame.onload = () => resolve(frame.contentWindow);
+                (document.body || document.documentElement || document).appendChild(frame);
+              }).then((childWindow) => {
+                const childDocument = childWindow.document;
+                childDocument.open();
+                const results = [];
+                class DynamicMarkupProbe extends childWindow.HTMLElement {
+                  constructor() {
+                    super();
+                    const probe = (label, callback) => {
+                      try {
+                        callback();
+                        results.push([label, "no throw"]);
+                      } catch (error) {
+                        results.push([
+                          label,
+                          error.name,
+                          error.code,
+                          error instanceof childWindow.DOMException,
+                          error instanceof DOMException
+                        ]);
+                      }
+                    };
+                    probe("open", () => childDocument.open());
+                    probe("open-type", () => childDocument.open("text/html"));
+                    probe("close", () => childDocument.close());
+                    probe("write", () => childDocument.write("<b>write</b>"));
+                    probe("writeln", () => childDocument.writeln("<b>writeln</b>"));
+                    globalThis.__dynamicMarkupExceptionRealm = JSON.stringify({
+                      distinctConstructors: childWindow.DOMException !== DOMException,
+                      results
+                    });
+                  }
+                }
+                childWindow.customElements.define(
+                  "dynamic-markup-probe",
+                  DynamicMarkupProbe
+                );
+                childDocument.write(
+                  "<!doctype html><body><dynamic-markup-probe></dynamic-markup-probe>"
+                );
+                childDocument.close();
+              }, (error) => {
+                globalThis.__dynamicMarkupExceptionRealm =
+                  "reject:" + error.name + ":" + error.message;
+              });
+              return "scheduled";
+            })()
+            "#,
+    )
+    .expect("dynamic markup exception realm setup should evaluate");
+
+    let expected = r#"{"distinctConstructors":true,"results":[["open","InvalidStateError",11,true,false],["open-type","InvalidStateError",11,true,false],["close","InvalidStateError",11,true,false],["write","InvalidStateError",11,true,false],["writeln","InvalidStateError",11,true,false]]}"#;
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "globalThis.__dynamicMarkupExceptionRealm",
+        expected,
+        "child dynamic-markup exception realm",
+    )
+    .await;
+
+    let result = vm
+        .eval("globalThis.__dynamicMarkupExceptionRealm")
+        .expect("dynamic markup exception realm result should evaluate");
+
+    assert_eq!(result, expected);
 }

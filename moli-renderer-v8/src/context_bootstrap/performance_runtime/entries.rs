@@ -26,15 +26,17 @@ pub(in crate::context_bootstrap) use moli_webapi::performance::entries::{
 };
 pub(in crate::context_bootstrap) fn performance_get_entries_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    super::install::ensure_navigation_performance_entry(scope, args.this());
-    rv.set(filtered_performance_entries(scope, args.this(), None, None).into());
+    super::install::ensure_navigation_performance_entry(scope, instance.target());
+    rv.set(filtered_performance_entries(scope, instance.target(), None, None).into());
 }
 
 pub(in crate::context_bootstrap) fn performance_get_entries_by_type_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -42,13 +44,17 @@ pub(in crate::context_bootstrap) fn performance_get_entries_by_type_callback<'s>
         return;
     };
     if parsed.entry_type == "navigation" {
-        super::install::ensure_navigation_performance_entry(scope, args.this());
+        super::install::ensure_navigation_performance_entry(scope, instance.target());
     }
-    rv.set(filtered_performance_entries(scope, args.this(), Some(&parsed.entry_type), None).into());
+    rv.set(
+        filtered_performance_entries(scope, instance.target(), Some(&parsed.entry_type), None)
+            .into(),
+    );
 }
 
 pub(in crate::context_bootstrap) fn performance_get_entries_by_name_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -60,12 +66,12 @@ pub(in crate::context_bootstrap) fn performance_get_entries_by_name_callback<'s>
         .as_deref()
         .is_none_or(|value| value == "navigation")
     {
-        super::install::ensure_navigation_performance_entry(scope, args.this());
+        super::install::ensure_navigation_performance_entry(scope, instance.target());
     }
     rv.set(
         filtered_performance_entries(
             scope,
-            args.this(),
+            instance.target(),
             parsed.entry_type.as_deref(),
             Some(&parsed.name),
         )

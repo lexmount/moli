@@ -58,6 +58,31 @@ fn pointer_event_interface_sequences_preserve_backing_checks_and_getter_order() 
 }
 
 #[test]
+fn wheel_event_converts_inherited_buttons_and_delta_mode_at_different_widths() {
+    let mut vm = new_parsed_test_vm(
+        "https://wheel-dictionary-integer-widths.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const event = new WheelEvent('wheel', {
+    deltaMode: -1, deltaX: -0.5, deltaY: 3.5,
+    buttons: 65537, ctrlKey: true, modifierCapsLock: true,
+  });
+  return [
+    event.deltaMode, event.deltaX, event.deltaY, event.buttons,
+    event.ctrlKey, event.getModifierState('CapsLock'),
+  ].join('|');
+})()
+"#,
+        )
+        .expect("check independent integer widths in WheelEvent initialization");
+    assert_eq!(result, "4294967295|-0.5|3.5|1|true|true");
+}
+
+#[test]
 fn pop_state_event_constructor_converts_visual_transition_and_state_members() {
     let mut vm = new_storage_test_vm("https://pop-state-event-constructor.test/");
 
@@ -984,6 +1009,38 @@ fn event_subclass_constructors_expose_legacy_keyboard_codes_and_validate_view() 
 }
 
 #[test]
+fn mouse_event_rejects_related_target_before_later_members() {
+    let mut vm = new_parsed_test_vm(
+        "https://mouse-event-rejects-related-target.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const log = [];
+  const proxy = new Proxy(document.body, {
+    get() { log.push('get'); },
+    getPrototypeOf() { log.push('prototype'); return EventTarget.prototype; }
+  });
+  try {
+    new MouseEvent('mouseout', {
+      get clientX() { log.push('clientX'); return 1; },
+      get relatedTarget() { log.push('target'); return proxy; },
+      get screenX() { log.push('screenX'); return 2; }
+    });
+    return 'accepted';
+  } catch (error) {
+    return [...log, error.name].join('|');
+  }
+})()
+"#,
+        )
+        .expect("stop MouseEventInit at an invalid relatedTarget");
+    assert_eq!(result, "clientX|target|TypeError");
+}
+
+#[test]
 fn mouse_event_exposes_pointer_lock_movement_dictionary_members() {
     let mut vm = new_storage_test_vm("https://mouse-event-movement.test/");
 
@@ -1398,6 +1455,31 @@ fn detached_character_data_edits_update_live_ranges() {
 }
 
 #[test]
+fn borrowed_range_boundary_writes_and_collapses_move_only_the_original() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const container = document.createElement('div');
+        container.innerHTML = '<b>a</b><i>bc</i><u>d</u>';
+        const range = document.createRange();
+        const proto = Object.getPrototypeOf(range);
+        proto.selectNodeContents.call(range, container);
+        if (range.startContainer !== container || range.endOffset !== 3) return 'contents';
+        proto.setStartAfter.call(range, container.firstChild);
+        proto.setEndBefore.call(range, container.lastChild);
+        if (range.startOffset !== 1 || range.endOffset !== 2) return 'relative';
+        const copy = proto.cloneRange.call(range);
+        proto.collapse.call(range, false);
+        if (!range.collapsed || range.startOffset !== 2 || copy.collapsed || copy.startOffset !== 1) return 'collapse';
+        const text = container.children[1].firstChild;
+        proto.setStart.call(range, text, 0);
+        proto.setEnd.call(range, text, 1);
+        if (range.startContainer !== text || range.endOffset !== 1 || String(range) !== 'b') return 'absolute';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn range_select_node_rejects_parentless_nodes_and_doctype_contents() {
     let mut vm = new_storage_test_vm("https://range-select-node-errors.test/");
 
@@ -1467,6 +1549,30 @@ fn range_select_node_rejects_parentless_nodes_and_doctype_contents() {
 }
 
 #[test]
+fn range_methods_compare_points_nodes_and_live_endpoints() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const parentNode = document.createElement('div');
+        parentNode.innerHTML = '<b>first</b><i>second</i>';
+        const a = parentNode.firstChild;
+        const b = parentNode.lastChild;
+        const firstRange = document.createRange();
+        firstRange.selectNode(a);
+        const other = document.createRange();
+        other.selectNode(b);
+        const proto = Object.getPrototypeOf(firstRange);
+        if (proto.comparePoint.call(firstRange, parentNode, 1) !== 0 || proto.comparePoint.call(firstRange, parentNode, 2) !== 1) return 'point';
+        if (!proto.isPointInRange.call(firstRange, a.firstChild, 2) || proto.isPointInRange.call(firstRange, b, 0)) return 'inside';
+        if (!proto.intersectsNode.call(firstRange, a) || proto.intersectsNode.call(firstRange, b)) return 'intersects';
+        if (proto.compareBoundaryPoints.call(firstRange, Range.START_TO_START, other) !== -1) return 'before';
+        firstRange.setEndAfter(b);
+        if (!proto.intersectsNode.call(firstRange, b) || proto.compareBoundaryPoints.call(firstRange, Range.END_TO_END, other) !== 0) return 'moved';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn range_intersects_node_uses_exclusive_adjacent_boundaries() {
     let mut vm = new_storage_test_vm("https://range-intersects-node.test/");
 
@@ -1507,6 +1613,30 @@ fn range_intersects_node_uses_exclusive_adjacent_boundaries() {
         .expect("Range intersectsNode checks should evaluate");
 
     assert_eq!(result, "false|true|false|TypeError|TypeError|TypeError");
+}
+
+#[test]
+fn borrowed_abstract_ranges_distinguish_live_and_static_offsets() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const textNode = document.createTextNode('abcd');
+        const live = document.createRange();
+        live.setStart(textNode, 1);
+        live.setEnd(textNode, 3);
+        const fixed = new StaticRange({startContainer:textNode, startOffset:1, endContainer:textNode, endOffset:3});
+        const liveProto = Object.getPrototypeOf(live);
+        const fixedProto = Object.getPrototypeOf(fixed);
+        for (const range of [live, fixed]) {
+            if (range.startContainer !== textNode || range.endContainer !== textNode ||
+                range.startOffset !== 1 || range.endOffset !== 3 || range.collapsed) return 'boundary';
+        }
+        if (Reflect.get(liveProto, 'commonAncestorContainer', live) !== textNode) return 'ancestor';
+        textNode.insertData(0, 'x');
+        if (Reflect.get(liveProto, 'startOffset', live) !== 2 || Reflect.get(liveProto, 'endOffset', live) !== 4) return 'live';
+        if (Reflect.get(fixedProto, 'startOffset', fixed) !== 1 || Reflect.get(fixedProto, 'endOffset', fixed) !== 3) return 'static';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -1664,6 +1794,31 @@ fn range_uses_native_record_storage_and_static_range_keeps_boundary_slots() {
         result,
         r#"{"rangeTag":"[object Range]","rangeCtor":"Range","rangeKeys":"","rangeOwnInternalSlotCount":0,"rangeStartIsDocument":true,"rangeStartOffset":0,"rangeEndIsDocument":true,"rangeEndOffset":0,"rangeCollapsed":true,"rangeStartEnumerable":false,"createdTag":"[object Range]","createdStartIsDocument":true,"createdOwnInternalSlotCount":0,"staticTag":"[object StaticRange]","staticCtor":"StaticRange","staticAbstract":true,"staticKeys":"","staticOwnInternalSlotCount":0,"staticStartSame":true,"staticStartOffset":1,"staticEndSame":true,"staticEndOffset":2,"staticCollapsed":false,"staticStartEnumerable":false,"abstractAccessors":["startContainer:function:get startContainer:0:true:undefined:true","startOffset:function:get startOffset:0:true:undefined:true","endContainer:function:get endContainer:0:true:undefined:true","endOffset:function:get endOffset:0:true:undefined:true","collapsed:function:get collapsed:0:true:undefined:true"],"rangeAccessor":"commonAncestorContainer:function:get commonAncestorContainer:0:true:undefined:true"}"#
     );
+}
+
+#[test]
+fn borrowed_selections_share_range_identity_and_position_updates() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const line = document.createTextNode('abcd');
+        (document.body || document.documentElement).appendChild(line);
+        const sel = document.getSelection();
+        const range = document.createRange();
+        range.setStart(line, 1);
+        range.setEnd(line, 3);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        const proto = Object.getPrototypeOf(sel);
+        if (Reflect.get(proto, 'rangeCount', sel) !== 1 || proto.getRangeAt.call(sel, 0) !== range || String(sel) !== 'bc') return 'range';
+        proto.setPosition.call(sel, line, 0);
+        if (!sel.isCollapsed || sel.anchorNode !== line || sel.anchorOffset !== 0) return 'position';
+        proto.extend.call(sel, line, 2);
+        if (sel.focusOffset !== 2 || String(sel) !== 'ab') return 'extend';
+        proto.removeAllRanges.call(sel);
+        if (sel.rangeCount !== 0 || Reflect.get(proto, 'anchorNode', sel) !== null) return 'clear';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]

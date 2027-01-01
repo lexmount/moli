@@ -256,6 +256,142 @@ fn eval_can_dump_html_without_a_serializable_return_value() -> Result<()> {
 }
 
 #[test]
+fn eval_submits_forms_once_and_keeps_the_original_value_without_dump() -> Result<()> {
+    use axum::{
+        Router,
+        http::{Method, Uri},
+        response::Html,
+        routing::{any, get},
+    };
+
+    let runtime = super::fixture_runtime()?;
+    let (sent, requests) = std::sync::mpsc::channel();
+    let form = r#"<!doctype html><form action="/submit" method="post">
+        <input name="name" value="cli-test"><button>Go</button></form>"#;
+    let app = Router::new()
+        .route("/form", get(move || async move { Html(form) }))
+        .route(
+            "/submit",
+            any(move |method: Method, uri: Uri, body: String| {
+                sent.send((method, uri.to_string(), body)).unwrap();
+                async { Html("<!doctype html><p>Submission received</p>") }
+            }),
+        );
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+    let url = format!("http://{}/form", listener.local_addr()?);
+    let server = runtime.spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let click = "document.querySelector('button').click(); ({source: location.pathname})";
+    let submit = "document.querySelector('form').submit(); ({source: location.pathname})";
+    for (script, args) in [
+        (click, &[][..]),
+        (submit, &[]),
+        (click, &["--dump", "html"]),
+    ] {
+        let output = run_eval(&url, script, args)?;
+        assert!(output.status.success(), "{}", clean_output(&output.stderr));
+        assert_eq!(
+            requests.try_iter().collect::<Vec<_>>(),
+            [(
+                Method::POST,
+                "/submit".to_owned(),
+                "name=cli-test".to_owned()
+            )]
+        );
+        if args.is_empty() {
+            assert_eq!(output.stdout, b"{\"source\":\"/form\"}\n");
+        } else {
+            assert!(clean_output(&output.stdout).contains("Submission received"));
+        }
+    }
+
+    let output = run_eval_stdin(
+        &url,
+        br#"(async () => {
+            await Promise.resolve();
+            const form = document.querySelector('form');
+            form.method = 'get';
+            form.requestSubmit();
+            return location.pathname;
+        })()"#,
+    )?;
+    assert!(output.status.success(), "{}", clean_output(&output.stderr));
+    assert_eq!(output.stdout, b"/form\n");
+    assert_eq!(
+        requests.try_iter().collect::<Vec<_>>(),
+        [(
+            Method::GET,
+            "/submit?name=cli-test".to_owned(),
+            String::new()
+        )]
+    );
+
+    let output = run_eval(
+        &url,
+        "document.addEventListener('submit', e => e.preventDefault());
+         document.querySelector('button').click();
+         'cancelled'",
+        &[],
+    )?;
+    assert!(output.status.success(), "{}", clean_output(&output.stderr));
+    assert_eq!(output.stdout, b"cancelled\n");
+    assert!(requests.try_recv().is_err());
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn explicit_redirect_wait_allows_a_200_page_to_navigate_before_eval() -> Result<()> {
+    let runtime = super::fixture_runtime()?;
+    let server = runtime.block_on(FixtureServer::spawn())?;
+    let url = server.url("/location-nav/post-load-cookie-reload-challenge");
+    let output = run_eval(
+        &url,
+        "Promise.resolve(document.title)",
+        &["--redirect-wait-ms", "5000"],
+    )?;
+    runtime.block_on(server.shutdown());
+
+    assert!(output.status.success(), "{}", clean_output(&output.stderr));
+    assert_eq!(clean_output(&output.stdout), "post-load challenge passed\n");
+    Ok(())
+}
+
+#[test]
+fn eval_reports_document_replacement_while_awaiting_without_replaying_the_script() -> Result<()> {
+    let runtime = super::fixture_runtime()?;
+    let server = runtime.block_on(FixtureServer::spawn())?;
+    let url = server.url("/static");
+    // Start navigation only once the expression is pending. A replay on the
+    // destination would succeed and incorrectly produce a value or a dump.
+    let script = r#"location.pathname === '/static'
+        ? new Promise(() => setTimeout(() => location.assign('/location-nav/target'), 0))
+        : 'replayed'"#;
+    let path = unique_temp_file_path("eval-replaced", "pending.js")?;
+    std::fs::write(&path, script)?;
+    let value = run_eval_file(&url, &path, &[])?;
+    std::fs::remove_file(path)?;
+    let dump = run_eval(&url, script, &["--dump", "html"])?;
+    runtime.block_on(server.shutdown());
+
+    for output in [value, dump] {
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = clean_output(&output.stderr);
+        assert!(
+            stderr.contains("document was replaced during JavaScript evaluation"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("--redirect-wait-ms 5000"), "{stderr}");
+        assert!(
+            !stderr.contains("ScriptVm") && !stderr.contains("Runtime.evaluate"),
+            "{stderr}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn eval_dumps_destination_after_interaction_navigation() -> Result<()> {
     let runtime = super::fixture_runtime()?;
     let server = runtime.block_on(FixtureServer::spawn())?;
@@ -347,7 +483,10 @@ fn eval_can_use_realtime_audio_oscillator_and_analyser_shims() -> Result<()> {
           const oscillator = context.createOscillator();
           const analyser = context.createAnalyser();
           oscillator.type = 'triangle';
-          oscillator.frequency.setValueAtTime(880, context.currentTime);
+          // The realtime clock may advance before any quantum has rendered.
+          // Initialize the value at zero so readback is independent of that clock.
+          const now = context.currentTime;
+          const scheduled = oscillator.frequency.setValueAtTime(880, 0);
           analyser.fftSize = 32;
           const connected = oscillator.connect(analyser).connect(context.destination);
           // Before starting the source, the analyser must be silent. Reading
@@ -356,12 +495,14 @@ fn eval_can_use_realtime_audio_oscillator_and_analyser_shims() -> Result<()> {
           const readResult = analyser.getFloatFrequencyData(frequencies);
           const waveform = new Uint8Array(analyser.fftSize);
           analyser.getByteTimeDomainData(waveform);
-          const startResult = oscillator.start(0);
+          const startResult = oscillator.start(now);
           oscillator.disconnect();
           analyser.disconnect();
           await context.close();
           return {
             oscillator: oscillator instanceof OscillatorNode,
+            validClock: Number.isFinite(now) && now >= 0,
+            scheduled: scheduled === oscillator.frequency,
             frequency: oscillator.frequency.value,
             analyser: analyser instanceof AnalyserNode,
             connected: connected === context.destination,
@@ -382,6 +523,8 @@ fn eval_can_use_realtime_audio_oscillator_and_analyser_shims() -> Result<()> {
         value,
         serde_json::json!({
             "oscillator": true,
+            "validClock": true,
+            "scheduled": true,
             "frequency": 880,
             "analyser": true,
             "connected": true,

@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn foreign_import_and_adoption_errors_leave_the_shadow_tree_attached() {
+    let mut vm = new_parsed_test_vm(
+        "https://foreign-import-and-adoption-errors.test/base.html",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector('iframe').contentWindow;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = host.attachShadow({mode: 'open'});
+  const leaf = root.appendChild(document.createElement('span'));
+  const errors = [];
+  for (const method of ['importNode', 'adoptNode']) {
+    try {
+      child.document[method](root);
+      return 'accepted ' + method;
+    } catch (error) {
+      if (!(error instanceof child.DOMException) || error instanceof DOMException) return 'realm';
+      errors.push(error.name);
+    }
+    if (host.shadowRoot !== root || root.host !== host || leaf.parentNode !== root ||
+        leaf.ownerDocument !== document || root.ownerDocument !== document) return 'detached';
+  }
+  return errors.join('|');
+})()
+"#,
+        )
+        .expect("distinguish shadow root import and adoption errors across realms");
+    assert_eq!(result, "NotSupportedError|HierarchyRequestError");
+}
+
+#[test]
 fn dom_parser_append_is_atomic_when_later_argument_is_invalid() {
     let mut vm = new_storage_test_vm("https://dom-parser-append-atomic.test/");
 
@@ -54,6 +89,39 @@ fn detached_document_head_body_only_match_document_element_children() {
         .expect("detached document head/body should only use direct html children");
 
     assert_eq!(result, "true|head|body");
+}
+
+#[test]
+fn import_node_checks_the_node_before_reading_options() {
+    let mut vm = new_parsed_test_vm(
+        "https://import-node-checks-the-node.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const foreign = document.implementation.createHTMLDocument('');
+  const real = foreign.body.appendChild(foreign.createElement('i'));
+  let reads = 0;
+  const options = {
+    get selfOnly() { reads++; return false; },
+    get customElementRegistry() { reads++; return undefined; }
+  };
+  for (const value of [Object.create(real), new Proxy(real, {}), {nodeType: 9}]) {
+    try {
+      document.importNode(value, options);
+      return 'accepted';
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+  }
+  return [reads, real.parentNode === foreign.body, real.ownerDocument === foreign].join('|');
+})()
+"#,
+        )
+        .expect("validate importNode inputs before reading clone options");
+    assert_eq!(result, "0|true|true");
 }
 
 #[test]

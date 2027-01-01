@@ -6,6 +6,7 @@ use super::super::gate::MainDocumentProgressOutputTarget;
 
 fn target() -> MainDocumentProgressEventTarget {
     MainDocumentProgressEventTarget {
+        post_limits: Default::default(),
         session_ids: vec![Some("SID-document".into())],
         request_id: "REQ-document".into(),
         loader_id: "LOADER-document".into(),
@@ -46,8 +47,7 @@ fn redirects(exchanges: &[NetworkResponseExtraInfo]) -> Vec<RedirectInfo> {
                 load_metadata: None,
                 method: if hop == 0 { "POST" } else { "GET" }.into(),
                 headers: vec![("X-Dispatch-Hop".into(), hop.to_string())],
-                body: (hop == 0).then(|| bytes::Bytes::from_static(b"redirect upload")),
-                body_text: (hop == 0).then(|| std::sync::Arc::from("redirect upload")),
+                body: (hop == 0).then(|| "redirect upload".into()),
             })),
             response_extra_info: Some(exchanges[hop].clone()),
             redirect_has_extra_info: true,

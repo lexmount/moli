@@ -12,9 +12,10 @@ use crate::{
         child_window_surface::bind_materialized_child_window_indexed_db_factory,
     },
     util::{
-        context_host_ptr_from_context_slot, context_host_ptr_from_global_bridge, get_private_value,
-        new_null_prototype_object, serialize_v8_array, serialize_v8_iter_array, set_null_prototype,
-        set_private_value, throw_type_error, v8_string, v8str,
+        context_host_ptr_from_context_slot, context_host_ptr_from_global_bridge,
+        get_private_object, get_private_value, new_null_prototype_object, serialize_v8_array,
+        serialize_v8_iter_array, set_null_prototype, set_private_value, throw_type_error,
+        v8_string, v8str,
     },
     webidl, window_host,
 };
@@ -466,6 +467,7 @@ const CROSS_ORIGIN_DENIED_WINDOW_PROPERTIES: &[&str] = &[
     "onabort",
     "onafterprint",
     "onbeforeprint",
+    "onbeforexrselect",
     "onbeforeunload",
     "onblur",
     "oncancel",
@@ -520,6 +522,7 @@ const CROSS_ORIGIN_DENIED_WINDOW_PROPERTIES: &[&str] = &[
     "onscroll",
     "onseeked",
     "onseeking",
+    "onsearch",
     "onselect",
     "onstalled",
     "onstorage",
@@ -741,7 +744,7 @@ struct CrossOriginPropertyDescriptorDeclaration<'scope> {
     configurable: bool,
 }
 
-#[derive(WebApiObject)]
+#[derive(Default, WebApiObject)]
 #[webapi(plain)]
 struct CrossOriginLocationProxyHandlerDeclaration {
     #[webapi(method, length = 3, callback = cross_origin_location_proxy_get_callback)]
@@ -750,8 +753,6 @@ struct CrossOriginLocationProxyHandlerDeclaration {
     set: (),
     #[webapi(method, length = 2, callback = cross_origin_location_proxy_descriptor_callback)]
     get_own_property_descriptor: (),
-    #[webapi(method, length = 1, callback = cross_origin_location_proxy_own_keys_callback)]
-    own_keys: (),
     #[webapi(method, length = 2, callback = cross_origin_location_proxy_has_callback)]
     has: (),
     #[webapi(method, length = 2, callback = cross_origin_window_denied_callback)]
@@ -760,7 +761,7 @@ struct CrossOriginLocationProxyHandlerDeclaration {
     define_property: (),
 }
 
-#[derive(WebApiObject)]
+#[derive(Default, WebApiObject)]
 #[webapi(plain)]
 struct CrossOriginWindowProxyHandlerDeclaration {
     #[webapi(method, length = 2, callback = cross_origin_window_proxy_has_callback)]
@@ -1096,8 +1097,8 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'s, '_>,
         handle: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        if let Some(work) = self.refresh_child_browsing_context(scope, handle) {
-            self.push_child_document_script_ready_input(work);
+        if !self.child_browsing_contexts.contains_key(&handle) {
+            return None;
         }
         let child_frame_count = self.child_browsing_context_child_frame_count(handle);
         if let Some(proxy) = self
@@ -1113,10 +1114,6 @@ impl PageScriptHost {
             install_cross_origin_window_named_slots(scope, proxy, &named_indices)?;
             return Some(proxy);
         }
-        if !self.child_browsing_contexts.contains_key(&handle) {
-            return None;
-        }
-
         let frame_id = self.frame_owner_frame_id_for_child_handle(handle)?;
         let (proxy, facade_context) = self.bridge.bindings.instantiate_window_proxy_shell(scope);
         let global = scope.get_current_context().global(scope);
@@ -1188,10 +1185,12 @@ impl PageScriptHost {
         Option<v8::Local<'s, v8::Object>>,
         Vec<FrameDocumentClassicScriptSchedulerWork>,
     ) {
-        let mut ready_work = self
-            .refresh_child_browsing_context(scope, handle)
-            .into_iter()
-            .collect::<Vec<_>>();
+        // Insertion and parser lifecycle create the child navigable before
+        // Window reads can materialize its execution realm.
+        if !self.child_browsing_contexts.contains_key(&handle) {
+            return (None, Vec::new());
+        }
+        let mut ready_work = Vec::new();
         if self.child_window_proxy_records.has_live_window(handle) {
             if self.child_default_execution_context_id(handle).is_none()
                 && let Err(error) = self.ensure_prebootstrapped_child_default_context(scope, handle)
@@ -1213,10 +1212,6 @@ impl PageScriptHost {
             bind_materialized_child_window_indexed_db_factory(scope, wrapper, handle);
             return (Some(wrapper), ready_work);
         }
-        if !self.child_browsing_contexts.contains_key(&handle) {
-            return (None, ready_work);
-        }
-
         if let Err(error) = self.ensure_prebootstrapped_child_default_context(scope, handle) {
             tracing::warn!(
                 %error,
@@ -1333,7 +1328,9 @@ impl PageScriptHost {
             .filter(|top| !is_cross_origin_window_proxy(scope, *top))
             .unwrap_or_else(|| self.child_browsing_context_root_window(scope, handle, global));
         let popup_owner = self.child_browsing_context_popup_owner_window_for_realm(scope, handle);
-        let top = popup_owner.unwrap_or(root);
+        let top = self
+            .child_browsing_context_popup_root_window_for_realm(scope, handle)
+            .unwrap_or(root);
         let parent = popup_owner
             .or(stable_parent)
             .or(existing_parent)
@@ -1371,6 +1368,10 @@ impl PageScriptHost {
         handle: DomHandle,
         global: v8::Local<'s, v8::Object>,
     ) -> (v8::Local<'s, v8::Object>, v8::Local<'s, v8::Object>) {
+        if let Some(top) = self.child_browsing_context_popup_root_window_for_realm(scope, handle) {
+            let parent = self.child_browsing_context_parent_window(scope, handle, top);
+            return (parent, top);
+        }
         let Some(window) = self.existing_child_browsing_context_window_wrapper(scope, handle)
         else {
             let top = self
@@ -1383,12 +1384,6 @@ impl PageScriptHost {
                 .unwrap_or_else(|| self.child_browsing_context_parent_window(scope, handle, top));
             return (parent, top);
         };
-
-        if let Some(popup_owner) =
-            self.child_browsing_context_popup_owner_window_for_realm(scope, handle)
-        {
-            return (popup_owner, popup_owner);
-        }
 
         let top = self
             .child_window_proxy_records
@@ -1413,8 +1408,7 @@ impl PageScriptHost {
         handle: DomHandle,
         fallback: v8::Local<'s, v8::Object>,
     ) -> v8::Local<'s, v8::Object> {
-        if let Some(window) =
-            self.child_browsing_context_popup_owner_window_for_realm(scope, handle)
+        if let Some(window) = self.child_browsing_context_popup_root_window_for_realm(scope, handle)
         {
             return window;
         }
@@ -1441,6 +1435,30 @@ impl PageScriptHost {
         handle: DomHandle,
     ) -> Option<v8::Local<'s, v8::Object>> {
         let popup_id = self.child_browsing_context_popup_owner_id(handle)?;
+        self.popup_window_for_child_realm(scope, handle, popup_id)
+    }
+
+    fn child_browsing_context_popup_root_window_for_realm<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        handle: DomHandle,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        // The root can be a popup even when the immediate parent is a child
+        // frame. Project it for the accessing child, not for its parent.
+        let super::super::OwnerDispatchScope::LightweightPopup(popup_id) =
+            self.child_browsing_context_root_scope(handle)?
+        else {
+            return None;
+        };
+        self.popup_window_for_child_realm(scope, handle, popup_id)
+    }
+
+    fn popup_window_for_child_realm<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        handle: DomHandle,
+        popup_id: u64,
+    ) -> Option<v8::Local<'s, v8::Object>> {
         if self.child_window_can_access_lightweight_popup(handle, popup_id) {
             return self.lightweight_popup_window(scope, popup_id);
         }
@@ -1808,15 +1826,10 @@ fn is_cross_origin_window_proxy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> bool {
-    get_cross_origin_proxy_private_value(scope, object, CROSS_ORIGIN_WINDOW_LOCATION_SLOT).is_some()
-        || get_cross_origin_proxy_private_value(
-            scope,
-            object,
-            DETACHED_CROSS_ORIGIN_WINDOW_PROXY_SLOT,
-        )
-        .is_some()
-        || get_cross_origin_proxy_private_value(scope, object, CROSS_ORIGIN_TOP_WINDOW_PROXY_SLOT)
-            .is_some()
+    let storage = cross_origin_proxy_storage_object(scope, object);
+    get_private_value(scope, storage, CROSS_ORIGIN_WINDOW_LOCATION_SLOT).is_some()
+        || get_private_value(scope, storage, DETACHED_CROSS_ORIGIN_WINDOW_PROXY_SLOT).is_some()
+        || get_private_value(scope, storage, CROSS_ORIGIN_TOP_WINDOW_PROXY_SLOT).is_some()
 }
 
 fn cross_origin_proxy_storage_object<'s>(
@@ -1915,17 +1928,37 @@ fn set_cross_origin_window_self_identity_slots(
     set_cross_origin_object_slot(scope, window, "frames", identity.into());
 }
 
+// The traps only use their arguments. Keep the functions in the realm
+// where they were created and all per-window state on the proxy target.
+fn cross_origin_proxy_handler<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    slot: &'static str,
+    create: impl FnOnce(&mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let global = scope.get_current_context().global(scope);
+    if let Some(handler) = get_private_object(scope, global, slot) {
+        return Some(handler);
+    }
+    let handler = create(scope)?;
+    // Unhandled operations must reach the target even if script changes
+    // Object.prototype after the shared handler was created.
+    handler
+        .set_prototype(scope, v8::null(scope).into())
+        .filter(|updated| *updated)?;
+    set_private_value(scope, global, slot, handler.into());
+    Some(handler)
+}
+
 fn wrap_cross_origin_window_with_has_trap<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let handler = CrossOriginWindowProxyHandlerDeclaration {
-        has: (),
-        delete_property: (),
-        define_property: (),
-    }
-    .bind(scope)
-    .ok()?;
+    let handler =
+        cross_origin_proxy_handler(scope, "__moliCrossOriginWindowProxyHandler", |scope| {
+            CrossOriginWindowProxyHandlerDeclaration::default()
+                .bind(scope)
+                .ok()
+        })?;
     let proxy = v8::Proxy::new(scope, target, handler)?;
     let proxy: v8::Local<'s, v8::Value> = proxy.into();
     v8::Local::<v8::Object>::try_from(proxy).ok()
@@ -2044,6 +2077,9 @@ fn initialize_cross_origin_location_proxy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    // The complete string and symbol key list lives on the target in
+    // WebIDL order. Private slots are invisible and the traps reject both
+    // definition and deletion, so V8 can enumerate the target directly.
     install_cross_origin_location_keys(scope, target)?;
     let location = wrap_cross_origin_location_proxy(scope, target)?;
     location::set_slot(
@@ -2075,17 +2111,12 @@ fn wrap_cross_origin_location_proxy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let handler = CrossOriginLocationProxyHandlerDeclaration {
-        get: (),
-        set: (),
-        get_own_property_descriptor: (),
-        own_keys: (),
-        has: (),
-        delete_property: (),
-        define_property: (),
-    }
-    .bind(scope)
-    .ok()?;
+    let handler =
+        cross_origin_proxy_handler(scope, "__moliCrossOriginLocationProxyHandler", |scope| {
+            CrossOriginLocationProxyHandlerDeclaration::default()
+                .bind(scope)
+                .ok()
+        })?;
     let proxy = v8::Proxy::new(scope, target, handler)?;
     let proxy: v8::Local<'s, v8::Value> = proxy.into();
     v8::Local::<v8::Object>::try_from(proxy).ok()
@@ -2216,11 +2247,7 @@ fn cross_origin_accessing_context<'s>(
 }
 
 pub(crate) fn throw_cross_origin_location_security_error(scope: &mut v8::PinScope<'_, '_>) {
-    let accessing_context = {
-        let context = cross_origin_accessing_context(scope);
-        v8::Global::new(scope, context)
-    };
-    let accessing_context = v8::Local::new(scope, &accessing_context);
+    let accessing_context = cross_origin_accessing_context(scope);
     if accessing_context == scope.get_current_context() {
         throw_dom_exception(scope, "SecurityError", 18, CROSS_ORIGIN_ACCESS_ERROR);
         return;
@@ -2234,16 +2261,6 @@ pub(crate) fn throw_cross_origin_location_security_error(scope: &mut v8::PinScop
     );
 }
 
-fn is_cross_origin_location_href_key_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    key: v8::Local<'s, v8::Value>,
-) -> bool {
-    let Ok(key) = v8::Local::<v8::String>::try_from(key) else {
-        return false;
-    };
-    key.to_rust_string_lossy(scope) == "href"
-}
-
 fn cross_origin_location_proxy_get_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -2252,11 +2269,11 @@ fn cross_origin_location_proxy_get_callback<'s>(
     let Ok(key) = v8::Local::<v8::Name>::try_from(args.get(1)) else {
         return;
     };
-    let member = v8::Local::<v8::String>::try_from(key)
-        .ok()
-        .and_then(|key| LocationMembers::cross_origin_property(&key.to_rust_string_lossy(scope)));
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let key = CrossOriginKey::read(scope, key, &mut buffer);
+    let member = key.member::<LocationMembers>();
     let Some(member) = member.filter(|member| member.has_getter()) else {
-        if is_fallback_key(scope, key) {
+        if key.fallback {
             rv.set_undefined();
         } else {
             throw_cross_origin_location_security_error(scope);
@@ -2282,16 +2299,16 @@ fn cross_origin_location_proxy_descriptor_callback<'s>(
     let Ok(key) = v8::Local::<v8::Name>::try_from(args.get(1)) else {
         return;
     };
-    let member = v8::Local::<v8::String>::try_from(key)
-        .ok()
-        .and_then(|key| LocationMembers::cross_origin_property(&key.to_rust_string_lossy(scope)));
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let key = CrossOriginKey::read(scope, key, &mut buffer);
+    let member = key.member::<LocationMembers>();
     let context = cross_origin_accessing_context(scope);
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(member) = member {
         if let Some(descriptor) = member.descriptor(scope) {
             rv.set(descriptor.into());
         }
-    } else if is_fallback_key(scope, key) {
+    } else if key.fallback {
         if let Ok(descriptor) = CrossOriginPropertyDescriptorDeclaration::new(
             v8::undefined(scope).into(),
             false,
@@ -2307,17 +2324,6 @@ fn cross_origin_location_proxy_descriptor_callback<'s>(
     }
 }
 
-fn cross_origin_location_proxy_own_keys_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let context = cross_origin_accessing_context(scope);
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let keys = cross_origin_location_keys(scope);
-    rv.set(v8::Array::new_with_elements(scope, &keys).into());
-}
-
 fn cross_origin_location_proxy_has_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -2326,11 +2332,9 @@ fn cross_origin_location_proxy_has_callback<'s>(
     let Ok(key) = v8::Local::<v8::Name>::try_from(args.get(1)) else {
         return;
     };
-    let known = v8::Local::<v8::String>::try_from(key)
-        .ok()
-        .and_then(|key| LocationMembers::cross_origin_property(&key.to_rust_string_lossy(scope)))
-        .is_some();
-    if known || is_fallback_key(scope, key) {
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let key = CrossOriginKey::read(scope, key, &mut buffer);
+    if key.member::<LocationMembers>().is_some() || key.fallback {
         rv.set_bool(true);
     } else {
         throw_cross_origin_location_security_error(scope);
@@ -2360,7 +2364,7 @@ fn cross_origin_location_proxy_set_callback<'s>(
         rv.set(v8::Boolean::new(scope, false).into());
         return;
     };
-    if !is_cross_origin_location_href_key_value(scope, args.get(1)) {
+    if !args.get(1).strict_equals(v8str(scope, "href").into()) {
         throw_cross_origin_location_security_error(scope);
         return;
     }
@@ -2580,11 +2584,7 @@ fn child_handle_from_object<'s>(
 }
 
 pub(crate) fn throw_cross_origin_type_error(scope: &mut v8::PinScope<'_, '_>, message: &str) {
-    let accessing_context = {
-        let context = cross_origin_accessing_context(scope);
-        v8::Global::new(scope, context)
-    };
-    let accessing_context = v8::Local::new(scope, &accessing_context);
+    let accessing_context = cross_origin_accessing_context(scope);
     if accessing_context == scope.get_current_context() {
         throw_type_error(scope, message);
         return;
@@ -2612,4 +2612,50 @@ fn cross_origin_index_property_attributes() -> v8::PropertyAttribute {
 
 fn cross_origin_named_property_attributes() -> v8::PropertyAttribute {
     v8::PropertyAttribute::DONT_ENUM | v8::PropertyAttribute::READ_ONLY
+}
+
+#[cfg(test)]
+mod proxy_handler_tests {
+    use super::*;
+    use std::pin::pin;
+
+    fn handler<'s>(
+        scope: &v8::PinScope<'s, '_>,
+        proxy: v8::Local<'s, v8::Object>,
+    ) -> v8::Local<'s, v8::Value> {
+        let value: v8::Local<v8::Value> = proxy.into();
+        v8::Local::<v8::Proxy>::try_from(value)
+            .unwrap()
+            .get_handler(scope)
+    }
+
+    #[test]
+    fn cross_origin_handlers_are_shared_only_within_a_realm_and_proxy_kind() {
+        crate::ensure_v8_for_test();
+        let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let first = build_cross_origin_popup_window_proxy(scope, 1).unwrap();
+        let second = build_cross_origin_popup_window_proxy(scope, 2).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(cross_origin_lightweight_popup_id(scope, first), Some(1));
+        assert_eq!(cross_origin_lightweight_popup_id(scope, second), Some(2));
+        let window_handler = handler(scope, first);
+        assert_eq!(window_handler, handler(scope, second));
+        let a = build_detached_cross_origin_location_proxy(scope).unwrap();
+        let b = build_detached_cross_origin_location_proxy(scope).unwrap();
+        assert_ne!(a, b);
+        let location_handler = handler(scope, a);
+        assert_eq!(location_handler, handler(scope, b));
+        assert_ne!(window_handler, location_handler);
+
+        let other = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, other);
+        let foreign = build_cross_origin_popup_window_proxy(scope, 3).unwrap();
+        let location = build_detached_cross_origin_location_proxy(scope).unwrap();
+        assert_ne!(window_handler, handler(scope, foreign));
+        assert_ne!(location_handler, handler(scope, location));
+    }
 }

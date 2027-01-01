@@ -2,7 +2,6 @@ use super::*;
 use crate::content_security_policy::{
     ContentSecurityPolicyViolationEventFields, content_security_policy_report_requests,
 };
-use crate::document_runtime::DomHandle;
 use crate::native_bridge::WorkerOwnerScope;
 use crate::service_worker_runtime::{
     ServiceWorkerFetchDispatch, ServiceWorkerRequestDestination,
@@ -15,82 +14,16 @@ use moli_fetch::{
 pub(crate) fn send_content_security_policy_reports_for_window(
     scope: &mut v8::PinScope<'_, '_>,
     host: &mut PageScriptHost,
-    document_owner: crate::frame_owner_model::FrameDocumentTaskOwner,
-    owner_child_window: Option<DomHandle>,
-    fields: &ContentSecurityPolicyViolationEventFields<'_>,
-    report_uri_endpoints: &[String],
-    report_to_endpoints: &[String],
+    identity: crate::native_bridge::WindowDocumentNetworkRequestIdentity,
+    violation: &crate::document_runtime::DocumentContentSecurityPolicyViolation,
 ) {
-    let dispatch_scope = owner_child_window
-        .map(crate::native_bridge::OwnerDispatchScope::Child)
-        .unwrap_or(crate::native_bridge::OwnerDispatchScope::Top);
-    let owner = ContentSecurityPolicyReportOwner::new(
-        crate::native_bridge::WindowDocumentOwner::Frame(document_owner),
-        dispatch_scope,
-    );
-    let Some(request_context) =
-        window_csp_report_request_context_for_identity(scope, host, owner.network_identity())
-    else {
+    if violation.report_uri_endpoints.is_empty() && violation.report_to_endpoints.is_empty() {
         return;
-    };
-    send_content_security_policy_reports_from_window_context(
-        host,
-        &request_context,
-        fields,
-        report_uri_endpoints,
-        report_to_endpoints,
-    );
-}
-
-pub(crate) fn send_content_security_policy_reports_for_lightweight_popup(
-    scope: &mut v8::PinScope<'_, '_>,
-    host: &mut PageScriptHost,
-    popup_id: u64,
-    document_owner: crate::native_bridge::LightweightPopupDocumentOwner,
-    fields: &ContentSecurityPolicyViolationEventFields<'_>,
-    report_uri_endpoints: &[String],
-    report_to_endpoints: &[String],
-) {
-    let owner = ContentSecurityPolicyReportOwner::new(
-        crate::native_bridge::WindowDocumentOwner::LightweightPopup(document_owner),
-        crate::native_bridge::OwnerDispatchScope::LightweightPopup(popup_id),
-    );
-    let Some(request_context) =
-        window_csp_report_request_context_for_identity(scope, host, owner.network_identity())
-    else {
-        return;
-    };
-    send_content_security_policy_reports_from_window_context(
-        host,
-        &request_context,
-        fields,
-        report_uri_endpoints,
-        report_to_endpoints,
-    );
-}
-
-#[derive(Clone, Copy)]
-struct ContentSecurityPolicyReportOwner {
-    document_owner: crate::native_bridge::WindowDocumentOwner,
-    dispatch_scope: crate::native_bridge::OwnerDispatchScope,
-}
-
-impl ContentSecurityPolicyReportOwner {
-    fn new(
-        document_owner: crate::native_bridge::WindowDocumentOwner,
-        dispatch_scope: crate::native_bridge::OwnerDispatchScope,
-    ) -> Self {
-        Self {
-            document_owner,
-            dispatch_scope,
-        }
     }
-
-    fn network_identity(self) -> crate::native_bridge::WindowDocumentNetworkRequestIdentity {
-        crate::native_bridge::WindowDocumentNetworkRequestIdentity::new(
-            self.document_owner,
-            self.dispatch_scope,
-        )
+    if let Some(context) = window_csp_report_request_context_for_identity(scope, host, identity) {
+        send_content_security_policy_violation_report_from_window_context(
+            host, &context, violation,
+        );
     }
 }
 
@@ -131,31 +64,8 @@ pub(crate) fn capture_window_csp_report_request_context(
     host: &PageScriptHost,
     dispatch_scope: crate::native_bridge::OwnerDispatchScope,
 ) -> Option<WindowCspReportRequestContext> {
-    let document_owner = match dispatch_scope {
-        crate::native_bridge::OwnerDispatchScope::Top => {
-            crate::native_bridge::WindowDocumentOwner::Frame(
-                host.current_main_document_task_owner()?,
-            )
-        }
-        crate::native_bridge::OwnerDispatchScope::Child(handle) => {
-            crate::native_bridge::WindowDocumentOwner::Frame(
-                host.current_child_document_task_owner(handle)?,
-            )
-        }
-        crate::native_bridge::OwnerDispatchScope::LightweightPopup(popup_id) => {
-            crate::native_bridge::WindowDocumentOwner::LightweightPopup(
-                host.current_lightweight_popup_document_owner(popup_id)?,
-            )
-        }
-    };
-    window_csp_report_request_context_for_identity(
-        scope,
-        host,
-        crate::native_bridge::WindowDocumentNetworkRequestIdentity::new(
-            document_owner,
-            dispatch_scope,
-        ),
-    )
+    let identity = host.current_window_document_task_target_for_dispatch_scope(dispatch_scope)?;
+    window_csp_report_request_context_for_identity(scope, host, identity)
 }
 
 pub(crate) fn send_content_security_policy_violation_report_from_window_context(
@@ -299,7 +209,7 @@ fn dispatch_service_worker_content_security_policy_report(
         request_context.policy_context,
         info.clone(),
     );
-    let request_body_text = report_request_body_text(&request);
+    let request_body = request.body.clone();
     let dispatch = ServiceWorkerFetchDispatch {
         internal_id,
         request: host.service_worker_fetch_request(
@@ -341,7 +251,7 @@ fn dispatch_service_worker_content_security_policy_report(
                 request_url: request.url,
                 request_method: request.method,
                 request_headers: request.request_headers.clone(),
-                request_body: request_body_text,
+                request_body,
                 response_status_text: None,
                 skip_fetch_security_validation: true,
                 response_filter: Default::default(),
@@ -370,7 +280,6 @@ fn spawn_content_security_policy_report_fetch(
         request_context.policy_context,
         info.clone(),
     );
-    let request_body_text = report_request_body_text(&request);
     spawn_async_subresource_fetch(
         task_runner,
         host.resource_completion_sender(),
@@ -389,7 +298,6 @@ fn spawn_content_security_policy_report_fetch(
         request.url,
         request.method,
         request.request_headers.clone(),
-        request_body_text,
     );
 }
 
@@ -409,8 +317,7 @@ fn report_subresource_fetch_info(
         websocket_socket_id: None,
         method: request.method.clone(),
         request_headers: request.request_headers.clone(),
-        request_body: report_request_body_text(request),
-        request_body_bytes: request.body.clone(),
+        request_body: request.body.clone(),
         resource_type: SubresourceResourceType::CspReport,
         request_cookie_report: observe_subresource_request_cookie_report(
             request_client,
@@ -430,10 +337,7 @@ fn window_csp_report_request_context_for_identity(
     host: &PageScriptHost,
     identity: crate::native_bridge::WindowDocumentNetworkRequestIdentity,
 ) -> Option<WindowCspReportRequestContext> {
-    if !host.window_document_owner_is_current_for_dispatch_scope(
-        identity.owner(),
-        identity.dispatch_scope(),
-    ) {
+    if !host.window_document_target_is_current(identity) {
         tracing::debug!(
             document_owner = ?identity.owner(),
             dispatch_scope = ?identity.dispatch_scope(),
@@ -482,13 +386,6 @@ fn window_csp_report_request_context_for_identity(
         ),
         client_id,
     })
-}
-
-fn report_request_body_text(request: &Request) -> Option<String> {
-    request
-        .body
-        .as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
 }
 
 fn record_content_security_policy_report_failure(

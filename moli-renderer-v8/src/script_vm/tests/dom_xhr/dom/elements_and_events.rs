@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn related_target_accessors_preserve_distinct_brands_on_events() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const peer = document.createElement('div');
+        const focusRecord = new FocusEvent('focusout', {relatedTarget: peer});
+        const mouseRecord = new PointerEvent('pointerout', {relatedTarget: peer});
+        for (const [type, own, foreign] of [[FocusEvent, focusRecord, mouseRecord], [MouseEvent, mouseRecord, focusRecord]]) {
+            const get = Object.getOwnPropertyDescriptor(type.prototype, 'relatedTarget').get;
+            if (get.call(own) !== peer || get.call(new type('x')) !== null) return type.name;
+            try { get.call(foreign); return 'receiver'; }
+            catch (e) { if (!(e instanceof TypeError)) throw e; }
+        }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn event_modifier_state_constructor_keeps_each_modifier_independent() {
     let mut vm = new_storage_test_vm("https://event-modifiers.test/");
     let result = vm

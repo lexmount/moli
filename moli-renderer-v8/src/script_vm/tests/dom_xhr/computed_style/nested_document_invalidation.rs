@@ -458,6 +458,46 @@ fn implicit_scope_under_shadow_root_uses_current_host_and_respects_limits() {
 }
 
 #[test]
+fn scoped_import_styles_follow_root_and_limit_selector_changes() {
+    let mut vm = new_storage_test_vm("https://scoped-import.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const html = document.documentElement || document.appendChild(document.createElement('html'));
+  const head = document.head || html.appendChild(document.createElement('head'));
+  const body = document.body || html.appendChild(document.createElement('body'));
+  const gate = body.appendChild(document.createElement('main'));
+  gate.className = 'gate';
+  gate.innerHTML = '<section class="card"><div id="limit"><span class="target"></span></div></section>';
+
+  const style = document.createElement('style');
+  style.textContent = '@import url("data:text/css,.target%7Bz-index:7%7D") scope((.gate > .card) to (:scope > .stop));';
+  head.appendChild(style);
+
+  const limit = gate.querySelector('#limit');
+  const target = gate.querySelector('.target');
+  const zIndex = () => getComputedStyle(target).zIndex;
+  const values = [style.sheet.cssRules[0].styleSheet.cssRules.length, zIndex()];
+  gate.classList.remove('gate');
+  values.push(zIndex());
+  gate.classList.add('gate');
+  values.push(zIndex());
+  limit.classList.add('stop');
+  values.push(zIndex());
+  limit.classList.remove('stop');
+  values.push(zIndex());
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("scoped import style invalidation should evaluate");
+
+    assert_eq!(result, "1|7|auto|7|auto|7");
+}
+
+#[test]
 fn computed_style_is_empty_for_disconnected_shadow_tree_elements() {
     let mut vm = new_storage_test_vm("https://computed-style-disconnected-shadow.test/");
     let document = vm.document_handle_for_test();
@@ -1024,7 +1064,6 @@ fn computed_style_is_empty_for_detached_and_non_flat_tree_elements() {
 (() => {
   const root = document.documentElement || document.appendChild(document.createElement('html'));
   const body = document.body || root.appendChild(document.createElement('body'));
-  const summarize = style => `${style.length}:${style.color}`;
 
   const detached = document.createElement('div');
 
@@ -1032,6 +1071,13 @@ fn computed_style_is_empty_for_detached_and_non_flat_tree_elements() {
   host.innerHTML = '<div id="non-slotted"><span id="non-slotted-descendant"></span></div>';
   body.appendChild(host);
   host.attachShadow({ mode: 'open' });
+  const connectedNames = Array.from(getComputedStyle(host));
+  const summarize = style => {
+    const sameNames = connectedNames.includes('color') &&
+      style.length === connectedNames.length &&
+      connectedNames.every((name, i) => style.item(i) === name);
+    return `${sameNames ? 'all' : style.length}:${style.color}`;
+  };
 
   const detachedHost = document.createElement('div');
   const detachedShadow = detachedHost.attachShadow({ mode: 'open' });
@@ -1055,7 +1101,7 @@ fn computed_style_is_empty_for_detached_and_non_flat_tree_elements() {
         )
         .expect("non-flat tree computed styles should evaluate");
 
-    assert_eq!(result, "0:|409:|409:|0:|0:|0:");
+    assert_eq!(result, "0:|all:|all:|0:|0:|0:");
 }
 
 #[test]
@@ -1390,6 +1436,73 @@ getComputedStyle(document.querySelector('.nested-journal-target')).color;
         crate::style_engine::full_cascade_update_fallback_count_for_test(),
         0,
         "a nested rule with a retained @media ancestor must remain exactly expressible",
+    );
+}
+
+#[test]
+fn nested_declaration_mutations_invalidate_their_ancestor_style_selector() {
+    let mut vm = new_storage_test_vm("https://nested-declaration-invalidation.test/");
+
+    assert_eq!(
+        vm.eval(
+            r#"
+const style = document.createElement('style');
+style.textContent = 'div { z-index: 1; &.test { } }';
+(document.head || document.documentElement || document).appendChild(style);
+const target = document.createElement('div');
+target.className = 'test';
+(document.body || document.documentElement || document).appendChild(target);
+globalThis.__nestedDeclarationRule = style.sheet.cssRules[0];
+globalThis.__nestedDeclarationTarget = target;
+getComputedStyle(target).zIndex;
+"#,
+        )
+        .expect("nested declaration invalidation setup should evaluate"),
+        "1"
+    );
+    crate::style_engine::reset_live_stylesheet_update_counts_for_test();
+
+    assert_eq!(
+        vm.eval(
+            r#"
+const rule = globalThis.__nestedDeclarationRule;
+const mutationTarget = globalThis.__nestedDeclarationTarget;
+const states = [];
+
+rule.insertRule('z-index: 3;', 0);
+const declarations = rule.cssRules[0];
+states.push(declarations instanceof CSSNestedDeclarations);
+states.push(getComputedStyle(mutationTarget).zIndex);
+
+declarations.style.zIndex = '4';
+states.push(getComputedStyle(mutationTarget).zIndex);
+
+rule.deleteRule(0);
+states.push(getComputedStyle(mutationTarget).zIndex);
+
+rule.insertRule('@media all { a { } }', 1);
+const media = rule.cssRules[1];
+media.insertRule('z-index: 5;', 0);
+states.push(media.cssRules[0] instanceof CSSNestedDeclarations);
+states.push(getComputedStyle(mutationTarget).zIndex);
+
+media.deleteRule(0);
+states.push(getComputedStyle(mutationTarget).zIndex);
+states.join('|');
+"#,
+        )
+        .expect("nested declaration mutations should invalidate ancestor selectors"),
+        "true|3|4|1|true|5|1"
+    );
+    assert_eq!(
+        crate::style_engine::exact_rule_change_notification_count_for_test(),
+        6,
+        "nested declaration changes should remain exact journal updates",
+    );
+    assert_eq!(
+        crate::style_engine::full_cascade_update_fallback_count_for_test(),
+        0,
+        "nested declaration changes must not rebuild an entire stylesheet",
     );
 }
 

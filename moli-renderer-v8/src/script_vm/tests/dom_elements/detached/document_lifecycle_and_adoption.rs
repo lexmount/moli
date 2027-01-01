@@ -97,6 +97,37 @@ fn document_clone_base_uri_retains_source_override_after_base_removal() {
 }
 
 #[test]
+fn deep_document_clones_resolve_relative_links_against_independent_base_elements() {
+    let mut vm = new_parsed_test_vm(
+        "https://clone-base-element-isolation.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = new DOMParser().parseFromString(
+    '<!doctype html><base href="https://one.example/a/"><a href="next">link</a>', 'text/html');
+  const clone = source.cloneNode(true);
+  const link = source.querySelector('a');
+  const copy = clone.querySelector('a');
+  source.querySelector('base').href = 'https://two.example/b/';
+  const before = copy.href;
+  clone.querySelector('base').href = 'https://three.example/c/';
+  return [
+    before, copy.href, link.href, link.ownerDocument === source, copy.ownerDocument === clone,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("isolate base element changes across deep document clones");
+    assert_eq!(
+        result,
+        "https://one.example/a/next|https://three.example/c/next|https://two.example/b/next|true|true"
+    );
+}
+
+#[test]
 fn document_clone_preserves_inherited_about_base_url_for_relative_base_elements() {
     let mut vm = new_parsed_test_vm(
         "https://document-clone-about-base.test/path/page.html",
@@ -255,6 +286,37 @@ fn detached_document_lifecycle_methods_use_document_prototype_brand_checks() {
         result,
         r#"{"shapes":"true:function:0:true:true|true:function:0:true:true|true:function:0:true:true|true:function:0:true:true","documentOwn":"false,false,false,false","htmlOwn":"false,false,false,false","htmlProtoOwn":"false,false,false,false","htmlProtoIsStandard":true,"openReturn":true,"closeReturn":true,"body":"<p id=\"a\">A</p><span id=\"b\">B</span>\n","direct":"<em>E</em><strong>S</strong>\n","parsedOpenReturn":true,"parsed":"<article>parsed</article>","errors":"InvalidAccessError:15|InvalidStateError:11|InvalidStateError:11|InvalidStateError:11|InvalidStateError:11"}"#
     );
+}
+
+#[test]
+fn native_character_data_copies_remain_independent_across_documents() {
+    let mut vm = new_parsed_test_vm(
+        "https://native-character-data-copies-remain.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createDocument(null, 'root');
+  const target = document.implementation.createDocument(null, 'target');
+  const value = 'a\0😀b';
+  for (const node of [doc.createTextNode(value), doc.createComment(value),
+                      doc.createProcessingInstruction('example', value)]) {
+    const clone = node.cloneNode();
+    const imported = target.importNode(node);
+    const adopted = target.adoptNode(node);
+    adopted.replaceData(2, 2, 'x');
+    if (adopted !== node || adopted.data !== 'a\0xb' || imported.length !== 5 ||
+        imported.data !== value || clone.data !== value || clone.ownerDocument !== doc ||
+        imported.ownerDocument !== target) return node.nodeName;
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("retain CharacterData code units after import and adoption");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -480,26 +542,14 @@ fn detached_document_all_declared_members_ignore_public_data_spoofing() {
               doc.body.appendChild(div);
               const all = doc.all;
               const summarize = name => {
-                const descriptor = Object.getOwnPropertyDescriptor(all, name);
+                const descriptor = Object.getOwnPropertyDescriptor(HTMLAllCollection.prototype, name);
                 return [
-                  !!descriptor,
-                  descriptor && descriptor.enumerable,
-                  descriptor && descriptor.configurable,
-                  descriptor && descriptor.writable,
-                  descriptor && typeof descriptor.value
-                ].join(":");
-              };
-              const summarizePrototype = name => {
-                const descriptor = Object.getOwnPropertyDescriptor(
-                  HTMLAllCollection.prototype,
-                  name
-                );
-                return [
-                  !!descriptor,
-                  descriptor && descriptor.enumerable,
-                  descriptor && descriptor.configurable,
-                  descriptor && descriptor.writable,
-                  descriptor && typeof descriptor.value
+                  Object.hasOwn(all, name),
+                  descriptor.enumerable,
+                  descriptor.configurable,
+                  name === "length"
+                    ? typeof descriptor.get === "function" && descriptor.set === undefined
+                    : descriptor.writable && typeof descriptor.value === "function"
                 ].join(":");
               };
               const beforeNames = Object.getOwnPropertyNames(all).includes("data");
@@ -511,8 +561,7 @@ fn detached_document_all_declared_members_ignore_public_data_spoofing() {
                 summarize("length"),
                 summarize("item"),
                 summarize("namedItem"),
-                summarizePrototype(Symbol.iterator),
-                Object.prototype.hasOwnProperty.call(all, Symbol.iterator),
+                summarize(Symbol.iterator),
                 beforeNames,
                 Object.prototype.hasOwnProperty.call(all, "data"),
                 all.data && Array.isArray(all.data.items),
@@ -528,7 +577,7 @@ fn detached_document_all_declared_members_ignore_public_data_spoofing() {
 
     assert_eq!(
         result,
-        "true:false:true:false:number|true:false:true:true:function|true:false:true:true:function|true:false:true:true:function|false|false|true|true|true|true|true|function"
+        "false:true:true:true|false:true:true:true|false:true:true:true|false:false:true:true|false|true|true|true|true|true|function"
     );
 }
 
@@ -740,6 +789,41 @@ fn detached_html_document_class_list_internal_slots_are_not_visible_to_js() {
 }
 
 #[test]
+fn current_script_recovers_the_outer_script_after_adoption() {
+    let mut vm = new_parsed_test_vm(
+        "https://current-script-recovers-the-outer.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const other = document.implementation.createHTMLDocument('');
+  const outer = document.createElement('script');
+  const inner = document.createElement('script');
+  const log = [];
+  window.runInner = () => {
+    log.push(document.currentScript === inner);
+    other.adoptNode(inner);
+    log.push(document.currentScript === inner, other.currentScript === null);
+  };
+  window.runOuter = () => {
+    inner.text = 'runInner()';
+    document.body.append(inner);
+    log.push(document.currentScript === outer);
+  };
+  outer.text = 'runOuter()';
+  document.body.append(outer);
+  log.push(document.currentScript === null);
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("restore the active script after nested script adoption");
+    assert_eq!(result, "true|true|true|true|true");
+}
+
+#[test]
 fn detached_domparser_node_adoption_matches_chromium_parent_and_connected_semantics() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
@@ -783,6 +867,45 @@ fn detached_domparser_node_adoption_matches_chromium_parent_and_connected_semant
     assert_eq!(
         result,
         r#"{"before":{"parentIsMain":true,"parentTag":"MAIN","isConnected":true,"ownerDocumentIsDetached":true,"hostContains":false},"after":{"parentIsHost":true,"parentTag":"BODY","isConnected":true,"ownerDocumentIsLive":true,"hostContains":true}}"#
+    );
+}
+
+#[test]
+fn replace_child_validates_before_adopting_foreign_input() {
+    let mut vm = new_parsed_test_vm(
+        "https://replace-child-validates-before-adopting-foreign.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const source = document.implementation.createHTMLDocument("");
+                const input = source.body.appendChild(source.createElement("input"));
+                const parent = document.createElement("div");
+                const old = parent.appendChild(document.createElement("span"));
+                const observer = new MutationObserver(() => {});
+                observer.observe(source.body, {childList: true});
+                observer.observe(parent, {childList: true});
+                for (const [target, node, expected] of [
+                    [parent, document.createComment("absent"), "NotFoundError"],
+                    [document.createTextNode("leaf"), old, "HierarchyRequestError"],
+                    [parent, null, "TypeError"],
+                ]) {
+                    const error = caught(() => target.replaceChild(input, node));
+                    check(error?.name === expected, expected);
+                    check(input.ownerDocument === source && input.parentNode === source.body, "source intact");
+                    check(parent.firstChild === old && !observer.takeRecords().length, "destination intact");
+                }
+                observer.disconnect();
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
     );
 }
 

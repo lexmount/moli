@@ -1,5 +1,3 @@
-use crate::content_security_policy::ContentSecurityPolicy;
-
 use super::{
     ChildBrowsingContextBootstrap, ChildBrowsingContextSnapshot, ChildFrameAttachmentSnapshot,
     NavigationActivationSeed, NavigationHistoryDocumentId, NavigationHistoryEntryId,
@@ -256,8 +254,8 @@ impl ChildBrowsingContextEntry {
         self.live_bootstrap.security_origin_inherited()
     }
 
-    pub(super) fn content_security_policy_inherited(&self) -> bool {
-        self.live_bootstrap.content_security_policy_inherited()
+    pub(super) fn document_policy_container(&self) -> &ChildDocumentPolicyContainer {
+        &self.document_policy_container
     }
 
     pub(super) fn document_policy_container_snapshot(&self) -> ChildDocumentPolicyContainer {
@@ -318,38 +316,6 @@ impl ChildBrowsingContextEntry {
         self.document_sandbox_policy().allows_scripts
     }
 
-    pub(super) fn response_content_security_policies(&self) -> &[ContentSecurityPolicy] {
-        self.document_policy_container
-            .response_content_security_policies
-            .as_slice()
-    }
-
-    pub(super) fn document_content_security_policies(&self) -> &[ContentSecurityPolicy] {
-        self.document_policy_container
-            .document_content_security_policies
-            .as_slice()
-    }
-
-    pub(super) fn response_content_security_report_only_policies(
-        &self,
-    ) -> &[ContentSecurityPolicy] {
-        self.document_policy_container
-            .response_content_security_report_only_policies
-            .as_slice()
-    }
-
-    pub(super) fn has_response_content_security_policies(&self) -> bool {
-        !self.response_content_security_policies().is_empty()
-    }
-
-    pub(super) fn content_security_reporting_endpoints(
-        &self,
-    ) -> crate::content_security_policy::ContentSecurityPolicyReportingEndpoints {
-        self.document_policy_container
-            .content_security_reporting_endpoints
-            .clone()
-    }
-
     pub(super) fn apply_loaded_document_policy(
         &mut self,
         policy_container: &ChildDocumentPolicyContainer,
@@ -357,33 +323,19 @@ impl ChildBrowsingContextEntry {
         credentialless: bool,
         credentialless_storage_nonce: Option<moli_storage_key::OpaqueOriginNonce>,
     ) {
-        self.document_policy_container.referrer_policy = policy_container.referrer_policy.clone();
-        self.document_policy_container.cross_origin_embedder_policy =
-            policy_container.cross_origin_embedder_policy;
-        self.document_policy_container.document_isolation_policy =
-            policy_container.document_isolation_policy;
-        self.document_policy_container.cross_origin_isolated =
-            policy_container.cross_origin_isolated;
-        self.document_policy_container
-            .document_content_security_policies =
-            policy_container.document_content_security_policies.clone();
-        self.document_policy_container
-            .response_content_security_policies =
-            policy_container.response_content_security_policies.clone();
-        self.document_policy_container
-            .response_content_security_report_only_policies = policy_container
-            .response_content_security_report_only_policies
-            .clone();
-        self.document_policy_container
-            .content_security_reporting_endpoints = policy_container
-            .content_security_reporting_endpoints
-            .clone();
-        self.document_policy_container.permissions_policy = self
-            .document_policy_container
-            .permissions_policy
-            .intersect(&policy_container.permissions_policy);
-        self.set_document_credentialless_state(credentialless, credentialless_storage_nonce);
-        self.set_document_sandbox_policy(sandbox);
+        self.document_policy_container = ChildDocumentPolicyContainer {
+            document_referrer: std::mem::take(
+                &mut self.document_policy_container.document_referrer,
+            ),
+            sandbox,
+            credentialless,
+            credentialless_storage_nonce,
+            permissions_policy: self
+                .document_policy_container
+                .permissions_policy
+                .intersect(&policy_container.permissions_policy),
+            ..policy_container.clone()
+        };
     }
 
     pub(super) fn sync_document_policy_from_snapshot(
@@ -397,35 +349,12 @@ impl ChildBrowsingContextEntry {
         let credentialless = self.document_policy_container.credentialless;
         let credentialless_storage_nonce =
             self.document_policy_container.credentialless_storage_nonce;
-        self.document_policy_container.referrer_policy =
-            snapshot.policy_container.referrer_policy.clone();
-        self.document_policy_container.cross_origin_embedder_policy =
-            snapshot.policy_container.cross_origin_embedder_policy;
-        self.document_policy_container.document_isolation_policy =
-            snapshot.policy_container.document_isolation_policy;
-        self.document_policy_container.cross_origin_isolated =
-            snapshot.policy_container.cross_origin_isolated;
-        self.document_policy_container
-            .response_content_security_policies = snapshot
-            .policy_container
-            .response_content_security_policies
-            .clone();
-        self.document_policy_container
-            .response_content_security_report_only_policies = snapshot
-            .policy_container
-            .response_content_security_report_only_policies
-            .clone();
-        self.document_policy_container
-            .content_security_reporting_endpoints = snapshot
-            .policy_container
-            .content_security_reporting_endpoints
-            .clone();
-        self.document_policy_container.permissions_policy = self
-            .document_policy_container
-            .permissions_policy
-            .intersect(&snapshot.policy_container.permissions_policy);
-        self.set_document_credentialless_state(credentialless, credentialless_storage_nonce);
-        self.set_document_sandbox_policy(sandbox);
+        self.apply_loaded_document_policy(
+            &snapshot.policy_container,
+            sandbox,
+            credentialless,
+            credentialless_storage_nonce,
+        );
     }
 
     pub(super) fn commit_pending_child_document_load(
@@ -695,25 +624,12 @@ impl ChildBrowsingContextEntry {
             // An accepted traversal owns the destination and activation. State
             // updates in the outgoing Document only refresh its retained entry;
             // they cannot replace the pending destination with the live cursor.
-            if let Some(updated) = entry_seed
-                .entries
-                .iter()
-                .find(|entry| entry.history_index == entry_seed.current_index)
-            {
-                let refresh = |entry: &mut NavigationHistorySerializedEntry| {
+            if let Some(updated) = child_navigation_current_entry(&entry_seed) {
+                self.update_retained_entry(|entry| {
                     if entry.key == updated.key && entry.document_id == updated.document_id {
                         *entry = updated.clone();
                     }
-                };
-                for entry in &mut self.navigation_entry_seed.entries {
-                    refresh(entry);
-                }
-                if let Some(activation) = &mut self.navigation_entry_seed.activation {
-                    refresh(&mut activation.entry);
-                    if let Some(from) = &mut activation.from {
-                        refresh(from);
-                    }
-                }
+                });
             }
         } else {
             self.navigation_entry_seed = entry_seed.clone();
@@ -787,6 +703,7 @@ impl ChildBrowsingContextEntry {
                 history_state: None,
                 navigation_state: None,
                 scroll_restoration: Default::default(),
+                scroll_offset: None,
                 referrer_policy: None,
                 document_id: NavigationHistoryDocumentId::allocate(),
                 history_index: 1,
@@ -855,6 +772,47 @@ impl ChildBrowsingContextEntry {
             entry_seed,
             seed_is_committed: !has_uncommitted_navigation,
         })
+    }
+
+    fn update_retained_entry(&mut self, update: impl Fn(&mut NavigationHistorySerializedEntry)) {
+        for entry in &mut self.navigation_entry_seed.entries {
+            update(entry);
+        }
+        if let Some(activation) = &mut self.navigation_entry_seed.activation {
+            update(&mut activation.entry);
+            if let Some(from) = &mut activation.from {
+                update(from);
+            }
+        }
+    }
+
+    pub(super) fn save_outgoing_scroll(&mut self, x: f64, y: f64) {
+        let Some(current) = child_navigation_current_entry(&self.committed_navigation_entry_seed)
+        else {
+            return;
+        };
+        // The first Window projection converts internal entry ids to UUIDs.
+        // Match the outgoing document's slot in both copies of this history.
+        let document = current.document_id.clone();
+        let index = current.history_index;
+        self.update_retained_entry(|entry| {
+            if entry.document_id == document && entry.history_index == index {
+                entry.scroll_offset = Some(moli_history::ScrollOffset::new(x, y));
+            }
+        });
+    }
+
+    pub(super) fn automatic_scroll_restoration(&self) -> bool {
+        child_navigation_current_entry(&self.committed_navigation_entry_seed)
+            .is_some_and(|entry| entry.scroll_restoration == moli_history::ScrollRestoration::Auto)
+    }
+
+    pub(super) fn document_scroll_offset(&self) -> Option<moli_history::ScrollOffset> {
+        let activation = self.committed_navigation_entry_seed.activation.as_ref()?;
+        match activation.navigation_type.as_deref()? {
+            "reload" | "traverse" => activation.entry.scroll_offset,
+            _ => None,
+        }
     }
 
     pub(super) fn performance_navigation_type(&self) -> &'static str {
@@ -1179,15 +1137,6 @@ impl PageScriptHost {
                 targets.retain(|candidate| *candidate != target);
                 !targets.is_empty()
             });
-    }
-
-    pub(crate) fn child_browsing_context_content_security_policies(
-        &self,
-        handle: DomHandle,
-    ) -> Option<&[ContentSecurityPolicy]> {
-        self.child_browsing_contexts
-            .get(&handle)
-            .map(|entry| entry.document_content_security_policies())
     }
 
     pub(crate) fn child_browsing_context_navigation_seed_snapshot(

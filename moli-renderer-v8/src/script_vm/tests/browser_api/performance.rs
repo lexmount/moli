@@ -98,6 +98,26 @@ async fn removed_iframe_keeps_its_realm_clock() {
 }
 
 #[test]
+fn borrowed_performance_clocks_share_their_origin_and_json_subobjects() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const api = performance;
+        const proto = Object.getPrototypeOf(api);
+        if (Reflect.get(proto, 'timeOrigin', api) !== api.timeOrigin || !Number.isFinite(Reflect.get(proto, 'timeOrigin', api))) return 'origin';
+        const before = api.now();
+        const now = proto.now.call(api);
+        if (!Number.isFinite(now) || now < before || now > api.now()) return 'now';
+        const snapshot = proto.toJSON.call(api);
+        if (snapshot.timeOrigin !== api.timeOrigin) return 'json';
+        if (snapshot.timing !== api.timing || snapshot.navigation !== api.navigation) return 'objects';
+        const get = Object.getOwnPropertyDescriptor(Performance.prototype, 'timeOrigin').get;
+        try { get.call({}); return 'receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn closed_lightweight_popup_keeps_its_isolation_capability() {
     let url = Url::parse(CLOCK_TEST_URL).unwrap();
     for isolated in [false, true] {
@@ -291,6 +311,27 @@ fn record_failed_script_resource(vm: &mut ScriptVm, document_url: &Url, resource
 }
 
 #[test]
+fn borrowed_legacy_performance_objects_preserve_native_timing_fields() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const timing = performance.timing;
+        const nav = performance.navigation;
+        const timingProto = Object.getPrototypeOf(timing);
+        const navProto = Object.getPrototypeOf(nav);
+        const expected = timing.toJSON();
+        if (Reflect.get(timingProto, 'navigationStart', timing) !== timing.navigationStart || Reflect.get(timingProto, 'fetchStart', timing) !== timing.fetchStart) return 'clock';
+        if (Reflect.get(navProto, 'type', nav) !== nav.type || Reflect.get(navProto, 'redirectCount', nav) !== nav.redirectCount) return 'navigation';
+        Object.defineProperty(timing, 'navigationStart', {value: -42});
+        if (JSON.stringify(timingProto.toJSON.call(timing)) !== JSON.stringify(expected)) return 'timing';
+        if (JSON.stringify(navProto.toJSON.call(nav)) !== JSON.stringify(nav.toJSON())) return 'json';
+        try { PerformanceTiming.prototype.toJSON.call(nav); return 'brand'; }
+        catch (e) { if (!(e instanceof TypeError)) throw e; }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn resource_timing_ignores_non_http_resources() {
     let mut vm = new_storage_test_vm("https://resource-scheme.test/");
     install_test_resource_recorder(&mut vm);
@@ -311,6 +352,30 @@ fn resource_timing_ignores_non_http_resources() {
         .expect("resource timing scheme entries should evaluate"),
         r#"["https://resource-scheme.test/image.png"]"#
     );
+}
+
+#[test]
+fn borrowed_resource_timing_controls_clear_only_the_original_resource_entries() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let url = Url::parse("https://bindings.test/").unwrap();
+    record_failed_script_resource(&mut vm, &url, 1);
+    let result = vm.eval(r#"(() => {
+        performance.mark('keep');
+        const proto = Object.getPrototypeOf(performance);
+        const handler = () => {};
+        Reflect.set(proto, 'onresourcetimingbufferfull', handler, performance);
+        if (performance.onresourcetimingbufferfull !== handler) return 'handler';
+        performance.onresourcetimingbufferfull = null;
+        if (Reflect.get(proto, 'onresourcetimingbufferfull', performance) !== null) return 'clear handler';
+        if (performance.getEntriesByType('resource').length !== 1) return 'fixture';
+        proto.setResourceTimingBufferSize.call(performance, 1);
+        proto.clearResourceTimings.call(performance);
+        if (performance.getEntriesByType('resource').length) return 'resources';
+        if (performance.getEntriesByName('keep').length !== 1) return 'mark';
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -673,4 +738,47 @@ fn resource_timing_initiator_url_stays_readonly_and_is_omitted_from_json() {
   ]);
 })()
 "#).unwrap(), r#"["get initiatorUrl",0,true,true,true,false,"",false,false,3]"#);
+}
+
+#[test]
+fn legacy_navigation_timing_truncates_the_event_epoch_after_adding_elapsed_time() {
+    for materialize in [false, true] {
+        let mut vm = new_storage_test_vm("https://performance-boundary.test/");
+        vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host| {
+            let window = scope.get_current_context().global(scope);
+            crate::context_bootstrap::bind_window_performance_seed(
+                scope, window, "navigate", 1000.09,
+            )
+        })
+        .unwrap();
+        if materialize {
+            vm.eval("performance.timing").unwrap();
+        }
+        vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host| {
+            // Both samples are below 1 ms, but only the second crosses the
+            // next integer epoch millisecond relative to the native origin.
+            crate::context_bootstrap::project_document_lifecycle_timing(
+                scope,
+                [Some(0.45), Some(0.55), Some(0.90), Some(0.92)],
+            );
+            Ok(())
+        })
+        .unwrap();
+        let result = vm
+            .eval(
+                r#"
+                (() => {
+                    const timing = performance.timing;
+                    const navigation = performance.getEntriesByType("navigation")[0];
+                    return JSON.stringify([timing.navigationStart, timing.loadEventStart,
+                        timing.loadEventEnd, navigation.loadEventStart, navigation.loadEventEnd]);
+                })()
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            result, "[1000,1000,1001,0.9,1]",
+            "materialize = {materialize}"
+        );
+    }
 }

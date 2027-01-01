@@ -25,22 +25,19 @@ fn with_values(test: impl FnOnce(&mut v8::PinScope<'_, '_>)) {
     test(scope);
 }
 #[test]
-fn registered_range_getters_share_cached_values_and_preserve_the_query() {
+fn borrowed_range_getters_preserve_cached_bounds_and_the_query() {
     with_values(|scope| {
         let range = eval(scope, "IDBKeyRange.bound([1], [4], true, false)");
         let range = v8::Local::<v8::Object>::try_from(range).unwrap();
-        let handler = v8::Object::new(scope);
-        let wrapper = v8::Proxy::new(scope, range, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, wrapper).unwrap();
         publish(scope, "range", range);
-        publish(scope, "wrapper", wrapper.into());
         eval(
             scope,
             r#"
-            if (!wrapper.lowerOpen || wrapper.upperOpen ||
-                wrapper.lower !== range.lower || wrapper.upper !== range.upper)
+            const get = key => Reflect.get(IDBKeyRange.prototype, key, range);
+            if (!get('lowerOpen') || get('upperOpen') ||
+                get('lower') !== range.lower || get('upper') !== range.upper)
                 throw 'range bounds';
-            wrapper.lower[0] = 3;
+            get('lower')[0] = 3;
             if (range.lower[0] !== 3 || !range.includes([2])) throw 'mutated query';
             try {
                 new Proxy(range, {}).lower;

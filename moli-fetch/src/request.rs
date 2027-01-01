@@ -15,12 +15,13 @@ use crate::{
     network_fetch_result::{NetworkObservationRecorder, NetworkRequestObserver},
 };
 
-/// Plain HTTP exchanges and browser Fetch requests have different security
-/// contracts. A browser request always carries its environment's origin.
+/// A browser navigation without a client uses an opaque Fetch origin, but
+/// has no initiator for SameSite. A sandboxed client has an actual opaque origin.
 #[derive(Debug, Clone)]
 enum RequestContext {
     Http,
-    Browser(WebOrigin),
+    BrowserInitiated,
+    Client(WebOrigin),
 }
 
 /// Referrer selection is independent from the cookie initiator and frame scope.
@@ -60,12 +61,8 @@ pub enum NetworkObservationMode {
 pub struct Request {
     pub url: Url,
     pub method: String,
-    /// Immutable upload bytes, shared when a request is cloned or redirected.
-    /// Use `set_body` when replacing an upload that has a separate text view.
-    pub body: Option<bytes::Bytes>,
-    /// Optional protocol view supplied by the body serializer (e.g. multipart
-    /// with file contents omitted). Never used as the transport upload.
-    body_text: Option<std::sync::Arc<str>>,
+    /// Includes the serializer's upload source and optional text projection.
+    pub body: Option<crate::RequestBody>,
     /// Wire bytes, with the source encoding resolved before header merging.
     pub request_headers: crate::RequestHeaders,
     redirect_headers: Option<crate::RequestHeaders>,
@@ -212,10 +209,7 @@ impl RequestOverrides {
             if body.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
                 request.removed_redirect_headers = Default::default();
             }
-            let text = body
-                .as_ref()
-                .map(|bytes| std::sync::Arc::from(String::from_utf8_lossy(bytes).as_ref()));
-            request.set_body(body, text);
+            request.set_body(body, None);
         }
         if let Some(headers) = self.headers {
             match headers {
@@ -650,7 +644,6 @@ impl Request {
             url,
             method: "GET".to_owned(),
             body: None,
-            body_text: None,
             request_headers: crate::RequestHeaders::default(),
             redirect_headers: None,
             interception_authorization_url: None,
@@ -694,7 +687,6 @@ impl Request {
             url,
             method: "GET".to_owned(),
             body: None,
-            body_text: None,
             request_headers: crate::RequestHeaders::default(),
             redirect_headers: None,
             interception_authorization_url: None,
@@ -770,8 +762,7 @@ impl Request {
         Self {
             url,
             method: method.to_owned(),
-            body,
-            body_text: None,
+            body: body.map(Into::into),
             request_headers: request_headers.into(),
             redirect_headers: None,
             interception_authorization_url: None,
@@ -871,11 +862,15 @@ impl Request {
             self.priority_hints.fetch_priority = metadata.fetch_priority;
         }
         self.script_scheduler_priority = metadata.scheduler_priority;
-        self.subresource_request_metadata = Some(SubresourceRequestMetadata {
-            referrer_policy: metadata.referrer_policy,
-            document_referrer_policy: metadata.document_referrer_policy,
-            integrity: metadata.integrity,
-        });
+        let resource = self.subresource_request_metadata.get_or_insert_default();
+        resource.referrer_policy = metadata.referrer_policy;
+        resource.document_referrer_policy = metadata.document_referrer_policy;
+        resource.integrity = metadata.integrity;
+        self
+    }
+
+    pub fn with_body(mut self, body: Option<crate::RequestBody>) -> Self {
+        self.body = body;
         self
     }
 
@@ -1178,6 +1173,37 @@ impl Request {
         self
     }
 
+    /// Enter the browser's page-loading API without replacing a captured client.
+    pub fn into_top_level_navigation(mut self) -> Self {
+        if matches!(self.context, RequestContext::Http) {
+            self.context = RequestContext::BrowserInitiated;
+        }
+        self.with_request_mode(RequestMode::Navigate)
+            .with_subframe_context(false)
+            .with_top_level_navigation_cookie_context()
+    }
+
+    /// Build a main-frame request from navigation inputs. A captured origin
+    /// takes precedence over the URL supplied by URL-only callers.
+    pub fn new_navigation(
+        method: &str,
+        url: Url,
+        body: Option<bytes::Bytes>,
+        headers: impl Into<crate::RequestHeaders>,
+        initiator_url: Option<&Url>,
+        initiator_origin: Option<WebOrigin>,
+    ) -> Self {
+        let mut request =
+            Self::new_http_with_url(method, url, body, headers).into_top_level_navigation();
+        if let Some(url) = initiator_url {
+            request = request.with_initiator_url(url);
+        }
+        if let Some(origin) = initiator_origin.or_else(|| initiator_url.map(WebOrigin::from_url)) {
+            request = request.with_request_origin(origin);
+        }
+        request
+    }
+
     /// Constructs a browser Fetch request with an explicit environment origin.
     /// URL resolution and referrer/cookie context are supplied independently.
     pub fn new_browser_bytes(
@@ -1203,7 +1229,7 @@ impl Request {
     /// Explicitly enters browser Fetch semantics. Setting an initiator/referrer
     /// URL alone never supplies a browser origin.
     pub fn with_request_origin(mut self, origin: WebOrigin) -> Self {
-        self.context = RequestContext::Browser(origin);
+        self.context = RequestContext::Client(origin);
         self
     }
 
@@ -1304,7 +1330,8 @@ impl Request {
     pub fn request_origin(&self) -> Option<&WebOrigin> {
         match &self.context {
             RequestContext::Http => None,
-            RequestContext::Browser(origin) => Some(origin),
+            RequestContext::BrowserInitiated => Some(&WebOrigin::Opaque),
+            RequestContext::Client(origin) => Some(origin),
         }
     }
 
@@ -1329,7 +1356,7 @@ impl Request {
                 .any(|(name, _)| name.eq_ignore_ascii_case("content-length"))
             {
                 // Content-Length can be synthesized only at transport dispatch.
-                let length = self.body.as_ref().map_or(0, bytes::Bytes::len);
+                let length = self.body.as_deref().map_or(0, <[u8]>::len);
                 self.removed_redirect_headers
                     .push(("Content-Length".to_owned(), length.to_string().into_bytes()));
             }
@@ -1339,8 +1366,7 @@ impl Request {
         }
         if rewrites_method {
             self.method = "GET".to_owned();
-            self.body = None;
-            self.body_text = None;
+            self.set_body(None, None);
             self.request_headers
                 .retain(|(name, _)| !is_request_body_header_name(name));
         }
@@ -1431,29 +1457,22 @@ impl Request {
             method: self.method.clone(),
             headers,
             body: self.body.clone(),
-            body_text: self.body_text.clone(),
         })
     }
 
     /// Attach the serializer's text view without decoding the upload bytes.
     pub fn with_body_text(mut self, text: Option<std::sync::Arc<str>>) -> Self {
-        self.body_text = text;
+        self.body = self.body.map(|body| body.with_text(text));
         self
     }
 
-    /// Replace an upload and its protocol view together during interception.
-    /// `None` uses the replacement bytes' ordinary UTF-8 lossy text view.
+    /// Replacing or dropping an upload also discards its previous source.
     pub fn set_body(&mut self, body: Option<bytes::Bytes>, text: Option<std::sync::Arc<str>>) {
-        self.body = body;
-        self.body_text = text;
+        self.body = body.map(|bytes| crate::RequestBody::from(bytes).with_text(text));
     }
 
     pub fn body_text(&self) -> Option<std::borrow::Cow<'_, str>> {
-        self.body.as_deref().map(|body| {
-            self.body_text
-                .as_deref()
-                .map_or_else(|| String::from_utf8_lossy(body), std::borrow::Cow::Borrowed)
-        })
+        self.body.as_ref().map(crate::RequestBody::text)
     }
 
     pub fn redirect_chain(&self) -> &[RedirectInfo] {
@@ -1680,16 +1699,19 @@ impl Request {
     pub fn network_cookie_context(&self) -> NetworkCookieRequestContext {
         let mut context = self.cookie_context.clone();
         context.set_request_method(&self.method);
-        if let Some(WebOrigin::Tuple(origin)) = self.request_origin() {
-            let origin_url =
-                Url::parse(origin.ascii_serialization()).expect("a tuple origin is a valid URL");
-            if context
-                .initiator_url
-                .as_ref()
-                .is_none_or(|url| !same_origin(url, &origin_url))
-            {
-                context = context.with_cookie_initiator_origin(&self.url, &origin_url);
-            }
+        let origin = match &self.context {
+            RequestContext::Http | RequestContext::BrowserInitiated => return context,
+            RequestContext::Client(WebOrigin::Opaque) => return context.with_opaque_initiator(),
+            RequestContext::Client(WebOrigin::Tuple(origin)) => origin,
+        };
+        let origin_url =
+            Url::parse(origin.ascii_serialization()).expect("a tuple origin is a valid URL");
+        if context
+            .initiator_url
+            .as_ref()
+            .is_none_or(|url| !same_origin(url, &origin_url))
+        {
+            context = context.with_cookie_initiator_origin(&self.url, &origin_url);
         }
         context
     }
@@ -1754,9 +1776,9 @@ impl Request {
     }
 
     pub fn with_top_level_navigation_cookie_context(mut self) -> Self {
-        let browser_context = self.cookie_context.browser_context;
-        self.cookie_context = NetworkCookieRequestContext::top_level_navigation(&self.method);
-        self.cookie_context.browser_context = browser_context;
+        self.cookie_context.set_request_method(&self.method);
+        self.cookie_context
+            .set_top_level_navigation_request_type(&self.url);
         self
     }
 

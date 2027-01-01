@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn text_selection_is_reset_when_returning_from_an_unselectable_type() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-type-selection-reentry.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.createElement('input');
+  input.value = 'ab';
+  const initialDirection = input.selectionDirection;
+  input.setSelectionRange(0, 2, 'backward');
+  input.type = 'checkbox';
+  if (input.selectionStart !== null || input.selectionEnd !== null ||
+      input.selectionDirection !== null) return 'checkbox range';
+  try {
+    input.setSelectionRange(0, 1);
+    return 'unexpected range';
+  } catch (e) {
+    if (!(e instanceof DOMException) || e.name !== 'InvalidStateError') return e.name;
+  }
+  input.type = 'search';
+  return [input.value, input.selectionStart, input.selectionEnd,
+          input.selectionDirection === initialDirection].join('|');
+})()
+"#,
+        )
+        .expect("clear selection state across text and checkbox type changes");
+    assert_eq!(result, "ab|0|0|true");
+}
+
+#[test]
 fn text_control_selection_getters_share_the_current_type_and_offsets() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm
@@ -1437,6 +1470,80 @@ fn detached_form_control_values_use_owner_prototypes() {
 }
 
 #[test]
+fn detached_select_indices_track_option_nodes_across_adoption() {
+    let mut vm = new_storage_html_test_vm("https://detached-select-indices.test/");
+    let result = vm.eval(r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument("");
+  const original = doc.createElement("select");
+  original.appendChild(doc.createElement("option"));
+  function check(s, option) {
+    const desc = Object.getOwnPropertyDescriptor(s, "0");
+    if (!desc || !desc.enumerable || !desc.writable || !desc.configurable ||
+        desc.value !== option || !Object.keys(s).includes("0")) throw Error("index descriptor");
+    if (s[0] !== option || s.item(0) !== option || s.firstChild !== option) throw Error("option identity");
+    if (Reflect.deleteProperty(s, "0") || !Reflect.deleteProperty(s, "1")) throw Error("delete");
+  }
+  for (const s of [original, original.cloneNode(true)]) {
+    check(s, s.firstChild);
+    const next = doc.createElement("option");
+    Object.defineProperty(s, "0", {
+      value: next, configurable: true, enumerable: true, writable: true
+    });
+    check(s, next);
+    const last = doc.createElement("option");
+    s[0] = last;
+    check(s, last);
+    if (document.adoptNode(s) !== s) throw Error("adopted wrapper");
+    document.body.appendChild(s);
+    check(s, last);
+    s.remove(0);
+    if (s.length || 0 in s || Object.hasOwn(s, "0")) throw Error("stale index");
+  }
+  return "ok";
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn detached_select_remove_uses_the_interface_method_and_respects_overrides() {
+    let mut vm = new_storage_html_test_vm("https://detached-select-remove.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument("");
+  const fresh = doc.createElement("select");
+  fresh.appendChild(doc.createElement("option"));
+  const parsed = n => new DOMParser().parseFromString(
+    "<section></section><select><option>x</option></select>" + "<br>".repeat(n),
+    "text/html"
+  ).querySelector("select");
+  for (const s of [fresh, fresh.cloneNode(true), parsed(992), parsed(993)]) {
+    const method = HTMLSelectElement.prototype.remove;
+    if (s.remove !== method || s.remove !== s.remove) throw Error("method identity");
+    const own = () => 42;
+    s.remove = own;
+    if (s.remove !== own) throw Error("method override");
+    document.body.appendChild(document.adoptNode(s));
+    if (s.remove !== own) throw Error("lost override during adoption");
+    delete s.remove;
+    if (s.remove !== method) throw Error("prototype lookup");
+    s.remove(0);
+    if (s.length || !s.parentNode) throw Error("option removal");
+    s.remove();
+    if (s.parentNode) throw Error("element removal");
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn detached_select_element_members_reject_incompatible_receivers() {
     let mut vm = new_storage_test_vm("https://detached-select-receiver-brand.test/");
 
@@ -1619,6 +1726,74 @@ fn detached_option_element_accessors_reject_incompatible_receivers() {
 }
 
 #[test]
+fn checkbox_value_fallback_is_not_copied_into_text_mode() {
+    let mut vm = new_parsed_test_vm(
+        "https://checkbox-default-on-reflection.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const control = document.createElement('input');
+  control.type = 'checkbox';
+  const read = () => [control.value, control.hasAttribute('value'), control.defaultValue].join();
+  const results = [read()];
+  control.value = '';
+  results.push(read());
+  control.value = 'checked';
+  results.push(read());
+  control.removeAttribute('value');
+  results.push(read());
+  control.type = 'text';
+  results.push(read());
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("keep the checkbox fallback out of the value attribute");
+    assert_eq!(
+        result,
+        "on,false,|,true,|checked,true,checked|on,false,|,false,"
+    );
+}
+
+#[test]
+fn input_value_modes_diverge_after_attribute_updates() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-value-modes-diverge-after-attribute.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                for (const doc of [document, document.implementation.createHTMLDocument("")]) {
+                    for (const type of ["text", "hidden", "checkbox", "radio"]) {
+                        const input = doc.createElement("input");
+                        input.type = type;
+                        const reflected = type !== "text";
+                        input.setAttribute("value", "seed");
+                        input.value = "written";
+                        check(input.defaultValue === (reflected ? "written" : "seed"), type + " default");
+                        input.setAttribute("value", "follow");
+                        const expected = reflected ? "follow" : "written";
+                        check(input.value === expected && input.defaultValue === "follow", type + " mutation");
+                        const copy = input.cloneNode(true);
+                        check(copy.value === expected && copy.defaultValue === "follow", type + " clone");
+                    }
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn detached_input_element_accessors_use_owner_prototype() {
     let mut vm =
         new_storage_test_vm("https://detached-input-accessor-prototypes.test/base/page.html");
@@ -1732,7 +1907,7 @@ fn detached_input_element_accessors_use_owner_prototype() {
   assert(input.formMethod === "post", "formMethod");
   assert(input.formNoValidate === true && input.hasAttribute("formnovalidate"), "formNoValidate");
   assert(input.formTarget === "frame", "formTarget");
-  assert(input.height === 12, "height");
+  assert(input.height === 0 && input.getAttribute("height") === "12", "height");
   assert(input.list === datalist, "list");
   assert(input.maxLength === 10, "maxLength");
   assert(input.max === "9", "max");
@@ -1750,7 +1925,7 @@ fn detached_input_element_accessors_use_owner_prototype() {
   assert(input.type === "number", "type number");
   assert(input.value === "6.5", "valueAsNumber writes value");
   assert(input.valueAsNumber === 6.5, "valueAsNumber");
-  assert(input.width === 20, "width");
+  assert(input.width === 0 && input.getAttribute("width") === "20", "width");
   assert(input.checked === true, "checked");
   assert(input.indeterminate === true, "indeterminate");
 
@@ -1776,7 +1951,7 @@ fn detached_input_element_accessors_use_owner_prototype() {
   assert(input.disabled === true, "disabled after delete");
   assert(input.list === datalist, "list after delete");
   assert(input.value === "2020-01-02", "value after delete");
-  assert(input.width === 20, "width after delete");
+  assert(input.width === 0 && input.getAttribute("width") === "20", "width after delete");
   assert(input.checked === true, "checked after delete");
   assert(input.indeterminate === true, "indeterminate after delete");
   return "ok";

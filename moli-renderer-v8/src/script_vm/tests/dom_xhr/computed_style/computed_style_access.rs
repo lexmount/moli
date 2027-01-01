@@ -157,6 +157,264 @@ fn inspector_default_runtime_evaluate_masks_ambient_child_owner_scope() {
 }
 
 #[test]
+fn css_unit_serialization_rounds_once_without_changing_the_stored_double() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-css-unit-number-string.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  for (const [number,expected] of [[1234567,'1.23457e+06'],[0.123456789,'0.123457'],
+       [0.000001,'1e-06'],[0.0001,'0.0001'],[-0,'0'],[9.999999,'10']]) {
+    const value=new CSSUnitValue(number,'px');
+    if (String(value)!==expected+'px' || value.value!==number) return String(number);
+  }
+  const x=new CSSUnitValue(.123456789,'number');
+  if (String(x)!=='0.123457') return 'number';
+  const element=document.body;
+  element.style.opacity='.7';
+  if (String(element.computedStyleMap().get('opacity'))!=='0.7') return 'computed';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("serialize CSS unit values with CSS numeric precision");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn single_token_computed_shorthands_keep_the_base_style_value_type() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-opaque-single-token.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement('div'));
+  const map = el.computedStyleMap();
+  el.style.cssText = 'margin: 5px; overflow: hidden; border-style: solid';
+  const opaque = name => Object.getPrototypeOf(map.get(name)) === CSSStyleValue.prototype;
+  return [
+    opaque('margin'), opaque('overflow'), opaque('border-style'),
+    map.get('margin-left') instanceof CSSUnitValue,
+    map.get('overflow-x') instanceof CSSKeywordValue,
+    String(map.get('margin')), map.getAll('overflow').length,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("keep single-token shorthands opaque in computed style maps");
+    assert_eq!(result, "true|true|true|true|true|5px|1");
+}
+
+#[test]
+fn computed_style_map_reifies_background_and_mask_layers_independently() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-size-layers.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const el = document.body;
+  const map = el.computedStyleMap();
+  for (const name of ['background-size', 'mask-size']) {
+    el.style.setProperty(name, '25% auto, 12px 17px, auto 14px, contain, auto, calc(50% + 2px) auto, 5px');
+    const values = map.getAll(name);
+    const css = getComputedStyle(el).getPropertyValue(name).split(', ');
+    if (values.length !== 7 || css.length !== 7) return name + ': ' + values;
+    if (map.get(name).value !== 25 || values[0].unit !== 'percent' ||
+        values[6].value !== 5 || values[6].unit !== 'px') return name + ' units';
+    if (values[3].value !== 'contain' || values[4].value !== 'auto') return name + ' keywords';
+    if (!(values[5] instanceof CSSMathSum) || String(values[5]) !== 'calc(50% + 2px)') return name + ' math';
+    for (const i of [1, 2]) {
+      if (values[i].constructor !== CSSStyleValue || String(values[i]) !== css[i])
+        return name + ' layer ' + i + ': ' + values[i] + ' vs ' + css[i];
+    }
+  }
+  return 'ok';
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn computed_style_map_keeps_custom_property_text_whole() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-custom-values.test/",
+        "<!doctype html><body style='--name: block; --list: one, two; --amount: 25%; --empty: ;'>",
+    );
+    let result = vm.eval(r#"
+        const map = document.body.computedStyleMap();
+        const list = map.getAll('--list');
+        const amount = map.get('--amount');
+        JSON.stringify([map.get('--name') instanceof CSSUnparsedValue, list.length, String(list[0]),
+                        amount instanceof CSSUnparsedValue, amount[0], map.has('--empty'), String(map.get('--empty')),
+                        map.has('--missing')])
+    "#).unwrap();
+    assert_eq!(result, r#"[true,1,"one, two",true,"25%",true,"",false]"#);
+}
+
+#[test]
+fn computed_style_map_keeps_typed_siblings_of_opaque_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-mixed-values.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const el = document.body;
+  const map = el.computedStyleMap();
+  el.style.backgroundPositionX = '123.45678px, calc(50% + 2px), 25%, calc(75% - 1px)';
+  const positions = map.getAll('background-position-x');
+  if (positions.length !== 4) return 'positions: ' + positions;
+  if (positions[0].value !== Math.fround(123.45678) || positions[0].unit !== 'px')
+    return 'lost precision: ' + positions[0].value;
+  if (positions[2].value !== 25 || positions[2].unit !== 'percent') return 'percentage';
+  for (const i of [1, 3]) {
+    if (!(positions[i] instanceof CSSMathSum)) return 'expression ' + i;
+  }
+  el.style.backgroundImage = 'url("data:,a,b"), none';
+  const images = map.getAll('background-image');
+  if (images.length !== 2 || images[0].constructor !== CSSImageValue ||
+      String(images[0]) !== 'url("data:,a,b")' || images[1].value !== 'none') return 'images: ' + images;
+  return positions.join(', ');
+})()
+"#).unwrap();
+    assert_eq!(result, "123.457px, calc(50% + 2px), 25%, calc(75% - 1px)");
+}
+
+#[test]
+fn computed_style_map_keeps_transforms_in_computed_form() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-computed-transform.test/",
+        "<!doctype html><div id=target style='transform:translateX(12px)'></div>",
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let result = vm.eval(r#"
+        const value = target.computedStyleMap().get('transform');
+        JSON.stringify([value instanceof CSSTransformValue, String(value), getComputedStyle(target).transform])
+    "#).unwrap();
+    assert_eq!(
+        result,
+        r#"[true,"translate(12px, 0px)","matrix(1, 0, 0, 1, 12, 0)"]"#
+    );
+}
+
+#[test]
+fn computed_style_map_preserves_computed_width_before_layout_resolution() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-resolved.test/",
+        "<!doctype html><div style='width:800px'><div id=target style='width:50%'></div></div>",
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let result = vm
+        .eval(
+            r#"
+        const map = target.computedStyleMap();
+        const css = getComputedStyle(target);
+        const percent = map.get('width');
+        const used = css.width;
+        target.style.width = 'calc(50% + 2px)';
+        const calc = map.get('width');
+        JSON.stringify([percent.unit, percent.value, used, calc instanceof CSSMathSum,
+                        String(calc), css.width])
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"["percent",50,"400px",true,"calc(50% + 2px)","402px"]"#
+    );
+}
+
+#[test]
+fn computed_style_map_keeps_unrounded_numbers_and_logical_computed_sizes() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-numbers.test/",
+        "<!doctype html><body><div id=target></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  target.style.cssText = 'writing-mode: vertical-rl; width: 50%; height: 25%; ' +
+    'margin-top: 123.45678px; opacity: 0.12345678; line-height: 1.2345678';
+  const map = target.computedStyleMap();
+  for (const [name, expected, unit] of [
+    ['inline-size', 25, 'percent'], ['block-size', 50, 'percent'],
+    ['margin-top', 123.45678, 'px'], ['opacity', 0.12345678, 'number'],
+    ['line-height', 1.2345678, 'number'],
+  ]) {
+    const value = map.get(name);
+    if (!(value instanceof CSSUnitValue) || value.unit !== unit || value.value !== Math.fround(expected))
+      return name + ': ' + value.value + ' ' + value.unit;
+  }
+  return String(map.get('margin-top'));
+})()
+"#).unwrap();
+    assert_eq!(result, "123.457px");
+}
+
+#[test]
+fn background_size_with_automatic_second_axis_exposes_the_first_typed_component() {
+    let mut vm = new_parsed_test_vm(
+        "https://background-size-single-axis.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.body;
+  const m=el.computedStyleMap();
+  for (const [raw,n,unit] of [['28px',28,'px'],['25% auto',25,'percent']]) {
+    el.style.backgroundSize=raw;
+    const v=m.get('background-size');
+    if (!(v instanceof CSSUnitValue) || v.unit!==unit || v.value!==n) return raw;
+  }
+  for (const raw of ['auto 15px','12px 17px']) {
+    el.style.backgroundSize=raw;
+    if (String(m.get('background-size'))!==raw) return raw;
+  }
+  el.style.backgroundSize='cover';
+  if (m.get('background-size').value!=='cover') return 'cover';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("reify background sizes with an automatic second axis");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn computed_margin_recompresses_after_a_single_longhand_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-margin-recompression.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement('div'));
+  const map = el.computedStyleMap();
+  el.style.fontSize = '20px';
+  el.style.margin = '1em 2em';
+  const saved = map.get('margin');
+  const before = String(saved);
+  el.style.marginLeft = '10px';
+  return [before, String(map.get('margin')), String(saved),
+          saved instanceof CSSStyleValue, map.getAll('margin').length].join('|');
+})()
+"#,
+        )
+        .expect("recompress a computed margin after a longhand changes");
+    assert_eq!(result, "20px 40px|20px 40px 20px 10px|20px 40px|true|1");
+}
+
+#[test]
 fn computed_white_space_resolves_inherited_custom_property_changes() {
     let mut vm = new_storage_test_vm("https://custom-property-white-space.test/");
 
@@ -626,6 +884,24 @@ fn computed_style_custom_property_names_use_iframe_viewport() {
 }
 
 #[test]
+fn computed_font_family_preserves_list_boundaries_and_literal_generics() {
+    let mut vm = new_storage_html_test_vm("https://computed-family-list.test/");
+    let result = vm
+        .eval(
+            r##"(() => {
+        const element = document.body.appendChild(document.createElement('span'));
+        element.style.fontFamily = '"New Century Schoolbook", "serif", "x,y", "34J", "--custom", "Foo -1", "-Valid 日本語", monospace';
+        return getComputedStyle(element).fontFamily;
+    })()"##,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"New Century Schoolbook, "serif", "x,y", "34J", "--custom", "Foo -1", -Valid 日本語, monospace"#
+    );
+}
+
+#[test]
 fn computed_font_family_preserves_reserved_leading_identifiers() {
     let mut vm = new_storage_html_test_vm("https://computed-family-keywords.test/");
     let result = vm.eval(r##"
@@ -643,6 +919,33 @@ fn computed_font_family_preserves_reserved_leading_identifiers() {
             return style.fontFamily === 'Display' ? 'ok' : 'identifier';
         })()
     "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn computed_css_percentages_expose_magnitudes_in_percent_units() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-percent-magnitude.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.createElement('div');
+  document.body.append(el);
+  const map=el.computedStyleMap();
+  for (const n of [10,17,70,125,12.5]) {
+    el.style.paddingLeft=n+'%';
+    const value=map.get('padding-left');
+    if (!(value instanceof CSSUnitValue) || value.unit!=='percent' || value.value!==n) return String(n);
+    if (map.getAll('padding-left')[0].value!==n) return 'getAll';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("preserve percentage magnitudes in computed unit values");
     assert_eq!(result, "ok");
 }
 
@@ -1219,6 +1522,146 @@ fn detached_nested_iframe_window_get_computed_style_uses_iframe_width() {
 }
 
 #[test]
+fn computed_style_map_preserves_whole_compound_lists_and_keyword_alternatives() {
+    let mut vm = new_parsed_test_vm(
+        "https://style-map-compound-list-values.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.createElement('div');
+  document.body.append(el);
+  const map=el.computedStyleMap();
+  for (const [name,raw] of [['font-family','Foo'],['font-family','foo, bar, serif'],
+      ['text-shadow','1px 2px red, 3px 4px blue'],['box-shadow','1px 2px, 2px 3px'],
+      ['cursor','url("data:,a"), pointer'],['will-change','opacity, top'],
+      ['stroke-dasharray','10, 20'],['will-change','opacity'],
+      ['transition-property','opacity, color']]) {
+    el.style.setProperty(name,raw);
+    const values=map.getAll(name);
+    if (values.length!==1 || values[0].constructor!==CSSStyleValue) return 'type '+name;
+    if (String(values[0])!==getComputedStyle(el).getPropertyValue(name) || String(map.get(name))!==String(values[0])) return name;
+  }
+  for (const [name,keyword] of [['box-shadow','none'],['text-shadow','none'],['cursor','pointer'],
+      ['will-change','auto'],['stroke-dasharray','none'],['transition-property','opacity']]) {
+    el.style.setProperty(name,keyword);
+    const value = map.get(name);
+    if (!(value instanceof CSSKeywordValue) || value.value !== keyword) return 'keyword '+name;
+  }
+  // CSS Typed OM stroke-dasharray.html requires a single SVG user
+  // coordinate to compute to a length. Lists above must stay whole.
+  el.style.setProperty('stroke-dasharray', '10');
+  const dash = map.getAll('stroke-dasharray');
+  if (dash.length !== 1 || !(dash[0] instanceof CSSUnitValue) ||
+      dash[0].unit !== 'px' || dash[0].value !== 10 ||
+      !map.get('stroke-dasharray').equals(dash[0]) ||
+      String(dash[0]) !== getComputedStyle(el).getPropertyValue('stroke-dasharray')) return 'single dash';
+  el.style.backgroundImage='none, none';
+  if (map.getAll('background-image').length!==2) return 'layers';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("retain compound property values across comma separators");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn computed_map_keeps_layered_shorthands_whole_and_expands_longhand_lists() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-layered-shorthands.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const el = document.body.appendChild(document.createElement('div'));
+  el.style.cssText = 'background: url("data:,a"), url("data:,b") red; transition: opacity 1s, color 2s';
+  const map = el.computedStyleMap();
+  const style = getComputedStyle(el);
+  return ['background', 'background-image', 'transition', 'transition-duration'].map(name => {
+    const all = map.getAll(name);
+    const first = String(map.get(name));
+    return [all.length, first === String(all[0]), first === style.getPropertyValue(name)].join();
+  }).join('|');
+})()
+"#,
+        )
+        .expect("keep layered shorthands intact in computed style maps");
+    assert_eq!(result, "1,true,true|2,true,false|1,true,true|2,true,false");
+}
+
+#[test]
+fn computed_style_map_keeps_returned_unit_values_as_snapshots() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-style-map-keeps-returned.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.body.appendChild(document.createElement('section'));
+  const child = parent.appendChild(document.createElement('span'));
+  parent.style.fontSize = '12px';
+  child.style.marginLeft = '2em';
+  const map = child.computedStyleMap();
+  const before = map.get('margin-left');
+  parent.style.fontSize = '15px';
+  const after = map.get('margin-left');
+  return [map === child.computedStyleMap(), before.value, before.unit,
+          after.value, after.unit, getComputedStyle(child).marginLeft].join('|');
+})()
+"#,
+        )
+        .expect("distinguish live style maps from returned unit values");
+    assert_eq!(result, "true|24|px|30|px|30px");
+}
+
+#[test]
+fn text_highlights_keep_distinct_live_styles_and_match_inactive_search_results() {
+    let mut vm = new_storage_test_vm("https://text-highlights.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = document.createElement('style');
+  sheet.textContent = `
+    #text::target-text { color: blue; }
+    #text::search-text { color: lime; background-color: black; }
+    #text::search-text:not(:current) { background-color: green; }
+    #text::search-text:current { background-color: red; }
+    #text::search-text:not(:current, :not(:current)) { color: red; }
+  `;
+  const target = document.createElement('div');
+  target.id = 'text';
+  target.textContent = 'Find me';
+  const html = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || html.appendChild(document.createElement('body'));
+  body.append(sheet, target);
+  const fragment = getComputedStyle(target, '::target-text');
+  const search = getComputedStyle(target, '::search-text');
+  const result = [fragment.color, search.color, search.backgroundColor];
+  sheet.sheet.cssRules[0].style.color = 'purple';
+  sheet.sheet.cssRules[2].style.backgroundColor = 'yellow';
+  result.push(fragment.color, search.color, search.backgroundColor);
+  return result.join('|');
+})()
+"#,
+        )
+        .expect("computed text highlights should update after rule changes");
+
+    assert_eq!(
+        result,
+        "rgb(0, 0, 255)|rgb(0, 255, 0)|rgb(0, 128, 0)|rgb(128, 0, 128)|rgb(0, 255, 0)|rgb(255, 255, 0)"
+    );
+}
+
+#[test]
 fn live_iframe_computed_style_keeps_pseudo_and_target_identity() {
     let mut vm = new_storage_test_vm("https://detached-iframe-computed-pseudo.test/");
 
@@ -1522,6 +1965,38 @@ fn inert_iframes_remain_windowless_after_src_and_srcdoc_changes() {
 }
 
 #[test]
+fn typed_style_map_retains_computed_sizes_and_unitless_line_height() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-computed-before-used-values.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.createElement('div');
+  document.body.append(el);
+  el.style.cssText='font-size:16px;width:50%;height:25%;margin-left:12.5%;min-width:auto;line-height:1.5';
+  const map=el.computedStyleMap();
+  const old=map.get('width');
+  for (const [name,n] of [['width',50],['height',25],['margin-left',12.5]]) {
+    const entry=map.get(name);
+    if (entry.unit!=='percent' || entry.value!==n) return name;
+  }
+  if (map.get('min-width').value!=='auto') return 'minimum';
+  const line=map.get('line-height');
+  if (line.unit!=='number' || line.value!==1.5 || getComputedStyle(el).lineHeight!=='24px') return 'line-height';
+  el.style.width='32px';
+  if (old.value!==50 || map.get('width').value!==32) return 'snapshot';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("read computed sizes and line heights before used-value resolution");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn computed_line_height_resolves_numbers_and_percentages() {
     let mut vm = new_storage_test_vm("https://computed-line-height.test/");
 
@@ -1546,6 +2021,40 @@ fn computed_line_height_resolves_numbers_and_percentages() {
         .expect("computed line-height should resolve numbers and percentages");
 
     assert_eq!(result, "normal|16px|10px|1.6px");
+}
+
+#[test]
+fn computed_margins_saturate_overflowing_percentages() {
+    let mut vm = new_parsed_test_vm(
+        "https://cssom-margin.test/",
+        r#"<!doctype html><div style="width:400px"><div id="target"></div></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let result = vm
+        .eval(
+            r#"
+        const el = document.getElementById('target');
+        const style = getComputedStyle(el);
+        [
+            'calc(-infinity * 1%)',
+            'min(1px, -infinity * 1%)',
+            'calc(infinity * 1%)',
+            'calc(NaN * 1%)',
+            'calc(25% + 3px)'
+        ].map(value => {
+            el.style.marginInline = value;
+            return [style.marginLeft, style.marginRight].join(',');
+        }).join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            "-3.40282e+38px,-3.40282e+38px|-3.40282e+38px,-3.40282e+38px|",
+            "3.40282e+38px,3.40282e+38px|0px,0px|103px,103px"
+        )
+    );
 }
 
 #[test]
@@ -1678,29 +2187,145 @@ fn computed_absolute_auto_insets_resolve_against_containing_block() {
 }
 
 #[test]
-fn computed_absolute_grid_inset_left_defaults_to_zero() {
-    let mut vm = new_storage_test_vm("https://computed-absolute-grid-inset.test/");
+fn computed_absolute_grid_insets_use_the_assigned_area() {
+    let mut vm = new_rendered_test_vm(
+        "https://computed-absolute-grid-inset.test/",
+        r#"<!doctype html><style>
+        span { display:grid; grid-template-columns:100px 100px; position:absolute; grid-column:2 }
+        </style><span>abc<span id="target">def</span></span>"#,
+    );
+    assert_eq!(
+        vm.eval("getComputedStyle(document.getElementById('target')).left")
+            .unwrap(),
+        "0px"
+    );
+}
 
+#[test]
+fn computed_absolute_insets_use_published_local_geometry() {
+    use moli_page_types::LayoutPolicy;
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut vm = new_parsed_test_vm(
+            "https://computed-inset-geometry.test/",
+            r#"<!doctype html><style>
+            html, body { margin:0; padding:0 }
+            .box { position:relative; width:240px; height:100px }
+            .child { position:absolute; width:40px; height:20px }
+            .move { margin-left:64px; margin-top:27px }
+            .grid { display:grid }
+            .edge { right:12px; top:0 }
+            .pad { padding:10px; border:5px solid }
+            .scaled { transform:scale(2); transform-origin:0 0 }
+            .percent { top:50%; left:50% }
+            .text { position:relative; font:20px/1 monospace }
+            </style>
+            <div class="box"><div class="child"></div></div>
+            <div class="box move"><div class="child"></div></div>
+            <div class="box grid"><div class="child edge"></div></div>
+            <div class="box pad"><div class="child percent"></div></div>
+            <div class="box scaled"><div class="child percent"></div></div>
+            <div><span class="text">Hi<span class="child edge"></span></span></div>"#,
+        );
+        vm.set_layout_policy(policy);
+        if policy == LayoutPolicy::Lazy {
+            publish_layout_for_test(&mut vm);
+        }
+        let result = vm
+            .eval(
+                r#"
+            Array.from(document.querySelectorAll('.child'), el => {
+                const cs = getComputedStyle(el);
+                const values = [cs.left, cs.top, cs.right, cs.bottom];
+                if (el.parentElement.className === 'text') {
+                    const r = el.getBoundingClientRect();
+                    const p = el.parentElement.getBoundingClientRect();
+                    const left = parseFloat(values[0]);
+                    return [left < 0 && Math.abs(left - (r.left - p.left)) < 0.03,
+                            values[1], values[2],
+                            Math.abs(parseFloat(values[3]) - (p.height - r.height)) < 0.03];
+                }
+                return values;
+            }).join('|')
+        "#,
+            )
+            .unwrap();
+        assert_eq!(
+            result,
+            "0px,0px,200px,80px|0px,0px,200px,80px|188px,0px,12px,80px|130px,60px,90px,40px|120px,50px,80px,30px|true,0px,12px,true",
+            "{policy:?}"
+        );
+    }
+}
+
+#[test]
+fn computed_positioned_insets_preserve_margins_and_physical_axes() {
+    let mut vm = new_rendered_test_vm(
+        "https://computed-inset-axes.test/",
+        r#"<!doctype html><style>
+        section { position:relative; width:240px; height:100px }
+        b { position:absolute; width:40px; height:20px }
+        .logical { inset-inline-start:12px; inset-block-start:6px }
+        </style>
+        <section dir="rtl"><b class="logical"></b></section>
+        <section style="writing-mode:vertical-rl"><b class="logical"></b></section>
+        <section><b style="left:50%; top:25%; margin:3px 7px 12px 13px"></b></section>
+        <section><b style="left:10px; top:15px; right:20px; bottom:25px"></b></section>
+        <section style="zoom:2"><b style="right:12px; bottom:7px"></b></section>
+        <section style="transform:scale(2)"><b style="position:fixed; right:12px; top:0"></b></section>
+        <section style="overflow:auto; padding:10px"><div style="width:150px; height:50px">
+          <b style="position:sticky; left:50%; top:25%"></b></div></section>
+        <section><b style="position:relative; left:50%; top:3px">Hi</b></section>"#,
+    );
     let result = vm
         .eval(
             r#"
-(() => {
-  if (!document.documentElement) document.appendChild(document.createElement('html'));
-  if (!document.head) document.documentElement.appendChild(document.createElement('head'));
-  if (!document.body) document.documentElement.appendChild(document.createElement('body'));
-  const style = document.createElement('style');
-  style.textContent = `
-    span { display: grid; grid-template-columns: 100px 100px; }
-    span { position: absolute; grid-column: 2; }`;
-  document.head.appendChild(style);
-  document.body.innerHTML = '<span>abc<span id="target">def</span></span>';
-  return getComputedStyle(document.getElementById('target')).left;
-})()
-"#,
+        Array.from(document.querySelectorAll('b'), el => {
+            const cs = getComputedStyle(el);
+            return [cs.left, cs.top, cs.right, cs.bottom];
+        }).join('|')
+    "#,
         )
-        .expect("absolute grid item computed left should resolve to zero");
+        .unwrap();
+    assert_eq!(
+        result,
+        "188px,6px,12px,74px|194px,12px,6px,68px|120px,25px,60px,40px|10px,15px,20px,25px|188px,73px,12px,7px|188px,0px,12px,80px|120px,25px,auto,auto|50%,3px,auto,-3px"
+    );
+}
 
-    assert_eq!(result, "0px");
+#[test]
+fn computed_absolute_insets_follow_layout_publication_and_skip_mock_geometry() {
+    use moli_page_types::LayoutPolicy;
+    let mut vm = new_parsed_test_vm(
+        "https://computed-inset-publication.test/",
+        r#"<!doctype html><section style="position:relative; width:240px; height:100px">
+        <div style="position:absolute; left:50%; top:12px; width:40px; height:20px"></div>
+        </section>"#,
+    );
+    vm.set_layout_policy(LayoutPolicy::Lazy);
+    let reads = vm.layout_pass_observability_for_test().1;
+    vm.eval(
+        r#"
+        const item = document.querySelector('div');
+        const cs = getComputedStyle(item);
+        const edges = () => [cs.left, cs.top, cs.right, cs.bottom].join(',');
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("edges()").unwrap(), "50%,12px,auto,auto");
+    assert_eq!(vm.layout_pass_observability_for_test().1, reads);
+    publish_layout_for_test(&mut vm);
+    assert_eq!(vm.eval("edges()").unwrap(), "120px,12px,80px,68px");
+    vm.eval("item.parentElement.style.width = '320px'; item.style.left = '25%'")
+        .unwrap();
+    assert_eq!(vm.eval("edges()").unwrap(), "120px,12px,80px,68px");
+    publish_layout_for_test(&mut vm);
+    assert_eq!(vm.eval("edges()").unwrap(), "80px,12px,200px,68px");
+    vm.set_layout_policy(LayoutPolicy::Mock);
+    assert_eq!(vm.eval("edges()").unwrap(), "25%,12px,auto,auto");
+    vm.set_layout_policy(LayoutPolicy::Lazy);
+    vm.eval("item.style.display = 'none'").unwrap();
+    publish_layout_for_test(&mut vm);
+    assert_eq!(vm.eval("edges()").unwrap(), "25%,12px,auto,auto");
 }
 
 #[test]
@@ -1735,42 +2360,88 @@ fn computed_grid_column_auto_and_unset_resolve_to_auto() {
 
 #[test]
 fn computed_absolute_logical_inline_insets_resolve_physical_sides() {
-    let mut vm = new_storage_test_vm("https://computed-logical-inline-inset.test/");
+    let mut vm = new_rendered_test_vm(
+        "https://computed-logical-inline-inset.test/",
+        r#"<!doctype html><style>
+        .ifc { position:relative; font:20px/1 Ahem }
+        .relpos { position:relative }
+        .target { position:absolute; width:5em; height:1em; top:1em }
+        .fix-start { inset-inline-start:0 }
+        .fix-end { inset-inline-end:0 }
+        </style>
+        <div class="ifc">
+          Lorem
+          <span class="relpos">
+            ipsum dolor
+            <div class="target fix-start" id="start"></div>
+            <div class="target fix-end" id="end"></div>
+          </span>
+          sit amet
+        </div>"#,
+    );
+    let result = vm.eval(r#"
+        const a = document.getElementById('start');
+        const b = document.getElementById('end');
+        const start = getComputedStyle(a);
+        const end = getComputedStyle(b);
+        const free = a.parentElement.getBoundingClientRect().width - a.getBoundingClientRect().width;
+        [start.left, Math.abs(parseFloat(start.right) - free) < 0.03,
+         Math.abs(parseFloat(end.left) - free) < 0.03, end.right].join('|')
+    "#).unwrap();
+    assert_eq!(result, "0px|true|true|0px");
+}
 
-    let result = vm
+#[test]
+fn computed_shorthands_serialize_resolved_longhands_and_aliases() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-shorthands.test/",
+        r#"<!doctype html>
+<style>
+  #target {
+    font-synthesis: none;
+    text-wrap: nowrap balance;
+    scroll-timeline: --first inline, --second x;
+    gap: 2px 3px;
+  }
+  #target::before { content: ""; font-synthesis: oblique-only; }
+</style>
+<div id="target"></div>"#,
+    );
+    let observed = vm
         .eval(
             r#"
 (() => {
-  if (!document.documentElement) document.appendChild(document.createElement('html'));
-  if (!document.head) document.documentElement.appendChild(document.createElement('head'));
-  if (!document.body) document.documentElement.appendChild(document.createElement('body'));
-  const style = document.createElement('style');
-  style.textContent = `
-    .ifc { position: relative; font: 20px/1 Ahem; }
-    .relpos { position: relative; }
-    .target { position: absolute; width: 5em; height: 1em; top: 1em; }
-    .fix-start { inset-inline-start: 0; }
-    .fix-end { inset-inline-end: 0; }`;
-  document.head.appendChild(style);
-  document.body.innerHTML = `
-    <div class="ifc">
-      Lorem
-      <span class="relpos">
-        ipsum dolor
-        <div class="target fix-start" id="start"></div>
-        <div class="target fix-end" id="end"></div>
-      </span>
-      sit amet
-    </div>`;
-  const start = getComputedStyle(document.getElementById('start'));
-  const end = getComputedStyle(document.getElementById('end'));
-  return `${start.left}|${start.right}|${end.left}|${end.right}`;
+  const target = document.getElementById('target');
+  const style = getComputedStyle(target);
+  const read = name => style.getPropertyValue(name);
+  const values = [
+    read('font-synthesis'),
+    read('text-wrap'),
+    read('scroll-timeline'),
+    read('grid-gap'),
+    read('all'),
+    getComputedStyle(target, '::before').getPropertyValue('font-synthesis'),
+  ];
+  target.style.setProperty('font-synthesis-style', 'auto');
+  target.style.setProperty('scroll-timeline-axis', 'inline');
+  return JSON.stringify([...values, read('font-synthesis'), read('scroll-timeline')]);
 })()
 "#,
         )
-        .expect("logical inline insets should resolve physical left and right");
-
-    assert_eq!(result, "0px|140px|140px|0px");
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&observed).unwrap(),
+        serde_json::json!([
+            "none",
+            "nowrap balance",
+            "--first inline, --second x",
+            "2px 3px",
+            "",
+            "oblique-only",
+            "style",
+            ""
+        ]),
+    );
 }
 
 #[test]
@@ -1880,17 +2551,18 @@ fn computed_style_for_unstyled_pseudos_tracks_inherited_attribute_changes() {
   const before = read();
   target.setAttribute('data-size', '300%');
   const changed = read();
+  const originatingSize = getComputedStyle(target).fontSize;
   target.parentElement.style.fontSize = '20px';
   const inherited = read();
   target.parentElement.style.removeProperty('font-size');
   target.setAttribute('data-size', '150%');
-  return [before, changed, inherited, read()].join('|');
+  return [before, changed, originatingSize, inherited, read()].join('|');
 })()"#,
         )
         .expect("computed pseudo styles should follow their originating element");
     assert_eq!(
         result,
-        "15px 15px 15px 15px|30px 30px 30px 30px|60px 60px 60px 60px|15px 15px 15px 15px"
+        "15px 15px 15px 15px|30px 30px 30px 30px|30px|60px 60px 60px 60px|15px 15px 15px 15px"
     );
 }
 
@@ -1920,4 +2592,204 @@ fn filter_lists_recompute_units_colors_and_bounded_percentages() {
         })()
     "##).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn computed_map_uses_stylo_item_boundaries_and_decoded_identifiers() {
+    let mut vm = new_parsed_test_vm("https://typed-om-grammar.test/", "<!doctype html><body>");
+    let result = vm.eval(r#"
+        (() => {
+          const el = document.body;
+          const map = el.computedStyleMap();
+          el.style.backgroundImage = 'none, linear-gradient(red, blue), none';
+          const images = map.getAll('background-image');
+          if (images.length !== 3 || images[0].value !== 'none' ||
+              images[1].constructor !== CSSImageValue || images[2].value !== 'none') return 'gradient';
+          el.style.animationName = 'foo\\+bar, "none", none';
+          const names = map.getAll('animation-name');
+          if (names[0].value !== 'foo+bar' || String(names[0]) !== 'foo\\+bar' ||
+              names[1].constructor !== CSSStyleValue || String(names[1]) !== '"none"' ||
+              names[2].value !== 'none') return 'names ' + names;
+          el.style.borderTopLeftRadius = '17px';
+          if (map.get('border-top-left-radius').value !== 17) return 'radius';
+          el.style.borderTopLeftRadius = '17px 12px';
+          if (map.get('border-top-left-radius').constructor !== CSSStyleValue) return 'ellipse';
+          el.style.alignItems = 'center';
+          if (map.get('align-items').value !== 'center') return 'center';
+          el.style.alignItems = 'safe center';
+          if (map.get('align-items').constructor !== CSSStyleValue) return 'safe';
+          return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn computed_map_keeps_registered_components_at_native_precision() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-registered-lists.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const map = document.body.computedStyleMap();
+          for (const [name, syntax, initialValue] of [
+            ['--comma', '<number>#', '123.45678, 2.5'],
+            ['--space', '<number>+', '123.45678 2.5']
+          ]) {
+            CSS.registerProperty({name, syntax, initialValue, inherits: false});
+            const items = map.getAll(name);
+            if (items.length !== 2 || items[0].value !== Math.fround(123.45678) ||
+                items[1].value !== 2.5 || map.get(name).value !== items[0].value) return name + items;
+          }
+          return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn computed_map_resolves_scoped_functions_before_snapshotting_custom_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-functions.test/",
+        "<!doctype html><style>@function --answer() { result: 42px; } #target { --resolved: --answer(); }</style><div id=target></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+        const map = target.computedStyleMap();
+        [map.get('--resolved'), new Map(map).get('--resolved')[0]].join()
+    "#
+        )
+        .unwrap(),
+        "42px,42px"
+    );
+}
+
+#[test]
+fn computed_map_and_cssom_expand_only_custom_function_tokens() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-functions.test/",
+        r#"<!doctype html><style>
+            @function --answer() { result: 42px; }
+            @function --n() { result: 42; }
+            #target { --sample: "--answer()" calc(--answer() + 2px) --answer() foo--answer();
+                      --pair: --n()--n(); --unit: --n()px; }
+         </style><div id=target></div>"#,
+    );
+    assert_eq!(
+        vm.eval(r#"
+        const map = target.computedStyleMap();
+        const expected = '"--answer()" calc(42px + 2px) 42px foo--answer()';
+        const all = [map.get('--sample'), map.getAll('--sample')[0], new Map(map).get('--sample')[0]];
+        const style = getComputedStyle(target);
+        const css = style.getPropertyValue('--sample');
+        const pair = style.getPropertyValue('--pair').trim();
+        const unit = style.getPropertyValue('--unit').trim();
+        pair === '42/**/42' && unit === '42/**/px' &&
+        String(map.get('--pair')).trim() === '4242' && String(map.get('--unit')).trim() === '42px' &&
+        all.every(v => v instanceof CSSUnparsedValue && String(v).trim() === expected)
+            && css.trim() === expected ? 'ok' : JSON.stringify([...all.map(String), css, pair, unit])
+        "#).unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+fn computed_map_keeps_shadow_layers_together_and_resolves_the_sampled_color() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-shadows.test/",
+        r#"<!doctype html><div id=target style="color: red; box-shadow: 1px 2px, inset blue 3px 4px; text-shadow: 1px 2px"></div>"#,
+    );
+    assert_eq!(
+        vm.eval(r#"
+        const map = target.computedStyleMap();
+        const initial = map.get('box-shadow');
+        target.style.color = 'lime';
+        const entries = new Map(map);
+        [String(initial), map.getAll('box-shadow').length, String(map.get('text-shadow')),
+            String(entries.get('box-shadow')[0]), String(target.attributeStyleMap.get('text-shadow'))].join('|')
+        "#).unwrap(),
+        "rgb(255, 0, 0) 1px 2px 0px 0px, rgb(0, 0, 255) 3px 4px 0px 0px inset|1|rgb(0, 255, 0) 1px 2px 0px|rgb(0, 255, 0) 1px 2px 0px 0px, rgb(0, 0, 255) 3px 4px 0px 0px inset|1px 2px"
+    );
+}
+
+#[test]
+fn computed_style_uses_resolved_colors_and_shadow_layers_from_the_same_sample() {
+    let mut vm = new_parsed_test_vm("https://cssom-colors.test/", "<!doctype html><body>");
+    assert_eq!(vm.eval(r#"(() => {
+ const el=document.body;
+ el.style.cssText = 'color: #123; background-color: #1234; border: solid currentColor; outline-color: rebeccapurple; box-shadow: 1px 2px currentcolor, 2px 3px LinkText; text-shadow: 1px 1px MenuText; font-size: 13.5px; line-height:1.25';
+ const cs = getComputedStyle(el);
+ const out = ['color','backgroundColor','borderTopColor','outlineColor','boxShadow','textShadow','lineHeight'].map(k=>cs[k]);
+ el.style.color='rgb(90,60,30)';
+ out.push(cs.boxShadow);
+ el.style.textShadow='1px 1px NotMenuText';
+ out.push(cs.textShadow);
+ el.style.textShadow='1px 1px color-mix(in srgb, rgb(0,0,0), white)';
+ out.push(cs.textShadow);
+ return out.join("|");
+})()"#).unwrap(),
+        concat!(
+            "rgb(17, 34, 51)|rgba(17, 34, 51, 0.267)|rgb(17, 34, 51)|rgb(102, 51, 153)|",
+            "rgb(17, 34, 51) 1px 2px 0px 0px, rgb(0, 0, 238) 2px 3px 0px 0px|",
+            "rgb(0, 0, 0) 1px 1px 0px|16.875px|",
+            "rgb(90, 60, 30) 1px 2px 0px 0px, rgb(0, 0, 238) 2px 3px 0px 0px|",
+            "rgb(0, 0, 0) 1px 1px 0px|color(srgb 0.5 0.5 0.5) 1px 1px 0px"
+        ));
+}
+
+#[test]
+fn computed_style_box_lengths_use_the_winning_declaration_and_update_the_basis() {
+    let mut vm = new_parsed_test_vm("https://cssom-box-values.test/", "<!doctype html><body>");
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    assert_eq!(vm.eval(r#"
+(() => {
+    const sheet = document.createElement('style');
+    sheet.textContent = `
+        #parent { width: 400px; height: 200px }
+        #child {
+           position: relative; font-size: 12px;
+           width: 50% !important; height: 25% !important;
+           margin-left: calc(10% + 2px) !important; right: 1.5em !important;
+        }
+    `;
+    document.head.appendChild(sheet);
+    const parent = document.createElement('div'), child = document.createElement('div');
+    parent.id = 'parent'; child.id = 'child';
+    child.style.cssText = 'width: 10%; height: 70%; margin-left: 20%; right: 9px';
+    parent.appendChild(child);
+    document.body.appendChild(parent);
+    const style = getComputedStyle(child);
+    const read = () => [style.width, style.height, style.marginLeft, style.left, style.right].join(',');
+    const first = read();
+    parent.style.width = '500px';
+    parent.style.height = '320px';
+    return first + '|' + read();
+})()
+"#).unwrap(), "200px,50px,42px,-18px,18px|250px,80px,52px,-18px,18px");
+}
+
+#[test]
+fn custom_function_definitions_follow_owner_replacement_and_media_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om-functions.test/",
+        r#"<!doctype html><style>@function --f() { result: first; }</style>
+        <style id=owner>@function --f() { result: second; }</style>
+        <div id=target style="--v: --f()"></div>"#,
+    );
+    assert_eq!(vm.eval(r#"
+        const map = target.computedStyleMap(), style = getComputedStyle(target);
+        const read = () => [String(map.get('--v')).trim(), style.getPropertyValue('--v').trim()].join('/');
+        const values = [read()];
+        owner.sheet.insertRule('div { color: green }');
+        values.push(read());
+        owner.sheet.media.mediaText = 'print';
+        values.push(read());
+        owner.textContent = '@function --f() { result: replacement; }';
+        values.push(read());
+        owner.remove();
+        values.push(read());
+        values.join(',');
+    "#).unwrap(), "second/second,second/second,first/first,replacement/replacement,first/first");
 }

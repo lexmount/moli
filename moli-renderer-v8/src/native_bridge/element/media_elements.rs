@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLHtmlElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLHtmlElement, enumerable, signature)]
 pub(super) struct HtmlHtmlElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -13,7 +13,7 @@ pub(super) struct HtmlHtmlElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLMediaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLMediaElement, enumerable, signature)]
 pub(super) struct HtmlMediaElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -94,6 +94,14 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
         setter = media_playback_rate_setter_function
     )]
     playback_rate: (),
+    #[webapi(accessor_property = "preservesPitch", getter = media::media_preserves_pitch_getter, setter = media::media_preserves_pitch_setter)]
+    preserves_pitch: (),
+    #[webapi(
+        accessor_property = "defaultPlaybackRate",
+        getter = media_default_playback_rate_getter_function,
+        setter = media_default_playback_rate_setter_function
+    )]
+    default_playback_rate: (),
     #[webapi(
         accessor_property = "currentTime",
         getter = media_current_time_getter_function,
@@ -124,6 +132,8 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
         setter = media_controls_setter_function
     )]
     controls: (),
+    #[webapi(accessor_property = "controlsList", getter = class_list::media_controls_list_getter_function, setter = class_list::media_controls_list_setter_function)]
+    controls_list: (),
     #[webapi(
         accessor_property = "loop",
         getter = media_loop_getter_function,
@@ -133,8 +143,26 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLVideoElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLVideoElement, enumerable, signature)]
 pub(super) struct HtmlVideoElementPrototypeDeclaration {
+    #[webapi(method, length = 0, callback = crate::context_bootstrap::get_video_playback_quality)]
+    get_video_playback_quality: (),
+    #[webapi(
+        accessor_property = "onenterpictureinpicture",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onenterpictureinpicture")
+    )]
+    onenterpictureinpicture: (),
+    #[webapi(
+        accessor_property = "onleavepictureinpicture",
+        enumerable,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onleavepictureinpicture")
+    )]
+    onleavepictureinpicture: (),
     #[webapi(
         accessor_property,
         getter = media_poster_getter_function,
@@ -159,6 +187,12 @@ pub(super) struct HtmlVideoElementPrototypeDeclaration {
         setter = media_plays_inline_setter_function
     )]
     plays_inline: (),
+    #[webapi(
+        accessor_property = "disablePictureInPicture",
+        getter = video_disable_picture_in_picture_getter_function,
+        setter = video_disable_picture_in_picture_setter_function
+    )]
+    disable_picture_in_picture: (),
     #[webapi(accessor_property = "videoWidth", getter = media_video_width_getter_function)]
     video_width: (),
     #[webapi(accessor_property = "videoHeight", getter = media_video_height_getter_function)]

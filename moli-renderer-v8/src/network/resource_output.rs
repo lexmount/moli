@@ -29,29 +29,55 @@ impl ResourceNetworkOutput {
         self.protocol.clone()
     }
 
-    pub(crate) fn publish(&self, mut item: ScriptNetworkOutputItem) -> bool {
-        {
-            let mut state = self.state.lock();
-            if let Some(output) = state.adopted.clone() {
-                drop(state);
-                return output.publish(item);
-            }
-            state.activity_epoch = state.activity_epoch.wrapping_add(1);
-            if let Some(ResourceInterceptionContext::Document {
+    pub(crate) fn publish(&self, item: ScriptNetworkOutputItem) -> bool {
+        self.publish_batch([item])
+    }
+
+    /// Keep a completed response together through route selection, Page
+    /// capture and admission to the renderer. The diagnostic copy receives
+    /// the same weak marker as the observation staged for this Document.
+    pub(super) fn publish_batch<I>(&self, items: I) -> bool
+    where
+        I: IntoIterator<Item = ScriptNetworkOutputItem> + AsRef<[ScriptNetworkOutputItem]>,
+    {
+        let mut state = self.state.lock();
+        if let Some(output) = state.adopted.clone() {
+            drop(state);
+            return output.publish_batch(items);
+        }
+        if items.as_ref().is_empty() {
+            return true;
+        }
+        state.activity_epoch = state
+            .activity_epoch
+            .wrapping_add(items.as_ref().len() as u64);
+        match &self.protocol {
+            Some(ResourceInterceptionContext::Document {
                 source_document,
                 output,
-            }) = &self.protocol
-            {
-                let record = output.network_record(*source_document, &mut item);
-                state.pending.push(item);
+            }) => {
+                let mut records = smallvec::SmallVec::<[_; 2]>::new();
+                for mut item in items {
+                    records.push(output.network_record(*source_document, &mut item));
+                    state.pending.push(item);
+                }
                 drop(state);
-                return output.publish_record(record);
+                output.publish_records(records)
             }
-            state.pending.push(item.clone());
+            Some(worker) => {
+                state.pending.extend_from_slice(items.as_ref());
+                drop(state);
+                let mut delivered = true;
+                for item in items {
+                    delivered &= worker.publish_network(item);
+                }
+                delivered
+            }
+            None => {
+                state.pending.extend(items);
+                true
+            }
         }
-        self.protocol
-            .as_ref()
-            .is_none_or(|output| output.publish_network(item))
     }
 
     /// Navigation speculation starts before its Document exists. Commit moves
@@ -63,9 +89,7 @@ impl ResourceNetworkOutput {
             assert!(Arc::ptr_eq(&current.state, &output.state));
             return;
         }
-        for item in state.pending.drain(..) {
-            output.publish(item);
-        }
+        output.publish_batch(std::mem::take(&mut state.pending));
         state.adopted = Some(output);
     }
 

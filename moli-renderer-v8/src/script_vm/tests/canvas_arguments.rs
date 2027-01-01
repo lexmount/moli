@@ -21,6 +21,51 @@ fn check(script: &str, expected: &str) {
 }
 
 #[test]
+fn canvas_2d_members_check_their_own_interface_before_converting_arguments() {
+    let mut vm = new_storage_html_test_vm("https://canvas-2d-receivers.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const on = child.CanvasRenderingContext2D.prototype;
+  const off = child.OffscreenCanvasRenderingContext2D.prototype;
+  for (const [canvas, own, other] of [
+    [document.createElement('canvas'), on, off],
+    [new OffscreenCanvas(2, 2), off, on],
+  ]) {
+    const ctx = canvas.getContext('2d');
+    Object.setPrototypeOf(ctx, null);
+    const alpha = Object.getOwnPropertyDescriptor(own, 'globalAlpha');
+    alpha.set.call(ctx, 0.25);
+    own.beginPath.call(ctx);
+    if (alpha.get.call(ctx) !== 0.25 ||
+        Object.getOwnPropertyDescriptor(own, 'canvas').get.call(ctx) !== canvas) return 'own interface';
+
+    Object.setPrototypeOf(ctx, other);
+    let conversions = 0;
+    const arg = {[Symbol.toPrimitive]() { ++conversions; return 1; }};
+    for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(other))) {
+      if (name === 'constructor' || !Object.hasOwn(own, name)) continue;
+      for (const fn of [descriptor.value, descriptor.get, descriptor.set]) {
+        if (typeof fn !== 'function') continue;
+        let error;
+        try { Reflect.apply(fn, ctx, Array(fn.length).fill(arg)); }
+        catch (caught) { error = caught; }
+        if (!(error instanceof child.TypeError) || conversions !== 0) return other.constructor.name + '.' + fn.name;
+      }
+    }
+    if (alpha.get.call(ctx) !== 0.25) return 'changed state';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn clip_converts_fill_rules_and_rejects_bad_path_arguments_in_order() {
     let mut vm = new_storage_html_test_vm("https://canvas-clip-overloads.test/");
     let result = vm.eval(r##"
@@ -62,6 +107,72 @@ fn canvas_line_width_and_miter_limit_ignore_nonpositive_or_nonfinite_values() {
     "#,
         "[8,7]",
     );
+}
+
+#[test]
+fn solid_rectangles_overwrite_only_fully_covered_pixels() {
+    check(
+        r#"
+        const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join();
+        ctx.fillRect(0, 0, 6, 4);
+        ctx.beginPath();
+        ctx.rect(4, 3, 1, 1);
+        ctx.setTransform(-2, 0, 0, 1, 3, 1);
+        ctx.fillStyle = '#1248af';
+        ctx.fillRect(2, 2, -2, -2);
+        ctx.resetTransform();
+        if (pixel(0, 1) !== '18,72,175,255' || pixel(2, 2) !== pixel(0, 1)) return 'fill';
+        if (pixel(3, 2) !== '0,0,0,255' || pixel(1, 3) !== pixel(3, 2)) return 'bounds';
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+        if (pixel(4, 3) !== '255,255,255,255' || pixel(0, 1) !== '18,72,175,255') return 'path';
+        ctx.fillRect(5.5, 0, 1, 1);
+        ctx.globalAlpha = 0.5;
+        ctx.fillRect(5, 1, 1, 1);
+        for (const y of [0, 1]) {
+            const [r, g, b, a] = ctx.getImageData(5, y, 1, 1).data;
+            if (r < 127 || r > 128 || g !== r || b !== r || a !== 255) return 'coverage';
+        }
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'copy';
+        ctx.fillRect(0, 0, 1, 1);
+        return pixel(0, 0) === '255,255,255,255' && pixel(1, 1) === '0,0,0,0' ? 'ok' : 'copy';
+        "#,
+        "ok",
+    );
+}
+
+#[test]
+fn round_rect_prefers_iterable_radii_over_a_point_dictionary() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-roundrect-iterable.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  const path = new Path2D();
+  let count = 0;
+  path.roundRect(0, 0, 20, 20, {
+    get x() { throw Error('point conversion'); },
+    get y() { throw Error('point conversion'); },
+    *[Symbol.iterator]() {
+      ++count;
+      yield 10;
+      yield 0;
+      yield 0;
+      yield 0;
+    }
+  });
+  const corners = [[1, 1], [19, 1], [19, 19], [1, 19]];
+  return [count, ...corners.map(([x, y]) => ctx.isPointInPath(path, x, y))].join('|');
+})()
+"#,
+        )
+        .expect("choose iterable roundRect radii before point dictionary conversion");
+    assert_eq!(result, "1|false|true|true|true");
 }
 
 #[test]
@@ -115,6 +226,58 @@ fn canvas_transform_dictionary_rejects_each_inconsistent_alias_atomically() {
 }
 
 #[test]
+fn repeated_html_canvas_context_requests_still_convert_object_options() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-reuse-2d-options.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d');
+  const log = [];
+  const marker = {};
+  const reused = canvas.getContext('2d', {
+    get willReadFrequently() { log.push('read'); return true; },
+  });
+  try { canvas.getContext('2d', { get alpha() { throw marker; } }); }
+  catch (error) { log.push(error === marker); }
+  try { canvas.getContext('2d', { colorSpace: 'bogus' }); }
+  catch (error) { log.push(error.name); }
+  return [
+    ...log, reused === context, canvas.getContext('2d') === context,
+    context.getContextAttributes().willReadFrequently,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("convert 2D options before reusing a canvas context");
+    assert_eq!(result, "read|true|TypeError|true|true|false");
+}
+
+#[test]
+fn canvas_context_identity_ignores_expandos_and_nested_acquisition() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const c = document.createElement('canvas');
+        c.__moliCanvasContextKind = '2d';
+        const fake = c.__moliCanvasContext2D = {};
+        let inner;
+        const outer = c.getContext('2d', {get alpha() { inner = c.getContext('2d'); return true; }});
+        if (!inner || inner !== outer || inner === fake || inner.canvas !== c) return 'identity';
+        if (c.__moliCanvasContext2D !== fake) return 'expando';
+        if (c.getContext('2d') !== inner || c.getContext('webgl') !== null) return 'mode';
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_transform_dictionary_reads_members_in_webidl_order() {
     check(
         r#"
@@ -125,6 +288,43 @@ fn canvas_transform_dictionary_reads_members_in_webidl_order() {
       return JSON.stringify(order);
     "#,
         r#"["a","b","c","d","e","f","m11","m12","m21","m22","m41","m42"]"#,
+    );
+}
+
+#[test]
+fn canvas_gradient_color_stop_conversion_precedes_range_validation() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-gradient-color-stop-conversion-precedes.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const ctx = document.createElement("canvas").getContext("2d");
+                for (const gradient of [ctx.createLinearGradient(0, 0, 4, 0),
+                                        ctx.createRadialGradient(0, 0, 1, 0, 0, 4)]) {
+                    const sentinel = {};
+                    let reads = 0;
+                    const color = {toString() { reads++; throw sentinel; }};
+                    check(caught(() => gradient.addColorStop(Infinity, color)) instanceof TypeError,
+                          "nonfinite offset");
+                    check(reads === 0, "color skipped");
+                    check(caught(() => gradient.addColorStop(2, color)) === sentinel && reads === 1,
+                          "color converted before checking the range");
+                    check(caught(() => gradient.addColorStop(2, "red"))?.name === "IndexSizeError", "offset");
+                    check(caught(() => gradient.addColorStop(0, "bad color"))?.name === "SyntaxError", "color");
+                    gradient.addColorStop(0, "red");
+                    gradient.addColorStop(1, "blue");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
     );
 }
 
@@ -195,6 +395,105 @@ fn canvas_transform_overloads_reject_invalid_arity_and_primitives() {
     "#,
         r#"["TypeError","TypeError","TypeError","TypeError","TypeError","ok"]"#,
     );
+}
+
+#[cfg(feature = "webgpu")]
+#[test]
+fn offscreen_canvas_transfer_keeps_event_listeners_on_the_sender() {
+    let mut vm = new_parsed_test_vm(
+        "https://offscreen-canvas-transfer-keeps-event.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sender = new OffscreenCanvas(3, 2);
+  const log = [];
+  sender.oncontextlost = e => log.push(e.target === sender ? 'handler' : 'wrong');
+  sender.addEventListener('contextlost', () => log.push('listener'));
+  const receiver = structuredClone(sender, {transfer: [sender]});
+  if (receiver.oncontextlost !== null) return 'inherited handler';
+  receiver.addEventListener('contextlost', e => {
+    log.push(e.target === receiver ? 'receiver' : 'wrong');
+  });
+  receiver.dispatchEvent(new Event('contextlost'));
+  sender.dispatchEvent(new Event('contextlost'));
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("keep context event listeners local to each transfer endpoint");
+    assert_eq!(result, "receiver|handler|listener");
+}
+
+#[cfg(feature = "webgpu")]
+#[test]
+fn offscreen_canvas_transfer_failure_keeps_the_sender_usable() {
+    let mut vm = new_parsed_test_vm(
+        "https://offscreen-canvas-transfer-failure-keeps-the.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                const canvas = new OffscreenCanvas(3, 2);
+                const sentinel = {};
+                let reads = 0;
+                const message = {canvas, get value() { reads++; throw sentinel; }};
+                const duplicate = caught(() => structuredClone(message, {transfer: [canvas, canvas]}));
+                check(duplicate?.name === "DataCloneError" && !reads, "duplicate list before message");
+                const error = caught(() => structuredClone(message, {transfer: [canvas]}));
+                check(error === sentinel && reads === 1 && canvas.width === 3, "serialization failure");
+                const received = structuredClone(canvas, {transfer: [canvas]});
+                check(received.width === 3 && received.height === 2 && canvas.width === 0, "successful transfer");
+                check(received.getContext("2d").canvas === received, "receiver usable");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+fn canvas_transfer_checks_the_mode_after_argument_conversion() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const c = document.createElement('canvas');
+        c.width = 32;
+        let owner;
+        function transferred(action) {
+            try { action(); }
+            catch (e) { if (e.name === 'InvalidStateError') return; throw e; }
+            throw new Error('placeholder retained control');
+        }
+        transferred(() => c.getContext('2d', {
+            get alpha() { owner = c.transferControlToOffscreen(); return true; }
+        }));
+        if (!owner || owner.width !== 32) return 'owner';
+        transferred(() => c.transferControlToOffscreen());
+        transferred(() => c.getContext('unsupported'));
+        transferred(() => { c.width = 12; });
+        transferred(() => { c.height = 14; });
+        if (c.width !== 32 || c.height !== 150) return 'mutated';
+        const sentinel = {};
+        try { c.getContext({toString() { throw sentinel; }}); return 'conversion'; }
+        catch (e) { if (e !== sentinel) throw e; }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -274,6 +573,28 @@ fn clear_rect_generated_bindings_validate_native_receivers_before_all_conversion
 }
 
 #[test]
+fn borrowed_canvas_exports_follow_the_original_bitmap() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const source = document.createElement('canvas');
+        source.width = 2;
+        source.height = 2;
+        source.getContext('2d').fillRect(0, 0, 1, 1);
+        const proto = Object.getPrototypeOf(source);
+        const url = source.toDataURL();
+        if (!url.startsWith('data:image/png') || proto.toDataURL.call(source) !== url) return 'bitmap';
+        const sentinel = {};
+        try { proto.toBlob.call(source, () => {}, {toString() { throw sentinel; }}); return 'coercion'; }
+        catch (e) { if (e !== sentinel) throw e; }
+        source.width = 0;
+        if (proto.toDataURL.call(source) !== 'data:,') return 'resize';
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_text_validates_width_after_converting_every_argument() {
     let mut vm = new_storage_html_test_vm("https://canvas-text-width.test/");
     let result = vm
@@ -307,6 +628,46 @@ fn canvas_text_validates_width_after_converting_every_argument() {
     "##,
         )
         .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn nonfinite_hit_coordinates_do_not_skip_fill_rule_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-hit-nonfinite-arguments.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = new OffscreenCanvas(8, 8).getContext('2d');
+  const prefix = [[], [new Path2D()]];
+  const marker = {};
+  for (const args of prefix) {
+    const order = [];
+    const x = {valueOf() { order.push('x'); return Infinity; }};
+    const y = {valueOf() { order.push('y'); return 3; }};
+    const rule = {toString() { order.push('rule'); throw marker; }};
+    try {
+      ctx.isPointInPath(...args, x, y, rule);
+      return 'ignored exception';
+    } catch (e) {
+      if (e !== marker || order.join() !== 'x,y,rule') return 'conversion';
+    }
+    try {
+      ctx.isPointInPath(...args, NaN, 4, 'invalid');
+      return 'accepted rule';
+    } catch (e) {
+      if (!(e instanceof TypeError)) return e.name;
+    }
+    if (ctx.isPointInPath(...args, NaN, 4, 'evenodd')) return 'unexpected hit';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("validate the fill rule even when a hit coordinate is nonfinite");
     assert_eq!(result, "ok");
 }
 
@@ -443,6 +804,62 @@ fn stroke_rect_validates_the_whole_rectangle_before_painting() {
 }
 
 #[test]
+fn image_data_distinguishes_invalid_pixel_counts_from_dimension_mismatches() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://image-imagebad.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const owner of [window, child]) for (const callee of [window, child]) {
+    for (const [length, width, height, expected] of [
+      [0, 1, 1, 'InvalidStateError'], [3, 1, 1, 'InvalidStateError'], [5, 1, 1, 'InvalidStateError'],
+      [8, 0, undefined, 'IndexSizeError'], [8, 3, undefined, 'IndexSizeError'],
+      [8, 2, 2, 'IndexSizeError'], [8, 1, 1, 'IndexSizeError'],
+    ]) {
+      const view = new owner.Uint8ClampedArray(length);
+      let error;
+      try { new callee.ImageData(view, width, height); } catch (e) { error = e; }
+      if (!(error instanceof callee.DOMException) || error.name !== expected)
+        throw Error([length, width, height, error].join());
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("image data distinguishes invalid pixel counts from dimension mismatches");
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn put_image_data_targets_the_bitmap_created_during_coordinate_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://put-image-data-targets-the.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1;
+  const ctx = canvas.getContext('2d');
+  ctx.fillRect(0, 0, 1, 1);
+  const source = ctx.createImageData(2, 1);
+  source.data.set([1, 2, 3, 255, 5, 6, 7, 255]);
+  const offset = {valueOf() { canvas.width = 3; return 1; }};
+  ctx.putImageData(source, offset, 0, 1, 0, 1, 1);
+  return ctx.getImageData(0, 0, 3, 1).data.join(',');
+})()
+"#,
+        )
+        .expect("resolve the putImageData bitmap after coordinate conversion");
+    assert_eq!(result, "0,0,0,0,0,0,0,0,5,6,7,255");
+}
+
+#[test]
 fn put_image_data_checks_overload_and_image_before_coordinate_conversions() {
     let mut vm = new_storage_html_test_vm("https://put-image-data-arguments.test/");
     let result = vm
@@ -482,4 +899,35 @@ fn put_image_data_checks_overload_and_image_before_coordinate_conversions() {
         )
         .unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn image_data_preserves_foreign_pixel_subviews_and_their_offsets() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://image-imagedata.test/");
+    let result = vm
+        .eval(
+            r#"
+document.body.innerHTML = '<iframe id=child></iframe>';
+(() => {
+  const child = document.getElementById('child').contentWindow;
+  for (const owner of [window, child]) for (const realm of [window, child]) {
+    const storage = new owner.Uint8ClampedArray(16);
+    const view = storage.subarray(4, 12);
+    view.set([1, 2, 3, 4, 5, 6, 7, 8]);
+    for (const args of [[view, 1], [view, 2, 1]]) {
+      const image = new realm.ImageData(...args);
+      if (image.data !== view || image.width !== args[1] || image.height !== 2 / args[1] ||
+          !(image instanceof realm.ImageData)) throw Error('subview identity');
+      image.data[0] = 33;
+      if (storage[4] !== 33 || storage[0] !== 0 || storage[12] !== 0) throw Error('write offset');
+      storage[4] = 1;
+      if (image.data[0] !== 1) throw Error('read offset');
+    }
+  }
+  return true;
+})()
+"#,
+        )
+        .expect("image data preserves foreign pixel subviews and their offsets");
+    assert_eq!(result, "true");
 }

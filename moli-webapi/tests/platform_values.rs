@@ -125,7 +125,7 @@ fn install_values(scope: &mut v8::PinScope<'_, '_>) {
         );
         dom_string_list::install_dom_string_list_template_bindings(
             scope,
-            prototype,
+            template,
             interface.name(),
         );
         geolocation::install(scope, template, interface.name());
@@ -268,19 +268,29 @@ fn rtc_encoded_frame_copies_keep_bytes_metadata_and_native_brands() {
 #[test]
 fn css_values_parse_and_mutate_without_a_document_or_style_host() {
     with_values(|scope| {
-        let numeric = css_values::style_value_from_text(scope, "25px", true);
-        let keyword = css_values::style_value_from_text(scope, "block", true);
-        let fallback = css_values::style_value_from_text(scope, "rgb(1, 2, 3)", false);
+        let numeric = css_values::new_unit_value(scope, 25., "px");
+        let values = v8::Array::new_with_elements(scope, &[numeric.into()]);
+        let list = css_values::new_numeric_array(scope, values);
+        assert!(
+            list.get_index(scope, 0)
+                .unwrap()
+                .strict_equals(numeric.into())
+        );
+        assert!(list.get_index(scope, 1).unwrap().is_undefined());
+        let keyword = css_values::new_keyword_value(scope, "block".into());
+        let base = interfaces::CSSStyleValue::DESCRIPTOR
+            .new_instance(scope)
+            .unwrap();
         publish(scope, "parsedNumeric", numeric);
         publish(scope, "parsedKeyword", keyword);
-        publish(scope, "parsedFallback", fallback);
+        publish(scope, "baseValue", base);
         eval(
             scope,
             r#"(() => {
             check(parsedNumeric instanceof CSSUnitValue && parsedNumeric instanceof CSSStyleValue);
             check(parsedNumeric.value === 25 && parsedNumeric.unit === 'px' && String(parsedNumeric) === '25px');
             check(parsedKeyword instanceof CSSKeywordValue && parsedKeyword.value === 'block');
-            check(parsedFallback instanceof CSSStyleValue && String(parsedFallback) === 'rgb(1, 2, 3)');
+            check(Object.getPrototypeOf(baseValue) === CSSStyleValue.prototype);
             const unit = new CSSUnitValue(2, 'PX'); unit.value = 7;
             check(unit.unit === 'px' && String(unit) === '7px');
             const keyword = new CSSKeywordValue('auto'); keyword.value = 'none';
@@ -293,6 +303,37 @@ fn css_values_parse_and_mutate_without_a_document_or_style_host() {
             try { Object.getOwnPropertyDescriptor(CSSUnitValue.prototype,'value').set.call({}, {valueOf(){converted=true; return 1;}}); throw new Error('forged unit accepted'); }
             catch (error) { check(error instanceof TypeError); }
             check(!converted, 'receiver must be checked before conversion');
+        })()"#,
+        );
+    });
+}
+
+#[test]
+fn borrowed_css_value_accessors_keep_primitive_slots() {
+    with_values(|scope| {
+        let unit = css_values::new_unit_value(scope, 25., "px");
+        let keyword = css_values::new_keyword_value(scope, "block".into());
+        publish(scope, "unit", unit);
+        publish(scope, "keyword", keyword);
+        eval(
+            scope,
+            r#"(() => {
+            const marker = {};
+            let calls = 0;
+            Reflect.set(CSSUnitValue.prototype, 'value', {valueOf() { calls++; return -0; }}, unit);
+            Reflect.set(CSSKeywordValue.prototype, 'value', {toString() { calls++; return '雪🌊'; }}, keyword);
+            check(calls === 2 && keyword.value === '雪🌊' && String(keyword) === '雪🌊');
+            check(unit.unit === 'px' && Object.is(unit.value, -0) && String(unit) === '0px');
+            try { keyword.value = {toString() { throw marker; }}; throw Error('missing throw'); }
+            catch (error) { check(error === marker); }
+            check(keyword.value === '雪🌊');
+            const {get, set} = Object.getOwnPropertyDescriptor(CSSKeywordValue.prototype, 'value');
+            for (const fake of [Object.create(keyword), new Proxy(keyword, {}), unit]) {
+                try { get.call(fake); throw Error('accepted getter receiver'); }
+                catch (error) { check(error instanceof TypeError); }
+                try { set.call(fake, {toString() { throw marker; }}); throw Error('accepted setter receiver'); }
+                catch (error) { check(error instanceof TypeError); }
+            }
         })()"#,
         );
     });
@@ -494,14 +535,26 @@ fn exception_conversions_read_the_same_native_target_as_the_accessors() {
         let handler = v8::Object::new(scope);
         let proxy = v8::Proxy::new(scope, object, handler).unwrap();
         assert!(dom_exception::dom_exception_clone_fields(scope, proxy.into()).is_none());
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        publish(scope, "transportProxy", proxy.into());
-        assert!(eval(scope, "transportProxy.message === 'native message' && transportProxy.streamErrorCode === 7").is_true());
-        let (message, _) = dom_exception::dom_exception_clone_fields(scope, proxy.into()).unwrap();
+        assert!(
+            dom_exception::web_transport_error_clone_payload_from_object(scope, proxy.into())
+                .is_none()
+        );
+        publish(scope, "transport", object);
+        assert!(
+            eval(
+                scope,
+                "transport.message === 'native message' && transport.streamErrorCode === 7"
+            )
+            .is_true()
+        );
+        assert_eq!(
+            object.set_prototype(scope, v8::null(scope).into()),
+            Some(true)
+        );
+        let (message, _) = dom_exception::dom_exception_clone_fields(scope, object).unwrap();
         assert_eq!(message, "native message");
         let payload =
-            dom_exception::web_transport_error_clone_payload_from_object(scope, proxy.into())
-                .unwrap();
+            dom_exception::web_transport_error_clone_payload_from_object(scope, object).unwrap();
         assert_eq!(payload.stream_error_code, Some(7));
         proxy.revoke();
         assert!(

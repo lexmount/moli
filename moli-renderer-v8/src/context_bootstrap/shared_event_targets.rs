@@ -3,15 +3,26 @@
 //! wrapper keeps its own EventHandler properties and callback realms.
 //! A fixed dispatch target belongs to the native receiver, independently of
 //! its listener owner. Sharing a registry never inherits another receiver's
-//! fixed target; registered native Proxies use their backing receiver's policy.
+//! fixed target.
 
 use super::{history_runtime::native, media_queries};
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
-use crate::util::{get_private_object, get_private_value, set_private_value, v8str};
+use crate::util::{get_private_value, set_private_value};
+use crate::web_api_interfaces;
+use moli_v8_util::{CachedPrivateSlot, callback_data_index_value, callback_data_item};
+use moli_webapi_declare::WebApiFunctionTemplate;
 
-const OWNER: &str = "__moliSharedEventTargetOwner";
+struct ListenerOwner;
+impl CachedPrivateSlot for ListenerOwner {
+    const NAME: &'static str = "__moliSharedEventTargetOwner";
+}
+
+struct DispatchTarget;
+impl CachedPrivateSlot for DispatchTarget {
+    const NAME: &'static str = "__moliEventTargetDispatchTarget";
+}
+
 const WRAPPERS: &str = "__moliSharedEventTargetWrappers";
-const DISPATCH_TARGET: &str = "__moliEventTargetDispatchTarget";
 const HANDLERS: [(&str, &str); 5] = [
     ("onnavigate", "navigate"),
     ("onnavigatesuccess", "navigatesuccess"),
@@ -28,32 +39,19 @@ pub(crate) struct ResolvedEventTarget<'s> {
     pub(super) handler_owner: v8::Local<'s, v8::Object>,
     // A logical target: realm projection and DOM retargeting remain separate.
     pub(super) dispatch_target: v8::Local<'s, v8::Object>,
-    shared: bool,
-}
-
-fn native_target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if target.is_proxy() {
-        moli_webapi_declare::web_api_object_target(scope, target)
-    } else {
-        Some(target)
-    }
 }
 
 pub(crate) fn resolve_event_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<ResolvedEventTarget<'s>> {
-    let handler_owner = native_target(scope, receiver)?;
-    let owner = get_private_object(scope, handler_owner, OWNER);
+    if receiver.is_proxy() {
+        return None;
+    }
     Some(ResolvedEventTarget {
-        listener_owner: owner.unwrap_or(handler_owner),
-        handler_owner,
-        dispatch_target: get_private_object(scope, handler_owner, DISPATCH_TARGET)
-            .unwrap_or(receiver),
-        shared: owner.is_some(),
+        listener_owner: ListenerOwner::get_object(scope, receiver).unwrap_or(receiver),
+        handler_owner: receiver,
+        dispatch_target: DispatchTarget::get_object(scope, receiver).unwrap_or(receiver),
     })
 }
 
@@ -65,24 +63,34 @@ pub(crate) fn bind_dispatch_target<'s>(
     target: v8::Local<'s, v8::Object>,
     dispatch_target: v8::Local<'s, v8::Object>,
 ) {
-    let target = native_target(scope, target).expect("native event target binding");
-    set_private_value(scope, target, DISPATCH_TARGET, dispatch_target.into());
+    assert!(!target.is_proxy(), "native event target binding");
+    DispatchTarget::set(scope, target, dispatch_target.into());
+}
+
+fn shared_owner<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if receiver.is_proxy() {
+        return None;
+    }
+    ListenerOwner::get_object(scope, receiver)
 }
 
 pub(super) fn is_shared_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> bool {
-    resolve_event_target(scope, target).is_some_and(|target| target.shared)
+    shared_owner(scope, target).is_some()
 }
 
-pub(super) fn shared_target_owner<'s>(
+/// Listener registration and removal only need the registry owner. Read the
+/// fixed dispatch target separately when an event is actually dispatched.
+pub(crate) fn shared_target_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    // Native aliases share the backing registry while dispatch keeps the
-    // original wrapper for callback this and Event.target.
-    resolve_event_target(scope, target).map_or(target, |target| target.listener_owner)
+    shared_owner(scope, target).unwrap_or(target)
 }
 
 /// Share listener storage and register the wrapper for realm projection.
@@ -93,10 +101,17 @@ pub(crate) fn bind_shared_target<'s>(
     owner: v8::Local<'s, v8::Object>,
 ) {
     let owner = shared_target_owner(scope, owner);
-    set_private_value(scope, wrapper, OWNER, owner.into());
+    ListenerOwner::set(scope, wrapper, owner.into());
     if native::entry(scope, wrapper).is_none()
-        && !crate::web_api_interfaces::AbortSignal::is_instance(scope, wrapper)
-        && !crate::web_api_interfaces::Animation::is_instance(scope, wrapper)
+        && moli_webapi_declare::WebApiInstance::resolve_any(
+            scope,
+            wrapper,
+            &[
+                crate::web_api_interfaces::AbortSignal::DESCRIPTOR,
+                crate::web_api_interfaces::Animation::DESCRIPTOR,
+            ],
+        )
+        .is_none()
     {
         let context = wrapper
             .get_creation_context(scope)
@@ -126,17 +141,9 @@ pub(super) fn target_in_realm<'s>(
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
             .unwrap_or(target);
     }
-    let receiver = target;
-    let Some(identity) = resolve_event_target(scope, target) else {
-        return receiver;
+    let Some(owner) = shared_owner(scope, target) else {
+        return target;
     };
-    if !identity.shared {
-        // Ordinary native aliases retain their own public identity. Shared
-        // platform objects instead project the native receiver's world wrapper.
-        return receiver;
-    }
-    let target = identity.handler_owner;
-    let owner = identity.listener_owner;
     if crate::web_api_interfaces::Animation::is_instance(scope, target) {
         return super::animation_runtime::animation_target_in_realm(scope, target, context)
             .unwrap_or(target);
@@ -208,38 +215,54 @@ pub(super) fn node_target_in_realm<'s>(
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
-pub(super) fn install_handlers<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    entry: bool,
-) {
-    bind_shared_target(scope, target, target);
-    for (index, (property, _)) in HANDLERS.iter().enumerate() {
-        if (*property == "ondispose") != entry {
-            continue;
-        }
-        let data = v8::Integer::new(scope, index as i32);
-        let getter = v8::Function::builder(handler_getter)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .data(data.into())
-            .build(scope)
-            .unwrap();
-        let setter = v8::Function::builder(handler_setter)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .data(data.into())
-            .build(scope)
-            .unwrap();
-        crate::definitions::define_get_set_property(
-            scope,
-            target,
-            v8str(scope, property).into(),
-            getter.into(),
-            setter.into(),
-            v8::PropertyAttribute::NONE,
-            "Navigation event handler",
-        )
-        .expect("Navigation handler accessor");
-    }
+// The listener list can be shared between worlds. EventHandler values always
+// belong to the individual wrapper accepted by the declaring interface.
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::Navigation, signature, enumerable)]
+pub(super) struct NavigationHandlers {
+    #[webapi(
+        accessor_property,
+        getter = handler_getter,
+        setter = handler_setter,
+        data = callback_data_index_value(scope, 0)
+    )]
+    onnavigate: (),
+
+    #[webapi(
+        accessor_property,
+        getter = handler_getter,
+        setter = handler_setter,
+        data = callback_data_index_value(scope, 1)
+    )]
+    onnavigatesuccess: (),
+
+    #[webapi(
+        accessor_property,
+        getter = handler_getter,
+        setter = handler_setter,
+        data = callback_data_index_value(scope, 2)
+    )]
+    onnavigateerror: (),
+
+    #[webapi(
+        accessor_property,
+        getter = handler_getter,
+        setter = handler_setter,
+        data = callback_data_index_value(scope, 3)
+    )]
+    oncurrententrychange: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::NavigationHistoryEntry, signature, enumerable)]
+pub(super) struct NavigationHistoryEntryHandlers {
+    #[webapi(
+        accessor_property,
+        getter = handler_getter,
+        setter = handler_setter,
+        data = callback_data_index_value(scope, 4)
+    )]
+    ondispose: (),
 }
 
 fn handler_getter<'s>(
@@ -247,11 +270,12 @@ fn handler_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let index = args.data().int32_value(scope).unwrap_or(-1) as usize;
-    if let Some((slot, _)) = HANDLERS.get(index) {
-        let target = resolve_event_target(scope, args.this())
-            .map_or(args.this(), |target| target.handler_owner);
-        rv.set(get_private_value(scope, target, slot).unwrap_or_else(|| v8::null(scope).into()));
+    if let Some((slot, _)) =
+        callback_data_item(scope, &args, &HANDLERS, "Navigation event handlers")
+    {
+        rv.set(
+            get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::null(scope).into()),
+        );
     }
 }
 
@@ -260,11 +284,15 @@ fn handler_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let index = args.data().int32_value(scope).unwrap_or(-1) as usize;
-    let Some((slot, event_type)) = HANDLERS.get(index) else {
-        return;
-    };
-    let target =
-        resolve_event_target(scope, args.this()).map_or(args.this(), |target| target.handler_owner);
-    media_queries::simple_object_event_set_handler(scope, target, event_type, slot, args.get(0));
+    if let Some((slot, event_type)) =
+        callback_data_item(scope, &args, &HANDLERS, "Navigation event handlers")
+    {
+        media_queries::simple_object_event_set_handler(
+            scope,
+            args.this(),
+            event_type,
+            slot,
+            args.get(0),
+        );
+    }
 }

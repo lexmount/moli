@@ -2,17 +2,14 @@ use std::sync::Arc;
 
 use crate::{
     LayoutImageContent, LayoutRect, LayoutTransform2D, PaintColor, PaintFragment, PaintImage,
-    PaintImageSampling, PaintSnapshot, PaintSvgImage, PaintViewport,
+    PaintSnapshot, PaintSvgImage, PaintViewport,
     svg::{
         SvgEmbeddedContent, SvgSceneNode, SvgUsedLength, SvgViewport, resolve_svg_geometry_length,
         resolve_svg_transform,
     },
 };
 use moli_svg::{SvgAttributeState, SvgPropertyId, SvgValue, SvgViewBox};
-use style::{
-    computed_values::{image_rendering, visibility},
-    properties::ComputedValues,
-};
+use style::{computed_values::visibility, properties::ComputedValues};
 
 use super::SvgLayoutSource;
 
@@ -84,12 +81,7 @@ pub(super) fn svg_image_node<S: SvgLayoutSource>(
             LayoutImageContent::SvgScene(scene) => Some(scene),
             LayoutImageContent::Raster(pixels) => {
                 let image = snapshot.add_image(pixels);
-                let sampling = match style.clone_image_rendering() {
-                    image_rendering::T::CrispEdges | image_rendering::T::Pixelated => {
-                        PaintImageSampling::Nearest
-                    }
-                    _ => PaintImageSampling::Linear,
-                };
+                let sampling = style.clone_image_rendering().into();
                 snapshot.push_fragment(PaintFragment::Image(PaintImage {
                     image,
                     destination,
@@ -140,8 +132,11 @@ pub fn svg_image_positioning_rect(
     let width = resolve_svg_geometry_length(style, viewport, SvgPropertyId::Width)?;
     let height = resolve_svg_geometry_length(style, viewport, SvgPropertyId::Height)?;
     use SvgUsedLength::{Auto, Length};
-    let ratio =
-        (natural_width > 0.0 && natural_height > 0.0).then(|| natural_width / natural_height);
+    let ratio = if natural_width > 0.0 && natural_height > 0.0 {
+        Some(natural_width / natural_height)
+    } else {
+        None
+    };
     let (width, height) = match (width, height) {
         (Auto, Auto) => (natural_width, natural_height),
         (Length(width), Auto) => (

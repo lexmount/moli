@@ -849,6 +849,7 @@ pub(super) fn record_service_worker_target_runtime_inspector_messages(
 
 pub(super) fn service_worker_fetch_diagnostic_events(
     session_id: &str,
+    max_post_data_size: Option<usize>,
     target_id: &str,
     diagnostics: &[RendererServiceWorkerFetchDiagnostic],
     diagnostic_start: usize,
@@ -857,6 +858,7 @@ pub(super) fn service_worker_fetch_diagnostic_events(
     emit_service_worker_fetch_diagnostic_events(
         &mut events,
         session_id,
+        max_post_data_size,
         target_id,
         diagnostics,
         diagnostic_start,
@@ -867,6 +869,7 @@ pub(super) fn service_worker_fetch_diagnostic_events(
 pub(super) fn emit_service_worker_fetch_diagnostic_events(
     out: &mut Vec<BackgroundProtocolEvent>,
     session_id: &str,
+    max_post_data_size: Option<usize>,
     target_id: &str,
     diagnostics: &[RendererServiceWorkerFetchDiagnostic],
     diagnostic_start: usize,
@@ -889,6 +892,7 @@ pub(super) fn emit_service_worker_fetch_diagnostic_events(
         network::emit_request_will_be_sent(
             out,
             Some(session_id),
+            max_post_data_size,
             &request_id,
             target_id,
             &loader_id,
@@ -896,10 +900,10 @@ pub(super) fn emit_service_worker_fetch_diagnostic_events(
             &document_url,
             &request_url,
             &diagnostic.method,
-            diagnostic.request_body.as_deref(),
+            diagnostic.request_body.clone(),
             &diagnostic.request_headers,
             resource_type,
-            None,
+            diagnostic.load_metadata,
             SubresourceRequestInitiatorType::Other,
             None,
             false,

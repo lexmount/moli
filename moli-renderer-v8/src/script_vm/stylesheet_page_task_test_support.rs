@@ -46,20 +46,21 @@ impl ScriptVm {
             matches!(
                 descriptor,
                 RendererPageReadyDescriptor::Networking {
-                    owner: RendererPageNetworkingOwner::StylesheetCompletion(_),
+                    owner: RendererPageNetworkingOwner::ResourceCompletion(owner),
                     ..
-                }
+                } if owner.is_stylesheet()
             )
         }) else {
             return false;
         };
-        let RendererPageSchedulerTask::Networking(
-            RendererPageNetworkingTask::StylesheetCompletion(task),
-        ) = task
+        let RendererPageSchedulerTask::Networking(RendererPageNetworkingTask::ResourceCompletion(
+            task,
+        )) = task
         else {
             unreachable!("stylesheet Networking descriptor must dequeue its own task")
         };
-        let _ = self.apply_page_stylesheet_networking_task(root_document, task);
+        let _ = self
+            .apply_page_stylesheet_networking_task(root_document, task.into_stylesheet_for_test());
         true
     }
 

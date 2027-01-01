@@ -3016,115 +3016,6 @@ fn values_subset(expected: &Value, actual: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use moli_core::{PageId, RendererRuntimeInspectorAsyncCompletion};
-
-    use super::*;
-
-    #[tokio::test]
-    async fn test_context_drops_unmatched_typed_runtime_response_like_scheduler() {
-        let mut ctx = TestContext::new();
-        let response = RuntimeInspectorResponseReady::new(
-            42,
-            None,
-            Ok(
-                RendererRuntimeInspectorAsyncCompletion::from_protocol_message(
-                    42,
-                    json!({
-                        "id": 42,
-                        "result": {}
-                    }),
-                ),
-            ),
-        );
-
-        ctx.complete_runtime_response_ready_like_scheduler(
-            response,
-            Vec::new(),
-            &mut VecDeque::new(),
-        )
-        .await;
-
-        assert!(
-            ctx.sent.is_empty(),
-            "unmatched typed runtime completion must stay internal in the test harness too"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_context_consumes_selected_task_output_publications_one_per_turn() {
-        let mut conn = CdpConnection::new();
-        let (publication_tx, publication_rx) = moli_core::renderer_output_transport_channel();
-        let (runtime_response_tx, runtime_response_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (background_event_tx, background_event_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (background_navigation_completion_tx, background_navigation_completion_rx) =
-            tokio::sync::mpsc::unbounded_channel();
-        conn.set_renderer_publication_sender(publication_tx.clone());
-        conn.set_runtime_inspector_response_ready_sender(runtime_response_tx);
-        let mut ctx = TestContext {
-            state: crate::ProtocolStateOwner::new(conn),
-            sent: Vec::new(),
-            #[cfg(test)]
-            worker_network_observer: None,
-            pending_runtime_deferred_replies: VecDeque::new(),
-            pending_protocol_scheduler_work: VecDeque::new(),
-            pending_owned_protocol_work: FuturesUnordered::new(),
-            runtime_inspector_response_ready_rx: runtime_response_rx,
-            renderer_publication_rx: publication_rx,
-            renderer_publication_tx: publication_tx.clone(),
-            background_event_tx,
-            background_event_rx,
-            background_navigation_completion_tx,
-            background_navigation_completion_rx,
-            background_navigation_scheduler_enabled: false,
-            renderer_insertions: Default::default(),
-            pending_renderer_delivery: VecDeque::new(),
-            renderer_insertion_output: VecDeque::new(),
-        };
-        let opened = |page_id| {
-            RendererOutputTransportMessage::from(RendererOutputStreamControl::Opened {
-                stream: RendererOutputStreamIdentity::new_page_for_protocol_test(
-                    PageId::new_for_testing(page_id),
-                ),
-            })
-        };
-        let first = opened(1);
-        let second = opened(2);
-        let second_stream = match &second {
-            RendererOutputTransportMessage::StreamControl(
-                RendererOutputStreamControl::Opened { stream },
-            ) => *stream,
-            RendererOutputTransportMessage::StreamControl(
-                RendererOutputStreamControl::Closed { .. },
-            )
-            | RendererOutputTransportMessage::PageReservationReleased { .. }
-            | RendererOutputTransportMessage::CursorLeaseDeclared { .. }
-            | RendererOutputTransportMessage::CursorLeaseReleased { .. }
-            | RendererOutputTransportMessage::Publication(_) => {
-                unreachable!("test input is an opened stream control")
-            }
-        };
-        publication_tx.send(first).expect("first scheduler input");
-        publication_tx.send(second).expect("second scheduler input");
-
-        assert_eq!(
-            ctx.run_one_ready_test_scheduler_turn().await,
-            TestSchedulerTurnOutcome::Processed(TestSchedulerInputKind::RendererPublication)
-        );
-        let queued = ctx
-            .renderer_publication_rx
-            .try_recv()
-            .expect("second input must remain queued for the next turn");
-        assert!(matches!(
-            queued,
-            RendererOutputTransportMessage::StreamControl(
-                RendererOutputStreamControl::Opened { stream }
-            ) if stream == second_stream
-        ));
-    }
-}
-
-#[cfg(test)]
 #[derive(Default)]
 struct TestWorkerNetworkObserver {
     sessions: std::collections::HashSet<String>,
@@ -3284,5 +3175,114 @@ impl TestContext {
             }
         }
         observer.servicing = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moli_core::{PageId, RendererRuntimeInspectorAsyncCompletion};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn test_context_drops_unmatched_typed_runtime_response_like_scheduler() {
+        let mut ctx = TestContext::new();
+        let response = RuntimeInspectorResponseReady::new(
+            42,
+            None,
+            Ok(
+                RendererRuntimeInspectorAsyncCompletion::from_protocol_message(
+                    42,
+                    json!({
+                        "id": 42,
+                        "result": {}
+                    }),
+                ),
+            ),
+        );
+
+        ctx.complete_runtime_response_ready_like_scheduler(
+            response,
+            Vec::new(),
+            &mut VecDeque::new(),
+        )
+        .await;
+
+        assert!(
+            ctx.sent.is_empty(),
+            "unmatched typed runtime completion must stay internal in the test harness too"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_context_consumes_selected_task_output_publications_one_per_turn() {
+        let mut conn = CdpConnection::new();
+        let (publication_tx, publication_rx) = moli_core::renderer_output_transport_channel();
+        let (runtime_response_tx, runtime_response_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (background_event_tx, background_event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (background_navigation_completion_tx, background_navigation_completion_rx) =
+            tokio::sync::mpsc::unbounded_channel();
+        conn.set_renderer_publication_sender(publication_tx.clone());
+        conn.set_runtime_inspector_response_ready_sender(runtime_response_tx);
+        let mut ctx = TestContext {
+            state: crate::ProtocolStateOwner::new(conn),
+            sent: Vec::new(),
+            #[cfg(test)]
+            worker_network_observer: None,
+            pending_runtime_deferred_replies: VecDeque::new(),
+            pending_protocol_scheduler_work: VecDeque::new(),
+            pending_owned_protocol_work: FuturesUnordered::new(),
+            runtime_inspector_response_ready_rx: runtime_response_rx,
+            renderer_publication_rx: publication_rx,
+            renderer_publication_tx: publication_tx.clone(),
+            background_event_tx,
+            background_event_rx,
+            background_navigation_completion_tx,
+            background_navigation_completion_rx,
+            background_navigation_scheduler_enabled: false,
+            renderer_insertions: Default::default(),
+            pending_renderer_delivery: VecDeque::new(),
+            renderer_insertion_output: VecDeque::new(),
+        };
+        let opened = |page_id| {
+            RendererOutputTransportMessage::from(RendererOutputStreamControl::Opened {
+                stream: RendererOutputStreamIdentity::new_page_for_protocol_test(
+                    PageId::new_for_testing(page_id),
+                ),
+            })
+        };
+        let first = opened(1);
+        let second = opened(2);
+        let second_stream = match &second {
+            RendererOutputTransportMessage::StreamControl(
+                RendererOutputStreamControl::Opened { stream },
+            ) => *stream,
+            RendererOutputTransportMessage::StreamControl(
+                RendererOutputStreamControl::Closed { .. },
+            )
+            | RendererOutputTransportMessage::PageReservationReleased { .. }
+            | RendererOutputTransportMessage::CursorLeaseDeclared { .. }
+            | RendererOutputTransportMessage::CursorLeaseReleased { .. }
+            | RendererOutputTransportMessage::Publication(_) => {
+                unreachable!("test input is an opened stream control")
+            }
+        };
+        publication_tx.send(first).expect("first scheduler input");
+        publication_tx.send(second).expect("second scheduler input");
+
+        assert_eq!(
+            ctx.run_one_ready_test_scheduler_turn().await,
+            TestSchedulerTurnOutcome::Processed(TestSchedulerInputKind::RendererPublication)
+        );
+        let queued = ctx
+            .renderer_publication_rx
+            .try_recv()
+            .expect("second input must remain queued for the next turn");
+        assert!(matches!(
+            queued,
+            RendererOutputTransportMessage::StreamControl(
+                RendererOutputStreamControl::Opened { stream }
+            ) if stream == second_stream
+        ));
     }
 }

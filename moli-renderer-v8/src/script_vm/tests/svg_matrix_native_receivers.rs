@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn singular_transform_matrix_can_be_repaired_after_an_inverse_error() {
+    let mut vm = new_parsed_test_vm(
+        "https://transform-matrix-inverse-recovery.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const matrix = svg.createSVGTransform().matrix;
+  matrix.a = 0;
+  matrix.e = 3;
+  let error;
+  try { matrix.inverse(); }
+  catch (exception) { error = exception.name; }
+  matrix.a = 2;
+  const inverse = matrix.inverse();
+  return [error, matrix.a, matrix.e, inverse.a, inverse.e].join('|');
+})()
+"#,
+        )
+        .expect("recover a transform matrix after a failed inversion");
+    assert_eq!(result, "InvalidStateError|2|3|0.5|-1.5");
+}
+
+#[test]
 fn svg_matrix_native_receivers_reject_forgery_before_conversion_in_the_callee_realm() {
     let mut vm = new_storage_html_test_vm("https://svg-matrix-native-receivers.test/");
     let result = vm.eval(r#"
@@ -58,7 +85,7 @@ fn svg_matrix_native_receivers_reject_forgery_before_conversion_in_the_callee_re
 }
 
 #[test]
-fn svg_matrix_operations_use_registered_wrapper_components() {
+fn borrowed_svg_matrix_operations_use_live_components() {
     let mut vm = new_storage_html_test_vm("https://svg-matrix-values.test/");
     vm.eval(
         r#"
@@ -69,38 +96,18 @@ fn svg_matrix_operations_use_registered_wrapper_components() {
     "#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let target = global
-            .get(scope, crate::util::v8str(scope, "matrix").into())
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-            .unwrap();
-        let handler = v8::Object::new(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(
-                scope,
-                crate::util::v8str(scope, "wrapped").into(),
-                proxy.into()
-            ),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
-        if (wrapped.a !== 2 || wrapped.e !== 7) return "components";
-        wrapped.f = 9;
+        const proto = Object.getPrototypeOf(matrix);
+        if (Reflect.get(proto, 'a', matrix) !== 2 || Reflect.get(proto, 'e', matrix) !== 7) return "components";
+        Reflect.set(proto, 'f', 9, matrix);
         if (matrix.f !== 9) return "write";
-        const translated = wrapped.translate(3, 5);
-        if (translated.e !== 13 || translated.f !== 14 || wrapped.e !== 7) return "translate";
-        const result = svg.createSVGTransform().matrix.multiply(wrapped);
+        const translated = proto.translate.call(matrix, 3, 5);
+        if (translated.e !== 13 || translated.f !== 14 || Reflect.get(proto, 'e', matrix) !== 7) return "translate";
+        const result = svg.createSVGTransform().matrix.multiply(matrix);
         if (result.a !== 2 || result.e !== 7 || result.f !== 9) return "multiply";
-        try { wrapped.a = NaN; return "invalid"; }
+        try { Reflect.set(proto, 'a', NaN, matrix); return "invalid"; }
         catch (e) { if (!(e instanceof TypeError)) throw e; }
         return matrix.a === 2 ? "ok" : "mutation";
     })()"#

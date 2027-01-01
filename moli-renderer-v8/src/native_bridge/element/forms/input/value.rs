@@ -176,10 +176,7 @@ pub(in crate::native_bridge) fn input_value_setter_function<'s>(
         .and_then(Node::as_element)
         .map(Element::input_type)
         .unwrap_or_default();
-    if input_type.is_checkable() {
-        // Checkbox and radio inputs use the HTML default/on value mode. Their
-        // IDL setter reflects the content attribute instead of creating a
-        // dirty, non-attribute value.
+    if input_type.value_mode().reflects_content_attribute() {
         set_reflected_attribute(scope, runtime_ptr, handle, "value", &next_value);
         rv.set_undefined();
         return;
@@ -457,19 +454,8 @@ fn input_step_by(
         return;
     };
 
-    let outcome = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .filter(|element| element.is_html_input())
-        .ok_or(InputStepError::Unsupported)
-        .and_then(|element| step_input_value(element.input_step_state(), direction, n));
-    match outcome {
-        Ok(InputStepOutcome::Set(value)) => {
-            let runtime = unsafe { &mut *runtime_ptr };
-            let _ = runtime.set_input_value(handle, &value);
-        }
-        Ok(InputStepOutcome::NoChange) => {}
+    match apply_input_step(unsafe { &mut *runtime_ptr }, handle, direction, n) {
+        Ok(()) => {}
         Err(InputStepError::Unsupported) => {
             throw_dom_exception(
                 scope,
@@ -490,6 +476,26 @@ fn input_step_by(
         }
     }
     rv.set_undefined();
+}
+
+pub(in crate::native_bridge::element) fn apply_input_step(
+    runtime: &mut PageScriptHost,
+    handle: DomHandle,
+    direction: InputStepDirection,
+    n: f64,
+) -> Result<(), InputStepError> {
+    let element = runtime
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .filter(|element| element.is_html_input())
+        .ok_or(InputStepError::Unsupported)?;
+    if let InputStepOutcome::Set(value) =
+        step_input_value(element.input_step_state(), direction, n)?
+    {
+        let _ = runtime.set_input_value(handle, &value);
+    }
+    Ok(())
 }
 
 fn input_value_as_number(element: &Element) -> Option<f64> {

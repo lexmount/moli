@@ -21,7 +21,7 @@ fn css_highlights_declared_property_preserves_descriptor() {
     descriptor && descriptor.value === before,
     CSS.highlights === before,
     reflectSet,
-    Object.keys(CSS).join(","),
+    Object.keys(CSS).filter(key => ["escape", "registerProperty", "supports", "highlights"].includes(key)).join(","),
     typeof Highlight,
     typeof CSS.highlights.set,
     CSS.highlights.set("declared", new Highlight()) === CSS.highlights,
@@ -686,6 +686,31 @@ fn document_fonts_tracks_live_document_adopted_stylesheets_without_duplicate_occ
     );
 }
 #[test]
+fn document_fonts_distinguishes_url_spellings_with_the_same_destination() {
+    let mut vm = new_storage_html_test_vm("https://font-face-url.test/styles/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@font-face { font-family: Test; src: url(f.woff2); }');
+  document.adoptedStyleSheets = [sheet];
+  const [before] = document.fonts;
+  document.adoptedStyleSheets = [];
+  const style = sheet.cssRules[0].style;
+  style.cssText = 'font-family: Test; src: url(./f.woff2); font-weight: bold;';
+  style.removeProperty('font-weight');
+  document.adoptedStyleSheets = [sheet];
+  const [after] = document.fonts;
+  return [before.source, after.source, before === after].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"url("f.woff2")|url("./f.woff2")|false"#);
+}
+
+#[test]
 fn document_fonts_tracks_effective_rules_and_native_rule_identity() {
     let mut vm = new_storage_test_vm("https://adopted-stylesheet-effective-font-face.test/");
 
@@ -903,6 +928,31 @@ fn font_face_set_bindings_share_event_target_and_validate_native_receivers() {
         serde_json::json!([true, true, true, true])
     );
 }
+#[test]
+fn borrowed_font_sets_share_membership_readiness_and_handlers() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const fonts = document.fonts;
+        const face = new FontFace('Manual', 'local(Manual)');
+        const proto = Object.getPrototypeOf(fonts);
+        const initial = fonts.size;
+        if (Reflect.get(proto, 'ready', fonts) !== fonts.ready || Reflect.get(proto, 'status', fonts) !== fonts.status) return 'ready';
+        proto.add.call(fonts, face);
+        if (!fonts.has(face) || !proto.has.call(fonts, face) || Reflect.get(proto, 'size', fonts) !== initial + 1) return 'add';
+        if (!Array.from(proto.values.call(fonts)).includes(face) ||
+            !Array.from(proto.entries.call(fonts)).some(([k, v]) => k === face && v === face)) return 'iteration';
+        const handler = () => {};
+        Reflect.set(proto, 'onloading', handler, fonts);
+        if (fonts.onloading !== handler) return 'handler';
+        if (!proto.delete.call(fonts, face) || fonts.has(face)) return 'delete';
+        fonts.add(face);
+        proto.clear.call(fonts);
+        if (fonts.has(face) || fonts.size !== initial) return 'clear';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn font_face_set_declared_slots_ignore_prototype_spoofing() {
     let mut vm = new_storage_test_vm("https://font-face-set-declared-slots.test/");
@@ -1332,6 +1382,34 @@ fn inline_stylesheet_font_faces_follow_native_rule_and_sheet_identity() {
     );
 }
 #[test]
+fn identical_font_face_rules_keep_distinct_wrappers_across_insert_and_delete() {
+    let mut vm = new_storage_test_vm("https://font-face-rule-order.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const sheet = new CSSStyleSheet();
+          const rule = '@font-face { font-family: Same; src: local("Arial"); }';
+          sheet.replaceSync(rule.repeat(3));
+          document.adoptedStyleSheets = [sheet];
+          const original = [...document.fonts];
+          sheet.insertRule(rule, 0);
+          const inserted = [...document.fonts];
+          sheet.deleteRule(2);
+          const remaining = [...document.fonts];
+          return JSON.stringify([
+            new Set(original).size,
+            inserted.map(face => original.indexOf(face)),
+            remaining.map(face => inserted.indexOf(face)),
+          ]);
+        })()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, "[3,[-1,0,1,2],[0,1,3]]");
+}
+
+#[test]
 fn inline_stylesheet_copy_on_write_preserves_unmodified_font_face_wrappers() {
     let mut vm = new_storage_test_vm("https://inline-font-face-copy-on-write.test/");
 
@@ -1650,5 +1728,30 @@ async fn font_face_invalid_data_url_uses_later_sources_without_eager_loading() {
     assert_eq!(
         result,
         r#"{"before":"unloaded","reactionRanBeforeAwait":false,"reactionRanAfterAwait":true,"returnedLoaded":true,"resolvedSelf":true,"stableLoaded":true,"final":"loaded"}"#
+    );
+}
+
+#[test]
+fn font_face_source_preserves_script_input_and_detached_stylesheet_descriptors() {
+    let mut vm = new_storage_test_vm("https://font-face-source.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.createElement("style");
+  style.textContent = '@font-face { font-family: LiveSource; src: local(First), url("second.woff2"); }';
+  const root = document.documentElement || document.appendChild(document.createElement("html"));
+  root.appendChild(style);
+  const face = [...document.fonts].find(f => f.family === 'LiveSource');
+  style.remove();
+  const authored = new FontFace("Manual", 'local(  First  )');
+  return [face.source, face.source, authored.source].join('|');
+})()
+"#,
+        )
+        .expect("both font sources should remain readable");
+    assert_eq!(
+        result,
+        r#"local(First), url("second.woff2")|local(First), url("second.woff2")|local(  First  )"#
     );
 }

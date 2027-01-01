@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn audio_param_members_preserve_automation_intervals_and_cancellation() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const parameter = ctx.createGain().gain;
+        const proto = Object.getPrototypeOf(parameter);
+        if (Reflect.get(proto, 'defaultValue', parameter) !== 1 || Reflect.get(proto, 'minValue', parameter) !== parameter.minValue ||
+            Reflect.get(proto, 'maxValue', parameter) !== parameter.maxValue) return 'limits';
+        Reflect.set(proto, 'automationRate', 'k-rate', parameter);
+        Reflect.set(proto, 'value', 0.25, parameter);
+        if (parameter.automationRate !== 'k-rate' || parameter.value !== 0.25) return 'attributes';
+        proto.setValueCurveAtTime.call(parameter, new Float32Array([1, 2]), 1, 2);
+        try { parameter.setValueAtTime(0, 2); return 'overlap'; }
+        catch (e) { if (e.name !== 'NotSupportedError') throw e; }
+        proto.cancelScheduledValues.call(parameter, 1);
+        if (parameter.setValueAtTime(1, 2).linearRampToValueAtTime(2, 3) !== parameter)
+            return 'chain';
+        proto.cancelAndHoldAtTime.call(parameter, 2.5);
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn both_ramp_methods_validate_time_and_keep_the_chainable_param() {
     let mut vm = new_storage_html_test_vm("https://schedule-audio-ramps.test/");
     let result = vm.eval(r##"

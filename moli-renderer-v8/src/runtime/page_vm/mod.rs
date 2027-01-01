@@ -1626,6 +1626,7 @@ pub(super) enum ScannedScriptAdmission {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ScannedScriptDeferral {
     ScriptExecutionDisabled,
+    MediaMismatch,
     FetchInterception,
     ContentSecurityPolicy,
 }
@@ -1648,7 +1649,7 @@ pub(crate) struct PageVm {
     dom_agent_state: RendererDomAgentState,
     #[cfg(feature = "devtools")]
     pub(super) devtools: devtools::PageDevToolsState,
-    last_published_document_title: String,
+    last_published_document_title: Option<String>,
     // Page-owned task queue lives on the page VM itself so parse-time turns and later lifecycle
     // turns share one owner-lane carrier. The runtime still uses it in narrow slices today, but
     // it is now a page resource rather than two unrelated local queues created in different
@@ -1856,19 +1857,25 @@ impl PageVm {
     }
 
     fn record_document_title_change_if_needed(&mut self) {
-        // A PageVm can exist without a DevTools-facing Page residence in
-        // standalone embeddings and owner-boundary unit tests. Lifecycle
-        // progress must not depend on an observer being installed. Keep the
-        // last-published value untouched so a later binding still publishes
-        // the current title on its first owner settlement.
-        if !self.vm().has_renderer_output_journal() {
+        let Some(vm) = self
+            .vm
+            .as_mut()
+            .filter(|vm| vm.has_renderer_output_journal())
+        else {
+            return;
+        };
+        let host = vm.document_runtime.dom_host_mut();
+        // A newly bound page must check even a clean, restored document.
+        if !host.take_document_title_dirty() && self.last_published_document_title.is_some() {
             return;
         }
-        let title = self.vm().document_runtime.dom_host().dom().document_title();
-        if title == self.last_published_document_title {
+        let title = host.document_title_text(host.document_handle());
+        let previous = self.last_published_document_title.get_or_insert_default();
+        if previous == title {
             return;
         }
-        self.last_published_document_title.clone_from(&title);
+        title.clone_into(previous);
+        let title = title.to_owned();
         self.append_renderer_output_records(vec![PendingRendererOutputRecord::observation(
             None,
             RendererProtocolObservation::DocumentTitleChanged(RendererDocumentTitleChanged {
@@ -4392,6 +4399,7 @@ impl PageVm {
             let vm_bootstrap = ScriptVmDefaultWorldBootstrap::from_dom_host_with_resource_completion_sender_browser_context_runtime_and_document_isolate(
             bootstrap_document,
             &env.document_settings,
+            &env.document_policy_container,
             post_domcontentloaded_page_task_sender,
             script_event_parser_boundary_sender,
             resource_completion_sender,
@@ -4475,7 +4483,7 @@ impl PageVm {
             dom_agent_state,
             #[cfg(feature = "devtools")]
             devtools: devtools::PageDevToolsState::new(env),
-            last_published_document_title: String::new(),
+            last_published_document_title: None,
             page_task_queue,
             #[cfg(feature = "devtools")]
             page_action_window: page_action_window::RendererPageActionWindow::default(),
@@ -4653,7 +4661,7 @@ impl PageVm {
                 ScannedStylesheetDeferral::FetchInterception,
             );
         }
-        if !self.vm().stylesheet_preload_media_matches(media) {
+        if !self.vm().preload_media_matches(media) {
             return ScannedStylesheetAdmission::DeferredToParser(
                 ScannedStylesheetDeferral::MediaMismatch,
             );
@@ -4737,13 +4745,15 @@ impl PageVm {
 
     pub(super) fn admit_scanned_script_preload(
         &self,
-        request_url: &Url,
-        fetch_metadata: &crate::planning::ScriptFetchMetadata,
+        request: &crate::runtime::BufferedScriptPreloadRequest,
     ) -> ScannedScriptAdmission {
         if !self.main_document_scripting_enabled() {
             return ScannedScriptAdmission::DeferredToParser(
                 ScannedScriptDeferral::ScriptExecutionDisabled,
             );
+        }
+        if !self.vm().preload_media_matches(request.media.as_deref()) {
+            return ScannedScriptAdmission::DeferredToParser(ScannedScriptDeferral::MediaMismatch);
         }
         if self
             .vm()
@@ -4757,10 +4767,10 @@ impl PageVm {
             .vm()
             .document_runtime
             .script_element_request_csp_violation_with_request(
-                request_url,
+                &request.url,
                 crate::content_security_policy::ContentSecurityPolicyScriptElementRequest {
-                    nonce: fetch_metadata.nonce.as_deref(),
-                    integrity: fetch_metadata.integrity.as_deref(),
+                    nonce: request.fetch_metadata.nonce.as_deref(),
+                    integrity: request.fetch_metadata.integrity.as_deref(),
                     parser_inserted: true,
                 },
             )

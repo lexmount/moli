@@ -117,6 +117,23 @@
       callee.UIEvent.prototype.initUIEvent.call(real, 'changed');
       return [real.type, real instanceof home.MouseEvent];
     });
+    check(label + '/borrowed-on-pointer-without-prototype', ['move', 4, 7, true, true], () => {
+      const event = new home.PointerEvent('move', {clientX: 4, detail: 7, ctrlKey: true, cancelable: true});
+      Object.setPrototypeOf(event, null);
+      const read = (iface, name) =>
+        Object.getOwnPropertyDescriptor(iface.prototype, name).get.call(event);
+      callee.Event.prototype.preventDefault.call(event);
+      return [read(callee.Event, 'type'), read(callee.MouseEvent, 'clientX'), read(callee.UIEvent, 'detail'),
+        callee.MouseEvent.prototype.getModifierState.call(event, 'Control'), read(callee.Event, 'defaultPrevented')];
+    });
+    check(label + '/borrowed-mouse-getter-rejects-forged-receivers', [true, true, true], () => {
+      const read = Object.getOwnPropertyDescriptor(callee.MouseEvent.prototype, 'clientX').get;
+      const real = new home.PointerEvent('move');
+      return [new home.UIEvent('move'), Object.create(real), new Proxy(real, {})].map(receiver => {
+        try { read.call(receiver); } catch (error) { return error instanceof callee.TypeError; }
+        return false;
+      });
+    });
   }
   globalThis.__eventReceiverFailures = rows.filter(row => !row.pass);
   globalThis.__nodeReplacementResults = {total: rows.length, passed: rows.filter(row => row.pass).length,

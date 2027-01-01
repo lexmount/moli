@@ -3,7 +3,7 @@ mod request;
 
 use self::paths::{
     dispatch_service_worker_xhr, queue_local_xhr_response, record_compatibility_intercepted_xhr,
-    record_xhr_response_success, request_body_text, spawn_network_xhr_fetch,
+    record_xhr_response_success, spawn_network_xhr_fetch,
 };
 #[cfg(test)]
 pub(crate) use self::request::prepare_xhr_send_body;
@@ -32,10 +32,11 @@ use std::time::Duration;
 
 pub(super) fn xhr_send_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = xhr_receiver_target(scope, args.this());
+    let xhr = instance.target();
     if crate::worker::try_worker_xhr_send_callback(scope, &args, xhr) {
         return;
     }
@@ -154,7 +155,11 @@ pub(super) fn xhr_send_callback<'s>(
     }
 
     // Renderer-owned URLs, including local errors, bypass network interception.
-    if let Some(result) = local_url_response_result(&prepared.resolved_url, &prepared.method) {
+    if let Some(result) = prepared
+        .resource_loader
+        .request_client()
+        .local_url_response_result(&prepared.resolved_url, &prepared.method)
+    {
         match result {
             Ok(response) if async_request => {
                 queue_local_xhr_response(scope, host, xhr, prepared, response);
@@ -298,7 +303,7 @@ pub(super) fn dispatch_xhr_upload_error_if_in_progress(
         xhr_state_number_property(scope, xhr, XHR_OPEN_GENERATION_SLOT).unwrap_or(0.0);
     set_xhr_state_bool(scope, xhr, XHR_UPLOAD_IN_PROGRESS_SLOT, false);
     xhr_dispatch_upload_progress_event(scope, xhr, event_type, 0.0, 0.0);
-    if !scope.is_execution_terminating()
+    if !moli_v8_util::js::is_stopping(scope)
         && !xhr_open_generation_changed(scope, xhr, open_generation)
     {
         xhr_dispatch_upload_progress_event(scope, xhr, "loadend", 0.0, 0.0);
@@ -325,7 +330,7 @@ fn send_synchronous_network_xhr(
     let request_url = prepared.resolved_url.clone();
     let request_method = prepared.method.clone();
     let request_headers = prepared.request_headers.clone();
-    let request_body = request_body_text(&prepared.send_body);
+    let request_body = prepared.send_body.clone();
     let preflight_headers = prepared.cors_preflight_request_headers.clone();
     let cancel_handle = FetchCancelHandle::new();
     let xhr_timeout = synchronous_xhr_timeout(scope, xhr);
@@ -376,7 +381,6 @@ fn send_synchronous_network_xhr(
         method: prepared.method.clone(),
         request_headers: prepared.request_headers.clone(),
         request_body: request_body.clone(),
-        request_body_bytes: prepared.send_body.clone(),
         resource_type: SubresourceResourceType::Xhr,
         request_cookie_report: request_cookie_report.clone(),
     };
@@ -526,7 +530,7 @@ fn record_xhr_failure(
         prepared.resolved_url,
         prepared.method,
         prepared.request_headers,
-        request_body_text(&prepared.send_body),
+        prepared.send_body.clone(),
         SubresourceResourceType::Xhr,
         error_text,
     ));

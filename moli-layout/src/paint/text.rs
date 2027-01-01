@@ -3,10 +3,11 @@ use parley::{
     editing::{Cursor, Selection},
 };
 
-use super::{PaintProjectionMetrics, cull::rects_intersect};
+use super::{PaintProjectionMetrics, PaintSpace, cull::rects_intersect};
 use crate::{
-    LayoutBox, LayoutBoxId, LayoutRect, LayoutTransform2D, PaintBrush, PaintColor, PaintFragment,
-    PaintGlyph, PaintGlyphRun, PaintShape, PaintSnapshot, PaintTextDecoration, PaintTextShadow,
+    LayoutBox, LayoutBoxId, LayoutPoint, LayoutRect, LayoutTransform2D, PaintBrush, PaintColor,
+    PaintFragment, PaintGlyph, PaintGlyphRun, PaintShape, PaintSnapshot, PaintTextDecoration,
+    PaintTextShadow,
     inline::{InlineFormattingContext, InlinePaintBounds, InlineSelection, glyph_cluster_ranges},
     stylo_to_parley::TextBrush,
 };
@@ -42,14 +43,14 @@ pub(super) enum TextClipMaskScope {
 /// resulting rectangles cross the owned snapshot boundary.
 pub(super) fn project_text<N>(
     layout_box: &LayoutBox<N>,
-    transform: LayoutTransform2D,
+    space: PaintSpace,
     local_cull: Option<LayoutRect>,
     metrics: &mut PaintProjectionMetrics,
     snapshot: &mut PaintSnapshot,
 ) {
     project_text_phase(
         layout_box,
-        transform,
+        space,
         local_cull,
         metrics,
         snapshot,
@@ -66,7 +67,7 @@ pub(super) fn project_text<N>(
 /// is consumed by a `DestIn` layer, so only alpha is observable.
 pub(super) fn project_text_clip_mask<N>(
     layout_box: &LayoutBox<N>,
-    transform: LayoutTransform2D,
+    space: PaintSpace,
     local_cull: Option<LayoutRect>,
     metrics: &mut PaintProjectionMetrics,
     snapshot: &mut PaintSnapshot,
@@ -74,7 +75,7 @@ pub(super) fn project_text_clip_mask<N>(
 ) {
     project_text_phase(
         layout_box,
-        transform,
+        space,
         local_cull,
         metrics,
         snapshot,
@@ -85,7 +86,7 @@ pub(super) fn project_text_clip_mask<N>(
 
 fn project_text_phase<N>(
     layout_box: &LayoutBox<N>,
-    transform: LayoutTransform2D,
+    space: PaintSpace,
     local_cull: Option<LayoutRect>,
     metrics: &mut PaintProjectionMetrics,
     snapshot: &mut PaintSnapshot,
@@ -102,6 +103,7 @@ fn project_text_phase<N>(
     let origin_x = layout.border.left + layout.padding.left;
     let origin_y = layout.border.top + layout.padding.top;
 
+    let transform = space.local_transform();
     if phase == TextPaintPhase::Foreground {
         project_selection(layout_box, transform, local_cull, snapshot, None);
     }
@@ -110,9 +112,11 @@ fn project_text_phase<N>(
         && phase == TextPaintPhase::Foreground)
         .then(|| std::sync::Arc::from(context.text.as_str()));
     let paint = TextRunPaint {
+        context,
         origin_x,
         origin_y,
         transform,
+        paint_offset_x: space.paint_offset.x,
         phase,
         text,
     };
@@ -185,12 +189,12 @@ fn project_text_phase<N>(
                 context.clamp_marker(text_layout, &context.line_placements)
             && let Some(line) = marker.get(0)
         {
+            let offset = context.fragments.coordinates.physical_vector(position);
             let marker_paint = TextRunPaint {
-                origin_x: origin_x + position.x,
-                origin_y: origin_y + position.y,
-                transform,
-                phase,
+                origin_x: origin_x + offset.x,
+                origin_y: origin_y + offset.y,
                 text: None,
+                ..paint
             };
             let brush = layout_box.style.parley_text_style().brush;
             for item in line.items() {
@@ -202,15 +206,17 @@ fn project_text_phase<N>(
     }
 }
 
-struct TextRunPaint {
+struct TextRunPaint<'a> {
+    context: &'a InlineFormattingContext,
     origin_x: f32,
     origin_y: f32,
     transform: LayoutTransform2D,
+    paint_offset_x: f32,
     phase: TextPaintPhase,
     text: Option<std::sync::Arc<str>>,
 }
 
-impl TextRunPaint {
+impl TextRunPaint<'_> {
     fn project_run(
         &self,
         glyph_run: &parley::GlyphRun<'_, crate::stylo_to_parley::TextBrush>,
@@ -219,18 +225,56 @@ impl TextRunPaint {
         clusters: Vec<std::ops::Range<usize>>,
         snapshot: &mut PaintSnapshot,
     ) {
+        let coordinates = self.context.fragments.coordinates;
+        let (origin_x, origin_y, line_transform) = if coordinates.is_vertical() {
+            let rotation =
+                coordinates.line_transform(LayoutPoint::new(self.origin_x, self.origin_y));
+            (0.0, 0.0, self.transform.concatenate(rotation))
+        } else {
+            (self.origin_x, self.origin_y, self.transform)
+        };
+        let run = glyph_run.run();
+        let metrics = run.font_metrics();
+        // Mixed columns align sideways runs to the central baseline.
+        // Sideways-only columns already use the alphabetic baseline.
+        let alphabetic = if self.context.central_baseline {
+            (metrics.ascent - metrics.descent) * 0.5
+        } else {
+            0.0
+        };
+        let baseline = origin_y + glyph_run.baseline() + vertical_offset + alphabetic;
+        let x = origin_x + glyph_run.offset();
+        let upright = glyph_run.style().upright_vertical;
         let glyphs = glyph_run
             .positioned_glyphs()
-            .map(|glyph| PaintGlyph {
-                id: glyph.id,
-                x: self.origin_x + glyph.x,
-                y: self.origin_y + glyph.y + vertical_offset,
+            .map(|glyph| {
+                let (x, y) = if upright {
+                    let point = coordinates.point(glyph.x, glyph.y + vertical_offset);
+                    (self.origin_x + point.x, self.origin_y + point.y)
+                } else {
+                    (
+                        origin_x + glyph.x,
+                        origin_y + glyph.y + vertical_offset + alphabetic,
+                    )
+                };
+                PaintGlyph { id: glyph.id, x, y }
             })
             .collect::<Vec<_>>();
+        let transform = if upright {
+            self.transform
+        } else if coordinates.is_vertical() && !snapshot.retain_text_semantics {
+            // The raster backend snaps horizontal baselines, but skips rotated
+            // runs. Snap the column baseline once, before CSS transforms.
+            let x = f64::from(self.paint_offset_x + self.origin_x + coordinates.baseline(baseline));
+            let (snapped, _) = snapshot.pixel_grid().snap_axis_allowing_zero(x, 0.0);
+            // The rotated line's positive Y points to physical left.
+            line_transform.concatenate(LayoutTransform2D::translation(0.0, (x - snapped) as f32))
+        } else {
+            line_transform
+        };
         if glyphs.is_empty() {
             return;
         }
-        let run = glyph_run.run();
         let font = snapshot.intern_font(&run.font().font);
         let synthesis = run.synthesis();
         let glyph_embolden = crate::stylo_to_parley::synthetic_embolden(
@@ -257,7 +301,7 @@ impl TextRunPaint {
                 text: text.clone(),
                 clusters,
             }),
-            transform: self.transform,
+            transform,
             // Text clipping uses both fill and stroke as opaque ink,
             // even when the authored stroke color is transparent.
             stroke: brush.stroke.clone().map(|mut stroke| {
@@ -272,15 +316,16 @@ impl TextRunPaint {
                 snapshot.push_fragment(PaintFragment::TextShadow(PaintTextShadow {
                     run: owned_run.clone(),
                     color: shadow.color,
-                    offset: shadow.offset,
+                    offset: if upright {
+                        shadow.offset
+                    } else {
+                        coordinates.line_vector(shadow.offset)
+                    },
                     blur_radius: shadow.blur_radius,
                 }));
             }
         }
 
-        let metrics = run.font_metrics();
-        let baseline = self.origin_y + glyph_run.baseline() + vertical_offset;
-        let x = self.origin_x + glyph_run.offset();
         let width = glyph_run.advance().max(0.0);
         let decoration = brush.decoration;
         let decoration_color = if self.phase == TextPaintPhase::ClipMask {
@@ -301,15 +346,15 @@ impl TextRunPaint {
                     thickness,
                     color: decoration_color,
                     style: decoration.style,
-                    transform: self.transform,
+                    transform: line_transform,
                 },
             ))
         };
         if decoration.underline {
-            let y = decoration.underline_offset.map_or_else(
-                || baseline - metrics.underline_offset + thickness * 0.5,
-                |offset| baseline + offset + thickness * 0.5,
-            );
+            let offset = decoration
+                .underline_offset
+                .unwrap_or(-metrics.underline_offset);
+            let y = baseline + offset + thickness * 0.5;
             if let Some(fragment) = decoration_fragment(y) {
                 snapshot.push_fragment(fragment);
             }
@@ -359,7 +404,7 @@ impl<'a> InlineTextPaint<'a> {
         layout_box: &LayoutBox<N>,
         line_index: usize,
         item_index: usize,
-        transform: LayoutTransform2D,
+        space: PaintSpace,
         local_cull: Option<LayoutRect>,
         metrics: &mut PaintProjectionMetrics,
         snapshot: &mut PaintSnapshot,
@@ -428,6 +473,7 @@ impl<'a> InlineTextPaint<'a> {
             return;
         }
         let clusters = std::mem::take(&mut line.clusters[item_index]);
+        let transform = space.local_transform();
         if matches!(context.selection, Some(InlineSelection::Range(_)))
             && let Some(range) = clusters
                 .iter()
@@ -437,9 +483,11 @@ impl<'a> InlineTextPaint<'a> {
             project_selection(layout_box, transform, local_cull, snapshot, Some(&range));
         }
         let paint = TextRunPaint {
+            context,
             origin_x,
             origin_y,
             transform,
+            paint_offset_x: space.paint_offset.x,
             phase: TextPaintPhase::Foreground,
             text: self.text.clone(),
         };
@@ -605,5 +653,14 @@ fn selection_rect(
         .get(line_index)
         .map(|placement| (placement.rect.y, placement.rect.height))
         .unwrap_or((fallback_y, fallback_height));
-    LayoutRect::new(origin_x + x, origin_y + y, width, height)
+    let rect = context
+        .fragments
+        .coordinates
+        .rect(LayoutRect::new(x, y, width, height));
+    LayoutRect::new(
+        origin_x + rect.x,
+        origin_y + rect.y,
+        rect.width,
+        rect.height,
+    )
 }

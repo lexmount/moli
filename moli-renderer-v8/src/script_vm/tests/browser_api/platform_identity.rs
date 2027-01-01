@@ -1,7 +1,29 @@
 use super::*;
 
 #[test]
-fn file_reader_fallback_inherits_event_without_a_public_progress_event_constructor() {
+fn file_reader_abort_has_no_computable_total_but_an_empty_blob_does() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://file-reader-total.test/");
+    vm.eval(
+        r#"
+        const results = [];
+        const record = e => results.push([e.type, e.lengthComputable, e.loaded, e.total].join("/"));
+        const reader = new FileReader();
+        reader.onabort = reader.onload = reader.onloadend = record;
+        reader.readAsText(new Blob(["abc"]));
+        reader.abort();
+        reader.readAsText(new Blob([]));
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("results.join(',')")
+            .unwrap(),
+        "abort/false/0/0,loadend/false/0/0,load/true/0/0,loadend/true/0/0"
+    );
+}
+
+#[test]
+fn file_reader_uses_intrinsic_progress_events_after_global_replacement() {
     let mut vm = new_storage_page_task_executor_test_vm("https://fallback-event-parent.test/");
     vm.eval(
         r#"
@@ -11,17 +33,26 @@ fn file_reader_fallback_inherits_event_without_a_public_progress_event_construct
           get() { throw new Error('the public constructor must not be consulted'); }
         });
         const reader = new FileReader();
-        reader.onload = event => {
+        reader.addEventListener('load', event => {
+          Event.prototype.stopImmediatePropagation.call(event);
+          const proto = Object.getPrototypeOf(event);
+          const loaded = Object.getOwnPropertyDescriptor(proto, 'loaded').get;
+          const type = Object.getOwnPropertyDescriptor(Event.prototype, 'type').get;
+          if (event.target !== reader || event.currentTarget !== reader ||
+              !event.isTrusted || !event.lengthComputable || event.total !== 8 ||
+              event.bubbles || event.cancelable || Object.hasOwn(event, 'loaded')) return;
           Object.setPrototypeOf(event, null);
           globalThis.readEvent = event;
-        };
+          globalThis.readResult = type.call(event) + '/' + loaded.call(event);
+        });
+        reader.addEventListener('load', () => { globalThis.readResult = 'unexpected'; });
         reader.readAsText(new Blob(['identity']));
         "#,
     )
-    .expect("start a FileReader read without materializing ProgressEvent");
+    .expect("start a FileReader read with a poisoned global");
     assert_eq!(
-        vm.eval_after_selected_page_tasks("readEvent.type").unwrap(),
-        "load"
+        vm.eval_after_selected_page_tasks("readResult").unwrap(),
+        "load/8"
     );
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
         let global = scope.get_current_context().global(scope);
@@ -47,11 +78,11 @@ fn file_reader_fallback_inherits_event_without_a_public_progress_event_construct
                 scope,
                 "ProgressEvent"
             ),
-            0
+            1
         );
         Ok(())
     })
-    .expect("the fallback factory should inherit the shared registry's parent metadata");
+    .expect("the wrapper should retain its native ProgressEvent identity");
 }
 
 #[test]
@@ -264,4 +295,71 @@ fn shared_node_templates_use_the_creation_realms_intrinsic_prototype() {
         )
         .expect("wrapper creation must use the creation realm");
     assert_eq!(result, "true");
+}
+
+#[test]
+fn platform_wrappers_keep_their_type_in_the_first_field() {
+    let mut vm = new_storage_test_vm("https://field-zero.test/");
+    vm.eval(r#"(() => {
+        const a = document.createElement('div');
+        a.innerHTML = '<span></span><span></span>';
+        const b = document.createElement('div');
+        const range = document.createRange();
+        range.selectNodeContents(a);
+        const rect = new DOMRect(2, 3, 4, 5);
+        rect.x = 17;
+        const xhr = new XMLHttpRequest();
+        class SubHighlight extends Highlight {}
+        const highlight = new SubHighlight(range);
+        if (!(highlight instanceof SubHighlight && highlight.has(range))) throw new Error('subclass');
+        globalThis.fields = [
+            a, a.children, a.childNodes, b.children, b.childNodes,
+            a.querySelectorAll('span'), a.getElementsByTagName('span'),
+            a.classList, a.dataset, a.style, a.attributes, document, document.createElement('form'),
+            document.createNodeIterator(a), document.createTreeWalker(a),
+            range, rect, xhr, new Event('work'), new Headers(), new Request('https://a.test/'),
+            new Response('ok'), new URL('https://example.org/'), new DOMParser().parseFromString('<i></i>','text/html').querySelectorAll('i'),
+            localStorage, new Highlight().values(), new DOMParser().parseFromString('<x/>','application/xml').documentElement,
+            globalThis, highlight, CSS.highlights
+        ];
+    })()"#).unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "fields");
+        let values =
+            v8::Local::<v8::Array>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        for index in 0..values.length() {
+            let value =
+                v8::Local::<v8::Object>::try_from(values.get_index(scope, index).unwrap()).unwrap();
+            let instance = moli_webapi_declare::WebApiInstance::from_object(scope, value)
+                .unwrap_or_else(|| panic!("missing identity at {index}"));
+            let target = instance.target();
+            let name = instance.ty().name();
+            let id = target
+                .get_internal_field(scope, 0)
+                .unwrap_or_else(|| panic!("missing field on {name} at {index}"));
+            assert!(
+                v8::Local::<v8::Uint32>::try_from(id).is_ok(),
+                "{name} at {index}"
+            );
+            assert!(target.set_internal_field(0, v8::undefined(scope).into()));
+            assert!(
+                moli_webapi_declare::web_api_object_type(scope, value).is_none(),
+                "duplicate brand on {name} at {index}"
+            );
+            assert!(target.set_internal_field(0, id));
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"fields[1][0] === fields[0].firstChild &&
+        fields[5].length === 2 && fields[6].item(1) === fields[0].lastChild &&
+        fields[15].endOffset === 2 && fields[16].x === 17 && fields[16].bottom === 8 &&
+        fields[17].readyState === 0 && fields[23].length === 1"#
+        )
+        .unwrap(),
+        "true"
+    );
 }

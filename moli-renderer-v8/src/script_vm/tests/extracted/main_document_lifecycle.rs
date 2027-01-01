@@ -281,8 +281,9 @@ async fn main_document_open_preserves_local_window_owned_dedicated_worker() {
         .borrow_mut()
         .forget_worker(workers_before_open[0].0);
 }
-#[test]
-fn main_document_open_preserves_active_xhr_and_its_wrapper() {
+#[tokio::test(flavor = "current_thread")]
+async fn main_document_open_preserves_active_xhr_and_its_wrapper() {
+    let loader = static_http_loader(std::iter::empty::<String>());
     let mut vm = new_storage_test_vm("https://main-owner-xhr.test/");
     vm.eval("globalThis.__preservedXhrWrapper = new XMLHttpRequest(); 'created'")
         .expect("main XHR wrapper should capture its creation execution context");
@@ -357,8 +358,9 @@ fn main_document_open_preserves_active_xhr_and_its_wrapper() {
         "#,
     )
     .expect("the same-LocalWindow XHR wrapper should remain usable after document.open");
-    vm.eval("0")
-        .expect("the preserved XHR data URL completion should run");
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .expect("the preserved XHR networking task should run");
     assert_eq!(
         vm.eval("__preservedXhrWrapper.responseText")
             .expect("preserved XHR response should be readable"),
@@ -588,7 +590,7 @@ fn main_document_open_preserves_accepted_beacon_without_rebind() {
         request_url: request_url.clone(),
         request_method: "POST".to_owned(),
         request_headers: Vec::new().into(),
-        request_body: Some("payload".to_owned()),
+        request_body: Some("payload".to_owned().into()),
         response_status_text: Some("No Content".to_owned()),
         skip_fetch_security_validation: false,
         response_filter: None,
@@ -656,17 +658,15 @@ fn main_document_open_preserves_accepted_csp_report_but_rejects_stale_owner_reus
         accepted
     );
 
-    let fields =
-        crate::content_security_policy::ContentSecurityPolicyViolationEventFields::from(&violation);
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, host_ptr| {
         crate::network_host::send_content_security_policy_reports_for_window(
             scope,
             unsafe { &mut *host_ptr },
-            before_owner,
-            None,
-            &fields,
-            &violation.report_uri_endpoints,
-            &violation.report_to_endpoints,
+            crate::native_bridge::WindowDocumentTaskTarget::new(
+                crate::native_bridge::WindowDocumentOwner::Frame(before_owner),
+                crate::native_bridge::OwnerDispatchScope::Top,
+            ),
+            &violation,
         );
         Ok(())
     })
@@ -684,7 +684,7 @@ fn main_document_open_preserves_accepted_csp_report_but_rejects_stale_owner_reus
         request_url: report_url.clone(),
         request_method: "POST".to_owned(),
         request_headers: Vec::new().into(),
-        request_body: Some("report".to_owned()),
+        request_body: Some("report".to_owned().into()),
         response_status_text: Some("No Content".to_owned()),
         skip_fetch_security_validation: false,
         response_filter: None,
@@ -734,7 +734,10 @@ async fn main_document_replacement_preserves_queued_service_worker_lifecycle() {
         .into_iter()
         .next()
         .expect("pending main service worker register");
-    assert_eq!(register_owner.document_owner(), Some(retired_owner));
+    assert_eq!(
+        register_owner.owner().frame_document_owner(),
+        Some(retired_owner)
+    );
     let registration_scope = url::Url::parse("https://service-worker-main-rebind.test/").unwrap();
     let registration_snapshot =
         crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot::active_for_binding_test(
@@ -744,7 +747,7 @@ async fn main_document_replacement_preserves_queued_service_worker_lifecycle() {
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_registration(crate::types::ServiceWorkerRegistrationCompletion {
             request_id,
-            document_owner: register_owner.window_document_owner(),
+            document_owner: register_owner.owner(),
             result: crate::types::ServiceWorkerRegistrationResult::Register(Ok(
                 crate::service_worker_runtime::ServiceWorkerRegistrationObjectInfo::for_binding_test(registration_snapshot.clone()),
             )),
@@ -775,7 +778,7 @@ async fn main_document_replacement_preserves_queued_service_worker_lifecycle() {
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             window: vm
-                .service_worker_subscription_for_test(register_owner.window_document_owner())
+                .service_worker_subscription_for_test(register_owner.owner())
                 .unwrap(),
             storage_key,
             change: crate::types::ServiceWorkerRegistrationChange {

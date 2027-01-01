@@ -177,8 +177,7 @@ pub fn event_get_modifier_state_callback<'s>(
         "Accel" => "Control",
         key => key,
     };
-    let receiver =
-        moli_webapi_declare::web_api_object_target(scope, args.this()).unwrap_or(args.this());
+    let receiver = args.this();
     let bits = event_private_value(scope, receiver, EVENT_MODIFIERS_SLOT)
         .and_then(|value| value.uint32_value(scope))
         .unwrap_or_default();

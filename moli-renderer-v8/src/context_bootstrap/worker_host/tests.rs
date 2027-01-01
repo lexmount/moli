@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 use crate::context_bootstrap::worker_host::{
-    constructor::worker_constructor_callback,
+    constructor::{WorkerEventHandlers, worker_constructor_callback},
     dispatch::dispatch_worker_messages,
     methods::{worker_post_message_callback, worker_terminate_callback},
 };
@@ -35,9 +35,17 @@ fn setup_worker_context() -> (v8::OwnedIsolate, v8::Global<v8::Context>) {
         )
         .expect("standalone Worker tests need the inherited EventTarget template");
         worker_tmpl.inherit(event_target);
+        moli_webapi_declare::register_web_api_constructor(
+            scope,
+            crate::web_api_interfaces::Worker::DESCRIPTOR,
+            worker_tmpl,
+        )
+        .unwrap();
 
         let class_name = v8::String::new(scope, "Worker").unwrap();
         worker_tmpl.set_class_name(class_name);
+
+        WorkerEventHandlers::initialize_instance_template(scope, worker_tmpl);
 
         // Install prototype methods.
         let proto = worker_tmpl.prototype_template(scope);
@@ -73,15 +81,6 @@ fn setup_worker_context() -> (v8::OwnedIsolate, v8::Global<v8::Context>) {
             global,
             crate::context_bootstrap::exposed_interfaces::RealmKind::DedicatedWorker,
             false,
-            vec![
-                crate::context_bootstrap::find_constructor_spec("Event").expect("Event spec"),
-                crate::context_bootstrap::find_constructor_spec("MessageEvent")
-                    .expect("MessageEvent spec"),
-                crate::context_bootstrap::find_constructor_spec("ErrorEvent")
-                    .expect("ErrorEvent spec"),
-                crate::context_bootstrap::find_constructor_spec("CloseEvent")
-                    .expect("CloseEvent spec"),
-            ],
         )
         .expect("standalone Worker tests need intrinsic event constructors");
         install_dom_exception(ctx_scope, global);
@@ -192,7 +191,7 @@ fn eval(
 
     let source = v8::String::new(scope, code)?;
     let script = v8::Script::compile(scope, source, None)?;
-    let result = crate::script_execution::execute_compiled_script(scope, script)?;
+    let result = crate::script_execution::execute_compiled_script(scope, script).ok()?;
     Some(result.to_rust_string_lossy(scope))
 }
 

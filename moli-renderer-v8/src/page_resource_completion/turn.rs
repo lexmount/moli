@@ -37,13 +37,13 @@ pub(crate) enum PageResourceCompletionBodyActivity {
 
 /// Follow-up that becomes legal only after this selected task's checkpoint.
 ///
-/// Runtime module graph failure settlement can release the final exact
-/// main-Document load-delay lease. Publishing lifecycle work before its error
-/// callback reactions have run would expose `load` too early, so the body
-/// records this one bounded post-checkpoint obligation explicitly.
+/// Module failure can release the final load delay. A stylesheet can
+/// unblock a parser. Both recheck the owning Document after reactions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PageResourceCompletionPostCheckpointEffect {
     None,
+    /// Only the exact post-phase-one parser may consume this stylesheet.
+    ResumeStylesheetBlockedParser(crate::page_task_queue::RendererPageStylesheetTaskOwner),
     /// The selected resource terminal released the final load-delay lease for
     /// this exact main Document. The resource target itself is normally
     /// consumed by the body, so the post-checkpoint coordinator must validate

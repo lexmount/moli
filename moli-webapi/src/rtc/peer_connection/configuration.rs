@@ -11,6 +11,10 @@ use moli_webapi_declare::WebApiValue;
 use moli_webidl as webidl;
 use webidl::{SnapshotKind, SnapshotPrototype, WebIdlDictionarySerialize, WebIdlSnapshotValue};
 
+// setConfiguration replaces the dictionary, but omitting peerIdentity doesn't
+// remove the target established by the constructor.
+pub(super) const TARGET_PEER_IDENTITY: &str = "__moliRtcTargetPeerIdentity";
+
 #[derive(Clone, Copy, webidl::WebIdlEnum)]
 #[webidl(name = "RTCBundlePolicy")]
 enum BundlePolicy {
@@ -151,6 +155,8 @@ pub(super) struct Configuration<'s> {
     ice_servers: Vec<IceServer>,
     #[webidl(converter = "enum", default = IceTransportPolicy::All)]
     ice_transport_policy: IceTransportPolicy,
+    #[webidl(converter = "raw")]
+    peer_identity: Option<Text>,
     #[webidl(converter = "enum", default = RtcpMuxPolicy::Require)]
     rtcp_mux_policy: RtcpMuxPolicy,
 }
@@ -167,18 +173,12 @@ pub(super) type ConfigurationSnapshot<'s> = webidl::DictionarySnapshot<'s, Confi
 pub(super) fn constructor_configuration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
-) -> Option<ConfigurationSnapshot<'s>> {
+) -> Option<(ConfigurationSnapshot<'s>, v8::Local<'s, v8::Value>)> {
     let parsed = webidl::parse_args::<ConfigurationArgs>(scope, args)?;
     validate_servers(scope, &parsed.configuration)?;
-    parsed.configuration.to_snapshot(scope)
-}
-
-fn target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    moli_webapi_declare::web_api_object_target(scope, receiver)
-        .expect("validated RTCPeerConnection")
+    let snapshot = parsed.configuration.to_snapshot(scope)?;
+    let record = snapshot.to_v8_value(scope)?.try_into().ok()?;
+    Some((snapshot, property(scope, record, "peerIdentity")))
 }
 
 fn configuration<'s>(
@@ -194,7 +194,7 @@ pub(super) fn get_configuration<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let target = target(scope, args.this());
+    let target = args.this();
     let stored = configuration(scope, target);
     let snapshot = stored
         .to_js_snapshot(scope, SnapshotPrototype::Ordinary)
@@ -210,7 +210,7 @@ pub(super) fn set_configuration<'s>(
     let Some(parsed) = webidl::parse_args::<ConfigurationArgs>(scope, &args) else {
         return;
     };
-    let target = target(scope, args.this());
+    let target = args.this();
     let state = get_private_value(scope, target, RTC_PEER_CONNECTION_SIGNALING_STATE_SLOT)
         .expect("native signaling state");
     if state.strict_equals(v8str(scope, "closed").into()) {
@@ -227,12 +227,16 @@ pub(super) fn set_configuration<'s>(
         .to_snapshot(scope)
         .expect("converted RTCConfiguration");
     let next = snapshot.to_v8_value(scope).unwrap().try_into().unwrap();
+    let matches_identity = parsed.configuration.peer_identity.is_none()
+        || get_private_value(scope, target, TARGET_PEER_IDENTITY)
+            .is_some_and(|identity| identity.strict_equals(property(scope, next, "peerIdentity")));
     let local_description =
         get_private_value(scope, target, RTC_PEER_CONNECTION_LOCAL_DESCRIPTION_SLOT)
             .expect("native local description");
-    let unchanged = ["bundlePolicy", "rtcpMuxPolicy"]
-        .into_iter()
-        .all(|name| property(scope, old, name).strict_equals(property(scope, next, name)))
+    let unchanged = matches_identity
+        && ["bundlePolicy", "rtcpMuxPolicy"]
+            .into_iter()
+            .all(|name| property(scope, old, name).strict_equals(property(scope, next, name)))
         && same_certificates(scope, old, next)
         && (local_description.is_null()
             || property(scope, old, "iceCandidatePoolSize").strict_equals(property(

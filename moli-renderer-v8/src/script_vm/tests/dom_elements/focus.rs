@@ -29,6 +29,55 @@ fn fieldset_disabled_setter_preserves_focus_for_foreign_attribute() {
 }
 
 #[test]
+fn fieldset_disabling_blurs_only_effectively_disabled_descendants() {
+    let mut vm = new_parsed_test_vm("https://fieldset.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const group = document.createElement('fieldset');
+        group.innerHTML = '<legend><input id=first></legend><legend><input id=later></legend>' +
+                          '<a href="#target" id=link>link</a>';
+        document.body.append(group);
+        for (const id of ['first', 'link', 'later']) {
+            group.disabled = false;
+            const target = document.getElementById(id);
+            target.focus();
+            if (document.activeElement !== target) return 'initial ' + id;
+            group.disabled = true;
+            if ((document.activeElement === target) !== (id !== 'later')) return 'after ' + id;
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn editing_host_initial_caret_is_used_by_native_text_input() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://editing-focus-input.test/",
+        r#"<!doctype html><body><div id="editor" contenteditable><p> abc</p></div>"#,
+    );
+    vm.eval("document.getElementById('editor').focus()")
+        .expect("editor should focus");
+    assert!(
+        vm.insert_text_into_active_control("X")
+            .expect("insert text")
+    );
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify([document.getElementById('editor').innerHTML, getSelection().anchorOffset])"
+        )
+        .expect("text should be inserted at initial caret"),
+        r#"["<p> Xabc</p>",2]"#
+    );
+}
+
+#[test]
 fn focus_callbacks_can_redirect_or_cancel_a_transition() {
     for (listener, action, expected) in [
         (
@@ -394,6 +443,69 @@ fn focus_converts_the_options_dictionary_before_changing_focus() {
 }
 
 #[test]
+fn foreign_element_focus_methods_validate_native_receivers_before_options() {
+    let mut vm = new_storage_test_vm("https://foreign-focus-receivers.test/");
+    assert_eq!(
+        vm.eval(include_str!(
+            "../../../../tests/fixtures/foreign-focus-receivers.js"
+        ))
+        .expect("foreign focus methods should validate receivers"),
+        ""
+    );
+}
+
+#[test]
+fn nested_document_focus_changes_publish_the_viewport_before_element_focus() {
+    let mut vm = new_storage_html_test_vm("https://nested-focus-phases.test/");
+    let transitions = vm
+        .eval(
+            r#"
+(() => {
+  const topInput = document.body.appendChild(document.createElement('input'));
+  const outer = document.body.appendChild(document.createElement('iframe'));
+  const middle = outer.contentDocument;
+  const inner = middle.body.appendChild(middle.createElement('iframe'));
+  const child = inner.contentDocument;
+  const input = child.body.appendChild(child.createElement('input'));
+  topInput.focus();
+
+  const documents = [document, middle, child];
+  const events = [];
+  const record = name => () => events.push(name + ':' + documents.map(doc =>
+    doc.activeElement.tagName + (doc.hasFocus() ? '+' : '-')).join('/'));
+  window.addEventListener('blur', record('top-blur'));
+  window.addEventListener('focus', record('top-focus'));
+  inner.contentWindow.addEventListener('blur', record('child-blur'));
+  inner.contentWindow.addEventListener('focus', record('child-focus'));
+  topInput.addEventListener('blur', record('top-input-blur'));
+  topInput.addEventListener('focus', record('top-input-focus'));
+  input.addEventListener('blur', record('child-input-blur'));
+  input.addEventListener('focus', record('child-input-focus'));
+
+  input.focus();
+  topInput.focus();
+  return events.join('|');
+})()
+"#,
+        )
+        .unwrap();
+
+    assert_eq!(
+        transitions,
+        concat!(
+            "top-input-blur:BODY+/BODY-/BODY-|",
+            "top-blur:IFRAME+/IFRAME+/BODY+|",
+            "child-focus:IFRAME+/IFRAME+/BODY+|",
+            "child-input-focus:IFRAME+/IFRAME+/INPUT+|",
+            "child-input-blur:IFRAME+/IFRAME+/BODY+|",
+            "child-blur:BODY+/BODY-/BODY-|",
+            "top-focus:BODY+/BODY-/BODY-|",
+            "top-input-focus:INPUT+/BODY-/BODY-",
+        )
+    );
+}
+
+#[test]
 fn mutating_the_retained_focus_within_subtree_invalidates_its_old_ancestors() {
     let probe = r#"((mutation) => {
   document.body.innerHTML = `
@@ -444,6 +556,18 @@ fn mutating_the_retained_focus_within_subtree_invalidates_its_old_ancestors() {
         let result = vm.eval(&format!("{probe}({mutation:?})")).unwrap();
         assert_eq!(result, expected, "{mutation}");
     }
+}
+
+#[test]
+fn focused_subtree_removal_invalidates_shadow_host_dependent_styles() {
+    let mut vm = new_storage_test_vm("https://focus-removal-style.test/");
+    assert_eq!(
+        vm.eval(include_str!(
+            "../../../../tests/fixtures/focus-removal-style.js"
+        ))
+        .expect("focus removal style fixture"),
+        ""
+    );
 }
 
 #[test]
@@ -555,6 +679,57 @@ target.focus();
 }
 
 #[test]
+fn removing_an_inactive_child_target_does_not_revive_focus_after_reinsertion() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://removing-depart.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  const frame = document.createElement('iframe'); body.append(frame);
+  const failures = [];
+  const check = (value, label) => { if (!value) failures.push(label); };
+  // Removing a previously focused element in a departed child leaves the
+  // current parent target focused and reinsertion does not revive focus.
+  {
+    const parentButton = document.createElement('button'); body.append(parentButton);
+    const child = frame.contentDocument, input = child.createElement('input'); child.body.append(input);
+    input.focus(); parentButton.focus();
+    check(child.activeElement === child.body, 'leaving the child selects its viewport');
+    const events = []; input.addEventListener('blur', () => events.push('blur'));
+    input.remove(); child.body.append(input);
+    check(document.activeElement === parentButton && child.activeElement === child.body && !events.length,
+      'removing and reinserting the old child target leaves parent focus intact');
+    input.remove(); parentButton.remove();
+  }
+  {
+    const parentButton = body.appendChild(document.createElement('button'));
+    const child = frame.contentDocument, host = child.createElement('div'); child.body.append(host);
+    const shadow = host.attachShadow({mode:'open'}), input = child.createElement('input'); shadow.append(input);
+    input.focus();
+    check(child.activeElement === host && shadow.activeElement === input,
+      'focused child document and shadow root expose the same focused area');
+    parentButton.focus();
+    check(child.activeElement === child.body && shadow.activeElement === null,
+      'leaving the child clears the document and shadow root focused area');
+    check(!input.matches(':focus') && !host.matches(':focus') && document.activeElement === parentButton,
+      'the parent target owns focus after leaving the child');
+    input.remove(); shadow.append(input);
+    check(child.activeElement === child.body && shadow.activeElement === null && document.activeElement === parentButton,
+      'inactive shadow removal resets local focus without affecting the parent');
+    host.remove(); parentButton.remove();
+  }
+  frame.remove();
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("removing an inactive child target does not revive focus after reinsertion");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn window_focus_callback_choosing_the_target_preserves_prevent_scroll() {
     let mut vm = new_rendered_test_vm(
         "https://example.com/",
@@ -612,6 +787,152 @@ fn editing_focus_initializes_selection_before_events_and_preserves_existing_rang
             "log":[["a",true,0,0,""],["b",true,0,0,""],["a",true,0,0,""],
                 ["b",true,1,3,"xy"],["a",true,0,0,""]],"selectedByAuthor":true,
         })
+    );
+}
+
+#[test]
+fn focus_transitions_publish_state_before_each_event_phase() {
+    let mut vm = new_storage_test_vm("https://focus-state.test/");
+    let result = vm.eval(r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<style>input { color: red } input:focus { color: blue }</style><input id=a><input id=b>';
+  const a = document.getElementById('a'), b = document.getElementById('b');
+  a.focus();
+  const events = [];
+  for (const node of [a, b]) for (const type of ['blur', 'focusout', 'focus', 'focusin']) {
+    node.addEventListener(type, e => events.push([
+      e.type, e.target.id, document.activeElement.id || 'body',
+      e.relatedTarget.id, e.target.matches(':focus'), getComputedStyle(e.target).color
+    ].join(':')));
+  }
+  b.focus();
+  return events.join('|');
+})()
+"#).expect("focus event state fixture");
+    assert_eq!(
+        result,
+        "blur:a:body:b:false:rgb(255, 0, 0)|focusout:a:body:b:false:rgb(255, 0, 0)|focus:b:b:a:true:rgb(0, 0, 255)|focusin:b:b:a:true:rgb(0, 0, 255)"
+    );
+}
+
+#[test]
+fn details_focus_tracks_the_first_summary_after_reordering() {
+    let mut vm = new_parsed_test_vm(
+        "https://details-focus-tracks-the-first-summary.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const details = document.body.appendChild(document.createElement("details"));
+                const first = details.appendChild(document.createElement("summary"));
+                const second = details.appendChild(document.createElement("summary"));
+                const reset = document.body.appendChild(document.createElement("button"));
+                const canFocus = node => {
+                    reset.focus();
+                    node.focus();
+                    return document.activeElement === node;
+                };
+                check(canFocus(first) && !canFocus(second), "initial summary");
+                details.insertBefore(second, first);
+                check(!canFocus(first) && canFocus(second), "new first summary");
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+fn focus_transitions_revalidate_the_target_after_blur_handlers() {
+    for mutation in [
+        "b.remove()",
+        "b.disabled = true",
+        "b.hidden = true",
+        "b.inert = true",
+        "document.implementation.createHTMLDocument().body.append(b)",
+    ] {
+        let mut vm = new_storage_test_vm("https://focus-target-revalidation.test/");
+        let script = r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<input id=a><input id=b>';
+  const a = document.getElementById('a'), b = document.getElementById('b');
+  a.focus();
+  let focused = 0;
+  b.addEventListener('focus', () => focused++);
+  b.addEventListener('focusin', () => focused++);
+  a.addEventListener('blur', () => { /*MUTATION*/ });
+  b.focus();
+  return [document.activeElement === body, focused].join(':');
+})()
+"#
+        .replace("/*MUTATION*/", mutation);
+        assert_eq!(
+            vm.eval(&script).expect("target retirement fixture"),
+            "true:0",
+            "{mutation}"
+        );
+    }
+}
+
+#[test]
+fn image_map_area_focusability_supports_autofocus() {
+    let mut vm = new_storage_test_vm("https://area-autofocus.test/");
+
+    let setup = vm
+        .eval(
+            r##"
+(() => {
+  const root = document.documentElement ||
+    document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = `
+    <area id="outside" href="#" autofocus>
+    <map name="unused"><area id="unreferenced" href="#" autofocus></map>
+    <map name="active">
+      <area id="no-href" autofocus>
+      <area id="target" href="#" autofocus>
+    </map>
+    <img usemap="#active">`;
+
+  const rejected = ['outside', 'unreferenced', 'no-href'].map(id => {
+    const candidate = document.getElementById(id);
+    candidate.focus();
+    return document.activeElement !== candidate;
+  });
+  return rejected.every(Boolean) && document.activeElement === body;
+})()
+"##,
+        )
+        .expect("image-map focusability fixture should initialize");
+    assert_eq!(setup, "true");
+
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, runtime_ptr| {
+        assert!(
+            crate::native_bridge::element::post_parse_autofocus_is_pending(unsafe {
+                &*runtime_ptr
+            })
+        );
+        assert!(crate::native_bridge::element::process_post_parse_autofocus(
+            scope,
+            runtime_ptr
+        ));
+        Ok(())
+    })
+    .expect("image-map area autofocus should run");
+
+    assert_eq!(
+        vm.eval("document.activeElement === document.getElementById('target')")
+            .expect("image-map autofocus result should remain observable"),
+        "true"
     );
 }
 
@@ -822,8 +1143,8 @@ fn blurring_a_focused_frame_returns_focus_to_its_parent_viewport() {
 
   const events = [];
   window.onfocus = () => events.push('top-focus');
-  parent.defaultView.onfocus = () => events.push('parent-focus');
-  frame.contentWindow.onblur = () => events.push(`child-blur:${frame.contentDocument.hasFocus()}`);
+  parent.defaultView.onfocus = () => events.push(`parent-focus:${parent.activeElement.tagName}`);
+  frame.contentWindow.onblur = () => events.push(`child-blur:${frame.contentDocument.hasFocus()}:${parent.activeElement.tagName}`);
 
   frame.blur();
   const restoredViewport = parent.activeElement === parent.body;
@@ -836,7 +1157,10 @@ fn blurring_a_focused_frame_returns_focus_to_its_parent_viewport() {
         )
         .expect("nested frame blur should return focus to its owner viewport");
 
-    assert_eq!(result, "child-blur:false,parent-focus|true|true|true");
+    assert_eq!(
+        result,
+        "child-blur:false:IFRAME,parent-focus:IFRAME|true|true|true"
+    );
 }
 
 #[test]
@@ -1071,4 +1395,341 @@ fn focus_skips_controls_inside_svg_definition_trees() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn tabindex_integer_parsing_controls_focus_across_html_svg_and_mathml() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://tabindex-tab.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  const reset = body.appendChild(document.createElement('input'));
+  const failures = [];
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const mathNS = 'http://www.w3.org/1998/Math/MathML';
+  function check(condition, description) {
+    if (!condition) failures.push(description);
+  }
+  function checkFocus(element, expected, description) {
+    reset.focus();
+    element.focus({preventScroll: true});
+    check((document.activeElement === element) === expected, description);
+  }
+  const tokens = [
+    [null, -1, false], ['', -1, false], ['invalid', -1, false],
+    ['\u00a00', -1, false], ['\u000b0', -1, false], ['+ 1', -1, false],
+    ['2147483648', -1, false], ['-2147483649', -1, false],
+    ['99999999999999999999999', -1, false],
+    ['0', 0, true], ['-1', -1, true], ['+1tail', 1, true],
+    [' \t\n\r\f0tail', 0, true],
+    ['2147483647', 2147483647, true], ['-2147483648', -2147483648, true]
+  ];
+  for (const [namespace, containerTag, tag] of [
+    ['http://www.w3.org/1999/xhtml', 'div', 'div'],
+    [svgNS, 'svg', 'rect'], [mathNS, 'math', 'mrow']
+  ]) {
+    const container = body.appendChild(document.createElementNS(namespace, containerTag));
+    const element = container.appendChild(document.createElementNS(namespace, tag));
+    for (const [value, tabIndex, focusable] of tokens) {
+      if (value === null) element.removeAttribute('tabindex');
+      else element.setAttribute('tabindex', value);
+      check(element.tabIndex === tabIndex, `${tag} tabIndex ${JSON.stringify(value)}`);
+      checkFocus(element, focusable, `${tag} focus ${JSON.stringify(value)}`);
+    }
+    element.tabIndex = 0;
+    const events = [];
+    reset.focus();
+    for (const type of ['focus', 'focusin', 'blur', 'focusout']) {
+      element.addEventListener(type, () => events.push(type));
+    }
+    element.focus();
+    check(element.matches(':focus'), `${tag} :focus after focus`);
+    element.blur();
+    check(document.activeElement === body && !element.matches(':focus'), `${tag} blur`);
+    check(events.join(',') === 'focus,focusin,blur,focusout', `${tag} events: ${events}`);
+    container.remove();
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("tabindex integer parsing controls focus across html svg and mathml");
+    assert_eq!(result, "[]");
+}
+
+#[test]
+fn child_focus_transitions_preserve_the_viewport_and_scope_related_targets() {
+    // The old element blurs while its Document still has the focused viewport.
+    // Moving between Documents does not expose relatedTarget across them.
+    for (scenario, expected) in [
+        (
+            "same-child",
+            "blur:a:one:body:body:b|focusout:a:one:body:body:b|focus:b:one:b:body:a|focusin:b:one:b:body:a",
+        ),
+        (
+            "enter-child",
+            "blur:main:body:body:body:null|focusout:main:body:body:body:null|focus:b:one:b:body:null|focusin:b:one:b:body:null",
+        ),
+        (
+            "leave-child",
+            "blur:a:one:body:body:null|focusout:a:one:body:body:null|focus:main:main:body:body:null|focusin:main:main:body:body:null",
+        ),
+        (
+            "sibling-child",
+            "blur:a:one:body:body:null|focusout:a:one:body:body:null|focus:c:two:body:c:null|focusin:c:two:body:c:null",
+        ),
+    ] {
+        let mut vm = new_storage_test_vm("https://child-focus-phases.test/");
+        let script = r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<input id=main><iframe id=one></iframe><iframe id=two></iframe>';
+  const scenario = /*SCENARIO*/;
+  const d1 = document.getElementById('one').contentDocument;
+  const d2 = document.getElementById('two').contentDocument;
+  d1.body.innerHTML = '<input id=a><input id=b>';
+  d2.body.innerHTML = '<input id=c>';
+  const a = scenario === 'enter-child' ? document.getElementById('main') : d1.getElementById('a');
+  const b = scenario === 'leave-child' ? document.getElementById('main') :
+    scenario === 'sibling-child' ? d2.getElementById('c') : d1.getElementById('b');
+  const label = node => node?.id || node?.localName || 'null';
+  a.focus();
+  const events = [];
+  for (const node of [a, b]) for (const type of ['blur', 'focusout', 'focus', 'focusin'])
+    node.addEventListener(type, e => events.push([
+      type, label(e.target), label(document.activeElement), label(d1.activeElement),
+      label(d2.activeElement), label(e.relatedTarget)
+    ].join(':')));
+  b.focus();
+  return events.join('|');
+})()
+"#
+        .replace("/*SCENARIO*/", &serde_json::to_string(scenario).unwrap());
+        assert_eq!(
+            vm.eval(&script).expect("child focus transition fixture"),
+            expected,
+            "{scenario}"
+        );
+    }
+}
+
+#[test]
+fn text_change_commit_can_redirect_a_pending_focus_transition() {
+    for (action, expected) in [
+        (
+            "",
+            "change:a:body:null|blur:a:body:b|focusout:a:body:b|focus:b:b:a|focusin:b:b:a;b",
+        ),
+        (
+            "c.focus()",
+            "change:a:body:null|focus:c:c:null|focusin:c:c:null|blur:a:c:b|focusout:a:c:null;c",
+        ),
+    ] {
+        let mut vm = new_storage_test_vm("https://focus-change-commit.test/");
+        let script = r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<input id=a><input id=b><input id=c>';
+  const a = document.getElementById('a'), b = document.getElementById('b'), c = document.getElementById('c');
+  a.focus();
+  document.execCommand('insertText', false, 'edited');
+  const label = node => node?.id || node?.localName || 'null';
+  const events = [];
+  for (const node of [a, b, c]) for (const type of ['change', 'blur', 'focusout', 'focus', 'focusin'])
+    node.addEventListener(type, e => events.push([type, label(e.target), label(document.activeElement), label(e.relatedTarget)].join(':')));
+  a.addEventListener('change', () => { /*ACTION*/ }, {once:true});
+  b.focus();
+  return events.join('|') + ';' + label(document.activeElement);
+})()
+"#.replace("/*ACTION*/", action);
+        assert_eq!(
+            vm.eval(&script).expect("text commit focus fixture"),
+            expected,
+            "{action}"
+        );
+    }
+}
+
+#[test]
+fn child_viewport_focus_is_retired_when_its_container_is_removed() {
+    let mut vm = new_storage_test_vm("https://focus-viewport-retirement.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<iframe id=frame></iframe>';
+  const frame = document.getElementById('frame'), child = frame.contentDocument;
+  child.body.innerHTML = '<input id=a>';
+  const input = child.getElementById('a');
+  input.focus(); input.blur();
+  const viewport = document.activeElement === frame && child.activeElement === child.body;
+  frame.remove();
+  const removed = document.activeElement === body;
+  body.append(frame);
+  return [viewport, removed, document.activeElement === body].join(':');
+})()
+"#,
+        )
+        .expect("child viewport retirement fixture");
+    assert_eq!(result, "true:true:true");
+}
+
+#[test]
+fn focus_options_convert_before_dispatch_and_preserve_focus_on_error() {
+    let mut vm = new_parsed_test_vm(
+        "https://focus-options.test/",
+        r#"<input id="field"><button id="other"></button>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        const log = [];
+        field.onfocus = () => log.push('focus');
+        field.focus({
+            get preventScroll() { log.push('scroll'); return true; },
+            get focusVisible() { log.push('visible'); return 0; },
+        });
+        const marker = {};
+        try {
+            other.focus({
+                get focusVisible() { throw marker; },
+                get preventScroll() { log.push('unexpected'); }
+            });
+        } catch (e) { log.push(e === marker); }
+        try { other.focus(1); } catch (e) { log.push(e instanceof TypeError); }
+        log.push(document.activeElement === field);
+        log.join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "visible|scroll|focus|true|true|true");
+}
+
+#[test]
+fn reentrant_focus_handlers_preserve_the_completed_transition() {
+    // These event traces also match Chromium. In particular, a temporary focus
+    // that is blurred before the handler returns does not cancel the request.
+    for (source, event_type, action, expected) in [
+        (
+            "a",
+            "blur",
+            "c.focus()",
+            "blur:a:body:b|focus:c:c:null|focusin:c:c:null|focusout:a:c:null;c",
+        ),
+        (
+            "a",
+            "blur",
+            "b.focus()",
+            "blur:a:body:b|focus:b:b:null|focusin:b:b:null|focusout:a:b:null;b",
+        ),
+        (
+            "a",
+            "blur",
+            "a.focus()",
+            "blur:a:body:b|focus:a:a:null|focusin:a:a:null|focusout:a:a:null;a",
+        ),
+        (
+            "a",
+            "blur",
+            "c.focus(); c.blur()",
+            "blur:a:body:b|focus:c:c:null|focusin:c:c:null|blur:c:body:null|focusout:c:body:null|focusout:a:body:b|focus:b:b:a|focusin:b:b:a;b",
+        ),
+        (
+            "a",
+            "blur",
+            "c.focus(); a.addEventListener('focusout', () => c.blur(), {once:true})",
+            "blur:a:body:b|focus:c:c:null|focusin:c:c:null|focusout:a:c:null|blur:c:body:null|focusout:c:body:null;body",
+        ),
+        (
+            "a",
+            "focusout",
+            "c.focus()",
+            "blur:a:body:b|focusout:a:body:b|focus:c:c:null|focusin:c:c:null;c",
+        ),
+        (
+            "a",
+            "focusout",
+            "c.focus(); c.blur()",
+            "blur:a:body:b|focusout:a:body:b|focus:c:c:null|focusin:c:c:null|blur:c:body:null|focusout:c:body:null|focus:b:b:a|focusin:b:b:a;b",
+        ),
+        (
+            "b",
+            "focus",
+            "c.focus()",
+            "blur:a:body:b|focusout:a:body:b|focus:b:b:a|blur:b:body:c|focusout:b:body:c|focus:c:c:b|focusin:c:c:b;c",
+        ),
+        (
+            "b",
+            "focus",
+            "b.blur()",
+            "blur:a:body:b|focusout:a:body:b|focus:b:b:a|blur:b:body:null|focusout:b:body:null;body",
+        ),
+        (
+            "b",
+            "focus",
+            "b.remove()",
+            "blur:a:body:b|focusout:a:body:b|focus:b:b:a|blur:b:body:null|focusout:b:body:null;body",
+        ),
+    ] {
+        let mut vm = new_storage_test_vm("https://focus-reentry.test/");
+        let script = r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<input id=a><input id=b><input id=c>';
+  const a = document.getElementById('a'), b = document.getElementById('b'), c = document.getElementById('c');
+  a.focus();
+  const label = node => node === body ? 'body' : node?.id ?? 'null';
+  const events = [];
+  for (const node of [a, b, c]) for (const type of ['blur', 'focusout', 'focus', 'focusin'])
+    node.addEventListener(type, e => events.push([e.type, e.target.id, label(document.activeElement), label(e.relatedTarget)].join(':')));
+  /*SOURCE*/.addEventListener(/*TYPE*/, () => { /*ACTION*/ }, {once:true});
+  b.focus();
+  return events.join('|') + ';' + label(document.activeElement);
+})()
+"#
+            .replace("/*SOURCE*/", source)
+            .replace("/*TYPE*/", &serde_json::to_string(event_type).unwrap())
+            .replace("/*ACTION*/", action);
+        assert_eq!(
+            vm.eval(&script).expect("reentrant focus fixture"),
+            expected,
+            "{source} {event_type}: {action}"
+        );
+    }
+}
+
+#[test]
+fn shadow_root_active_element_tracks_focus_event_phases() {
+    let mut vm = new_storage_test_vm("https://shadow-focus-phases.test/");
+    let result = vm.eval(r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<div id=host></div>';
+  const host = document.getElementById('host');
+  const shadow = host.attachShadow({mode:'closed'});
+  shadow.innerHTML = '<input id=a><input id=b>';
+  const a = shadow.querySelector('#a'), b = shadow.querySelector('#b');
+  a.focus();
+  const events = [];
+  for (const node of [a, b]) for (const type of ['blur', 'focusout', 'focus', 'focusin'])
+    node.addEventListener(type, e => events.push([
+      type, document.activeElement === host, shadow.activeElement?.id ?? 'null', host.matches(':focus-within')
+    ].join(':')));
+  b.focus();
+  return events.join('|');
+})()
+"#).expect("shadow focus state fixture");
+    assert_eq!(
+        result,
+        "blur:false:null:true|focusout:false:null:true|focus:true:b:true|focusin:true:b:true"
+    );
 }

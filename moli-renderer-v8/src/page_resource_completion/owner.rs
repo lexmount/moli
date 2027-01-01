@@ -16,6 +16,8 @@ use super::{
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RendererPageResourceCompletionLocalOwner {
+    Stylesheet(FrameDocumentTaskOwner),
+    CssImageDecode(FrameDocumentTaskOwner),
     MainDocument(FrameDocumentTaskOwner),
     MainParserModuleGraphFetch(MainParserModuleGraphFetchTarget),
     MainRuntimeModuleGraphFetch(MainRuntimeModuleGraphFetchTarget),
@@ -47,6 +49,35 @@ pub(crate) struct RendererPageResourceCompletionOwner {
 }
 
 impl RendererPageResourceCompletionOwner {
+    pub(crate) fn stylesheet(
+        owner: crate::page_task_queue::RendererPageStylesheetTaskOwner,
+    ) -> Self {
+        Self {
+            root_document: owner.root_document(),
+            local_owner: RendererPageResourceCompletionLocalOwner::Stylesheet(
+                owner.document_owner(),
+            ),
+        }
+    }
+
+    pub(crate) fn css_image_decode(
+        root_document: RendererDocumentToken,
+        owner: FrameDocumentTaskOwner,
+    ) -> Self {
+        Self {
+            root_document,
+            local_owner: RendererPageResourceCompletionLocalOwner::CssImageDecode(owner),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_stylesheet(self) -> bool {
+        matches!(
+            self.local_owner,
+            RendererPageResourceCompletionLocalOwner::Stylesheet(_)
+        )
+    }
+
     pub(crate) fn main_document(
         root_document: RendererDocumentToken,
         owner: FrameDocumentTaskOwner,

@@ -1,7 +1,7 @@
 mod support;
 
 use moli_v8_test_util::ensure_v8;
-use moli_v8_util::{global_constructor_prototype, set_private_value, v8str};
+use moli_v8_util::{global_constructor_prototype, v8str};
 use moli_webapi::{
     events::{
         self, EventRuntime, audio, device, ice_error_event, kind::EventSubclassKind, speech, state,
@@ -31,7 +31,7 @@ fn initialize_wrapper<'s>(
     backing: v8::Local<'s, v8::Object>,
     interface: &'static str,
 ) -> Option<()> {
-    set_private_value(scope, wrapper, state::EVENT_BACKING_SLOT, backing.into());
+    state::attach_event_backing(scope, wrapper, backing)?;
     state::define_event_is_trusted_accessor(scope, wrapper);
     // Minimal value projection. DOM targets and isolated-world wrappers are
     // exercised by the Renderer tests, rather than implemented by this fixture.
@@ -59,9 +59,7 @@ fn initialize_wrapper<'s>(
         {
             continue;
         }
-        let getter = v8::Function::builder(state::event_value_attribute_getter)
-            .data(key)
-            .build(scope)?;
+        let getter = v8::Function::builder(core_getter).data(key).build(scope)?;
         let attributes = backing.get_property_attributes(scope, key)?;
         let mut descriptor =
             v8::PropertyDescriptor::new_from_get_set(getter.into(), v8::undefined(scope).into());
@@ -157,24 +155,26 @@ fn install(scope: &mut v8::PinScope<'_, '_>, now: f64) {
             },
         );
         if kind == EventSubclassKind::PointerEvent {
-            // The embedder controls exposure; these callbacks only copy native payloads.
-            let coalesced = v8::FunctionTemplate::new(
-                scope,
-                subclasses::pointer_event_get_coalesced_events_callback,
-            );
-            let predicted = v8::FunctionTemplate::new(
-                scope,
-                subclasses::pointer_event_get_predicted_events_callback,
-            );
-            let prototype = template.prototype_template(scope);
-            prototype.set(v8str(scope, "getCoalescedEvents").into(), coalesced.into());
-            prototype.set(v8str(scope, "getPredictedEvents").into(), predicted.into());
+            #[derive(moli_webapi_declare::WebApiFunctionTemplate)]
+            #[webapi(interface = interfaces::PointerEvent, enumerable)]
+            struct Methods {
+                #[webapi(method = "getCoalescedEvents", length = 0, callback = subclasses::pointer_event_get_coalesced_events_callback)]
+                get_coalesced_events: (),
+                #[webapi(method = "getPredictedEvents", length = 0, resolved_callback = subclasses::pointer_event_get_predicted_events_callback)]
+                get_predicted_events: (),
+            }
+            let declaration = subclasses::EventTemplateDeclaration::new::<Methods>();
+            (declaration.install)(scope, template);
         }
         if kind == EventSubclassKind::KeyboardEvent {
-            let method = v8::FunctionTemplate::new(scope, subclasses::keyboard_event_init_callback);
-            template
-                .prototype_template(scope)
-                .set(v8str(scope, "initKeyboardEvent").into(), method.into());
+            #[derive(moli_webapi_declare::WebApiFunctionTemplate)]
+            #[webapi(interface = interfaces::KeyboardEvent, enumerable)]
+            struct Methods {
+                #[webapi(method = "initKeyboardEvent", length = 1, resolved_callback = subclasses::keyboard_event_init_callback)]
+                init_keyboard_event: (),
+            }
+            let declaration = subclasses::EventTemplateDeclaration::new::<Methods>();
+            (declaration.install)(scope, template);
         }
         if kind == EventSubclassKind::TouchEvent {
             moli_webapi::touch::install_touch_template_bindings(scope, template, "TouchEvent");
@@ -469,7 +469,7 @@ fn install(scope: &mut v8::PinScope<'_, '_>, now: f64) {
         let template = v8::FunctionTemplate::new(scope, illegal_constructor);
         finish_template(scope, interface, template);
         let prototype = global_constructor_prototype(scope, interface.name()).unwrap();
-        let object = v8::Object::new(scope);
+        let object = moli_webapi_declare::web_api_object(scope);
         assert_eq!(object.set_prototype(scope, prototype.into()), Some(true));
         interfaces::initialize(scope, object, interface.name()).unwrap();
         publish(scope, name, object);
@@ -853,7 +853,17 @@ fn value_subclass_constructors_keep_payloads_flags_and_own_property_shapes() {
             } else assert(e[property] === expected, Ctor.name + '.' + property);
         }
         const custom = new CustomEvent('c', {detail: details});
-        assert(Object.hasOwn(custom, 'detail') && !Object.hasOwn(custom, 'initCustomEvent'));
+        const detail = Object.getOwnPropertyDescriptor(CustomEvent.prototype, 'detail');
+        assert(!Object.hasOwn(custom, 'detail') && !Object.hasOwn(custom, 'initCustomEvent'));
+        assert(detail.enumerable && detail.configurable && detail.set === undefined);
+        assert(detail.get.call(custom) === details);
+        Object.setPrototypeOf(custom, null);
+        assert(detail.get.call(custom) === details);
+        for (const value of [new Event('c'), Object.create(custom), new Proxy(custom, {})]) {
+            let error;
+            try {detail.get.call(value);} catch (e) {error = e;}
+            assert(error instanceof TypeError);
+        }
         const toggle = new ToggleEvent('t', {newState: 'open'});
         const d = Object.getOwnPropertyDescriptor(ToggleEvent.prototype, 'newState');
         assert(!Object.hasOwn(toggle, 'newState') && d.enumerable && d.configurable);
@@ -1211,7 +1221,7 @@ fn standalone_navigation_and_worker_events_preserve_native_references_and_promis
     ] {
         let template = v8::FunctionTemplate::new(scope, illegal_constructor);
         finish_template(scope, interface, template);
-        let object = v8::Object::new(scope);
+        let object = moli_webapi_declare::web_api_object(scope);
         interface.initialize(scope, object).unwrap();
         publish(scope, name, object);
     }

@@ -442,6 +442,14 @@ impl ScriptVm {
             .detached_child_browsing_context_document_snapshots_for_dom_snapshot(top_frame_id)
     }
 
+    pub(crate) fn embedded_document_handles_for_export(
+        &self,
+    ) -> std::collections::HashMap<DomHandle, DomHandle> {
+        self._context_host
+            .borrow()
+            .embedded_document_handles_for_export()
+    }
+
     pub(crate) fn document_markup_for_export(
         &self,
         document: crate::dom::NodeId,
@@ -477,12 +485,9 @@ impl ScriptVm {
     pub(crate) fn take_pending_document_location_navigation(
         &mut self,
     ) -> Option<crate::native_bridge::PendingLocationNavigation> {
-        let source_url = self.document_runtime.document_url().clone();
-        let pending = self.take_pending_location_navigation_of_kind(
+        self.take_pending_location_navigation_of_kind(
             crate::native_bridge::PendingLocationNavigationKind::Document,
-        )?;
-        self.restore_top_level_location_runtime_state(&source_url);
-        Some(pending)
+        )
     }
 
     /// Moves one browser-owned location request into the active concrete

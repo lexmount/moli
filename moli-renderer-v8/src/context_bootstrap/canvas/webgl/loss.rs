@@ -1,6 +1,38 @@
 //! Losing the drawing buffer is synchronous. Event delivery and restoring
 //! the context are separate tasks in the canvas's realm.
 use super::*;
+use moli_v8_util::CachedPrivateSlot;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
+
+struct LossContext;
+impl CachedPrivateSlot for LossContext {
+    const NAME: &'static str = "__moliWebGLLossContext";
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = crate::web_api_interfaces::WEBGLLoseContext, enumerable, signature)]
+struct LossMethods {
+    #[webapi(method, length = 0, resolved_callback = lose_context)]
+    lose_context: (),
+    #[webapi(method, length = 0, resolved_callback = restore_context)]
+    restore_context: (),
+}
+
+pub(super) fn install<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+) {
+    LossMethods::initialize_prototype_template(scope, template.prototype_template(scope));
+}
+
+pub(super) fn extension<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let extension = moli_webapi::webgl::build_webgl_lose_context_object(scope)?;
+    LossContext::set(scope, extension, context.into());
+    Some(extension)
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Phase {
@@ -26,12 +58,13 @@ pub(super) fn notify<'s>(
     }
 }
 
-pub(super) fn lose_context<'s>(
+fn lose_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _: v8::ReturnValue<'s>,
+    instance: WebApiInstance<'s>,
+    _: v8::FunctionCallbackArguments<'s>,
+    _: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Ok(ctx) = args.data().try_cast::<v8::Object>()
+    if let Some(ctx) = LossContext::get_object(scope, instance.target())
         && let Some(s) = state(scope, ctx)
     {
         if s.client.borrow().lost() {
@@ -43,12 +76,13 @@ pub(super) fn lose_context<'s>(
     }
 }
 
-pub(super) fn restore_context<'s>(
+fn restore_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _: v8::ReturnValue<'s>,
+    instance: WebApiInstance<'s>,
+    _: v8::FunctionCallbackArguments<'s>,
+    _: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Ok(ctx) = args.data().try_cast::<v8::Object>()
+    if let Some(ctx) = LossContext::get_object(scope, instance.target())
         && let Some(s) = state(scope, ctx)
     {
         match s.phase.get() {
@@ -80,7 +114,7 @@ fn run_task<'s>(
             let message = if explicit {
                 ""
             } else {
-                "Graphics process unavailable"
+                "WebGL context unavailable"
             };
             if dispatch_context_event(scope, canvas, "webglcontextlost", message) {
                 if explicit {
@@ -101,7 +135,6 @@ fn run_task<'s>(
             s.cfg.set(cfg);
             s.error.set(0);
             s.draw_framebuffer.set(0);
-            s.discard_before_use.set(false);
             s.dirty.set(false);
             s.phase.set(Phase::Active);
             let registry = v8::Object::new(scope);

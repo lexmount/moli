@@ -224,7 +224,7 @@ impl PerformanceResourceTimingJsonSnapshotDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PerformanceEntry)]
+#[webapi(interface = web_api_interfaces::PerformanceEntry, signature)]
 struct PerformanceEntryPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
@@ -271,7 +271,7 @@ struct PerformanceEntryPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PerformanceEntry, enumerable)]
+#[webapi(interface = web_api_interfaces::PerformanceEntry, enumerable, signature)]
 struct PerformanceEntryPrototypeMethodsDeclaration {
     #[webapi(
         method,
@@ -282,21 +282,32 @@ struct PerformanceEntryPrototypeMethodsDeclaration {
     to_json: (),
 }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "PerformanceEntryDetail")]
-struct PerformanceEntryDetailPrototypeAccessorsDeclaration {
-    #[webapi(
-        accessor_property,
-        getter = performance_entry_detail_attribute_getter_callback,
-        data = callback_data_index_value(scope, 0),
-        enumerable
-    )]
-    detail: (),
+macro_rules! declare_entry_detail {
+    ($($declaration:ident => $owner:ident),+ $(,)?) => {
+        $(
+            #[derive(WebApiFunctionTemplate)]
+            #[webapi(interface = web_api_interfaces::$owner, signature)]
+            struct $declaration {
+                #[webapi(
+                    accessor_property,
+                    resolved_getter = performance_entry_detail_attribute_getter_callback,
+                    data = callback_data_index_value(scope, 0),
+                    enumerable
+                )]
+                detail: (),
+            }
+        )+
+    };
+}
+
+declare_entry_detail! {
+    MarkDetail => PerformanceMark,
+    MeasureDetail => PerformanceMeasure,
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
-    interface = web_api_interfaces::PerformanceResourceTiming)]
+    interface = web_api_interfaces::PerformanceResourceTiming, signature)]
 struct PerformanceResourceTimingPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
@@ -458,6 +469,7 @@ struct PerformanceResourceTimingPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::PerformanceResourceTiming,
+    signature,
     enumerable)]
 struct PerformanceResourceTimingPrototypeMethodsDeclaration {
     #[webapi(
@@ -484,10 +496,11 @@ pub fn install_performance_entry_template_bindings<'s>(
                 scope, prototype,
             );
         }
-        "PerformanceMark" | "PerformanceMeasure" => {
-            PerformanceEntryDetailPrototypeAccessorsDeclaration::initialize_prototype_template(
-                scope, prototype,
-            );
+        "PerformanceMark" => {
+            MarkDetail::initialize_prototype_template(scope, prototype);
+        }
+        "PerformanceMeasure" => {
+            MeasureDetail::initialize_prototype_template(scope, prototype);
         }
         "PerformanceResourceTiming" => {
             PerformanceResourceTimingPrototypeMethodsDeclaration::initialize_prototype_template(
@@ -560,6 +573,7 @@ fn performance_entry_base_attribute_getter_callback<'s>(
 
 fn performance_entry_detail_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -572,7 +586,7 @@ fn performance_entry_detail_attribute_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    performance_entry_attribute_getter(scope, args.this(), slot, &mut rv);
+    performance_entry_attribute_getter(scope, instance.target(), slot, &mut rv);
 }
 
 fn performance_resource_timing_attribute_getter_callback<'s>(

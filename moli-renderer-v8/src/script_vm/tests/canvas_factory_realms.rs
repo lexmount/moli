@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn borrowed_hit_queries_use_the_foreign_context_and_the_callee_error_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-cross-realm-path-hit.test/base.html",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const other = document.querySelector('iframe').contentWindow;
+  const hit = other.CanvasRenderingContext2D.prototype.isPointInPath;
+  const ctx = document.createElement('canvas').getContext('2d');
+  const path = new other.Path2D();
+  path.rect(0, 0, 4, 4);
+  ctx.translate(10, 0);
+  if (!hit.call(ctx, path, 11, 1) || hit.call(ctx, path, 1, 1)) return 'transform';
+  let reads = 0;
+  const x = {valueOf() { ++reads; return 11; }};
+  for (const receiver of [{}, ctx]) {
+    try {
+      hit.call(receiver, path, x, 1, 'bad');
+      return 'accepted';
+    } catch (error) {
+      if (!(error instanceof other.TypeError) || error instanceof TypeError) return 'realm';
+    }
+    if (reads !== Number(receiver === ctx)) return 'receiver';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("exercise borrowed hit queries with a foreign Path2D");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_factories_keep_the_canvas_realm_across_borrowed_calls_and_adoption() {
     let mut vm = new_parsed_test_vm(
         "https://canvas-factory-realms.test/",
@@ -27,6 +63,70 @@ fn canvas_factories_keep_the_canvas_realm_across_borrowed_calls_and_adoption() {
         }
         return true;
     })()"#).unwrap(),"true");
+}
+
+#[test]
+fn cloned_image_data_shares_object_references_but_owns_its_pixel_copy() {
+    let mut vm = new_parsed_test_vm(
+        "https://imagedata-clone-pixel-alias.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const pixels = new Uint8ClampedArray([1, 2, 3, 255]);
+  const image = new ImageData(pixels, 1);
+  const copy = structuredClone({ image, same: image, pixels });
+  copy.image.data[0] = 7;
+  return [
+    copy.same === copy.image, copy.image !== image, copy.image.data !== copy.pixels,
+    copy.pixels[0], image.data[0], copy.same.data[0],
+  ].join('|');
+})()
+"#,
+        )
+        .expect("separate cloned ImageData pixels from a separately cloned view");
+    assert_eq!(result, "true|true|true|1|1|7");
+}
+
+#[test]
+fn canvas_create_image_data_uses_native_metadata_after_detachment() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-create-image-data-uses-native.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const ctx = document.createElement("canvas").getContext("2d");
+                for (const detach of [false, true]) {
+                    const source = new ImageData(2, 1, {colorSpace: "srgb", pixelFormat: "rgba-unorm8"});
+                    const pixels = source.data;
+                    pixels.fill(123);
+                    if (detach) {
+                        structuredClone(pixels.buffer, {transfer: [pixels.buffer]});
+                        check(pixels.byteLength === 0, "buffer detached");
+                    } else {
+                        for (const name of ["width", "height", "colorSpace", "pixelFormat", "data"]) {
+                            Object.defineProperty(source, name, {get() { throw Error(name); }});
+                        }
+                    }
+                    const image = ctx.createImageData(source);
+                    check(image.width === 2 && image.height === 1, "source size");
+                    check(image.colorSpace === "srgb" && image.pixelFormat === "rgba-unorm8", "settings");
+                    check(image.data !== pixels && image.data.length === 8 && image.data.every(x => x === 0),
+                          "fresh blank pixels");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
 }
 
 #[test]

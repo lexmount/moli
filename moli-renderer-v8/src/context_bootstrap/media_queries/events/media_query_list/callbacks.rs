@@ -10,6 +10,7 @@ struct MediaQueryListAddListenerArgs {
 
 pub(in crate::context_bootstrap) fn media_query_list_add_listener_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -21,7 +22,7 @@ pub(in crate::context_bootstrap) fn media_query_list_add_listener_callback<'s>(
     };
     simple_object_event_target_register_webidl_listener(
         scope,
-        args.this(),
+        instance.target(),
         "change".to_owned(),
         listener,
         webidl::EventListenerOptions::default(),
@@ -37,6 +38,7 @@ struct MediaQueryListRemoveListenerArgs {
 
 pub(in crate::context_bootstrap) fn media_query_list_remove_listener_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -49,7 +51,7 @@ pub(in crate::context_bootstrap) fn media_query_list_remove_listener_callback<'s
     let listener_value = listener.value(scope);
     simple_object_event_remove_listener_value_for_type(
         scope,
-        args.this(),
+        instance.target(),
         "change",
         listener_value,
         false,

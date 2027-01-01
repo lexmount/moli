@@ -141,18 +141,9 @@ pub(in crate::context_bootstrap) fn install_cache_template_bindings<'s>(
     }
 }
 
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::BatteryManager, data_properties)]
-struct NavigatorBatteryStatusObjectDeclaration {
-    #[webapi(data_property, enumerable)]
-    charging: bool,
-    #[webapi(data_property, enumerable)]
-    charging_time: f64,
-    #[webapi(data_property, enumerable)]
-    discharging_time: f64,
-    #[webapi(data_property, enumerable)]
-    level: f64,
-
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::BatteryManager, signature)]
+struct BatteryEventHandlers {
     #[webapi(accessor_property, enumerable, getter = simple_event_target_handler_getter_callback, setter = simple_event_target_handler_setter_callback, data = v8str(scope, "onchargingchange"), setter_data = v8str(scope, "onchargingchange"))]
     onchargingchange: (),
 
@@ -164,7 +155,35 @@ struct NavigatorBatteryStatusObjectDeclaration {
 
     #[webapi(accessor_property, enumerable, getter = simple_event_target_handler_getter_callback, setter = simple_event_target_handler_setter_callback, data = v8str(scope, "onlevelchange"), setter_data = v8str(scope, "onlevelchange"))]
     onlevelchange: (),
+}
 
+pub(in crate::context_bootstrap) fn install_battery_template_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+) {
+    // Define the fixed status fields before the handlers to preserve own key order.
+    // Each instance gets its own writable data properties and listener state.
+    let instance = template.instance_template(scope);
+    instance.set(
+        v8str(scope, "charging").into(),
+        v8::Boolean::new(scope, true).into(),
+    );
+    for (name, value) in [
+        ("chargingTime", 0.0),
+        ("dischargingTime", f64::INFINITY),
+        ("level", 1.0),
+    ] {
+        instance.set(
+            v8str(scope, name).into(),
+            v8::Number::new(scope, value).into(),
+        );
+    }
+    BatteryEventHandlers::initialize_instance_template(scope, template);
+}
+
+#[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::BatteryManager)]
+struct NavigatorBatteryStatusObjectDeclaration {
     #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
     event_listeners: (),
 }
@@ -334,10 +353,10 @@ pub(in crate::context_bootstrap) fn navigator_get_battery_callback<'s>(
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
-    let battery = NavigatorBatteryStatusObjectDeclaration::new(true, 0.0, f64::INFINITY, 1.0)
+    let battery = NavigatorBatteryStatusObjectDeclaration::new()
         .bind(scope)
         .expect("Navigator battery status declaration should bind");
-    let _ = resolver.resolve(scope, battery.into());
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, battery.into());
     rv.set(resolver.get_promise(scope).into());
 }
 
@@ -361,7 +380,7 @@ pub(in crate::context_bootstrap) fn navigator_permissions_query_callback<'s>(
     };
     let state = unsafe { (&*host_ptr).permission_state(&permission_name) };
     let status = build_permission_status_object(scope, &permission_name, state).into();
-    let _ = resolver.resolve(scope, status);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, status);
     rv.set(resolver.get_promise(scope).into());
 }
 
@@ -451,7 +470,7 @@ pub(in crate::context_bootstrap) fn navigator_storage_estimate_callback<'s>(
             0,
             crate::context_bootstrap::DEFAULT_ORIGIN_STORAGE_QUOTA_BYTES,
         );
-        let _ = resolver.resolve(scope, estimate.into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, estimate.into());
     }
 }
 
@@ -469,7 +488,8 @@ pub(in crate::context_bootstrap) fn navigator_storage_persisted_callback<'s>(
     else {
         return;
     };
-    let _ = resolver.resolve(scope, v8::Boolean::new(scope, false).into());
+    let _ =
+        moli_v8_util::js::pending::resolve(scope, resolver, v8::Boolean::new(scope, false).into());
 }
 
 pub(in crate::context_bootstrap) fn navigator_storage_persist_callback<'s>(
@@ -484,7 +504,8 @@ pub(in crate::context_bootstrap) fn navigator_storage_persist_callback<'s>(
     else {
         return;
     };
-    let _ = resolver.resolve(scope, v8::Boolean::new(scope, false).into());
+    let _ =
+        moli_v8_util::js::pending::resolve(scope, resolver, v8::Boolean::new(scope, false).into());
 }
 
 pub(in crate::context_bootstrap) fn navigator_storage_get_directory_callback<'s>(
@@ -913,7 +934,11 @@ pub(in crate::context_bootstrap) fn storage_bucket_persist_callback<'s>(
     else {
         return;
     };
-    let _ = resolver.resolve(scope, v8::Boolean::new(scope, persisted).into());
+    let _ = moli_v8_util::js::pending::resolve(
+        scope,
+        resolver,
+        v8::Boolean::new(scope, persisted).into(),
+    );
 }
 
 pub(in crate::context_bootstrap) fn storage_bucket_persisted_callback<'s>(
@@ -937,7 +962,11 @@ pub(in crate::context_bootstrap) fn storage_bucket_persisted_callback<'s>(
     else {
         return;
     };
-    let _ = resolver.resolve(scope, v8::Boolean::new(scope, persisted).into());
+    let _ = moli_v8_util::js::pending::resolve(
+        scope,
+        resolver,
+        v8::Boolean::new(scope, persisted).into(),
+    );
 }
 
 fn storage_bucket_persisted_value<'s>(
@@ -1278,7 +1307,7 @@ pub(in crate::context_bootstrap) fn storage_bucket_durability_callback<'s>(
             return;
         }
     };
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
 }
 
 pub(in crate::context_bootstrap) fn storage_bucket_set_expires_callback<'s>(
@@ -1360,7 +1389,7 @@ pub(in crate::context_bootstrap) fn storage_bucket_expires_callback<'s>(
             return;
         }
     };
-    let _ = resolver.resolve(scope, value);
+    let _ = moli_v8_util::js::pending::resolve(scope, resolver, value);
 }
 
 pub(in crate::context_bootstrap) fn storage_bucket_get_directory_callback<'s>(
@@ -1642,7 +1671,7 @@ fn cache_arguments<'s, T: webidl::WebIdlArguments<'s>>(
                 .exception()
                 .unwrap_or_else(|| v8::undefined(&scope).into());
             scope.reset();
-            let _ = resolver.reject(&scope, exception);
+            let _ = moli_v8_util::js::pending::reject(&scope, resolver, exception);
             None
         }
     }
@@ -1690,7 +1719,9 @@ fn build_storage_bucket_cached_response_object<'s>(
     let constructor = global
         .get(scope, v8str(scope, "Response").into())
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-    let response_obj = constructor.new_instance(scope, &[body, init.into_value()])?;
+    let response_obj =
+        moli_v8_util::js::pending::construct(scope, constructor, &[body, init.into_value()])
+            .ok()?;
     crate::network_host::set_response_metadata(scope, response_obj, &head.metadata);
     Some(response_obj)
 }
@@ -1912,7 +1943,7 @@ fn reject_storage_bucket_unknown_error<'s>(
 ) {
     let message = format!("StorageBucket.{method} failed because the bucket no longer exists.");
     let error = crate::context_bootstrap::new_dom_exception_value(scope, &message, "UnknownError");
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn reject_storage_bucket_stale_error<'s>(
@@ -1933,7 +1964,7 @@ fn reject_storage_bucket_stale_error<'s>(
                 &message,
                 "InvalidStateError",
             );
-            let _ = resolver.reject(scope, error);
+            let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
         }
     }
 }
@@ -1947,7 +1978,7 @@ fn reject_storage_bucket_invalid_state<'s>(
         format!("StorageBucket.{method} failed because its execution context has been destroyed.");
     let error =
         crate::context_bootstrap::new_dom_exception_value(scope, &message, "InvalidStateError");
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn reject_storage_bucket_security_error<'s>(
@@ -1960,7 +1991,7 @@ fn reject_storage_bucket_security_error<'s>(
         "Failed to execute '{method}' on '{interface}': access to the Storage Buckets API is denied in this context."
     );
     let error = crate::context_bootstrap::new_dom_exception_value(scope, &message, "SecurityError");
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn reject_storage_bucket_quota_exceeded<'s>(
@@ -1975,7 +2006,7 @@ fn reject_storage_bucket_quota_exceeded<'s>(
         Some(quota as f64),
         Some(requested as f64),
     );
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }
 
 fn strings_to_array<'s>(
@@ -2002,7 +2033,7 @@ pub(in crate::context_bootstrap) fn navigator_media_devices_get_user_media_callb
         return;
     };
     let error = get_user_media_rejection(scope, args.get(0), "MediaDevices");
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     rv.set(resolver.get_promise(scope).into());
 }
 
@@ -2097,7 +2128,7 @@ pub(in crate::context_bootstrap) fn navigator_legacy_get_user_media_callback<'s>
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     let _ = resolver.get_promise(scope).catch(scope, error_callback);
 }
 
@@ -2205,5 +2236,5 @@ pub(in crate::context_bootstrap) fn navigator_share_callback<'s>(
     } else {
         crate::native_bridge::abort::dom_exception_value(scope, "Share canceled", "AbortError")
     };
-    let _ = resolver.reject(scope, error);
+    let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
 }

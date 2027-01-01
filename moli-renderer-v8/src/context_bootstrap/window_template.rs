@@ -6,12 +6,13 @@ use super::{
     navigation_callbacks::{
         window_history_getter, window_location_getter, window_navigation_getter,
     },
+    runtime_state::{window_surface_replaceable_name, window_surface_replaceable_setter},
     selection_surface::window_get_selection_callback,
     trusted_types::trusted_types_factory_getter,
     web_storage::{window_local_storage_getter, window_session_storage_getter},
     window_accessors::*,
     window_events::*,
-    window_receiver::require_same_origin_window_receiver,
+    window_receiver::require_window_member_access,
     window_runtime::*,
 };
 use crate::web_api_interfaces;
@@ -38,7 +39,8 @@ struct WindowEarlyTemplateMethodsDeclaration {
         method,
         length = 1,
         callback = window_host::window_set_timeout_callback,
-        access_policy = require_same_origin_window_receiver
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     set_timeout: (),
 
@@ -46,7 +48,8 @@ struct WindowEarlyTemplateMethodsDeclaration {
         method,
         length = 1,
         callback = window_host::window_set_interval_callback,
-        access_policy = require_same_origin_window_receiver
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     set_interval: (),
 
@@ -54,7 +57,8 @@ struct WindowEarlyTemplateMethodsDeclaration {
         method,
         length = 0,
         callback = window_host::window_clear_timer_callback,
-        access_policy = require_same_origin_window_receiver
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     clear_timeout: (),
 
@@ -62,7 +66,8 @@ struct WindowEarlyTemplateMethodsDeclaration {
         method,
         length = 0,
         callback = window_host::window_clear_timer_callback,
-        access_policy = require_same_origin_window_receiver
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     clear_interval: (),
 
@@ -74,27 +79,54 @@ struct WindowEarlyTemplateMethodsDeclaration {
         method,
         length = 1,
         callback = queue_microtask_callback,
-        access_policy = require_same_origin_window_receiver
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     queue_microtask: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = window_host::window_get_computed_style_callback
+        callback = window_host::window_get_computed_style_callback,
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     get_computed_style: (),
 
-    #[webapi(method, length = 1, callback = window_structured_clone_callback)]
+    #[webapi(
+        method,
+        length = 1,
+        callback = window_structured_clone_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     structured_clone: (),
 
-    #[webapi(method, length = 0, callback = window_stop_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        callback = window_stop_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     stop: (),
 
-    #[webapi(method, length = 0, callback = window_noop_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        callback = window_obsolete_noop_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     print: (),
 
-    #[webapi(method, length = 0, callback = window_open_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        callback = window_open_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     open: (),
 
     #[webapi(method, length = 0, callback = window_close_callback)]
@@ -105,21 +137,39 @@ struct WindowEarlyTemplateMethodsDeclaration {
     #[webapi(receiver_access_check = false)]
     focus: (),
 
-    #[webapi(method, length = 0, callback = window_blur_callback)]
+    #[webapi(method, length = 0, callback = window_noop_callback)]
     #[webapi(receiver_access_check = false)]
     blur: (),
 
-    #[webapi(method, length = 0, callback = window_const_false_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        callback = window_const_false_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     find: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Window, enumerable, receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
 struct WindowObsoleteTemplateMethodsDeclaration {
-    #[webapi(method, length = 0, callback = window_obsolete_noop_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        callback = window_obsolete_noop_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     capture_events: (),
 
-    #[webapi(method, length = 0, callback = window_obsolete_noop_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        callback = window_obsolete_noop_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     release_events: (),
 }
 
@@ -129,36 +179,85 @@ struct WindowPostNetworkTemplateMethodsDeclaration {
     #[webapi(
         method = "createImageBitmap",
         length = 1,
-        callback = window_create_image_bitmap_callback
+        callback = window_create_image_bitmap_callback,
+        returns_promise,
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     create_image_bitmap: (),
 
-    #[webapi(method, length = 0, callback = window_alert_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        callback = window_alert_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     alert: (),
 
-    #[webapi(method, length = 0, callback = window_confirm_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        callback = window_confirm_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     confirm: (),
 
-    #[webapi(method, length = 0, callback = window_prompt_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        callback = window_prompt_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     prompt: (),
 
-    #[webapi(method, length = 1, callback = window_report_error_callback)]
+    #[webapi(
+        method,
+        length = 1,
+        callback = window_report_error_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     report_error: (),
 
-    #[webapi(method, length = 0, callback = window_host::window_scroll_to_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        returns_promise,
+        callback = window_host::window_scroll_to_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     scroll_to: (),
 
-    #[webapi(method, length = 0, callback = window_host::window_scroll_to_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        returns_promise,
+        callback = window_host::window_scroll_to_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     scroll: (),
 
-    #[webapi(method, length = 0, callback = window_host::window_scroll_by_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        returns_promise,
+        callback = window_host::window_scroll_by_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     scroll_by: (),
 
     #[webapi(
         method,
         length = 1,
         callback = window_host::window_request_animation_frame_callback,
-        access_policy = require_same_origin_window_receiver
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     request_animation_frame: (),
 
@@ -166,7 +265,8 @@ struct WindowPostNetworkTemplateMethodsDeclaration {
         method,
         length = 1,
         callback = window_host::window_cancel_animation_frame_callback,
-        access_policy = require_same_origin_window_receiver
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     cancel_animation_frame: (),
 
@@ -174,7 +274,8 @@ struct WindowPostNetworkTemplateMethodsDeclaration {
         method,
         length = 1,
         callback = window_host::window_request_idle_callback,
-        access_policy = require_same_origin_window_receiver
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     request_idle_callback: (),
 
@@ -182,28 +283,53 @@ struct WindowPostNetworkTemplateMethodsDeclaration {
         method,
         length = 1,
         callback = window_host::window_cancel_idle_callback,
-        access_policy = require_same_origin_window_receiver
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     cancel_idle_callback: (),
 
-    #[webapi(method, length = 1, callback = window_btoa_callback)]
+    #[webapi(
+        method,
+        length = 1,
+        callback = window_btoa_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     btoa: (),
 
-    #[webapi(method, length = 1, callback = window_atob_callback)]
+    #[webapi(
+        method,
+        length = 1,
+        callback = window_atob_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     atob: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Window, enumerable, receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
 struct WindowSelectionTemplateMethodsDeclaration {
-    #[webapi(method, length = 0, callback = window_get_selection_callback)]
+    #[webapi(
+        method,
+        length = 0,
+        callback = window_get_selection_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     get_selection: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Window, enumerable, receiver_access_check, receiver = crate::context_bootstrap::is_window_receiver)]
 struct WindowMediaTemplateMethodsDeclaration {
-    #[webapi(method, length = 1, callback = window_match_media_callback)]
+    #[webapi(
+        method,
+        length = 1,
+        callback = window_match_media_callback,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
     match_media: (),
 }
 
@@ -236,7 +362,8 @@ struct WindowIdentityAccessorsDeclaration {
     #[webapi(
         accessor_property,
         getter = window_frame_element_getter,
-        access_policy = require_same_origin_window_receiver
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     frame_element: (),
 
@@ -267,19 +394,44 @@ struct WindowPostRuntimeAccessorsDeclaration {
     #[webapi(receiver_access_check = "setter")]
     opener: (),
 
-    #[webapi(accessor_property, getter = window_inner_width_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_inner_width_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "innerWidth")
+    )]
     inner_width: (),
 
-    #[webapi(accessor_property, getter = window_inner_height_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_inner_height_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "innerHeight")
+    )]
     inner_height: (),
 
-    #[webapi(accessor_property, getter = window_outer_width_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_outer_width_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "outerWidth")
+    )]
     outer_width: (),
 
-    #[webapi(accessor_property, getter = window_outer_height_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_outer_height_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "outerHeight")
+    )]
     outer_height: (),
 
-    #[webapi(accessor_property, getter = window_device_pixel_ratio_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_device_pixel_ratio_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "devicePixelRatio")
+    )]
     device_pixel_ratio: (),
 
     #[webapi(accessor_property, getter = window_credentialless_getter)]
@@ -294,9 +446,18 @@ struct WindowPostRuntimeAccessorsDeclaration {
     #[webapi(
         accessor_property = "trustedTypes",
         getter = trusted_types_factory_getter,
-        access_policy = require_same_origin_window_receiver
+        receiver = false,
+        access_policy = require_window_member_access
     )]
     trusted_types: (),
+
+    #[webapi(
+        accessor_property,
+        getter = super::crash_report::window_crash_report_getter,
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
+    crash_report: (),
 
     #[webapi(accessor_property, getter = window_navigator_getter)]
     navigator: (),
@@ -323,19 +484,49 @@ struct WindowPostRuntimeAccessorsDeclaration {
     #[webapi(accessor_property, getter = window_performance_getter)]
     performance: (),
 
+    #[webapi(
+        accessor_property,
+        getter = window_viewport_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "viewport"),
+        receiver = false,
+        access_policy = require_window_member_access
+    )]
+    viewport: (),
+
     #[webapi(accessor_property, getter = window_visual_viewport_getter)]
     visual_viewport: (),
 
-    #[webapi(accessor_property, getter = window_scroll_x_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_scroll_x_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "scrollX")
+    )]
     scroll_x: (),
 
-    #[webapi(accessor_property, getter = window_scroll_y_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_scroll_y_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "scrollY")
+    )]
     scroll_y: (),
 
-    #[webapi(accessor_property, getter = window_scroll_x_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_scroll_x_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "pageXOffset")
+    )]
     page_x_offset: (),
 
-    #[webapi(accessor_property, getter = window_scroll_y_getter)]
+    #[webapi(
+        accessor_property,
+        getter = window_scroll_y_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = window_surface_replaceable_name(scope, "pageYOffset")
+    )]
     page_y_offset: (),
 }
 
@@ -468,7 +659,7 @@ fn set_window_named_property<'s>(
         return v8::Intercepted::kYes;
     }
     let undefined = v8::undefined(scope).into();
-    if let Some(result) = call_script_visible_function(
+    if let Ok(result) = call_script_visible_function(
         scope,
         reflect_set,
         undefined,

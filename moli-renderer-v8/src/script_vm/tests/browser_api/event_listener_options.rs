@@ -126,6 +126,38 @@ fn assert_option_rows(value: &serde_json::Value, expected_rows: usize) {
 }
 
 #[test]
+fn aborting_and_readding_a_listener_during_dispatch_defers_the_new_entry() {
+    let mut vm = new_parsed_test_vm(
+        "https://abort-readd-dispatch.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const controller = new AbortController();
+  const target = new EventTarget();
+  const log = [];
+  const hit = () => log.push('hit');
+  target.addEventListener('tick', () => {
+    log.push('first');
+    controller.abort();
+    target.addEventListener('tick', hit);
+  }, { once: true });
+  target.addEventListener('tick', hit, { signal: controller.signal });
+  target.addEventListener('tick', () => log.push('last'));
+  target.dispatchEvent(new Event('tick'));
+  log.push('/');
+  target.dispatchEvent(new Event('tick'));
+  return log.join();
+})()
+"#,
+        )
+        .expect("defer a listener re-added during signal abort to the next dispatch");
+    assert_eq!(result, "first,last,/,last,hit");
+}
+
+#[test]
 fn event_listener_options_convert_in_order_and_stop_before_mutation() {
     let mut vm = new_parsed_test_vm(
         "https://event-listener-options.test/",

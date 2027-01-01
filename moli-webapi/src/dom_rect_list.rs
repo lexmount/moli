@@ -9,12 +9,12 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiValue};
 use moli_webidl as webidl;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMRectList, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMRectList, enumerable, signature)]
 struct DomRectListPrototypeDeclaration {
-    #[webapi(accessor_property, getter = dom_rect_list_length_getter)]
+    #[webapi(accessor_property, resolved_getter = dom_rect_list_length_getter)]
     length: (),
 
-    #[webapi(method, length = 1, callback = dom_rect_list_item_callback)]
+    #[webapi(method, length = 1, resolved_callback = dom_rect_list_item_callback)]
     item: (),
 
     #[webapi(
@@ -50,19 +50,17 @@ pub fn build_dom_rect_list_object<'s>(
         .to_v8_value(scope)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
         .unwrap_or_else(|| v8::Array::new(scope, 0));
-    let template = v8::ObjectTemplate::new(scope);
+    web_api_interfaces::DOMRectList::DESCRIPTOR
+        .bind_indexed(scope, DomRectListObjectDeclaration::new(values), configure)
+        .expect("DOMRectList declaration should bind")
+}
+
+fn configure(template: v8::Local<'_, v8::ObjectTemplate>) {
     template.set_indexed_property_handler(
         readonly_index_handler()
             .query(dom_rect_list_indexed_query)
             .definer(dom_rect_list_indexed_definer),
     );
-    let object = template
-        .new_instance(scope)
-        .expect("DOMRectList object template should instantiate");
-    DomRectListObjectDeclaration::new(values)
-        .bind_into(scope, object)
-        .expect("DOMRectList declaration should bind");
-    object
 }
 
 pub fn install_dom_rect_list_template_bindings<'s>(
@@ -71,6 +69,7 @@ pub fn install_dom_rect_list_template_bindings<'s>(
     interface_name: &str,
 ) {
     if interface_name == "DOMRectList" {
+        configure(template.instance_template(scope));
         DomRectListPrototypeDeclaration::initialize_prototype_template(
             scope,
             template.prototype_template(scope),
@@ -94,10 +93,11 @@ fn require_readonly_list_values<'s>(
 
 fn dom_rect_list_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(values) = require_readonly_list_values(scope, args.this(), "get length") else {
+    let Some(values) = require_readonly_list_values(scope, instance.target(), "get length") else {
         return;
     };
     rv.set_uint32(values.length());
@@ -105,10 +105,11 @@ fn dom_rect_list_length_getter<'s>(
 
 fn dom_rect_list_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(values) = require_readonly_list_values(scope, args.this(), "item") else {
+    let Some(values) = require_readonly_list_values(scope, instance.target(), "item") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<DomRectListItemArgs>(scope, &args) else {

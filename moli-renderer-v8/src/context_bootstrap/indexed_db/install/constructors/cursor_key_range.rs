@@ -7,7 +7,7 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IDBCursor, enumerable)]
+#[webapi(interface = web_api_interfaces::IDBCursor, enumerable, signature)]
 struct IdbCursorPrototypeDeclaration {
     #[webapi(accessor_property, getter = idb_cursor_source_getter)]
     source: (),
@@ -36,9 +36,9 @@ struct IdbCursorPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IDBCursorWithValue, enumerable)]
+#[webapi(interface = web_api_interfaces::IDBCursorWithValue, enumerable, signature)]
 struct IdbCursorWithValuePrototypeDeclaration {
-    #[webapi(accessor_property, getter = idb_cursor_value_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_cursor_value_getter)]
     value: (),
 }
 

@@ -22,8 +22,9 @@ pub use document::{
     Document, DocumentFragment, DocumentReadyState, DocumentTitleSetterTarget, DocumentType,
 };
 pub use element::{
-    Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgElementRef,
-    SvgGeometryRef, html_element_interface_name, svg_element_interface_name,
+    Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile, SvgBaseValueWrite,
+    SvgElementRef, SvgGeometryRef, html_element_interface_name, mathml_element_interface_name,
+    svg_element_interface_name,
 };
 use host::StylesheetCandidateRegistries;
 pub use host::{
@@ -32,14 +33,15 @@ pub use host::{
     DomHost, DomMutationEffects, DomMutationRecord, DomMutationRecordBatch, DomMutationRecordKind,
     DomScriptMutationEffects, DomSlotAssignmentChange, DomSlotMutationEffects,
     DomStyleInvalidationInputs, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind,
-    DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomTreeMutationEffects,
-    LayoutTargetChange, LayoutUpdateScope, ScriptPrepareTrigger, ScriptPrepareTriggerKind,
-    StylesheetCandidateTreeScopeSnapshots, first_strong_text_direction,
+    DomStylesheetOwnerTransitions, DomStylesheetOwnerTreeScopes, DomToolFormChange,
+    DomTreeMutationEffects, LayoutTargetChange, LayoutUpdateScope, ScriptPrepareTrigger,
+    ScriptPrepareTriggerKind, StylesheetCandidateTreeScopeSnapshots, first_strong_text_direction,
     html_auto_directionality_root,
 };
 pub use host::{
-    HostElementSnapshot, ShadowRootBindingSnapshot, ShadowRootInclusion, ShadowRootInit,
-    ShadowRootKind, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy, SvgUseInstance,
+    FragmentTarget, HostElementSnapshot, LabelAssociation, ShadowRootBindingSnapshot,
+    ShadowRootInclusion, ShadowRootInit, ShadowRootKind, ShadowRootMarkupProfile,
+    ShadowRootRegistryAttributePolicy, SvgUseInstance,
 };
 pub use html_serialization::{
     HtmlEmbeddedDocument, HtmlEmbeddedDocumentProvider, HtmlInsertionPoint, HtmlSerializationError,
@@ -52,7 +54,7 @@ pub use node::{
     ProcessingInstruction, Text,
 };
 pub use parser_construction::ParserConstruction;
-pub(crate) use queries::select_display_size;
+pub use queries::select_display_size;
 
 // Node IDs remain dense indexes, while immutable page snapshots share complete
 // chunks. A mutation detaches only its 256-node chunk, bounding copy-on-write
@@ -218,6 +220,9 @@ impl std::iter::FusedIterator for NativeDomNodes<'_> {}
 pub struct NativeDom {
     nodes: NativeNodeStorage,
     document_node_id: NativeNodeId,
+    // Only the main Document needs a change signal. Keep it outside the
+    // shared node arena so clearing the bit never detaches a snapshot.
+    title_dirty: bool,
     stylesheet_candidate_registries: StylesheetCandidateRegistries,
     parse_errors: Vec<String>,
 }
@@ -229,6 +234,7 @@ impl Clone for NativeDom {
         Self {
             nodes: self.nodes.clone(),
             document_node_id: self.document_node_id,
+            title_dirty: self.title_dirty,
             stylesheet_candidate_registries: self.stylesheet_candidate_registries.clone(),
             parse_errors: self.parse_errors.clone(),
         }
@@ -264,6 +270,7 @@ impl NativeDom {
         Self {
             nodes: NativeNodeStorage::from_node(document_node),
             document_node_id,
+            title_dirty: false,
             stylesheet_candidate_registries: StylesheetCandidateRegistries::default(),
             parse_errors: Vec::new(),
         }
@@ -281,6 +288,7 @@ impl NativeDom {
         Self {
             nodes: NativeNodeStorage::from_node(document_node),
             document_node_id,
+            title_dirty: false,
             stylesheet_candidate_registries: StylesheetCandidateRegistries::default(),
             parse_errors: Vec::new(),
         }
@@ -311,6 +319,7 @@ impl NativeDom {
             true,
         );
         self.document_node_id = handle;
+        self.title_dirty = true;
         handle
     }
 
@@ -331,6 +340,18 @@ impl NativeDom {
     }
 
     pub fn node_mut(&mut self, node_id: NativeNodeId) -> Option<&mut Node> {
+        // Raw CharacterData edits (including XML parser text merges) can
+        // bypass the host's mutation records.
+        if let Some(node) = self.node(node_id)
+            && (node.is_text() || node.is_cdata_section())
+            && let Some(parent) = node.parent_node()
+        {
+            self.title_children_changed(parent, &[node_id]);
+        }
+        self.node_mut_preserving_text(node_id)
+    }
+
+    fn node_mut_preserving_text(&mut self, node_id: NativeNodeId) -> Option<&mut Node> {
         #[cfg(any(test, feature = "test-support"))]
         serialization_probe::record(serialization_probe::Access::MutableNode);
         self.nodes.get_mut(node_id.index())
@@ -435,16 +456,29 @@ impl NativeDom {
         connected: bool,
         in_document_tree: bool,
     ) -> NativeNodeId {
-        let node_id = NativeNodeId::new(self.nodes.len());
         let mut flags = NodeFlags::new(in_document_tree);
         flags.set_connected(connected);
+        self.create_node_with_flags(data, owner_document, flags)
+    }
+
+    fn create_node_with_flags(
+        &mut self,
+        data: NodeData,
+        owner_document: Option<NativeNodeId>,
+        flags: NodeFlags,
+    ) -> NativeNodeId {
+        let node_id = NativeNodeId::new(self.nodes.len());
         self.nodes
             .push(Node::new(node_id, None, owner_document, flags, data));
         node_id
     }
 
     pub fn create_element(&mut self, local_name: &str) -> NativeNodeId {
-        self.allocate_element_for_document(self.document_node_id, Element::new_html(local_name))
+        self.allocate_element_for_document(
+            self.document_node_id,
+            Element::new_html(local_name),
+            false,
+        )
     }
 
     pub fn create_element_ns(
@@ -462,27 +496,25 @@ impl NativeDom {
         prefix: Option<&str>,
         local_name: &str,
     ) -> NativeNodeId {
-        let element = Element::new(
-            local_name.to_owned(),
-            namespace.unwrap_or_default().to_owned(),
-            prefix.map(str::to_owned),
-            Vec::new(),
+        let element = Element::from_name(
+            local_name.into(),
+            namespace.unwrap_or_default().into(),
+            prefix.map(Into::into),
         );
-        self.allocate_element_for_document(self.document_node_id, element)
+        self.allocate_element_for_document(self.document_node_id, element, false)
     }
 
     fn allocate_element_for_document(
         &mut self,
         document_handle: NativeNodeId,
         element: Element,
+        parser_created: bool,
     ) -> NativeNodeId {
         let is_template = element.is_html_element("template");
-        let handle = self.create_node(
-            NodeData::Element(element),
-            Some(document_handle),
-            false,
-            false,
-        );
+        let mut flags = NodeFlags::new(false);
+        flags.set_parser_created(parser_created);
+        let handle =
+            self.create_node_with_flags(NodeData::Element(element), Some(document_handle), flags);
         if is_template {
             let fragment =
                 self.create_template_contents_fragment_for_document(document_handle, Some(handle));
@@ -503,10 +535,10 @@ impl NativeDom {
     pub fn create_text_node_for_document(
         &mut self,
         owner_document: NativeNodeId,
-        data: impl Into<String>,
+        data: impl Into<Text>,
     ) -> NativeNodeId {
         self.create_node(
-            NodeData::Text(Text::new(data.into())),
+            NodeData::Text(data.into()),
             Some(owner_document),
             false,
             false,
@@ -826,123 +858,16 @@ impl NativeDom {
             .and_then(|document| document.head_handle(self, document_node_id))
     }
 
-    pub fn document_title(&self) -> String {
-        self.document_title_for_document(self.document_node_id)
-    }
-
-    pub fn document_title_for_document(&self, document_node_id: NativeNodeId) -> String {
-        let raw_title = self
-            .document_title_element_for_document(document_node_id)
-            .map(|title| self.child_text_content(title))
-            .unwrap_or_default();
-        strip_and_collapse_html_ascii_whitespace(&raw_title)
-    }
-
-    pub fn document_title_element_for_document(
-        &self,
-        document_node_id: NativeNodeId,
-    ) -> Option<NativeNodeId> {
-        let root = self.document_element_handle_for_document(document_node_id)?;
-        if self.is_svg_svg_element(root) {
-            return self.find_child(root, |handle| self.is_svg_title_element(handle));
-        }
-        self.find_first_html_element_in_tree_order(root, "title")
-    }
-
-    pub fn document_title_setter_target_for_document(
-        &self,
-        document_node_id: NativeNodeId,
-    ) -> Option<DocumentTitleSetterTarget> {
-        let root = self.document_element_handle_for_document(document_node_id)?;
-        if self.is_svg_svg_element(root) {
-            return Some(
-                self.find_child(root, |handle| self.is_svg_title_element(handle))
-                    .map(DocumentTitleSetterTarget::ExistingTitle)
-                    .unwrap_or(DocumentTitleSetterTarget::PrependToSvgRoot(root)),
-            );
-        }
-
-        let root_element = self.node(root).and_then(Node::as_element)?;
-        if root_element.namespace() != "http://www.w3.org/1999/xhtml" {
-            return None;
-        }
-        if let Some(title) = self.find_first_html_element_in_tree_order(root, "title") {
-            return Some(DocumentTitleSetterTarget::ExistingTitle(title));
-        }
-        if !root_element.is_html_element("html") {
-            return None;
-        }
-        let head = self.find_child(root, |handle| {
-            self.node(handle)
-                .is_some_and(|node| node.is_html_element_named("head"))
-        })?;
-        Some(DocumentTitleSetterTarget::AppendToHtmlHead(head))
-    }
-
-    /// Returns the first HTML `<title>` element found in tree order under the
-    /// document element. Spec: HTML §"the title element of the document".
-    pub fn first_html_title_in_tree_order(&self) -> Option<NativeNodeId> {
-        self.first_html_title_in_tree_order_for_document(self.document_node_id)
-    }
-
-    pub fn first_html_title_in_tree_order_for_document(
-        &self,
-        document_node_id: NativeNodeId,
-    ) -> Option<NativeNodeId> {
-        let root = self.document_element_handle_for_document(document_node_id)?;
-        self.find_first_html_element_in_tree_order(root, "title")
-    }
-
-    fn find_first_html_element_in_tree_order(
-        &self,
-        root: NativeNodeId,
-        local_name: &str,
-    ) -> Option<NativeNodeId> {
-        let mut stack = vec![root];
-        while let Some(node_id) = stack.pop() {
-            if self
-                .node(node_id)
-                .and_then(Node::as_element)
-                .is_some_and(|element| element.is_html_element(local_name))
-            {
-                return Some(node_id);
-            }
-            let mut child = self.last_child(node_id);
-            while let Some(child_id) = child {
-                child = self.previous_sibling(child_id);
-                stack.push(child_id);
-            }
-        }
-        None
-    }
-
-    fn is_svg_svg_element(&self, handle: NativeNodeId) -> bool {
-        self.node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.namespace() == "http://www.w3.org/2000/svg" && element.local_name() == "svg"
-            })
-    }
-
-    fn is_svg_title_element(&self, handle: NativeNodeId) -> bool {
-        self.node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.namespace() == "http://www.w3.org/2000/svg"
-                    && element.local_name() == "title"
-            })
-    }
-
     pub fn child_text_content(&self, handle: NativeNodeId) -> String {
+        self.child_text_runs(handle).collect()
+    }
+
+    fn child_text_runs(&self, handle: NativeNodeId) -> impl Iterator<Item = &str> {
         self.child_ids(handle)
             .filter_map(|child| match self.node(child)?.data() {
                 NodeData::Text(text) => Some(text.data()),
                 NodeData::CDataSection(cdata) => Some(cdata.data()),
                 _ => None,
-            })
-            .fold(String::new(), |mut value, text| {
-                value.push_str(text);
-                value
             })
     }
 
@@ -985,26 +910,6 @@ impl NativeDom {
             .map(Node::wrapper_prototype_name)
             .unwrap_or("Node")
     }
-}
-
-fn strip_and_collapse_html_ascii_whitespace(value: &str) -> String {
-    let mut result = String::with_capacity(value.len());
-    let mut pending_space = false;
-    for character in value.chars() {
-        if matches!(
-            character,
-            '\u{0009}' | '\u{000A}' | '\u{000C}' | '\u{000D}' | ' '
-        ) {
-            pending_space = !result.is_empty();
-        } else {
-            if pending_space {
-                result.push(' ');
-                pending_space = false;
-            }
-            result.push(character);
-        }
-    }
-    result
 }
 
 fn split_qualified_name(qualified_name: &str) -> Option<(Option<&str>, &str)> {
@@ -1191,17 +1096,17 @@ mod tests {
         );
         assert!(size_of::<InlineStyleAttribute>() <= 48);
         assert!(
-            size_of::<Element>() <= 40,
+            size_of::<Element>() <= 32,
             "Element common record grew to {} bytes",
             size_of::<Element>()
         );
         assert!(
-            size_of::<NodeData>() <= 56,
+            size_of::<NodeData>() <= 40,
             "NodeData grew to {} bytes",
             size_of::<NodeData>()
         );
         assert!(
-            size_of::<Node>() <= 88,
+            size_of::<Node>() <= 80,
             "Node grew to {} bytes",
             size_of::<Node>()
         );
@@ -1359,6 +1264,20 @@ mod tests {
             svg_dom.document_title_setter_target_for_document(svg_document),
             Some(DocumentTitleSetterTarget::ExistingTitle(direct_title))
         );
+
+        let cdata = svg_dom.create_cdata_section(" and  CDATA");
+        assert!(svg_dom.append_child(direct_title, cdata));
+        assert_eq!(svg_dom.document_title(), "svg title and CDATA");
+        svg_dom
+            .node_mut(cdata)
+            .unwrap()
+            .data_mut()
+            .as_cdata_section_mut()
+            .unwrap()
+            .set_data(" changed ");
+        assert_eq!(svg_dom.document_title(), "svg title changed");
+        assert!(svg_dom.append_child(nested, direct_title));
+        assert_eq!(svg_dom.document_title(), "");
 
         let mut xml_dom = NativeDom::new_xml(test_url());
         let xml_document = xml_dom.document_node_id();
@@ -1704,6 +1623,38 @@ mod tests {
     }
 
     #[test]
+    fn fragment_insertion_preserves_parser_owners_and_normalizes_nested_radios() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let form = host.create_element("form");
+        let radio = |host: &mut DomHost| {
+            let input = host.create_element("input");
+            host.set_attribute(input, "type", "radio");
+            host.set_attribute(input, "name", "choice");
+            host.set_checked_state(input, true);
+            input
+        };
+        let previous = radio(&mut host);
+        host.append_child(form, previous);
+        let fragment = host.create_document_fragment();
+        let group = host.create_element("div");
+        let incoming = radio(&mut host);
+        host.append_child(group, incoming);
+        host.append_child(fragment, group);
+
+        // An owner in a different fragment root moves with its control.
+        let parser_form = host.create_element("form");
+        let external = host.create_element("input");
+        host.append_child(fragment, parser_form);
+        host.append_child(fragment, external);
+        assert!(host.associate_parser_form_owner(external, parser_form));
+        assert!(host.append_child(form, fragment));
+        assert_eq!(host.form_control_owner(external), Some(parser_form));
+        assert_eq!(host.form_control_owner(incoming), Some(form));
+        assert!(host.node(incoming).unwrap().as_element().unwrap().checked());
+        assert!(!host.node(previous).unwrap().as_element().unwrap().checked());
+    }
+
+    #[test]
     fn parser_form_owner_resets_when_the_control_moves_without_its_owner() {
         let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
         host.reset_html_document_shell();
@@ -1991,6 +1942,7 @@ mod tests {
         let document = host.document_node_id();
         let parent_select = host.create_element("select");
         let child_select = host.create_element("select");
+        assert_eq!(host.dom().select_option_count(child_select), 0);
         assert!(host.append_child(document, parent_select));
         assert!(host.append_child(parent_select, child_select));
 
@@ -2025,12 +1977,55 @@ mod tests {
         assert!(host.append_child(optgroup, nested_optgroup));
         assert!(host.append_child(nested_optgroup, nested_optgroup_option));
 
+        let selectedcontent = host.create_element("selectedcontent");
+        let cloned_optgroup = host.create_element("optgroup");
+        let cloned_option = host.create_element("option");
+        assert!(host.set_attribute(div_option, "selected", ""));
+        assert!(host.set_attribute(cloned_option, "selected", ""));
+        assert!(host.append_child(child_select, selectedcontent));
+        assert!(host.append_child(selectedcontent, cloned_optgroup));
+        assert!(host.append_child(cloned_optgroup, cloned_option));
+        assert_eq!(host.optgroup_nearest_ancestor_select(cloned_optgroup), None);
+        assert_eq!(
+            host.select_selected_option_elements(child_select),
+            [div_option]
+        );
+
+        let foreign_selectedcontent = host
+            .create_element_ns(Some("urn:selectedcontent-test"), "selectedcontent")
+            .unwrap();
+        let foreign_wrapper_option = host.create_element("option");
+        assert!(host.append_child(child_select, foreign_selectedcontent));
+        assert!(host.append_child(foreign_selectedcontent, foreign_wrapper_option));
+
         assert!(host.select_option_elements(parent_select).is_empty());
+        assert_eq!(host.dom().select_options(div).next(), None);
+        assert_eq!(
+            host.dom().select_options(child_select).nth(1),
+            Some(div_option)
+        );
+        assert_eq!(
+            host.dom().select_options(child_select).nth(3),
+            Some(foreign_wrapper_option)
+        );
+        assert_eq!(host.dom().select_options(child_select).nth(4), None);
+        assert_eq!(host.dom().select_option_count(parent_select), 0);
+        assert_eq!(host.dom().select_option_count(child_select), 4);
         assert_eq!(
             host.select_option_elements(child_select),
-            vec![normal_option, div_option, optgroup_option]
+            vec![
+                normal_option,
+                div_option,
+                optgroup_option,
+                foreign_wrapper_option
+            ]
         );
-        for option in [normal_option, div_option, optgroup_option] {
+        for option in [
+            normal_option,
+            div_option,
+            optgroup_option,
+            foreign_wrapper_option,
+        ] {
             assert_eq!(
                 host.option_nearest_ancestor_select(option),
                 Some(child_select)
@@ -2041,6 +2036,7 @@ mod tests {
             hr_option,
             datalist_option,
             nested_optgroup_option,
+            cloned_option,
         ] {
             assert_eq!(host.option_nearest_ancestor_select(option), None);
         }
@@ -2105,6 +2101,61 @@ mod tests {
             host.select_selected_option_elements(fragment_select),
             vec![fragment_second]
         );
+    }
+
+    #[test]
+    fn manual_slot_reassignment_signals_both_roots_without_distributing_foreign_nodes() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let mut make_slot = || {
+            let parent = host.create_element("section");
+            let mut init = ShadowRootInit::new("open");
+            init.set_slot_assignment("manual");
+            let root = host.attach_shadow_root_with_init(parent, init).unwrap();
+            let slot = host.create_element("slot");
+            assert!(host.append_child(root, slot));
+            (parent, slot)
+        };
+        let (first_host, first) = make_slot();
+        let (second_host, second) = make_slot();
+        let node = host.create_text_node("text");
+        assert!(host.append_child(first_host, node));
+        host.assign_nodes_to_slot(first, vec![node]);
+        assert_eq!(host.assigned_slot_for_node(node), Some(first));
+
+        let moved = host.assign_nodes_to_slot(second, vec![node]);
+        let slots = moved.slots();
+        assert_eq!(slots.changed_slots().len(), 2);
+        assert!(slots.changed_slots().contains(&first));
+        assert!(slots.changed_slots().contains(&second));
+        assert_eq!(slots.assignment_changes().len(), 1);
+        assert_eq!(slots.assignment_changes()[0].slot(), first);
+        assert_eq!(host.assigned_slot_for_node(node), None);
+        assert!(
+            host.assigned_nodes_for_slot_with_options(second, false)
+                .is_empty()
+        );
+
+        let repeated = host.assign_nodes_to_slot(second, vec![node, node]);
+        assert!(repeated.slots().changed_slots().is_empty());
+        assert!(host.append_child(second_host, node));
+        assert_eq!(host.assigned_slot_for_node(node), Some(second));
+    }
+
+    #[test]
+    fn manual_lists_do_not_signal_detached_or_named_slots() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let node = host.create_element("span");
+        let slot = host.create_element("slot");
+        let detached = host.assign_nodes_to_slot(slot, vec![node]);
+        assert!(detached.slots().changed_slots().is_empty());
+
+        let parent = host.create_element("div");
+        let root = host.attach_shadow_root(parent, "open").unwrap();
+        assert!(host.append_child(root, slot));
+        assert!(host.append_child(parent, node));
+        let cleared = host.assign_nodes_to_slot(slot, Vec::new());
+        assert!(cleared.slots().changed_slots().is_empty());
+        assert_eq!(host.assigned_slot_for_node(node), Some(slot));
     }
 
     #[test]

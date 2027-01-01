@@ -200,7 +200,9 @@ impl BrowserResourceRuntimeOwner {
             .worker_threads(1)
             .max_blocking_threads(crate::tokio_blocking_budget::tokio_blocking_thread_budget())
             .thread_name("moli-resources")
-            .enable_all()
+            // libcurl polls the sockets. Resource futures need timers and
+            // channel wakeups, not a second I/O driver per browser context.
+            .enable_time()
             .build()
             .context("failed to initialize browser resource executor")?;
         let task_runner = crate::network::RendererResourceTaskRunner::from_tokio_handle(

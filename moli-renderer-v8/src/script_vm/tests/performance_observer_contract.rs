@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn observer_take_records_preserves_enqueue_order_for_backdated_measurements() {
+    let mut vm = new_parsed_test_vm(
+        "https://observer-drain-entry-order.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const observer = new PerformanceObserver(() => {});
+  observer.observe({entryTypes: ['mark', 'measure']});
+  const mark = performance.mark('queued-first', {startTime: 7});
+  const measure = performance.measure('queued-second', {start: 0, end: 4});
+  const entries = observer.takeRecords();
+  const pending = observer.takeRecords().length;
+  observer.disconnect();
+  const timeline = performance.getEntries().filter(e => e === mark || e === measure);
+  return [
+    entries.length, entries[0] === mark, entries[1] === measure, pending,
+    timeline[0] === measure, timeline[1] === mark,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("distinguish observation order from timeline order");
+    assert_eq!(result, "2|true|true|0|true|true");
+}
+
+#[test]
 fn performance_observer_drop_reporting_preserves_flags_and_callback_realms() {
     let mut vm = new_storage_page_task_executor_test_vm("https://observer-drops.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
@@ -28,6 +57,73 @@ fn performance_observer_drop_reporting_preserves_flags_and_callback_realms() {
 }
 
 #[test]
+fn supported_entry_types_is_a_frozen_same_object_attribute_per_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://performance-supported-entry-types-frozen.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const key = 'supportedEntryTypes';
+  for (const realm of [window, child]) {
+    const C = realm.PerformanceObserver;
+    const d = Object.getOwnPropertyDescriptor(C, key);
+    if (!d.enumerable || !d.configurable || d.set !== undefined || typeof d.get !== 'function')
+      return 'descriptor';
+    if (d.get.name !== 'get supportedEntryTypes' || d.get.length !== 0) return 'getter';
+    const types = C[key];
+    if (!Array.isArray(types) || !Object.isFrozen(types) || types !== C[key]) return 'identity';
+    if (Object.getPrototypeOf(types) !== realm.Array.prototype) return 'array realm';
+    if (d.get.call(null) !== types) return 'static getter';
+    if (Reflect.set(C, key, []) || Reflect.set(types, 0, 'changed')) return 'writable';
+    if (!types.includes('mark') || !types.includes('measure')) return 'entries';
+  }
+  return child.PerformanceObserver[key] !== PerformanceObserver[key] ? 'ok' : 'shared array';
+})()
+"##,
+        )
+        .expect("expose supported entry types as a frozen observer attribute");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn borrowed_performance_entry_lists_preserve_delivery_order_and_filters() {
+    let mut vm = new_storage_test_vm("https://observer-batch.test/");
+    vm.eval(
+        r###"
+        globalThis.observer = new PerformanceObserver(list => {
+            globalThis.batch = list;
+        });
+        observer.observe({entryTypes: ['mark', 'measure']});
+        performance.mark('sample', {startTime: 1});
+        performance.measure('sample', {start: 2, duration: 3});
+        void 0;
+    "###,
+    )
+    .unwrap();
+    let result = vm
+        .eval(
+            r#"(() => {
+        observer.disconnect();
+        performance.clearMeasures();
+        performance.clearMarks();
+        const proto = Object.getPrototypeOf(batch);
+        const entries = proto.getEntries.call(batch);
+        if (entries.length !== 2 || entries[0] !== batch.getEntries()[0]) return 'batch';
+        if (proto.getEntriesByType.call(batch, 'measure')[0] !== entries[1]) return 'measure';
+        if (proto.getEntriesByName.call(batch, 'sample', 'mark')[0] !== entries[0]) return 'mark';
+        if (proto.getEntriesByName.call(batch, 'sample').length !== 2) return 'name';
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn performance_observer_delivery_follows_registration_order_after_reobserve() {
     let mut vm = new_storage_test_vm("https://performance-observer-registration-order.test/");
     let source = format!(
@@ -39,6 +135,35 @@ fn performance_observer_delivery_follows_registration_order_after_reobserve() {
         vm.eval("JSON.stringify(__registrationOrder)").unwrap(),
         r#"["second:initial","first:initial","first:reobserved","second:reobserved"]"#,
     );
+}
+
+#[test]
+fn borrowed_performance_observers_drain_and_disconnect_the_same_queue() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const observer = new PerformanceObserver(() => {});
+        const proto = Object.getPrototypeOf(observer);
+        proto.observe.call(observer, {type: 'mark'});
+        performance.mark('first');
+        const batch = observer.takeRecords();
+        if (batch.length !== 1 || batch[0].name !== 'first') return 'registration';
+        if (proto.takeRecords.call(observer).length !== 0) return 'duplicate';
+        performance.mark('second');
+        if (proto.takeRecords.call(observer)[0].name !== 'second') return 'drain';
+        proto.disconnect.call(observer);
+        performance.mark('ignored');
+        if (observer.takeRecords().length !== 0) return 'disconnect';
+        observer.observe({type: 'mark'});
+        performance.mark('third');
+        if (proto.takeRecords.call(observer)[0].name !== 'third') return 'reobserve';
+        observer.disconnect();
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]

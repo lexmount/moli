@@ -15,7 +15,7 @@ mod surface;
 pub(super) use install::{build_location_constructor_template, install_location_runtime_state};
 pub(super) use navigation::{
     is_same_document_fragment_navigation, resolve_location_navigation_target,
-    urls_equal_ignoring_fragment, urls_refer_to_same_document,
+    urls_refer_to_same_document,
 };
 pub(super) use slots::{location_href_slot, sync_location_object};
 pub(crate) use surface::sync_global_location_runtime_state;

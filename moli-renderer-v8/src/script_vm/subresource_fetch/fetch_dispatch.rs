@@ -8,7 +8,7 @@ impl ScriptVm {
         request_url: Url,
         request_method: String,
         request_headers: moli_fetch::RequestHeaders,
-        request_body: Option<String>,
+        request_body: Option<moli_fetch::RequestBody>,
         response_status_text: Option<String>,
         skip_fetch_security_validation: bool,
         network_error_text: Option<String>,
@@ -81,7 +81,6 @@ impl ScriptVm {
                 .with_network_metadata(response.network_metadata.clone())
                 .with_network_request_headers(network_request_headers)
                 .with_request_initiator_type(SubresourceRequestInitiatorType::Script)
-                .with_request_body_bytes(pending.info.request_body_bytes.clone())
                 .with_load_metadata(pending.info.load_metadata);
                 if let Some(status_text) = response_status_text.as_deref() {
                     network_record = network_record.with_response_status_text(status_text);
@@ -106,7 +105,6 @@ impl ScriptVm {
                     error_text.to_owned(),
                 )
                 .with_request_initiator_type(SubresourceRequestInitiatorType::Script)
-                .with_request_body_bytes(pending.info.request_body_bytes.clone())
                 .with_load_metadata(pending.info.load_metadata);
                 if let Some(handle) = pending.info.network_request_handle {
                     network_record = network_record.with_request_handle(handle);
@@ -132,7 +130,7 @@ impl ScriptVm {
         request_url: Url,
         request_method: String,
         request_headers: moli_fetch::RequestHeaders,
-        request_body: Option<String>,
+        request_body: Option<moli_fetch::RequestBody>,
         response_status_text: Option<String>,
         skip_fetch_security_validation: bool,
         network_error_text: Option<String>,
@@ -372,7 +370,7 @@ impl ScriptVm {
         request_url: Url,
         request_method: String,
         request_headers: moli_fetch::RequestHeaders,
-        request_body: Option<String>,
+        request_body: Option<moli_fetch::RequestBody>,
         response_status_text: Option<String>,
         skip_fetch_security_validation: bool,
         response_filter: Option<AsyncSubresourceFetchResponseFilter>,
@@ -399,7 +397,7 @@ impl ScriptVm {
         request_url: Url,
         request_method: String,
         request_headers: moli_fetch::RequestHeaders,
-        request_body: Option<String>,
+        request_body: Option<moli_fetch::RequestBody>,
         response_status_text: Option<String>,
         skip_fetch_security_validation: bool,
         response_filter: Option<AsyncSubresourceFetchResponseFilter>,
@@ -427,7 +425,7 @@ impl ScriptVm {
         request_url: Url,
         request_method: String,
         request_headers: moli_fetch::RequestHeaders,
-        request_body: Option<String>,
+        request_body: Option<moli_fetch::RequestBody>,
         response_status_text: Option<String>,
         skip_fetch_security_validation: bool,
         response_filter: Option<AsyncSubresourceFetchResponseFilter>,
@@ -475,7 +473,7 @@ impl ScriptVm {
                 &pending.info.url,
                 &pending.info.method,
                 pending.info.request_headers.clone(),
-                pending.info.request_body_bytes.clone(),
+                pending.info.request_body.clone(),
             );
             match super::intercepted_redirects::follow_intercepted_redirect(
                 request,
@@ -691,7 +689,6 @@ impl ScriptVm {
                             crate::network_host::ABORTED_ERROR_TEXT.to_owned(),
                         )
                         .with_request_initiator_type(request_initiator_type)
-                        .with_request_body_bytes(pending.info.request_body_bytes.clone())
                         .with_load_metadata(pending.info.load_metadata)
                     } else {
                         crate::types::SubresourceNetworkRecord::success_with_body(
@@ -721,7 +718,6 @@ impl ScriptVm {
                             response.network_request_headers().map(|headers| headers.to_vec()),
                         )
                         .with_request_initiator_type(request_initiator_type)
-                        .with_request_body_bytes(pending.info.request_body_bytes.clone())
                         .with_load_metadata(pending.info.load_metadata)
                     });
                     if !opaque_response_blocked
@@ -776,6 +772,13 @@ impl ScriptVm {
                                 pending.load.request_client().web_security_disabled(),
                             );
                     }
+                    let image_readback = || crate::native_bridge::CanvasReadback::for_fetch(
+                        &pending.info.url,
+                        &observable_response,
+                        &pending.request_origin,
+                        metadata.response_type,
+                        pending.load.request_client().web_security_disabled(),
+                    );
                     let continuation_started =
                         moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
                     match pending.continuation {
@@ -806,7 +809,7 @@ impl ScriptVm {
                                     status_text,
                                 );
                             }
-                            resolver.resolve(scope, response_obj.into());
+                            let _ = moli_v8_util::js::pending::resolve(scope, resolver, response_obj.into());
                         }
                         PendingSubresourceContinuation::Xhr { xhr, initiator_url, .. } => {
                             crate::context_bootstrap::record_resource_performance_entry(
@@ -851,10 +854,7 @@ impl ScriptVm {
                                 ImageSubresourceTerminal::Response {
                                     response: &observable_response,
                                     encoded,
-                                    readable: metadata.response_type.is_readable()
-                                        && (pending.request_origin.same_origin_url(&pending.info.url)
-                                            || (pending.info.url.scheme() == "file"
-                                                && pending.load.request_client().web_security_disabled())),
+                                    readback: image_readback(),
                                 },
                             )
                         }
@@ -941,15 +941,8 @@ impl ScriptVm {
                                     crate::context_bootstrap::record_resource_performance_entry(scope, entry);
                                     if let Some(identity) = identity {
                                         let descriptor = crate::network_host::image_response_descriptor_from_parkable(
-                                            &observable_response, &encoded.payload,
-                                        ).map(|descriptor| {
-                                            descriptor.with_canvas_readback(
-                                                &pending.info.url,
-                                                &observable_response,
-                                                metadata.response_type.is_readable()
-                                                    && pending.request_origin.same_origin_url(&pending.info.url),
-                                            )
-                                        });
+                                            &observable_response, &encoded.payload, image_readback(),
+                                        );
                                         let _ = context_host
                                             .borrow_mut()
                                             .complete_stylesheet_css_image_response(
@@ -1008,6 +1001,7 @@ impl ScriptVm {
                         pending.info.resource_type,
                         network_error_text.to_owned(),
                     )
+                    .with_load_metadata(pending.info.load_metadata)
                     .with_request_initiator_type(request_initiator_type));
                     if let Some(handle) = pending.info.network_request_handle {
                         network_record = network_record.with_request_handle(handle);
@@ -1035,7 +1029,7 @@ impl ScriptVm {
                             let exception = v8_string(scope, &error_text)
                                 .map(|message| v8::Exception::type_error(scope, message))
                                 .unwrap_or_else(|| v8::undefined(scope).into());
-                            resolver.reject(scope, exception);
+                            let _ = moli_v8_util::js::pending::reject(scope, resolver, exception);
                         }
                         PendingSubresourceContinuation::Xhr { xhr, .. } => {
                             let xhr = v8::Local::new(scope, &xhr);

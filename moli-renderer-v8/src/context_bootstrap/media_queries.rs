@@ -17,11 +17,12 @@ pub(in crate::context_bootstrap) use self::events::dispatch_media_query_list_eve
 #[cfg(feature = "devtools")]
 pub(crate) use self::events::simple_event_target_inspector_listener_snapshots;
 pub(crate) use self::events::{
-    ResolvedSimpleEventTarget, dispatch_simple_event_target_event,
+    ResolvedSimpleEventTarget, SimpleEventListenerRegistry, dispatch_simple_event_target_event,
     dispatch_simple_event_target_event_collecting_errors,
     dispatch_simple_event_target_event_with_ancestors,
-    dispatch_simple_event_target_event_with_checkpoint, initialize_simple_event_target,
-    install_simple_event_target_handlers, simple_event_target_handler_getter_callback,
+    dispatch_simple_event_target_event_with_checkpoint, initialize_fresh_event_target,
+    initialize_simple_event_target, install_simple_event_target_handlers,
+    invoke_simple_event_target_phase, simple_event_target_handler_getter_callback,
     simple_event_target_handler_setter_callback, simple_object_event_listeners_snapshot,
     simple_object_event_set_handler, simple_object_has_event_listeners,
 };

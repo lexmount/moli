@@ -5,6 +5,8 @@ mod dispatch;
 mod text;
 mod values;
 
+pub(super) const SELECTION_WRAPPER_INTERNAL_FIELD_COUNT: usize = 2;
+
 pub(super) use composed::selection_composed_boundary_order;
 pub(super) use dispatch::{boundary_order, selection_dispatch_change};
 pub(super) use text::{first_text_descendant, last_text_descendant, text_length};
@@ -17,5 +19,4 @@ pub(super) use values::{
     selection_owner_document, selection_range, selection_range_belongs_to_document,
     selection_range_update_states, selection_set_collapsed, selection_spans_dom_roots,
     selection_store, selection_store_with_composed_boundaries, selection_sync_associated_range,
-    selection_update_composed_boundaries_for_child_removal,
 };

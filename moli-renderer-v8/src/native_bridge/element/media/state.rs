@@ -138,14 +138,42 @@ pub(in crate::native_bridge) fn media_volume_setter_function<'s>(
         return;
     }
     let runtime = unsafe { &mut *runtime_ptr };
-    let previous = runtime
+    if runtime.set_media_volume(handle, number) {
+        runtime.queue_media_volume_change(scope, handle);
+    }
+    rv.set_undefined();
+}
+
+pub(in crate::native_bridge) fn media_preserves_pitch_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) =
+        html_media_element_getter_receiver(scope, args.this(), "preservesPitch")
+    else {
+        return;
+    };
+    let value = unsafe { &*runtime_ptr }
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .map(Element::media_volume);
-    if runtime.set_media_volume(handle, number) && previous != Some(number) {
-        runtime.queue_media_volume_change(scope, handle);
-    }
+        .is_none_or(Element::media_preserves_pitch);
+    rv.set_bool(value);
+}
+
+pub(in crate::native_bridge) fn media_preserves_pitch_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) =
+        html_media_element_setter_receiver(scope, args.this(), "preservesPitch")
+    else {
+        return;
+    };
+    unsafe { &mut *runtime_ptr }
+        .set_media_preserves_pitch(handle, args.get(0).boolean_value(scope));
     rv.set_undefined();
 }
 
@@ -187,6 +215,47 @@ pub(in crate::native_bridge) fn media_muted_setter_function<'s>(
     rv.set_undefined();
 }
 
+pub(in crate::native_bridge) fn media_default_playback_rate_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) =
+        html_media_element_getter_receiver(scope, args.this(), "defaultPlaybackRate")
+    else {
+        rv.set(v8::Number::new(scope, 1.0).into());
+        return;
+    };
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .map(Element::media_default_playback_rate)
+        .unwrap_or(1.0);
+    rv.set(v8::Number::new(scope, value).into());
+}
+
+pub(in crate::native_bridge) fn media_default_playback_rate_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) =
+        html_media_element_setter_receiver(scope, args.this(), "defaultPlaybackRate")
+    else {
+        rv.set_undefined();
+        return;
+    };
+    let Some(number) = media_double_value(scope, args.get(0), "defaultPlaybackRate") else {
+        return;
+    };
+    let runtime = unsafe { &mut *runtime_ptr };
+    if runtime.set_media_default_playback_rate(handle, number) {
+        runtime.queue_media_rate_change(scope, handle);
+    }
+    rv.set_undefined();
+}
+
 pub(in crate::native_bridge) fn media_playback_rate_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -221,13 +290,16 @@ pub(in crate::native_bridge) fn media_playback_rate_setter_function<'s>(
     let Some(number) = media_double_value(scope, args.get(0), "playbackRate") else {
         return;
     };
-    let _ = unsafe { &mut *runtime_ptr }.set_media_playback_rate(handle, number);
+    let runtime = unsafe { &mut *runtime_ptr };
+    if runtime.set_media_playback_rate(handle, number) {
+        runtime.queue_media_rate_change(scope, handle);
+    }
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64"
     ))]
-    unsafe { &mut *runtime_ptr }.update_video_clock(scope, handle);
+    runtime.update_video_clock(scope, handle);
     rv.set_undefined();
 }
 
@@ -366,15 +438,16 @@ fn schedule_media_seek_completion(
     }
 }
 
-pub(crate) fn dispatch_media_volume_change(
+pub(crate) fn dispatch_media_state_change(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut crate::native_bridge::PageScriptHost,
     handle: DomHandle,
+    event_type: &'static str,
 ) -> bool {
     if !media_element_is_current_event_target(unsafe { &*runtime_ptr }, handle) {
         return false;
     }
-    let Some(event) = construct_simple_event(scope, "volumechange", false, false, false) else {
+    let Some(event) = construct_simple_event(scope, event_type, false, false, false) else {
         return false;
     };
     let _ = dispatch_public_event(scope, runtime_ptr, handle, event);

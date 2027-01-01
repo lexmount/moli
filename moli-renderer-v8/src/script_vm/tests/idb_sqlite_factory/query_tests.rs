@@ -1,6 +1,46 @@
 use super::*;
 
 #[tokio::test]
+async fn borrowed_index_cursors_retain_the_request_and_both_keys() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    run(
+        &mut page,
+        &loader,
+        r#"
+        globalThis.db = await open('position',1,db => {
+            const store = db.createObjectStore('rows');
+            store.createIndex('group','g');
+            store.put({g:'first'}, 41);
+        });
+        const tx = db.transaction('rows');
+        globalThis.idx = tx.objectStore('rows').index('group');
+        globalThis.req = idx.openCursor(null,'prev');
+        globalThis.cursor = await result(req);
+        await complete(tx);
+        return true;
+    "#,
+    )
+    .await;
+    page.eval(
+        r#"
+        const proto = Object.getPrototypeOf(cursor);
+    "#,
+    )
+    .unwrap();
+    let result = run(&mut page, &loader, r#"
+        if (Reflect.get(proto, 'source', cursor) !== idx || Reflect.get(proto, 'request', cursor) !== req || Reflect.get(proto, 'direction', cursor) !== 'prev') return 'origin';
+        if (Reflect.get(proto, 'key', cursor) !== 'first' || Reflect.get(proto, 'primaryKey', cursor) !== 41 || Reflect.get(proto, 'value', cursor) !== cursor.value) return 'position';
+        try { proto.continue.call(cursor); return 'continued'; }
+        catch (e) { if (e.name !== 'TransactionInactiveError') throw e; }
+        db.close();
+        return true;
+    "#).await;
+    assert_eq!(result, "true");
+}
+
+#[tokio::test]
 async fn idb_sqlite_get_all_batches_preserve_web_index_records_keys_and_request_order() {
     let manager = manager(None);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
@@ -52,4 +92,41 @@ async fn idb_sqlite_get_all_batches_preserve_web_index_records_keys_and_request_
     );
     drop(page);
     manager.lock().shutdown_sqlite().unwrap();
+}
+
+#[tokio::test]
+async fn borrowed_index_records_reuse_both_key_caches_and_the_value() {
+    let manager = manager(None);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = page(&manager, &loader);
+    run(
+        &mut page,
+        &loader,
+        r#"
+        globalThis.db = await open('records',1,db => {
+            const store = db.createObjectStore('items');
+            store.createIndex('pair', ['group','sub']);
+            store.put({group:'a',sub:3}, ['key',17]);
+        });
+        const tx = db.transaction('items');
+        [globalThis.record] = await result(tx.objectStore('items').index('pair').getAllRecords());
+        await complete(tx);
+        return true;
+    "#,
+    )
+    .await;
+    page.eval(
+        r#"
+        const proto = Object.getPrototypeOf(record);
+    "#,
+    )
+    .unwrap();
+    let result = run(&mut page, &loader, r#"
+        if (Reflect.get(proto, 'key', record).join() !== 'a,3' || Reflect.get(proto, 'primaryKey', record).join() !== 'key,17') return 'keys';
+        if (Reflect.get(proto, 'key', record) !== record.key || record.primaryKey !== Reflect.get(proto, 'primaryKey', record)) return 'cache';
+        if (Reflect.get(proto, 'value', record) !== record.value || Reflect.get(proto, 'value', record).sub !== 3) return 'value';
+        db.close();
+        return true;
+    "#).await;
+    assert_eq!(result, "true");
 }

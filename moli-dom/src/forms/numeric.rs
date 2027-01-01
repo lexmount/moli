@@ -8,16 +8,20 @@ use moli_html_input_temporal::{
 use moli_html_input_type::InputType;
 
 pub fn is_valid_number_input_value(value: &str) -> bool {
-    if value.is_empty() {
-        return true;
-    }
+    value.is_empty() || parse_number_input_value(value).is_some()
+}
+
+pub(super) fn parse_number_input_value(value: &str) -> Option<f64> {
     if value.starts_with('+')
         || value.ends_with('.')
-        || value.chars().any(|ch| ch.is_ascii_whitespace())
+        || value.bytes().any(|byte| byte.is_ascii_whitespace())
     {
-        return false;
+        return None;
     }
-    value.parse::<f64>().is_ok_and(f64::is_finite)
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -264,6 +268,14 @@ pub fn input_range_underflow(
         .is_some_and(|min| value < min)
 }
 
+// Range value sanitization and validity checks must use the same upper
+// bound, including when the declared maximum is below the minimum.
+pub(super) fn range_maximum(minimum: f64, max: Option<&str>) -> f64 {
+    max.and_then(parse_number_input_value)
+        .unwrap_or(100.0)
+        .max(minimum)
+}
+
 pub fn input_range_overflow(
     input_type: InputType,
     value: f64,
@@ -272,6 +284,10 @@ pub fn input_range_overflow(
 ) -> bool {
     if let Some((min, max)) = reversed_time_range(input_type, min, max) {
         return value > max && value < min;
+    }
+    if input_type == InputType::Range {
+        let minimum = min.and_then(parse_number_input_value).unwrap_or(0.0);
+        return value > range_maximum(minimum, max);
     }
     max.and_then(|max| parse_input_numeric_value(input_type, max))
         .is_some_and(|max| value > max)
@@ -573,19 +589,15 @@ fn parse_decimal_number(value: &str) -> Option<DecimalNumber> {
     if integer.is_empty() && fraction.is_empty() {
         return None;
     }
-    if !integer.bytes().all(|byte| byte.is_ascii_digit())
-        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
+    let mut coefficient = 0_i128;
+    for digit in integer.bytes().chain(fraction.bytes()) {
+        if !digit.is_ascii_digit() {
+            return None;
+        }
+        coefficient = coefficient
+            .checked_mul(10)?
+            .checked_add(i128::from(digit - b'0'))?;
     }
-
-    let digits = format!("{integer}{fraction}");
-    let digits = digits.trim_start_matches('0');
-    let mut coefficient = if digits.is_empty() {
-        0
-    } else {
-        digits.parse::<i128>().ok()?
-    };
     if negative {
         coefficient = -coefficient;
     }

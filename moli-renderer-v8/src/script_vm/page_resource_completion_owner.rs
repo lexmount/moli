@@ -22,6 +22,14 @@ impl ScriptVm {
         expected: RendererPageResourceCompletionOwner,
     ) -> Option<RendererPageResourceCompletionOwner> {
         match expected.local_owner() {
+            RendererPageResourceCompletionLocalOwner::Stylesheet(owner)
+            | RendererPageResourceCompletionLocalOwner::CssImageDecode(owner) => (root_document
+                == expected.root_document()
+                && self
+                    ._context_host
+                    .borrow()
+                    .document_task_owner_is_current(owner))
+            .then_some(expected),
             RendererPageResourceCompletionLocalOwner::MainDocument(_) => {
                 self.current_main_document_task_owner().map(|owner| {
                     RendererPageResourceCompletionOwner::main_document(root_document, owner)

@@ -1361,6 +1361,13 @@ async fn search_in_resource_routes_child_document_and_child_subresource_sources(
         }])
     );
 
+    // The child document is committed before its external script necessarily finishes.
+    wait_until_scheduler_message(&mut ctx, "child resource search script load", |message| {
+        message["method"] == "Page.frameStoppedLoading"
+            && message["params"]["frameId"] == child_frame_id
+    })
+    .await;
+
     ctx.process_async(json!({
         "id": 24,
         "method": "Page.searchInResource",

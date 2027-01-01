@@ -125,11 +125,8 @@ impl MessagePortRealmBinding {
 }
 
 #[derive(WebApiObject)]
-#[webapi(prototype = "Object", interface = web_api_interfaces::MessagePort)]
+#[webapi(interface = web_api_interfaces::MessagePort, require_prototype)]
 struct MessagePortObjectDeclaration<'scope> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'scope, v8::Object>,
-
     #[webapi(slot = MESSAGE_PORT_ID_SLOT)]
     port_id: v8::Local<'scope, v8::Value>,
 
@@ -152,32 +149,32 @@ struct MessagePortObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MessagePort, enumerable)]
+#[webapi(interface = web_api_interfaces::MessagePort, enumerable, signature)]
 struct MessagePortPrototypeDeclaration {
-    #[webapi(method, length = 1, callback = message_port_post_message_callback)]
+    #[webapi(method, length = 1, resolved_callback = message_port_post_message_callback)]
     post_message: (),
-    #[webapi(method, length = 0, callback = message_port_start_callback)]
+    #[webapi(method, length = 0, resolved_callback = message_port_start_callback)]
     start: (),
-    #[webapi(method, length = 0, callback = message_port_close_callback)]
+    #[webapi(method, length = 0, resolved_callback = message_port_close_callback)]
     close: (),
     #[webapi(
         accessor_property,
-        getter = message_port_onmessage_getter_callback,
-        setter = message_port_onmessage_setter_callback,
+        resolved_getter = message_port_onmessage_getter_callback,
+        resolved_setter = message_port_onmessage_setter_callback,
         enumerable
     )]
     onmessage: (),
     #[webapi(
         accessor_property,
-        getter = message_port_onmessageerror_getter_callback,
-        setter = message_port_onmessageerror_setter_callback,
+        resolved_getter = message_port_onmessageerror_getter_callback,
+        resolved_setter = message_port_onmessageerror_setter_callback,
         enumerable
     )]
     onmessageerror: (),
     #[webapi(
         accessor_property,
-        getter = message_port_onclose_getter_callback,
-        setter = message_port_onclose_setter_callback,
+        resolved_getter = message_port_onclose_getter_callback,
+        resolved_setter = message_port_onclose_setter_callback,
         enumerable
     )]
     onclose: (),
@@ -224,7 +221,11 @@ fn new_message_port_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     port_id: Option<MessagePortId>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let port = message_port_object_declaration(scope, port_id)?
+    let port_id = match port_id {
+        Some(port_id) => v8::BigInt::new_from_u64(scope, port_id).into(),
+        None => v8::undefined(scope).into(),
+    };
+    let port = MessagePortObjectDeclaration::new(port_id)
         .bind(scope)
         .ok()?;
     // Event listeners belong to the JS EventTarget, independently of the
@@ -232,22 +233,6 @@ fn new_message_port_wrapper<'s>(
     initialize_simple_event_target(scope, port);
 
     Some(port)
-}
-
-fn message_port_object_declaration<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    port_id: Option<MessagePortId>,
-) -> Option<MessagePortObjectDeclaration<'s>> {
-    let prototype = super::super::exposed_interfaces::ensure_intrinsic_interface_prototype(
-        scope,
-        "MessagePort",
-    )
-    .ok()?;
-    let port_id = match port_id {
-        Some(port_id) => v8::BigInt::new_from_u64(scope, port_id).into(),
-        None => v8::undefined(scope).into(),
-    };
-    Some(MessagePortObjectDeclaration::new(prototype, port_id))
 }
 
 pub(crate) fn message_port_id_from_object<'s>(
@@ -400,7 +385,7 @@ pub(in crate::context_bootstrap::message_ports) fn message_port_is_started<'s>(
     message_port_bool_slot(scope, port, MESSAGE_PORT_STARTED_SLOT).unwrap_or(false)
 }
 
-pub(in crate::context_bootstrap::message_ports) fn message_port_is_closed<'s>(
+fn message_port_is_closed<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     port: v8::Local<'s, v8::Object>,
 ) -> bool {
@@ -422,22 +407,27 @@ pub(crate) fn message_port_keeps_event_loop_alive<'s>(
 
 fn message_port_onmessage_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value =
-        message_port_event_handler_value(scope, args.this(), MESSAGE_PORT_ONMESSAGE_HANDLER_SLOT);
+    let value = message_port_event_handler_value(
+        scope,
+        instance.target(),
+        MESSAGE_PORT_ONMESSAGE_HANDLER_SLOT,
+    );
     rv.set(value);
 }
 
 fn message_port_onmessage_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     set_message_port_event_handler(
         scope,
-        args.this(),
+        instance.target(),
         args.get(0),
         MESSAGE_PORT_ONMESSAGE_HANDLER_SLOT,
         "message",
@@ -447,22 +437,27 @@ fn message_port_onmessage_setter_callback<'s>(
 
 fn message_port_onclose_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value =
-        message_port_event_handler_value(scope, args.this(), MESSAGE_PORT_ONCLOSE_HANDLER_SLOT);
+    let value = message_port_event_handler_value(
+        scope,
+        instance.target(),
+        MESSAGE_PORT_ONCLOSE_HANDLER_SLOT,
+    );
     rv.set(value);
 }
 
 fn message_port_onmessageerror_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let value = message_port_event_handler_value(
         scope,
-        args.this(),
+        instance.target(),
         MESSAGE_PORT_ONMESSAGEERROR_HANDLER_SLOT,
     );
     rv.set(value);
@@ -470,12 +465,13 @@ fn message_port_onmessageerror_getter_callback<'s>(
 
 fn message_port_onmessageerror_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     set_message_port_event_handler(
         scope,
-        args.this(),
+        instance.target(),
         args.get(0),
         MESSAGE_PORT_ONMESSAGEERROR_HANDLER_SLOT,
         "messageerror",
@@ -485,12 +481,13 @@ fn message_port_onmessageerror_setter_callback<'s>(
 
 fn message_port_onclose_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     set_message_port_event_handler(
         scope,
-        args.this(),
+        instance.target(),
         args.get(0),
         MESSAGE_PORT_ONCLOSE_HANDLER_SLOT,
         "close",

@@ -62,11 +62,7 @@ pub(crate) struct HostScriptScheduler {
     next_dynamic_script_position: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScriptEventKind {
-    Load,
-    Error,
-}
+pub(crate) use crate::frame_owner_model::ScriptEventKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScriptEventTask {
@@ -83,10 +79,7 @@ impl ScriptEventTask {
     }
 
     pub(crate) fn event_name(&self) -> &'static str {
-        match self.kind {
-            ScriptEventKind::Load => "load",
-            ScriptEventKind::Error => "error",
-        }
+        self.kind.event_type()
     }
 }
 
@@ -586,6 +579,15 @@ impl HostScriptScheduler {
         self.module_owner.native_module_entry_state(entry_id)
     }
 
+    pub(crate) fn fail_interrupted_module_evaluation(
+        &mut self,
+        entry_id: ModuleEntryId,
+        error: ModuleLoadError,
+    ) {
+        self.module_owner
+            .fail_interrupted_module_evaluation(entry_id, error);
+    }
+
     pub(crate) fn native_module_entry_key(&self, entry_id: ModuleEntryId) -> ModuleMapKey {
         self.module_owner.native_module_entry_key(entry_id)
     }
@@ -602,13 +604,6 @@ impl HostScriptScheduler {
         self.module_owner.native_module_source(entry_id)
     }
 
-    pub(crate) fn native_module_wasm_record_for(
-        &self,
-        module: v8::Local<'_, v8::Module>,
-    ) -> Option<WasmModuleRecord> {
-        self.module_owner.native_module_wasm_record_for(module)
-    }
-
     pub(crate) fn native_module_wasm_record(
         &self,
         entry_id: ModuleEntryId,
@@ -623,16 +618,6 @@ impl HostScriptScheduler {
     ) -> Option<v8::Local<'s, v8::Object>> {
         self.module_owner
             .native_wasm_instance_for_namespace(scope, namespace)
-    }
-
-    pub(crate) fn native_resolved_dependency_module_for(
-        &self,
-        referrer: v8::Local<'_, v8::Module>,
-        specifier: &str,
-        attributes: &crate::module_runtime::ModuleAttributesKey,
-    ) -> Option<v8::Global<v8::Module>> {
-        self.module_owner
-            .native_resolved_dependency_module_for(referrer, specifier, attributes)
     }
 
     pub(crate) fn native_module_entry_url(&self, entry_id: ModuleEntryId) -> Url {
@@ -996,7 +981,7 @@ impl HostScriptScheduler {
         kind: ScriptEventKind,
         handle: &str,
     ) -> Option<ScriptEventTask> {
-        match self.script_event_policy(handle).task_dispatch_policy(kind) {
+        match self.script_event_policy(handle).dispatch_policy(kind) {
             ScriptEventDispatchPolicy::Dispatch => Some(ScriptEventTask::new(kind, handle)),
             ScriptEventDispatchPolicy::Skip(reason) => {
                 debug!(
@@ -1038,7 +1023,7 @@ impl HostScriptScheduler {
     ) -> Option<ScriptEventTask> {
         match self
             .script_event_policy_for_script(script_kind, source_kind, Some(handle))
-            .task_dispatch_policy(event_kind)
+            .dispatch_policy(event_kind)
         {
             ScriptEventDispatchPolicy::Dispatch => Some(ScriptEventTask::new(event_kind, handle)),
             ScriptEventDispatchPolicy::Skip(reason) => {
@@ -1060,11 +1045,8 @@ impl HostScriptScheduler {
         source_kind: ScriptSourceKind,
         handle: Option<&str>,
     ) -> bool {
-        matches!(
-            self.script_event_policy_for_script(script_kind, source_kind, handle)
-                .task_dispatch_policy(event_kind),
-            ScriptEventDispatchPolicy::Dispatch
-        )
+        self.script_event_policy_for_script(script_kind, source_kind, handle)
+            .dispatches(event_kind)
     }
 
     pub(crate) fn plan_window_script_failure_report_lifecycle_work(

@@ -388,11 +388,9 @@ async fn wait_for_standalone_stylesheet_completion(
                     descriptor,
                     crate::page_task_queue::RendererPageReadyDescriptor::Networking {
                         owner:
-                            crate::page_task_queue::RendererPageNetworkingOwner::StylesheetCompletion(
-                                _
-                            ),
-                        ..
-                    }
+                            crate::page_task_queue::RendererPageNetworkingOwner::ResourceCompletion(owner),
+                    ..
+                } if owner.is_stylesheet()
                 )
             })
         {

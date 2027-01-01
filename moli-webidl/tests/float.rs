@@ -65,6 +65,14 @@ fn unrestricted_float_accepts_nonfinite_values_but_preserves_number_conversion_e
             NaN,Infinity,-Infinity,3.5e38,1e300,undefined,'1.25',true,null]) {
             assert(Object.is(convert(value),Math.fround(Number(value))),'binary32 rounding');
         }
+        const boxed = new Number(3);
+        let conversions = 0;
+        boxed[Symbol.toPrimitive] = hint => {
+            assert(hint === 'number', 'numeric hint');
+            ++conversions;
+            return -0;
+        };
+        assert(Object.is(convert(boxed), -0) && conversions === 1, 'boxed number conversion');
         for(const value of [Symbol(),1n]) {
             let error;try{convert(value);}catch(e){error=e;}
             assert(error instanceof CalleeTypeError && !(error instanceof TypeError),'callee TypeError');

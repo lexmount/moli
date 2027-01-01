@@ -340,6 +340,67 @@ fn live_document_all_obeys_legacy_named_and_indexed_semantics() {
 }
 
 #[test]
+fn document_all_keeps_its_document_and_realm_across_mutations_and_borrowed_calls() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-all.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.querySelector('iframe').contentWindow;
+  for (const [source, target] of [[window, child], [child, window]]) {
+    const p = source.HTMLAllCollection.prototype;
+    const length = Object.getOwnPropertyDescriptor(p, 'length').get;
+    let converted = false;
+    for (const method of [length, p.item, p.namedItem]) {
+      for (const receiver of [Object.create(p), target.document.forms, new Proxy(target.document.all, {})]) {
+        try {
+          method.call(receiver, {toString() { converted = true; return 'foo'; }});
+          return 'accepted incompatible receiver';
+        } catch (e) {
+          if (!(e instanceof source.TypeError)) return 'wrong error realm';
+        }
+      }
+    }
+    if (converted) return 'converted before brand check';
+    for (const doc of [target.document, target.document.implementation.createHTMLDocument(''),
+                       target.document.implementation.createDocument(null, 'root')]) {
+      const all = doc.all;
+      const parent = doc.body || doc.documentElement;
+      const initial = length.call(all);
+      const first = doc.createElement('div');
+      first.id = 'item';
+      parent.appendChild(first);
+      if (all !== doc.all || all.length !== initial + 1 || all[initial] !== first ||
+          Array.from(all).at(-1) !== first) return 'index after insertion';
+      if (typeof all.item !== 'function' || all.namedItem('item') !== first ||
+          all.item('toString') !== null) return 'prototype name collision';
+      if (p.item.call(all, {toString() { first.id = 'foo'; return 'foo'; }}) !== first ||
+          Reflect.apply(all, source.document.all, ['foo']) !== first) return 'lookup after conversion';
+      const second = first.cloneNode();
+      parent.appendChild(second);
+      const matches = p.namedItem.call(all, 'foo');
+      if (!(matches instanceof target.HTMLCollection) || matches === all.foo ||
+          matches.length !== 2 || matches[0] !== first || matches[1] !== second) return 'duplicates';
+      first.remove();
+      if (matches.length !== 1 || matches[0] !== second ||
+          all.foo !== second || all('foo') !== second) return 'single remaining match';
+      second.remove();
+      if (matches.length || all.length !== initial || 'foo' in all ||
+          all.item('foo') !== null || all[initial] !== undefined) return 'removal';
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("document.all queries should use the collection's document");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn live_document_named_properties_follow_html_candidate_and_liveness_rules() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
@@ -406,6 +467,113 @@ fn live_document_named_properties_follow_html_candidate_and_liveness_rules() {
     assert_eq!(
         result,
         r#"{"initial":[true,true,true,true,true,true,true,true,true,true,2,true,true],"removedName":[true,true],"narrowed":[1,true,true,true],"removed":[0,true,true]}"#
+    );
+}
+
+#[test]
+fn borrowed_parent_queries_return_static_tree_order_snapshots() {
+    let mut vm = new_parsed_test_vm(
+        "https://borrowed-parent-queries-return-static-tree.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                for (const root of [document.createDocumentFragment(), document.createElement("main")]) {
+                    const proto = root.nodeType === 11 ? child.DocumentFragment.prototype : child.Element.prototype;
+                    const first = root.appendChild(document.createElement("section"));
+                    const nested = first.appendChild(document.createElement("b"));
+                    const last = root.appendChild(document.createElement("span"));
+                    const live = root.children;
+                    const snapshot = proto.querySelectorAll.call(root, "*");
+                    check(snapshot.length === 3 && snapshot[0] === first && snapshot[1] === nested &&
+                          snapshot[2] === last, "tree order");
+                    check(Object.getPrototypeOf(snapshot) === NodeList.prototype, "result realm");
+                    const added = root.appendChild(document.createElement("i"));
+                    check(live.length === 3 && live[2] === added, "live children");
+                    check(snapshot.length === 3 && proto.querySelectorAll.call(root, "*")[3] === added,
+                          "static query");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+fn live_document_named_iframe_singletons_return_child_windows() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.com/",
+        r#"<!doctype html><html><body>
+          <iframe id="single-frame" name="singleFrame"></iframe>
+          <iframe id="duplicate-first" name="duplicateFrame"></iframe>
+          <iframe id="duplicate-second" name="duplicateFrame"></iframe>
+          <iframe id="numeric-frame" name="42"></iframe>
+          <iframe id="id-only-frame"></iframe>
+          <iframe id="dynamic-frame"></iframe>
+        </body></html>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const single = document.getElementById("single-frame");
+              const first = document.getElementById("duplicate-first");
+              const second = document.getElementById("duplicate-second");
+              const numeric = document.getElementById("numeric-frame");
+              const dynamic = document.getElementById("dynamic-frame");
+              const duplicate = document.duplicateFrame;
+              const initial = {
+                singletonIsWindow: document.singleFrame === single.contentWindow,
+                singletonClass: Object.prototype.toString.call(document.singleFrame),
+                duplicateIsCollection: duplicate instanceof HTMLCollection,
+                duplicateMembers:
+                  duplicate.length === 2 && duplicate[0] === first && duplicate[1] === second,
+                numericIsWindow: document[42] === numeric.contentWindow,
+                idOnlyAbsent:
+                  document["id-only-frame"] === undefined &&
+                  !("id-only-frame" in document),
+              };
+
+              dynamic.name = "dynamicBefore";
+              const beforeUpdate = document.dynamicBefore === dynamic.contentWindow;
+              dynamic.name = "dynamicAfter";
+              dynamic.id = "differentId";
+              const afterUpdate =
+                document.dynamicBefore === undefined &&
+                !("dynamicBefore" in document) &&
+                document.dynamicAfter === dynamic.contentWindow &&
+                document.differentId === undefined;
+
+              single.removeAttribute("name");
+              const removedName =
+                document.singleFrame === undefined && !("singleFrame" in document);
+              dynamic.remove();
+              const removedElement =
+                document.dynamicAfter === undefined && !("dynamicAfter" in document);
+
+              return JSON.stringify({
+                initial,
+                beforeUpdate,
+                afterUpdate,
+                removedName,
+                removedElement,
+              });
+            })()
+            "#,
+        )
+        .expect("document iframe named-property probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"initial":{"singletonIsWindow":true,"singletonClass":"[object Window]","duplicateIsCollection":true,"duplicateMembers":true,"numericIsWindow":true,"idOnlyAbsent":true},"beforeUpdate":true,"afterUpdate":true,"removedName":true,"removedElement":true}"#
     );
 }
 
@@ -722,6 +890,113 @@ fn html_collection_prototype_members_follow_webidl_enumeration() {
 }
 
 #[test]
+fn child_collections_keep_identity_and_text_after_other_queries_and_replacement() {
+    let mut vm = new_storage_test_vm("https://children.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const root = document.createElement('div');
+            root.innerHTML = '<i>first</i>text<b>last</b>';
+            const children = root.children;
+            const nodes = root.childNodes;
+            const tags = root.getElementsByTagName('i');
+            const first = children[0];
+            const text = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').get;
+            if (text.call(first) !== 'first' || nodes[1].textContent !== 'text') return false;
+            for (let i = 0; i < 128; i++) {
+                const other = document.createElement('div');
+                other.innerHTML = '<i>other</i>';
+                if (other.children === children || other.childNodes === nodes ||
+                    other.getElementsByTagName('i') === tags) return false;
+            }
+            root.innerHTML = '<i>new</i>';
+            return root.children === children && root.childNodes === nodes &&
+                root.getElementsByTagName('i') === tags && children[0] === nodes[0] &&
+                tags[0] === children[0] && text.call(tags[0]) === 'new' &&
+                text.call(first) === 'first' && children.length === 1 && nodes.length === 1;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn indexed_children_follow_sibling_order_and_invalidate_on_mutation() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.com/",
+        "<!doctype html><div id='host'>text<i></i><!--note--><b></b><u></u></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const host = document.getElementById("host");
+            const children = host.children, nodes = host.childNodes;
+            const b = host.querySelector("b");
+            const checks = [
+                children[1] === b,
+                children.item(1) === b,
+                Object.getOwnPropertyDescriptor(children, "1").value === b,
+                children[2].localName === "u",
+                !(3 in children) && children.item(3) === null,
+                children[0].localName === "i",
+                nodes[0].nodeType === 3 && nodes[2].nodeType === 8 && nodes[3] === b,
+                nodes[5] === undefined
+            ];
+            host.prepend(b);
+            checks.push(children[0] === b, nodes.item(0) === b, children[1].localName === "i");
+            b.remove();
+            checks.push(children[1].localName === "u", children.length === 2);
+            host.append(b);
+            checks.push(children.item(2) === b, nodes[4] === b, children === host.children);
+            return checks.every(Boolean);
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn live_child_collections_traverse_backwards_after_length_and_named_reads() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.com/",
+        "<!doctype html><main>lead<i id=a></i><!--gap--><i id=b></i>text<i id=c></i><i id=d></i>tail</main>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const root = document.querySelector("main");
+            const els = root.children, nodes = root.childNodes;
+            function reverse(list) {
+                const out = [];
+                for (let i = list.length - 1; i >= 0; --i) {
+                    const node = list.item(i);
+                    out.push(node.id || node.data);
+                }
+                return out.join(",");
+            }
+            const before = [els.namedItem("b") === els[1], els.d === els[3],
+                Object.keys(els).join(","), reverse(els), reverse(nodes)];
+            root.replaceChildren("left", els[2], "right");
+            const after = [reverse(els), reverse(nodes), els[1] === undefined,
+                els.namedItem("d") === null, els.c === nodes[1]];
+            root.replaceChildren();
+            return JSON.stringify([before, after, els.length, nodes.length, els.item(0)]);
+        })()
+        "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"[[true,true,"0,1,2,3","d,c,b,a","tail,d,c,text,b,gap,a,lead"],["c","right,c,left",true,true,true],0,0,null]"#
+    );
+}
+
+#[test]
 fn live_html_collection_iterator_observes_mutations_between_steps() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/",
@@ -780,26 +1055,14 @@ fn live_document_all_declared_members_ignore_public_data_spoofing() {
               const all = document.all;
               const probe = document.getElementById("probe");
               const summarize = name => {
-                const descriptor = Object.getOwnPropertyDescriptor(all, name);
+                const descriptor = Object.getOwnPropertyDescriptor(HTMLAllCollection.prototype, name);
                 return [
-                  !!descriptor,
-                  descriptor && descriptor.enumerable,
-                  descriptor && descriptor.configurable,
-                  descriptor && descriptor.writable,
-                  descriptor && typeof descriptor.value
-                ].join(":");
-              };
-              const summarizePrototype = name => {
-                const descriptor = Object.getOwnPropertyDescriptor(
-                  HTMLAllCollection.prototype,
-                  name
-                );
-                return [
-                  !!descriptor,
-                  descriptor && descriptor.enumerable,
-                  descriptor && descriptor.configurable,
-                  descriptor && descriptor.writable,
-                  descriptor && typeof descriptor.value
+                  Object.hasOwn(all, name),
+                  descriptor.enumerable,
+                  descriptor.configurable,
+                  name === "length"
+                    ? typeof descriptor.get === "function" && descriptor.set === undefined
+                    : descriptor.writable && typeof descriptor.value === "function"
                 ].join(":");
               };
               const beforeNames = Object.getOwnPropertyNames(all).includes("data");
@@ -811,8 +1074,7 @@ fn live_document_all_declared_members_ignore_public_data_spoofing() {
                 summarize("length"),
                 summarize("item"),
                 summarize("namedItem"),
-                summarizePrototype(Symbol.iterator),
-                Object.prototype.hasOwnProperty.call(all, Symbol.iterator),
+                summarize(Symbol.iterator),
                 beforeNames,
                 Object.prototype.hasOwnProperty.call(all, "data"),
                 all.data && Array.isArray(all.data.items),
@@ -827,7 +1089,7 @@ fn live_document_all_declared_members_ignore_public_data_spoofing() {
 
     assert_eq!(
         result,
-        "true:false:true:false:number|true:false:true:true:function|true:false:true:true:function|true:false:true:true:function|false|false|true|true|HTML|true|function"
+        "false:true:true:true|false:true:true:true|false:true:true:true|false:false:true:true|false|true|true|HTML|true|function"
     );
 }
 

@@ -1,5 +1,5 @@
 use super::super::{OwnerDispatchScope, PageScriptHost, lightweight_popup_id_from_window};
-use super::WindowExecutionContextBinding;
+use super::{WindowExecutionContextBinding, WindowExecutionContextIdentity};
 use crate::{
     context_bootstrap::{CHILD_BROWSING_CONTEXT_HANDLE_SLOT, is_window_receiver},
     native_bridge::child_window_handle_from_marker_data,
@@ -29,11 +29,45 @@ pub(crate) struct WindowOperationReceiver {
 }
 
 impl WindowOperationReceiver {
+    /// Freeze the exact receiver after the generated binding's access policy.
+    pub(crate) fn capture_after_access_check<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        receiver: v8::Local<'s, v8::Object>,
+        host: &PageScriptHost,
+    ) -> Self {
+        Self::capture(scope, receiver, host, false).unwrap_or(Self {
+            binding_at_capture: None,
+        })
+    }
+
     pub(crate) fn capture_and_authorize<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         receiver: v8::Local<'s, v8::Object>,
         host: &PageScriptHost,
     ) -> Result<Self, WindowOperationReceiverCaptureError> {
+        Self::capture(scope, receiver, host, true)
+    }
+
+    fn capture<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        receiver: v8::Local<'s, v8::Object>,
+        host: &PageScriptHost,
+        check_access: bool,
+    ) -> Result<Self, WindowOperationReceiverCaptureError> {
+        let current_context = scope.get_current_context();
+        if receiver.strict_equals(current_context.global(scope).into())
+            && is_window_receiver(scope, receiver)
+            && host
+                .window_execution_context_identity_for_access_check(current_context)
+                .is_none_or(|identity| !host.window_execution_context_identity_is_current(identity))
+        {
+            // The context registry owns this exact native global, including
+            // its retirement. Avoid private-slot reads on a detached proxy and
+            // never resolve its old child marker to a replacement Window.
+            return Ok(Self {
+                binding_at_capture: None,
+            });
+        }
         let marked_scope = marked_window_dispatch_scope(scope, receiver);
         if marked_scope.is_none() && !is_window_receiver(scope, receiver) {
             return Err(WindowOperationReceiverCaptureError::IllegalInvocation);
@@ -75,8 +109,11 @@ impl WindowOperationReceiver {
                 binding_at_capture: None,
             });
         };
-        if !host
-            .window_execution_context_can_access_dispatch_scope(accessing_identity, target_scope)
+        if check_access
+            && !host.window_execution_context_can_access_dispatch_scope(
+                accessing_identity,
+                target_scope,
+            )
         {
             return Err(WindowOperationReceiverCaptureError::CrossOrigin);
         }
@@ -114,22 +151,28 @@ impl WindowOperationReceiver {
         self,
         host: &PageScriptHost,
     ) -> Option<WindowExecutionContextBinding> {
-        self.binding_at_capture
-            .filter(|binding| binding.is_current(host))
+        self.resolve_live_binding_with_identity(host)
+            .map(|(binding, _)| binding)
+    }
+
+    /// Resolve liveness and the identity used by per-Window objects together.
+    pub(crate) fn resolve_live_binding_with_identity(
+        self,
+        host: &PageScriptHost,
+    ) -> Option<(
+        WindowExecutionContextBinding,
+        WindowExecutionContextIdentity,
+    )> {
+        let binding = self.binding_at_capture?;
+        let identity = binding.resolve_identity(host)?;
+        Some((binding, identity))
     }
 }
 
-fn marked_window_dispatch_scope(
-    scope: &mut v8::PinScope<'_, '_>,
-    receiver: v8::Local<'_, v8::Object>,
+fn marked_window_dispatch_scope<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
 ) -> Option<OwnerDispatchScope> {
-    // Re-localize the receiver into this handle scope before private lookup;
-    // borrowed Window methods commonly receive an object created in another
-    // context of the same isolate.
-    let receiver = {
-        let receiver = v8::Global::new(scope, receiver);
-        v8::Local::new(scope, receiver)
-    };
     get_private_value(scope, receiver, CHILD_BROWSING_CONTEXT_HANDLE_SLOT)
         .and_then(|value| child_window_handle_from_marker_data(scope, value))
         .map(OwnerDispatchScope::Child)

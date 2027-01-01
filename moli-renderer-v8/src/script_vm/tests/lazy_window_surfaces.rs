@@ -494,6 +494,51 @@ fn css_namespace_and_highlights_materialize_in_independent_shared_cohorts() {
 }
 
 #[test]
+fn trusted_types_getter_materializes_intrinsics_without_replacing_public_overrides() {
+    let mut vm = new_storage_test_vm("https://lazy-trusted-types-overrides.test/");
+    vm.eval(
+        r#"
+        const replacement = function Replacement() {};
+        globalThis.TrustedHTML = replacement;
+        globalThis.TrustedScript = replacement;
+        globalThis.TrustedScriptURL = replacement;
+        globalThis.TrustedTypePolicy = replacement;
+        globalThis.TrustedTypePolicyFactory = replacement;
+        "#,
+    )
+    .expect("overriding public constructor names should not materialize Trusted Types");
+    assert!(!default_trusted_types_materialized(&mut vm));
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+              const factory = trustedTypes;
+              const policy = factory.createPolicy('private-intrinsics', {
+                createHTML: value => value,
+                createScript: value => value,
+                createScriptURL: value => value,
+              });
+              const values = [policy.createHTML('html'), policy.createScript('script'),
+                policy.createScriptURL('/app.js')];
+              return String(
+                [TrustedHTML, TrustedScript, TrustedScriptURL, TrustedTypePolicy,
+                  TrustedTypePolicyFactory].every(value => value === replacement) &&
+                !(factory instanceof replacement) && !(policy instanceof replacement) &&
+                values.every(value => !(value instanceof replacement)) &&
+                factory.isHTML(values[0]) && factory.isScript(values[1]) &&
+                factory.isScriptURL(values[2]) &&
+                values.map(String).join('|') === 'html|script|/app.js'
+              );
+            })()
+            "#,
+        )
+        .expect("lazy Trusted Types materialization should use private intrinsic identities"),
+        "true"
+    );
+    assert!(default_trusted_types_materialized(&mut vm));
+}
+
+#[test]
 fn borrowed_trusted_types_getter_uses_the_receiver_realm() {
     let mut vm = new_storage_test_vm("https://borrowed-trusted-types.test/");
     assert_eq!(
@@ -546,6 +591,18 @@ fn borrowed_trusted_types_getter_uses_the_receiver_realm() {
 fn trusted_types_globals_share_one_lazy_native_realm_state() {
     let mut vm = new_storage_test_vm("https://lazy-trusted-types.test/");
     assert!(!default_trusted_types_materialized(&mut vm));
+
+    assert_eq!(
+        vm.eval(
+            "String(typeof Object.getOwnPropertyDescriptor(globalThis, 'trustedTypes').get === 'function')"
+        )
+        .expect("reading the trustedTypes getter descriptor should not invoke it"),
+        "true"
+    );
+    assert!(
+        !default_trusted_types_materialized(&mut vm),
+        "reflecting the accessor must not build Trusted Types prototypes or factory"
+    );
 
     assert_eq!(
         vm.eval(
@@ -843,6 +900,44 @@ fn detached_child_screen_keeps_identity_and_zeros_geometry() {
 }
 
 #[test]
+fn detached_child_screen_materializes_on_first_read() {
+    let mut vm = new_storage_test_vm("https://detached-child-screen-first-read.test/");
+    vm.eval(
+        r#"
+        (() => {
+          const root = document.documentElement ||
+            document.appendChild(document.createElement("html"));
+          const body = document.body || root.appendChild(document.createElement("body"));
+          const frame = document.createElement("iframe");
+          body.appendChild(frame);
+          void frame.contentWindow;
+        })()
+        "#,
+    )
+    .expect("child frame should be created");
+    materialize_single_child_default_realm_for_test(&mut vm, "detached child Screen first read");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const frame = document.querySelector("iframe");
+              const child = frame.contentWindow;
+              frame.remove();
+              const screen = child.screen;
+              return JSON.stringify([
+                Object.prototype.toString.call(screen), child.screen === screen,
+                screen.width, screen.height, screen.availWidth, screen.availHeight,
+                screen.availLeft, screen.availTop, screen.colorDepth, screen.pixelDepth
+              ]);
+            })()
+            "#,
+        )
+        .expect("first reading a detached child Screen should succeed");
+    assert_eq!(result, r#"["[object Screen]",true,0,0,0,0,0,0,24,24]"#);
+}
+
+#[test]
 fn borrowed_navigator_getters_materialize_subobjects_in_the_receiver_realm() {
     let mut vm = new_storage_test_vm("https://lazy-navigator-borrowed-getter.test/");
     vm.eval(
@@ -993,7 +1088,8 @@ fn performance_clock_access_keeps_nested_state_lazy_until_its_own_api_is_used() 
     vm.dispatch_window_load_event()
         .expect("load should update pending Performance state");
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
-        crate::context_bootstrap::increment_performance_event_count(scope, "click");
+        let event = v8::Object::new(scope);
+        crate::context_bootstrap::increment_performance_event_count(scope, event, "click");
         Ok(())
     })
     .expect("event count should update pending Performance state");
@@ -1159,7 +1255,8 @@ fn pre_materialization_seed_and_performance_events_survive_lazy_construction() {
     vm.dispatch_window_load_event()
         .expect("load should be recorded before Performance access");
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
-        crate::context_bootstrap::increment_performance_event_count(scope, "click");
+        let event = v8::Object::new(scope);
+        crate::context_bootstrap::increment_performance_event_count(scope, event, "click");
         crate::context_bootstrap::record_resource_performance_entry(
             scope,
             crate::context_bootstrap::ResourcePerformanceEntry::without_network_result(
@@ -1222,5 +1319,33 @@ fn pre_materialization_seed_and_performance_events_survive_lazy_construction() {
             .resource_timing_buffer_count_for_test(),
         1,
         "Performance first access should create exactly one host-side resource buffer"
+    );
+}
+
+#[test]
+fn lazy_constructor_materialization_keeps_captured_intrinsics_and_public_metadata() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://constructor-intrinsic.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const reflectConstruct = Reflect.construct;
+        const functionToString = Function.prototype.toString;
+        Reflect.construct = () => { throw Error('author Reflect.construct'); };
+        Reflect = null;
+        Object.prototype.get = () => { throw Error('inherited get trap'); };
+        Object.prototype.construct = () => { throw Error('inherited construct trap'); };
+        const C = VideoColorSpace;
+        const value = new C({matrix: 'rgb'});
+        const descriptor = Object.getOwnPropertyDescriptor(C, 'prototype');
+        return C.prototype.constructor === C && Object.getPrototypeOf(value) === C.prototype
+            && value.matrix === 'rgb' && C.length === 0 && C.name === 'VideoColorSpace'
+            && !descriptor.writable && !descriptor.enumerable && !descriptor.configurable
+            && JSON.stringify(Object.getOwnPropertyNames(C)) === '["length","name","prototype"]'
+            && functionToString.call(C).includes('[native code]')
+            && Object.getPrototypeOf(reflectConstruct(C, [])) === C.prototype;
+    })()"#
+        )
+        .unwrap(),
+        "true"
     );
 }

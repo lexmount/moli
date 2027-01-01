@@ -8,6 +8,7 @@ use super::{DomStringValue, NativeDom, NativeNodeId};
 
 mod base_url;
 mod referrer_policy;
+mod title;
 
 #[cfg(test)]
 mod tests;
@@ -85,7 +86,9 @@ struct DocumentMetadata {
 // Document identity. Only a whole-arena snapshot may copy them unchanged.
 #[derive(Debug, Clone, Default)]
 struct DocumentArenaState {
+    title: title::DocumentTitle,
     source_response_status: Option<u16>,
+    meta_csp_generation: u64,
     is_inert_template_document: bool,
     associated_inert_template_document: Option<NativeNodeId>,
     css_target: Option<NativeNodeId>,
@@ -97,6 +100,23 @@ struct DocumentArenaState {
 pub(super) struct SvgUseResourceDocument {
     pub(super) allocations_end: usize,
     pub(super) targets_by_id: HashMap<String, NativeNodeId>,
+}
+
+impl NativeDom {
+    pub(super) fn note_meta_csp_candidate(&mut self, handle: NativeNodeId) {
+        if self
+            .node(handle)
+            .and_then(|node| node.as_element())
+            .is_some_and(super::Element::is_meta_csp_candidate)
+            && let Some(owner) = self.document_tree_owner(handle)
+            && let Some(document) = self
+                .node_mut(owner)
+                .and_then(|node| node.data_mut().as_document_mut())
+        {
+            document.arena_state.meta_csp_generation =
+                document.arena_state.meta_csp_generation.wrapping_add(1);
+        }
+    }
 }
 
 impl Document {
@@ -219,6 +239,12 @@ impl Document {
 
     pub fn meta_referrer_policy(&self) -> Option<&str> {
         self.metadata.meta_referrer_policy
+    }
+
+    /// Insertion and changes to http-equiv can introduce a CSP candidate.
+    /// Even empty content consumes delivery, so changing content alone cannot.
+    pub fn meta_csp_generation(&self) -> u64 {
+        self.arena_state.meta_csp_generation
     }
 
     pub fn default_language(&self) -> Option<&str> {

@@ -5,7 +5,7 @@ use crate::worker::timer_callback::WorkerTimerCallback;
 const WORKER_FONTS_SLOT: &str = "__moliWorkerFonts";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WorkerGlobalScope, enumerable)]
+#[webapi(interface = web_api_interfaces::WorkerGlobalScope, enumerable, signature)]
 struct WorkerFontSourceDeclaration {
     #[webapi(accessor_property, getter = worker_fonts_getter)]
     fonts: (),

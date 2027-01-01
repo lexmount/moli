@@ -197,7 +197,7 @@ impl PendingPromiseRejections {
         realm.with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
             let mut action = PagePromiseRejectionTurnAction::AlreadyHandled;
             for promise in promises {
-                if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+                if moli_v8_util::js::is_stopping(scope) {
                     break;
                 }
                 let promise = v8::Local::new(scope, &promise);
@@ -219,7 +219,7 @@ impl PendingPromiseRejections {
                 );
                 action = PagePromiseRejectionTurnAction::Dispatched;
                 // A listener's TryCatch can clear V8 termination during dispatch.
-                if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
+                if moli_v8_util::js::is_stopping(scope) {
                     break;
                 }
                 if !promise.has_handler()
@@ -248,9 +248,7 @@ impl PendingPromiseRejections {
                             ),
                         )
                     });
-                    if allows_default
-                        && !V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
-                    {
+                    if allows_default && !moli_v8_util::js::is_stopping(scope) {
                         log_unhandled_promise_rejection(scope, reason);
                     }
                 }
@@ -324,7 +322,7 @@ impl super::ScriptVm {
 /// dispatches, including a dispatch made by a Promise reaction, must leave
 /// cleanup to the entry which actually completes the checkpoint.
 pub(crate) fn finish_scoped_window_callback(scope: &mut v8::PinScope<'_, '_>) {
-    if !scope.is_execution_terminating()
+    if !moli_v8_util::js::is_stopping(scope)
         && scope
             .get_current_context()
             .get_microtask_queue()
@@ -371,7 +369,9 @@ pub(crate) fn perform_window_microtask_checkpoint(scope: &mut v8::PinScope<'_, '
         }
     }
     let checkpoint_started = trace_enabled.then(Instant::now);
-    crate::script_execution::perform_animation_microtask_checkpoint(scope);
+    if crate::script_execution::perform_animation_microtask_checkpoint(scope).is_err() {
+        return;
+    }
     let promise_stats = if trace_enabled {
         moli_trace::take_promise_hook_stats()
     } else {
@@ -466,6 +466,15 @@ pub(super) unsafe extern "C" fn promise_reject_callback(message: v8::PromiseReje
                 return;
             };
             let host = unsafe { &*host.as_ptr() };
+            // Retired globals cannot be used to look up the active Window.
+            let Some(concrete_identity) =
+                host.window_execution_context_identity_for_access_check(context)
+            else {
+                return;
+            };
+            if !host.window_execution_context_identity_is_current(concrete_identity) {
+                return;
+            }
             let Some(identity) = host.current_runtime_window_execution_context_identity(scope)
             else {
                 return;

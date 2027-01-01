@@ -2,6 +2,40 @@ use super::*;
 use crate::forms::{ButtonTypeState, InputType};
 
 impl DomHost {
+    // Only connected candidates participate in invalidation. Registration can
+    // fail (e.g. a name conflict), so membership is independent of registration.
+    // Return whether this form has just lost eligibility.
+    pub(in crate::native::host) fn refresh_tool_form_candidate(
+        &mut self,
+        handle: DomHandle,
+    ) -> bool {
+        if self
+            .element(handle)
+            .is_some_and(Element::is_declarative_tool_form)
+            && self.is_connected(handle)
+            && !self.is_svg_use_instance_member(handle)
+        {
+            self.declarative_tool_forms.insert(handle);
+            false
+        } else {
+            self.declarative_tool_forms.remove(&handle)
+        }
+    }
+
+    pub fn is_connected_declarative_tool_form(&self, handle: DomHandle) -> bool {
+        self.declarative_tool_forms.contains(&handle) && self.is_connected(handle)
+    }
+
+    pub fn declarative_tool_forms(&self, document: DomHandle) -> Vec<DomHandle> {
+        self.declarative_tool_forms
+            .iter()
+            .copied()
+            .filter(|&handle| {
+                self.is_connected(handle) && self.owner_document_handle(handle) == Some(document)
+            })
+            .collect()
+    }
+
     pub fn form_control_has_datalist_ancestor(&self, handle: DomHandle) -> bool {
         let mut current = self.parent_node(handle);
         while let Some(parent) = current {
@@ -152,18 +186,29 @@ impl DomHost {
         if let Some(form_id) = element.attribute("form")
             && self.is_connected_to_document(handle)
         {
-            if form_id.is_empty() {
-                return None;
-            }
-            let tree_root = self.root_node_handle(handle)?;
-            let candidate = self.element_handle_by_id_in_subtree(tree_root, form_id)?;
-            let candidate = self.resolve_reference_target_chain(candidate)?;
             return self
-                .is_html_element_named(candidate, "form")
-                .then_some(candidate);
+                .explicit_form_owner(handle, form_id)
+                .map(|(_, form)| form);
         }
 
         self.parser_or_ancestor_form_owner(handle)
+    }
+
+    /// Return the element exposed by form reflection and the form used for
+    /// association. They can differ when a shadow host delegates references.
+    pub fn explicit_form_owner(
+        &self,
+        handle: DomHandle,
+        form_id: &str,
+    ) -> Option<(DomHandle, DomHandle)> {
+        if form_id.is_empty() {
+            return None;
+        }
+        let root = self.root_node_handle(handle)?;
+        let candidate = self.element_handle_by_id_in_subtree(root, form_id)?;
+        let form = self.resolve_reference_target_chain(candidate)?;
+        self.is_html_element_named(form, "form")
+            .then_some((candidate, form))
     }
 
     fn parser_or_ancestor_form_owner(&self, handle: DomHandle) -> Option<DomHandle> {

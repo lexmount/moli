@@ -13,8 +13,8 @@ use taffy::{
 
 use crate::{
     LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutDisplay, LayoutElementCategory, LayoutError,
-    LayoutNamespace, LayoutReplacedKind, LayoutSource, LayoutViewport, LayoutWorld,
-    ResolvedLayoutStyle, overflow::LayoutResults, style::LayoutOverflowMode, world::LayoutBoxes,
+    LayoutNamespace, LayoutSource, LayoutWorld, ResolvedLayoutStyle, style::LayoutOverflowMode,
+    world::LayoutBoxes,
 };
 
 use super::{
@@ -161,11 +161,7 @@ impl RelayoutRejection {
 }
 
 pub(crate) enum ScopeAttempt {
-    Applied {
-        overflow: LayoutResults,
-        graph_rebuilt: bool,
-        affected: Vec<LayoutBoxId>,
-    },
+    Applied { graph_rebuilt: bool },
     RetryDocument(DocumentLayoutMode),
 }
 
@@ -345,23 +341,30 @@ fn has_simple_sizes(style: &impl CoreStyle) -> bool {
     })
 }
 
+pub(super) fn has_fixed_width(style: &impl CoreStyle) -> bool {
+    fixed_axis(
+        style.size().width,
+        style.min_size().width,
+        style.max_size().width,
+    )
+}
+
 fn has_fixed_size(style: &impl CoreStyle) -> bool {
-    let size = style.size();
-    let min_size = style.min_size();
-    let max_size = style.max_size();
-    [size.width, size.height].into_iter().all(
-        |dimension| matches!(dimension.expand(), ExpandedDimension::Length(px) if px.is_finite()),
-    ) && [
-        min_size.width.into(),
-        min_size.height.into(),
-        max_size.width.into(),
-        max_size.height.into(),
-    ]
-    .into_iter()
-    .all(|dimension: taffy::Dimension| {
-        matches!(dimension.expand(), ExpandedDimension::Auto)
-            || matches!(dimension.expand(), ExpandedDimension::Length(px) if px.is_finite())
-    })
+    has_fixed_width(style)
+        && fixed_axis(
+            style.size().height,
+            style.min_size().height,
+            style.max_size().height,
+        )
+}
+
+fn fixed_axis(
+    size: taffy::Dimension,
+    min: taffy::LengthPercentageAuto,
+    max: taffy::LengthPercentageAuto,
+) -> bool {
+    let fixed = |value: taffy::Dimension| matches!(value.expand(), ExpandedDimension::Length(px) if px.is_finite());
+    fixed(size) && (min.is_auto() || fixed(min.into())) && (max.is_auto() || fixed(max.into()))
 }
 
 pub(crate) fn validate_scope_member<N>(layout_box: &LayoutBox<N>) -> Result<(), RelayoutRejection> {
@@ -383,7 +386,7 @@ pub(crate) fn validate_scope_member<N>(layout_box: &LayoutBox<N>) -> Result<(), 
                 LayoutElementCategory::FormControl(_) | LayoutElementCategory::List(_)
             ) || element
                 .replaced
-                .is_some_and(|kind| kind != LayoutReplacedKind::Svg)
+                .is_some_and(|kind| !kind.is_viewport_owner())
         })
     {
         return Err(RelayoutRejection::UnsupportedMember);
@@ -496,7 +499,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         members: &HashSet<LayoutBoxId>,
     ) -> Option<Self> {
         let inputs = world.inline_numeric_reuse.as_ref()?.final_input(root)?;
-        let output = world.numeric_cache(root)?.get(&inputs)?;
+        let output = world.cached_numeric_layout(root, inputs)?;
         if !can_replay_in_flow(inputs) || !output.oof_candidates.is_empty() {
             return None;
         }
@@ -518,9 +521,6 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         if boundary_kind(world, root) != Some(snapshot.kind()) {
             return Err(RelayoutRejection::ExternalInputsChanged);
         }
-        // validate_scope_member excludes embedded frames in both the
-        // old and new subtree. Frames elsewhere keep their viewport, and
-        // still go through normal frame publication.
         // A table above the boundary could consume intrinsic cell measurements.
         // A sibling table has no such dependency and keeps its accepted geometry.
         let item = &world.boxes[root];
@@ -712,10 +712,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             );
     }
 
-    pub(crate) fn finish_removal(
-        world: &mut LayoutWorld<N>,
-        viewport: LayoutViewport,
-    ) -> ScopeAttempt {
+    pub(crate) fn finish_removal(world: &mut LayoutWorld<N>) -> ScopeAttempt {
         // Removing an independent, explicitly positioned child leaves
         // every in-flow placement intact. Retirement unlinked its
         // overflow contribution and marked the surviving owner dirty.
@@ -723,32 +720,12 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         let tree = world.numeric_tree.as_mut().expect("closed scope edit");
         tree.grid_roots.retain(|&id| world.boxes.get(id).is_some());
         tree.box_count = count;
-        Self::finish_overflow(world, viewport, &[], false)
-    }
-
-    fn finish_overflow(
-        world: &mut LayoutWorld<N>,
-        viewport: LayoutViewport,
-        touched: &[LayoutBoxId],
-        graph_rebuilt: bool,
-    ) -> ScopeAttempt {
-        let mut overflow = *world
-            .layout_results
-            .take()
-            .expect("validated layout results");
-        let affected = overflow.refresh(world, viewport, touched);
         ScopeAttempt::Applied {
-            overflow,
-            graph_rebuilt,
-            affected,
+            graph_rebuilt: false,
         }
     }
 
-    pub(crate) fn measure(
-        self,
-        world: &mut LayoutWorld<N>,
-        viewport: LayoutViewport,
-    ) -> Result<ScopeAttempt, LayoutError> {
+    pub(crate) fn measure(self, world: &mut LayoutWorld<N>) -> Result<ScopeAttempt, LayoutError> {
         let members = &self.members;
         let profile = moli_trace::cpu_profile_enabled();
         let graph_started = profile.then(Instant::now);
@@ -812,7 +789,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             }
             BoundaryInputs::Positioned(constraint) => constraint.replay(world, self.root),
         };
-        let mut touched = world.finish_numeric_layout_tracking();
+        let touched = world.finish_numeric_layout_tracking();
         if touched.iter().any(|id| !members.contains(id)) {
             return Ok(ScopeAttempt::retry_fresh(
                 RelayoutRejection::OpenDependencies,
@@ -852,21 +829,17 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             Self::invalidate_ancestors(world, self.parent);
         }
         round_subtree(world, self.root);
-        let overflow_started = profile.then(Instant::now);
-        touched.extend(members.iter().copied());
-        let result = Self::finish_overflow(world, viewport, &touched, graph_rebuilt);
-        if let Some(started) = overflow_started {
+        if profile {
             tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_numeric",
                 root = ?self.root, kind = ?self.snapshot.kind(), root_count = 1, member_count = members.len(),
-                graph_build_count = usize::from(graph_rebuilt), graph_us, solve_us,
-                overflow_us = started.elapsed().as_micros());
+                numeric_touch_count = touched.len(), graph_build_count = usize::from(graph_rebuilt), graph_us, solve_us);
         }
         if self.snapshot.permits_root_style_change()
             && let Some(boundaries) = &mut world.relayout_boundaries
         {
             boundaries.measurements.insert(self.root, self.snapshot);
         }
-        Ok(result)
+        Ok(ScopeAttempt::Applied { graph_rebuilt })
     }
 }
 

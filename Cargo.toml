@@ -133,8 +133,8 @@ glifo = { git = "https://github.com/lexmount/vello", rev = "34e7dcdbf7fc0c219c46
 [patch.crates-io]
 # Share AWS-LC 0.46 with aws-lc-rs until upstream openssl-sys updates its backend.
 openssl-sys = { git = "https://github.com/lexmount/rust-openssl", rev = "4497b245b09660f838dd00750616929b4cfe52ba" }
-parley = { git = "https://github.com/lexmount/parley", rev = "4d65ba4b8de4c7bb815b683d3dd66e78ddd46731" }
-fontique = { git = "https://github.com/lexmount/parley", rev = "4d65ba4b8de4c7bb815b683d3dd66e78ddd46731" }
+parley = { git = "https://github.com/lexmount/parley", rev = "5366d3918273f239fa31bc3e776dcf7c612fa486" }
+fontique = { git = "https://github.com/lexmount/parley", rev = "5366d3918273f239fa31bc3e776dcf7c612fa486" }
 # Share fontations between shaping, raster rendering and PDF font subsetting.
 subsetter = { git = "https://github.com/lexmount/subsetter", rev = "8d3815245835af309559c3b4a872d6a0a54913a9" }
 url = { git = "https://github.com/lexmount/rust-url", rev = "ca9fcad2b99f20c30c28a618ad78410f6fd31161" }
@@ -142,22 +142,22 @@ idna = { git = "https://github.com/lexmount/rust-url", rev = "ca9fcad2b99f20c30c
 xml5ever = { git = "https://github.com/lexmount/html5ever", rev = "4574311c63e79bba7d4ddb98cb0562d8dad499ee" }
 # Share the SIMD runtime with moli-renderer-v8's XML escaper.
 v_htmlescape = { git = "https://github.com/lexmount/v_escape", rev = "d30e780f4d498ffae80e836bc046501f6dfde47a" }
-curl = { git = "https://github.com/lexmount/curl-rust", rev = "9001bf8ca19e78e7169af36d15a67d6321b40c57" }
-curl-sys = { git = "https://github.com/lexmount/curl-rust", rev = "9001bf8ca19e78e7169af36d15a67d6321b40c57" }
+curl = { git = "https://github.com/lexmount/curl-rust", rev = "9d81f73a6086973218ce12611c07e33fe3829dcd" }
+curl-sys = { git = "https://github.com/lexmount/curl-rust", rev = "9d81f73a6086973218ce12611c07e33fe3829dcd" }
 cookie = { git = "https://github.com/ldm0/cookie-rs", branch = "priority" }
-v8 = { git = "https://github.com/lexmount/moli_v8", rev = "ccb36a867f5e67965b760a6d8cd8eea90a18ab37" }
-selectors = { git = "https://github.com/lexmount/stylo", rev = "b31423f16ee6d8e8ec9f43a9bcb081a37f219c37" }
-servo_arc = { git = "https://github.com/lexmount/stylo", rev = "b31423f16ee6d8e8ec9f43a9bcb081a37f219c37" }
-stylo = { git = "https://github.com/lexmount/stylo", rev = "b31423f16ee6d8e8ec9f43a9bcb081a37f219c37" }
-stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "b31423f16ee6d8e8ec9f43a9bcb081a37f219c37" }
-stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "b31423f16ee6d8e8ec9f43a9bcb081a37f219c37" }
-stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "b31423f16ee6d8e8ec9f43a9bcb081a37f219c37" }
-stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "b31423f16ee6d8e8ec9f43a9bcb081a37f219c37" }
+v8 = { git = "https://github.com/lexmount/moli_v8", rev = "60ad2337186b5c2a552f06bccac67c693f3409c8" }
+selectors = { git = "https://github.com/lexmount/stylo", rev = "1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5" }
+servo_arc = { git = "https://github.com/lexmount/stylo", rev = "1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5" }
+stylo = { git = "https://github.com/lexmount/stylo", rev = "1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5" }
+stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5" }
+stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5" }
+stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5" }
+stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "1fcaa8b6c70f1246c90e91e1a52abc6fdc2410c5" }
 svgtypes = { git = "https://github.com/lexmount/svgtypes", rev = "520374d714d69f8e2dc93c81a9d6be559ecde3ff" }
-taffy = { git = "https://github.com/lexmount/taffy", rev = "a211088bdcc1558843a5f22f5138382eedff6e1b" }
+taffy = { git = "https://github.com/lexmount/taffy", rev = "c7c68c9ba7a7ac2e4cf69fb6108f525754c139c6" }
 
 [patch."https://github.com/DioxusLabs/taffy"]
-taffy = { git = "https://github.com/lexmount/taffy", rev = "a211088bdcc1558843a5f22f5138382eedff6e1b" }
+taffy = { git = "https://github.com/lexmount/taffy", rev = "c7c68c9ba7a7ac2e4cf69fb6108f525754c139c6" }
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"
@@ -173,6 +173,7 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 strip = false
+trim-paths = "object"
 # Production and release-regression binaries favor a compact code working set
 # over parallel code generation.
 codegen-units = 1

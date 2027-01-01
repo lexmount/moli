@@ -109,7 +109,7 @@ fn parses_explicit_fetch_command_with_compatibility_flags() {
                 StripModeChoice::Ui,
             ],
             wait_until: FetchWaitUntil::Done,
-            redirect_wait_ms: 1_000,
+            redirect_wait_ms: None,
             wait_selector: None,
             wait_script: None,
             wait_script_file: None,
@@ -160,6 +160,7 @@ fn parses_explicit_fetch_command_with_compatibility_flags() {
                 document_start_script: Vec::new(),
                 document_start_script_file: Vec::new(),
                 block_private_networks: false,
+                private_network_exceptions: vec![],
                 block_host_file_access: false,
                 block_cidrs: None,
                 log_level: Some(LogLevel::Info),
@@ -672,7 +673,7 @@ fn infers_fetch_mode_from_bare_url() {
             trace_matched_response_body: false,
             strip_mode: vec![],
             wait_until: FetchWaitUntil::Done,
-            redirect_wait_ms: 1_000,
+            redirect_wait_ms: None,
             wait_selector: None,
             wait_script: None,
             wait_script_file: None,
@@ -720,7 +721,7 @@ fn parses_bare_dump_with_explicit_fetch_command_and_defaults_to_html() {
             trace_matched_response_body: false,
             strip_mode: vec![],
             wait_until: FetchWaitUntil::Done,
-            redirect_wait_ms: 1_000,
+            redirect_wait_ms: None,
             wait_selector: None,
             wait_script: None,
             wait_script_file: None,
@@ -772,7 +773,7 @@ fn parses_header_flag_with_explicit_fetch_command() {
             trace_matched_response_body: false,
             strip_mode: vec![],
             wait_until: FetchWaitUntil::Done,
-            redirect_wait_ms: 1_000,
+            redirect_wait_ms: None,
             wait_selector: None,
             wait_script: None,
             wait_script_file: None,
@@ -1772,6 +1773,48 @@ fn app_config_rejects_prefixed_http_host_resolve_entries() {
 }
 
 #[test]
+fn private_network_exceptions_enable_blocking_for_fetch_and_serve() {
+    for mut args in [vec!["moli", "serve"], vec!["moli", "fetch", "about:blank"]] {
+        args.extend([
+            "--block-private-networks-except",
+            "LOCALHOST,127.0.0.1",
+            "--block-private-networks-except",
+            "[::1]",
+        ]);
+        let config = AppConfig::from_cli(&Cli::try_parse_from(args).unwrap()).unwrap();
+        let fetch = config.browser.fetch();
+        assert!(fetch.block_private_networks());
+        let hosts: Vec<_> = fetch
+            .allowed_private_hosts()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(hosts, ["localhost", "127.0.0.1", "[::1]"]);
+    }
+}
+
+#[test]
+fn private_network_exceptions_require_exact_hosts() {
+    for name in [
+        "",
+        "*.test",
+        "localhost,",
+        "localhost:80",
+        "http://localhost",
+        "u@host",
+        "x%2etest",
+    ] {
+        let error = Cli::try_parse_from(["moli", "serve", "--block-private-networks-except", name])
+            .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::ValueValidation,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn app_config_applies_block_cidrs() {
     let cli = Cli::try_parse_from(normalize_args_for_compat([
         "moli",
@@ -2309,7 +2352,7 @@ fn parse_env_flags_in_child_process() {
         if command == "fetch" {
             args.push("about:blank");
         }
-        let cli = Cli::try_parse_from(normalize_args_for_compat(args)).unwrap();
+        let cli = Cli::try_parse_from(normalize_args_for_compat(&args)).unwrap();
         let config = AppConfig::from_cli(&cli).unwrap();
         assert_eq!(
             config.browser.scrollbars_hidden(),
@@ -2324,6 +2367,15 @@ fn parse_env_flags_in_child_process() {
         assert_eq!(common.scrollbars, expected_scrollbars);
         assert_eq!(common.resource, expected);
         assert_eq!(common.block_private_networks, expected);
+
+        args.extend(["--block-private-networks-except", "localhost"]);
+        let cli = Cli::try_parse_from(normalize_args_for_compat(args)).unwrap();
+        let config = AppConfig::from_cli(&cli).unwrap();
+        assert!(config.browser.fetch().block_private_networks());
+        assert_eq!(
+            config.browser.fetch().allowed_private_hosts()[0].to_string(),
+            "localhost"
+        );
     }
 }
 
@@ -2508,4 +2560,29 @@ fn app_config_from_cli_loads_document_start_scripts() {
     );
 
     let _ = std::fs::remove_file(path);
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_env = "msvc",
+    all(
+        target_os = "linux",
+        target_env = "gnu",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")
+    )
+))]
+#[test]
+fn cli_can_require_or_disable_the_partition_alloc_thread_cache() {
+    for policy in ["1", "0"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_moli"))
+            .env("MOLI_PA_THREAD_CACHE", policy)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "MOLI_PA_THREAD_CACHE={policy}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

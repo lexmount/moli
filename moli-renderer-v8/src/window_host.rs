@@ -1,22 +1,21 @@
 use super::{
     context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT as WINDOW_CHILD_CONTEXT_HANDLE_SLOT,
-    context_bootstrap::ResolvedSimpleEventTarget,
-    context_bootstrap::event_initialized,
-    context_bootstrap::event_is_dispatching,
     context_bootstrap::event_is_mouse_event,
-    context_bootstrap::increment_performance_event_count,
     context_bootstrap::mark_event_trusted,
     context_bootstrap::resolve_event_target,
     context_bootstrap::trusted_script_string_or_type_error,
+    context_bootstrap::window_scroll_position,
+    context_bootstrap::{
+        ResolvedSimpleEventTarget, SimpleEventListenerRegistry, shared_target_owner,
+    },
     document_runtime::{DocumentContentSecurityPolicyViolation, DomHandle, EventTargetHandle},
     native_bridge::{
-        ComputedStyleDescriptor, ComputedStylePseudoKey, ComputedStyleTargetKey, PageScriptHost,
-        PendingWindowMessage, PendingWindowMessageEndpoint, PendingWindowMessageSource,
-        RuntimeObservableContextToken, WindowExecutionContextOwner, WindowTaskTarget,
-        active_child_window_handle, active_lightweight_popup_id,
+        ComputedStyleDescriptor, ComputedStyleTargetKey, PageScriptHost, PendingWindowMessage,
+        PendingWindowMessageEndpoint, PendingWindowMessageSource, RuntimeObservableContextToken,
+        WindowExecutionContextOwner, WindowTaskTarget, active_child_window_handle,
+        active_lightweight_popup_id,
         element::{
-            ComputedStyleTargetContext, STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
-            STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT, STYLE_DECLARATION_READ_DOCUMENT_SLOT,
+            ComputedStyleTargetContext, STYLE_DECLARATION_READ_DOCUMENT_SLOT,
             cache_computed_style_target, clamp_scroll_position, computed_style_target_context,
             dispatched_click_activation_target, finish_legacy_activation_for_dispatched_click,
             observable_event_relative_position, perform_click_default_action_for_dispatched_event,
@@ -42,9 +41,13 @@ use crate::event_listener_args::{
 use crate::native_bridge::OwnerDispatchScope;
 use crate::native_bridge::animation::css::queue_animation_start_for_listener_target;
 use crate::web_api_interfaces;
+use moli_selector::GetComputedStylePseudoElement;
 use moli_webapi::events::{
-    construct_native_event, init::EventInit, kind::EventSubclassKind,
-    state::MOUSE_EVENT_RELATIVE_POSITION_SLOT, subclasses::event_subclass_kind,
+    construct_native_event,
+    init::EventInit,
+    kind::EventSubclassKind,
+    state::{EventState, MOUSE_EVENT_RELATIVE_POSITION_SLOT},
+    subclasses::event_subclass_kind,
 };
 pub(crate) use moli_webapi::idle_deadline::install_idle_deadline_template_bindings;
 use moli_webapi::window_values::options::{IdleRequestOptions, WindowPostMessageOptionsArgs};
@@ -145,18 +148,14 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(identity) = resolve_event_target(scope, args.this()) else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    if let Some(target) = ResolvedSimpleEventTarget::from_identity(scope, identity) {
-        target.add_event_listener(scope, &args);
+    let owner = shared_target_owner(scope, args.this());
+    if let Some(registry) = SimpleEventListenerRegistry::from_owner(scope, owner) {
+        registry.add_event_listener(scope, &args);
         return;
     }
-    let Some(host_ptr) = event_target_host(scope, identity.listener_owner) else {
+    let Some(receiver) = PageEventReceiver::check(scope, owner, args.this()) else {
         return;
     };
-    let host = unsafe { &mut *host_ptr };
     let parsed = parse_listener_args::<AddEventListenerArgs>(scope, &args, "addEventListener");
     let Some(call) = parsed else {
         return;
@@ -164,6 +163,10 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     let Some(listener) = call.listener else {
         return;
     };
+    let Some((host_ptr, node)) = receiver.resolve(scope) else {
+        return;
+    };
+    let host = unsafe { &mut *host_ptr };
     let options = call.options.options;
     let capture = options.capture;
     let once = options.once;
@@ -173,7 +176,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     {
         return;
     }
-    let child_window_target = child_window_handle(scope, identity.listener_owner);
+    let child_window_target = event_child_window_handle(scope, owner, node.is_some());
     let target = if let Some(handle) = child_window_target {
         let Some(target) = host.current_child_window_event_target(handle) else {
             // Detachment clears the Window's listeners and execution context,
@@ -182,7 +185,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
         };
         Some(EventTargetHandle::ChildWindow(target))
     } else {
-        event_target_handle_from_receiver(scope, identity.listener_owner, host_ptr, host)
+        event_target_handle_from_receiver(scope, owner, host_ptr, host, node)
     };
     let Some(target) = target else {
         throw_type_error(scope, "Illegal invocation");
@@ -212,7 +215,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
         host.register_abort_target_listener(
             scope,
             signal,
-            identity.listener_owner,
+            owner,
             target,
             call.event_type.as_str_lossy(),
             callback_id,
@@ -244,7 +247,9 @@ fn default_passive_value(
         return false;
     }
     match target {
-        EventTargetHandle::Window | EventTargetHandle::ChildWindow(_) => true,
+        EventTargetHandle::Window
+        | EventTargetHandle::ChildWindow(_)
+        | EventTargetHandle::PopupWindow(_) => true,
         EventTargetHandle::Node(handle) => {
             let dom_host = host.dom_host();
             if dom_host
@@ -270,18 +275,14 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(identity) = resolve_event_target(scope, args.this()) else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    if let Some(target) = ResolvedSimpleEventTarget::from_identity(scope, identity) {
-        target.remove_event_listener(scope, &args);
+    let owner = shared_target_owner(scope, args.this());
+    if let Some(registry) = SimpleEventListenerRegistry::from_owner(scope, owner) {
+        registry.remove_event_listener(scope, &args);
         return;
     }
-    let Some(host_ptr) = event_target_host(scope, identity.listener_owner) else {
+    let Some(receiver) = PageEventReceiver::check(scope, owner, args.this()) else {
         return;
     };
-    let host = unsafe { &mut *host_ptr };
     let Some(call) =
         parse_listener_args::<RemoveEventListenerArgs>(scope, &args, "removeEventListener")
     else {
@@ -290,15 +291,19 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
     let Some(listener) = call.listener else {
         return;
     };
+    let Some((host_ptr, node)) = receiver.resolve(scope) else {
+        return;
+    };
+    let host = unsafe { &mut *host_ptr };
     let capture = call.options.capture;
-    let target = if let Some(handle) = child_window_handle(scope, identity.listener_owner) {
+    let target = if let Some(handle) = event_child_window_handle(scope, owner, node.is_some()) {
         let Some(target) = host.current_child_window_event_target(handle) else {
             // The listeners were already removed when this Window detached.
             return;
         };
         Some(EventTargetHandle::ChildWindow(target))
     } else {
-        event_target_handle_from_receiver(scope, identity.listener_owner, host_ptr, host)
+        event_target_handle_from_receiver(scope, owner, host_ptr, host, node)
     };
     let Some(target) = target else {
         if crate::context_bootstrap::is_window_receiver(scope, args.this()) {
@@ -323,12 +328,9 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    // IndexedDB retains its transaction-owner dispatch scope while sharing the
-    // public EventTarget operation with every other interface.
-    if crate::web_api_interfaces::IDBDatabase::is_instance(scope, args.this())
-        || crate::web_api_interfaces::IDBRequest::is_instance(scope, args.this())
-        || crate::web_api_interfaces::IDBTransaction::is_instance(scope, args.this())
-    {
+    // The member binding already excluded non-EventTargets such as IDBFactory.
+    // Only IndexedDB wrappers need the transaction owner's dispatch scope.
+    if crate::context_bootstrap::has_indexed_db_wrapper_state(scope, args.this()) {
         crate::context_bootstrap::dispatch_indexed_db_event_callback(scope, args, rv);
         return;
     }
@@ -340,14 +342,19 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         target.dispatch_event(scope, &args, &mut rv);
         return;
     }
-    let Some(host_ptr) = event_target_host(scope, identity.listener_owner) else {
+    let Some(receiver) = PageEventReceiver::check(scope, identity.listener_owner, args.this())
+    else {
+        return;
+    };
+    let Some((host_ptr, node)) = receiver.resolve(scope) else {
         rv.set_bool(false);
         return;
     };
     let host = unsafe { &mut *host_ptr };
-    let child_window_target = child_window_handle(scope, identity.listener_owner);
+    let child_window_target =
+        event_child_window_handle(scope, identity.listener_owner, node.is_some());
     let target = if child_window_target.is_none() {
-        event_target_handle_from_receiver(scope, identity.listener_owner, host_ptr, host)
+        event_target_handle_from_receiver(scope, identity.listener_owner, host_ptr, host, node)
     } else {
         None
     };
@@ -371,9 +378,9 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         return;
     };
 
-    let event = v8::Global::new(scope, event);
-    let event = v8::Local::new(scope, &event);
-    match event_initialized(scope, event) {
+    // The callback handle scope already keeps the wrapper and backing live.
+    let state = EventState::new(scope, event);
+    match state.initialized(scope) {
         Some(true) => {}
         Some(false) => {
             throw_dom_exception(
@@ -392,7 +399,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
             return;
         }
     }
-    if event_is_dispatching(scope, event) {
+    if state.flags(scope).dispatching() {
         throw_dom_exception(
             scope,
             "InvalidStateError",
@@ -402,15 +409,12 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         return;
     }
 
-    let event_type = event_type_string(scope, event);
+    let event_type = state.event_type(scope);
     if let Some(handle) = child_window_target {
+        state.set_trusted(scope, false);
         let event_type = event_type.as_deref().unwrap_or_default();
         host.dispatch_child_window_event(scope, handle, event_type, event);
-        rv.set_bool(!crate::context_bootstrap::event_bool_attribute(
-            scope,
-            event,
-            "defaultPrevented",
-        ));
+        rv.set_bool(!state.boolean(scope, "defaultPrevented"));
         return;
     }
     let Some(target) = target else {
@@ -425,6 +429,8 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         rv.set_bool(false);
         return;
     }
+    // Public redispatch never inherits the original native event's trust.
+    state.set_trusted(scope, false);
     let click_activation_target = if event_type.as_deref() == Some("click")
         && event_is_mouse_event(scope, event)
         && let EventTargetHandle::Node(handle) = target
@@ -432,20 +438,29 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         dispatched_click_activation_target(
             host,
             handle,
-            crate::context_bootstrap::event_bool_attribute(scope, event, "bubbles"),
-            crate::context_bootstrap::event_bool_attribute(scope, event, "composed"),
+            state.boolean(scope, "bubbles"),
+            state.boolean(scope, "composed"),
         )
     } else {
         None
     };
     let legacy_click_activation = click_activation_target
         .and_then(|handle| prepare_legacy_activation_for_dispatched_click(scope, host_ptr, handle));
-    match host.dispatch_public_event(scope, host_ptr, target, event) {
+    let mut dispatch = |scope: &mut v8::PinScope<'s, '_>| {
+        host.dispatch_public_event_with_state(scope, host_ptr, target, state, event_type.as_deref())
+    };
+    // Window event paths project their target through the current global.
+    // Enter the receiver realm only for dispatch, after argument validation.
+    let result = if target == EventTargetHandle::Window
+        && let Some(context) = receiver.foreign_window
+    {
+        dispatch(&mut v8::ContextScope::new(scope, context))
+    } else {
+        dispatch(scope)
+    };
+    match result {
         Ok(dispatch) => {
             let return_value = dispatch.dispatch_event_return_value();
-            if let Some(event_type) = event_type.as_deref() {
-                increment_performance_event_count(scope, event_type);
-            }
             if let Some(activation) = legacy_click_activation {
                 finish_legacy_activation_for_dispatched_click(
                     scope,
@@ -1006,54 +1021,87 @@ pub(crate) fn target_origin_matches(
 pub(super) fn window_scroll_to_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    scroll_window_from_script(scope, &args, false);
-    rv.set_undefined();
+    window_scroll_callback(scope, args, rv, false);
 }
 
 pub(super) fn window_scroll_by_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    scroll_window_from_script(scope, &args, true);
-    rv.set_undefined();
+    window_scroll_callback(scope, args, rv, true);
 }
 
-fn scroll_window_from_script<'s>(
+fn window_scroll_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
     relative: bool,
 ) {
-    let Some(coordinates) = crate::scroll_options::coordinates(scope, args) else {
-        return;
-    };
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    let global = scope.get_current_context().global(scope);
-    let (x, y) = coordinates.resolve(scroll_x(scope, global), scroll_y(scope, global), relative);
-    let runtime = unsafe { &*host_ptr };
-    let (document, root) = window_scroll_target(scope, runtime);
-    // Compare and publish the applied position so a request past an edge
-    // can't schedule another scroll event at the same offset.
-    let (x, y) = if runtime.layout_policy().uses_real_layout() {
-        let Some(root) = root else { return };
-        match clamp_scroll_position(runtime, root, x, y) {
-            Ok(Some(position)) => position,
-            Ok(None) => return,
-            Err(error) => {
-                let operation = if relative { "scrollBy" } else { "scrollTo" };
-                throw_scroll_layout_error(scope, operation, error);
-                return;
-            }
-        }
-    } else {
-        // Mock has no measured scroll range and stores synthetic offsets.
-        (x.max(0.0), y.max(0.0))
+    let receiver = crate::native_bridge::WindowOperationReceiver::capture_after_access_check(
+        scope,
+        args.this(),
+        unsafe { &*host_ptr },
+    );
+    // Conversion runs in the function's realm, before entering the receiver's
+    // Window. A getter can scroll, remove or navigate that Window.
+    let Some(options) = crate::scroll_options::coordinates(scope, &args) else {
+        return;
     };
-    apply_window_scroll(scope, host_ptr, document, root, x, y);
+    let Some(binding) = receiver.resolve_live_binding(unsafe { &*host_ptr }) else {
+        return crate::scroll_options::set_completed_scroll_promise(scope, &mut rv);
+    };
+    if binding
+        .with_current_scope(scope, host_ptr, |scope, dispatch_scope| {
+            let runtime = unsafe { &*host_ptr };
+            let (document, root) = window_scroll_target(scope, runtime);
+            let mut resolve = || {
+                let (current_x, current_y) = current_window_scroll_position(scope);
+                options.resolve(current_x, current_y, relative)
+            };
+            // Compare and publish the applied position so a request past an edge
+            // can't schedule another scroll event at the same offset.
+            let (x, y) = if runtime.layout_policy().uses_real_layout() {
+                let Some(root) = root else {
+                    return crate::scroll_options::set_completed_scroll_promise(scope, &mut rv);
+                };
+                match clamp_scroll_position(runtime, root, &mut resolve) {
+                    Ok(Some(position)) => position,
+                    // A lightweight popup can have a live Window and root before
+                    // its first snapshot. Keep its own offsets until measurable.
+                    Ok(None)
+                        if matches!(dispatch_scope, OwnerDispatchScope::LightweightPopup(_)) =>
+                    {
+                        let (x, y) = resolve();
+                        (x.max(0.0), y.max(0.0))
+                    }
+                    Ok(None) => {
+                        return crate::scroll_options::set_completed_scroll_promise(scope, &mut rv);
+                    }
+                    Err(error) => {
+                        let operation = if relative { "scrollBy" } else { "scrollTo" };
+                        throw_scroll_layout_error(scope, operation, error);
+                        return;
+                    }
+                }
+            } else {
+                // Mock has no measured scroll range and stores synthetic offsets.
+                let (x, y) = resolve();
+                (x.max(0.0), y.max(0.0))
+            };
+            apply_window_scroll(scope, host_ptr, document, root, x, y);
+            crate::scroll_options::set_completed_scroll_promise(scope, &mut rv)
+        })
+        .is_none()
+    {
+        // A retired context no longer has a viewport to scroll.
+        crate::scroll_options::set_completed_scroll_promise(scope, &mut rv);
+    }
 }
 
 fn window_scroll_target(
@@ -1092,18 +1140,17 @@ fn apply_window_scroll(
     x: f64,
     y: f64,
 ) {
-    let scrolling_element_changed = scrolling_element.is_some_and(|handle| {
-        unsafe { &mut *host_ptr }
-            .dom_host_mut()
-            .node_mut(handle)
-            .and_then(|node| node.data_mut().as_element_mut())
-            .is_some_and(|element| element.set_scroll_left(x) | element.set_scroll_top(y))
-    });
-    let global = scope.get_current_context().global(scope);
-    if !set_scroll_position(scope, global, x, y) && !scrolling_element_changed {
+    let host = unsafe { &mut *host_ptr };
+    let mut changed =
+        scrolling_element.is_some_and(|handle| host.set_scroll_position(handle, x, y));
+    if !host.layout_policy().is_realtime() {
+        let window = current_scroll_window(scope);
+        changed |= set_scroll_position(scope, window, x, y);
+    }
+    if !changed {
         return;
     }
-    unsafe { &*host_ptr }.note_realtime_scroll_change(scrolling_element);
+    host.note_realtime_scroll_change(scrolling_element);
     queue_scroll_observable_effects(scope, host_ptr, document, true);
 }
 
@@ -1117,12 +1164,27 @@ pub(crate) struct GetComputedStyleArgs<'s> {
 }
 
 impl GetComputedStyleArgs<'_> {
-    pub(crate) fn pseudo_argument(&self) -> ComputedStylePseudoArgument {
-        computed_style_pseudo_argument(self.pseudo_element.as_deref().map_or(
-            moli_selector::GetComputedStylePseudoElement::OriginatingElement,
+    pub(crate) fn pseudo_argument(&self) -> GetComputedStylePseudoElement {
+        self.pseudo_element.as_deref().map_or(
+            GetComputedStylePseudoElement::OriginatingElement,
             moli_selector::get_computed_style_pseudo_element,
-        ))
+        )
     }
+}
+
+pub(crate) fn current_window_scroll_position(scope: &mut v8::PinScope<'_, '_>) -> (f64, f64) {
+    let window = current_scroll_window(scope);
+    window_scroll_position(scope, window)
+}
+
+fn current_scroll_window<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+    // Native dispatch scopes retain the receiver's canonical Window.
+    active_lightweight_popup_id(scope)
+        .and_then(|popup_id| {
+            let host_ptr = context_host_ptr_from_global_bridge(scope)?;
+            unsafe { &*host_ptr }.lightweight_popup_window(scope, popup_id)
+        })
+        .unwrap_or_else(|| scope.get_current_context().global(scope))
 }
 
 pub(crate) fn window_get_computed_style_callback<'s>(
@@ -1156,19 +1218,15 @@ pub(crate) fn window_get_computed_style_callback<'s>(
         return;
     };
     let pseudo_argument = parsed.pseudo_argument();
-    let style = {
-        let scope = &mut v8::ContextScope::new(scope, receiver_context);
-        build_computed_style_object(
-            scope,
-            target_host_ptr,
-            handle,
-            child_window_handle.filter(|_| target_host_ptr == host_ptr),
-            pseudo_argument,
-        )
-        .map(|style| v8::Global::new(scope, style))
-    };
-    match style {
-        Some(style) => rv.set(v8::Local::new(scope, style).into()),
+    let scope = &mut v8::ContextScope::new(scope, receiver_context);
+    match build_computed_style_object(
+        scope,
+        target_host_ptr,
+        handle,
+        child_window_handle.filter(|_| target_host_ptr == host_ptr),
+        pseudo_argument,
+    ) {
+        Some(style) => rv.set(style.into()),
         None => rv.set_null(),
     }
 }
@@ -1178,7 +1236,7 @@ pub(crate) fn build_computed_style_object<'s>(
     host_ptr: *mut PageScriptHost,
     handle: DomHandle,
     child_window_handle: Option<DomHandle>,
-    pseudo_argument: ComputedStylePseudoArgument,
+    pseudo_argument: GetComputedStylePseudoElement,
 ) -> Option<v8::Local<'s, v8::Object>> {
     if let Some(child_window_handle) = child_window_handle {
         let _ = unsafe { &mut *host_ptr }
@@ -1196,16 +1254,16 @@ pub(crate) fn build_computed_style_object<'s>(
         ComputedStyleTargetContext::PopupDocument { document_handle } => Some(document_handle),
         _ => None,
     };
-    let ComputedStylePseudoArgument {
-        forced_empty,
-        pseudo_element,
-        pseudo_key,
-    } = pseudo_argument;
-    let forced_empty = forced_empty
-        || matches!(pseudo_key, ComputedStylePseudoKey::DetailsContent)
-            && !host_ref.dom_host().is_html_element_named(handle, "details");
+    let pseudo = match pseudo_argument {
+        GetComputedStylePseudoElement::PseudoElement(
+            style::selector_parser::PseudoElement::DetailsContent,
+        ) if !host_ref.dom_host().is_html_element_named(handle, "details") => {
+            GetComputedStylePseudoElement::EmptyStyle
+        }
+        pseudo => pseudo,
+    };
     let descriptor =
-        ComputedStyleDescriptor::new(pseudo_key, computed_style_target_key(target_context));
+        ComputedStyleDescriptor::new(pseudo, computed_style_target_key(target_context));
     let host = unsafe { &mut *host_ptr };
     if let Some(shadow_root) = host.dom_host().containing_shadow_root(handle)
         && let Some(root) = host
@@ -1222,13 +1280,6 @@ pub(crate) fn build_computed_style_object<'s>(
     let style = host
         .native_bridge_mut()
         .create_computed_style(scope, host_ptr, handle, descriptor)?;
-    let empty = v8::Boolean::new(scope, forced_empty);
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
-        empty.into(),
-    );
     cache_computed_style_target(
         scope,
         host,
@@ -1237,24 +1288,15 @@ pub(crate) fn build_computed_style_object<'s>(
         target_context,
         returns_empty_style,
     );
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_READ_DOCUMENT_SLOT,
-        read_document
-            .map(|document| v8::Integer::new_from_unsigned(scope, document.index_u32()).into())
-            .unwrap_or_else(|| v8::undefined(scope).into()),
-    );
-    let pseudo_value = pseudo_element
-        .as_deref()
-        .and_then(|pseudo_element| v8_string(scope, pseudo_element).map(Into::into))
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    set_private_value(
-        scope,
-        style,
-        STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT,
-        pseudo_value,
-    );
+    if let Some(document) = read_document {
+        let document = v8::Integer::new_from_unsigned(scope, document.index_u32());
+        set_private_value(
+            scope,
+            style,
+            STYLE_DECLARATION_READ_DOCUMENT_SLOT,
+            document.into(),
+        );
+    }
     Some(style)
 }
 
@@ -1269,62 +1311,6 @@ fn computed_style_target_key(target_context: ComputedStyleTargetContext) -> Comp
         ComputedStyleTargetContext::ActiveDocument
         | ComputedStyleTargetContext::EmptyForDetached => ComputedStyleTargetKey::Dynamic,
     }
-}
-
-pub(crate) struct ComputedStylePseudoArgument {
-    pub(crate) forced_empty: bool,
-    pub(crate) pseudo_element: Option<String>,
-    pub(crate) pseudo_key: ComputedStylePseudoKey,
-}
-
-impl ComputedStylePseudoArgument {
-    pub(crate) fn originating_element() -> Self {
-        Self {
-            forced_empty: false,
-            pseudo_element: None,
-            pseudo_key: ComputedStylePseudoKey::Originating,
-        }
-    }
-}
-
-fn computed_style_pseudo_argument(
-    pseudo_element: moli_selector::GetComputedStylePseudoElement,
-) -> ComputedStylePseudoArgument {
-    match pseudo_element {
-        moli_selector::GetComputedStylePseudoElement::OriginatingElement => {
-            ComputedStylePseudoArgument {
-                forced_empty: false,
-                pseudo_element: None,
-                pseudo_key: ComputedStylePseudoKey::Originating,
-            }
-        }
-        moli_selector::GetComputedStylePseudoElement::EmptyStyle => ComputedStylePseudoArgument {
-            forced_empty: true,
-            pseudo_element: None,
-            pseudo_key: ComputedStylePseudoKey::ForcedEmpty,
-        },
-        moli_selector::GetComputedStylePseudoElement::PseudoElement(pseudo_element)
-            if computed_style_pseudo_element_supported_by_stylo(&pseudo_element) =>
-        {
-            ComputedStylePseudoArgument {
-                forced_empty: false,
-                pseudo_key: ComputedStylePseudoKey::from_stylo_pseudo(&pseudo_element)
-                    .unwrap_or(ComputedStylePseudoKey::ForcedEmpty),
-                pseudo_element: Some(pseudo_element),
-            }
-        }
-        moli_selector::GetComputedStylePseudoElement::PseudoElement(_) => {
-            ComputedStylePseudoArgument {
-                forced_empty: true,
-                pseudo_element: None,
-                pseudo_key: ComputedStylePseudoKey::ForcedEmpty,
-            }
-        }
-    }
-}
-
-fn computed_style_pseudo_element_supported_by_stylo(pseudo_element: &str) -> bool {
-    ComputedStylePseudoKey::from_stylo_pseudo(pseudo_element).is_some()
 }
 
 #[derive(Clone, Copy)]
@@ -1631,10 +1617,13 @@ fn dispatch_window_message_in_current_target_context(
         host.retire_transferred_window_message_ports(&message);
         return WindowMessageDispatchOutcome::Consumed;
     }
-    let deserialized = crate::context_bootstrap::structured_deserialize_value_for_message_event(
+    let Ok(deserialized) = crate::context_bootstrap::structured_deserialize_value_for_message_event(
         scope,
         &message.data,
-    );
+    ) else {
+        host.retire_transferred_window_message_ports(&message);
+        return WindowMessageDispatchOutcome::Consumed;
+    };
     let Some((data, ports)) = deserialized else {
         if moli_trace::window_message_trace_enabled() {
             tracing::info!(
@@ -1879,7 +1868,7 @@ pub(crate) fn mouse_event_view_scroll_offset<'s>(
     {
         return (0.0, 0.0);
     }
-    (scroll_x(scope, view), scroll_y(scope, view))
+    window_scroll_position(scope, view)
 }
 
 /// Platform input supplies target-frame client coordinates. Sample that
@@ -1897,10 +1886,8 @@ pub(crate) fn sample_input_event_page_point<'s>(
         return;
     };
     let view = context.global(scope);
-    for (client, page, scroll) in [
-        ("clientX", "pageX", scroll_x(scope, view)),
-        ("clientY", "pageY", scroll_y(scope, view)),
-    ] {
+    let (left, top) = window_scroll_position(scope, view);
+    for (client, page, scroll) in [("clientX", "pageX", left), ("clientY", "pageY", top)] {
         if let Some(value) =
             event_attribute(scope, event, client).and_then(|value| value.number_value(scope))
         {
@@ -1910,25 +1897,13 @@ pub(crate) fn sample_input_event_page_point<'s>(
     }
 }
 
-fn scroll_x<'s>(scope: &mut v8::PinScope<'s, '_>, global: v8::Local<'s, v8::Object>) -> f64 {
-    get_private_value(scope, global, WINDOW_SCROLL_X_SLOT)
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0)
-}
-
-fn scroll_y<'s>(scope: &mut v8::PinScope<'s, '_>, global: v8::Local<'s, v8::Object>) -> f64 {
-    get_private_value(scope, global, WINDOW_SCROLL_Y_SLOT)
-        .and_then(|value| value.number_value(scope))
-        .unwrap_or(0.0)
-}
-
 fn set_scroll_position<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
     x: f64,
     y: f64,
 ) -> bool {
-    if scroll_x(scope, global) == x && scroll_y(scope, global) == y {
+    if window_scroll_position(scope, global) == (x, y) {
         return false;
     }
     let scroll_x = v8::Number::new(scope, x);
@@ -2010,20 +1985,59 @@ fn dom_handle_from_marker_value(
         .map(|value| crate::document_runtime::DomHandle::new(value as usize))
 }
 
-// The public operation resolves native aliases once. DOM/Window keep their
-// existing handle identity and dispatcher; object-backed fixed dispatch targets
-// do not replace a DOM propagation target or its per-listener retargeting.
-// A wrapper retained by an opener may now represent a node in a popup.
-fn event_target_host<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> Option<*mut PageScriptHost> {
-    if crate::web_api_interfaces::Node::is_instance(scope, receiver)
-        && let Ok((host, _)) = node_runtime_and_handle_from_object_or_detached(scope, receiver)
-    {
-        return Some(host);
+// Keep only local handles across argument conversion. A getter can move a
+// node between Pages, changing both its host and its host-local handle.
+struct PageEventReceiver<'s> {
+    owner: v8::Local<'s, v8::Object>,
+    foreign_window: Option<v8::Local<'s, v8::Context>>,
+    shared: bool,
+}
+
+impl<'s> PageEventReceiver<'s> {
+    // Borrowed methods run in the callee's realm. Authorize a foreign
+    // global before converting any listener arguments.
+    fn check(
+        scope: &mut v8::PinScope<'s, '_>,
+        owner: v8::Local<'s, v8::Object>,
+        receiver: v8::Local<'s, v8::Object>,
+    ) -> Option<Self> {
+        let foreign_window = owner.get_creation_context(scope).filter(|&context| {
+            context != scope.get_current_context()
+                && owner.strict_equals(context.global(scope).into())
+        });
+        if foreign_window.is_some()
+            && !crate::context_bootstrap::require_same_origin_window_receiver(scope, owner)
+        {
+            return None;
+        }
+        Some(Self {
+            owner,
+            foreign_window,
+            shared: owner != receiver,
+        })
     }
-    context_host_ptr_from_global_bridge(scope)
+
+    fn resolve(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Option<(*mut PageScriptHost, Option<DomHandle>)> {
+        if let Some(context) = self.foreign_window {
+            return crate::util::context_host_ptr_from_context_slot(context)
+                .map(|host| (host, None));
+        }
+        // A shared listener owner did not pass the member's receiver check.
+        // The live delegate takes precedence over cached detached indices.
+        if !self
+            .owner
+            .strict_equals(scope.get_current_context().global(scope).into())
+            && (!self.shared || web_api_interfaces::Node::is_instance(scope, self.owner))
+            && let Ok((host, handle)) =
+                node_runtime_and_handle_from_object_or_detached(scope, self.owner)
+        {
+            return Some((host, Some(handle)));
+        }
+        context_host_ptr_from_global_bridge(scope).map(|host| (host, None))
+    }
 }
 
 fn event_target_handle_from_receiver<'s>(
@@ -2031,26 +2045,30 @@ fn event_target_handle_from_receiver<'s>(
     this: v8::Local<'s, v8::Object>,
     host_ptr: *mut PageScriptHost,
     host: &PageScriptHost,
+    node: Option<DomHandle>,
 ) -> Option<EventTargetHandle> {
-    let global = scope.get_current_context().global(scope);
-    if this.strict_equals(global.into()) {
-        return Some(EventTargetHandle::Window);
-    }
-    if context_host_ptr_from_window_object(scope, this) == Some(host_ptr) {
-        return Some(EventTargetHandle::Window);
-    }
-
-    // World projection can cache a detached handle on a live wrapper. After
-    // adoption that index belongs to the old Page. Resolve the live delegate
-    // first and keep its host and handle together.
-    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, this)
-        && runtime_ptr == host_ptr
-        && host.dom_host().node(handle).is_some()
-    {
+    if let Some(handle) = node {
+        host.dom_host().node(handle)?;
         return Some(EventTargetHandle::Node(handle));
     }
+    let global = scope.get_current_context().global(scope);
+    (this.strict_equals(global.into())
+        || context_host_ptr_from_window_object(scope, this) == Some(host_ptr))
+    .then_some(EventTargetHandle::Window)
+}
 
-    None
+fn event_child_window_handle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    is_node: bool,
+) -> Option<crate::document_runtime::DomHandle> {
+    if is_node {
+        return None;
+    }
+    // Only a child wrapper can have this private handle. Check its Window
+    // identity before using it, including when the listener owner differs.
+    let handle = object_child_window_handle(scope, owner)?;
+    web_api_interfaces::Window::is_instance(scope, owner).then_some(handle)
 }
 
 fn child_window_handle<'s>(

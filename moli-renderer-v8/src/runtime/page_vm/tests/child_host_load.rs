@@ -47,7 +47,7 @@ async fn install_child_host_load_completion_fixture(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn child_host_load_body_leaves_reactions_for_selected_completion() {
+async fn child_host_load_runs_listener_reactions_before_pageshow() {
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
@@ -55,6 +55,14 @@ async fn child_host_load_body_leaves_reactions_for_selected_completion() {
         let (mut page_vm, _resource_source, _owner_wake_rx) =
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
         install_child_host_load_completion_fixture(&mut page_vm, "host-load-body").await?;
+        page_vm.vm_mut().eval(
+            r#"
+document.getElementById("host-load-body").contentWindow.addEventListener("pageshow", () => {
+  __lmChildHostLoadTaskBoundary.push("pageshow");
+});
+"installed"
+"#,
+        )?;
 
         let body = page_vm
             .run_page_child_host_load_body_for_test()
@@ -69,8 +77,8 @@ async fn child_host_load_body_leaves_reactions_for_selected_completion() {
                 .eval_without_microtask_checkpoint_for_test(
                     "__lmChildHostLoadTaskBoundary.join('|')"
                 )?,
-            "callback",
-            "the HostLoad body must leave listener reactions pending for selected completion"
+            "callback|microtask|pageshow",
+            "the frame's load reactions must run before pageshow"
         );
         Ok::<_, anyhow::Error>(())
     })
@@ -115,8 +123,8 @@ document.getElementById("host-load-body-replacement").onload = function () {
                 .eval_without_microtask_checkpoint_for_test(
                     "__lmChildHostLoadTaskBoundary.join('|')"
                 )?,
-            "callback",
-            "replacement must not erase the fact that the callback body already ran"
+            "callback|microtask",
+            "replacement must still let the embedding Window finish its load callback"
         );
         Ok::<_, anyhow::Error>(())
     })

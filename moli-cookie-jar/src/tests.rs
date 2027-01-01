@@ -1506,7 +1506,10 @@ fn clear_cookies_for_sites_with_session_scope_preserves_persistent_cookie() {
 
     store.store_response_headers(
         &parse("https://app.example.com/app/index.html"),
-        &[("set-cookie".to_owned(), b"session=1; Path=/app".to_vec())],
+        &[(
+            "set-cookie".to_owned(),
+            b"persist=session; Domain=app.example.com; Path=/app".to_vec(),
+        )],
     );
     store.store_response_headers(
         &parse("https://app.example.com/app/index.html"),
@@ -1585,7 +1588,10 @@ fn clear_cookie_store_with_session_scope_preserves_persistent_store_state() {
 
     store.store_response_headers(
         &parse("https://app.example.com/app/index.html"),
-        &[("set-cookie".to_owned(), b"session=1; Path=/app".to_vec())],
+        &[(
+            "set-cookie".to_owned(),
+            b"persist=session; Domain=app.example.com; Path=/app".to_vec(),
+        )],
     );
     store.store_response_headers(
         &parse("https://app.example.com/app/index.html"),
@@ -2035,6 +2041,37 @@ fn delete_cookies_updates_network_visible_cookie_header() {
 
     assert_eq!(removed, 1);
     assert_eq!(store.cookie_header(&request_url), Some("host=1".to_owned()));
+}
+
+#[test]
+fn serialized_domain_deletion_keeps_the_other_cookie_scope() {
+    let mut store = BrowserCookieStore::default();
+    let url = parse("https://example.com/");
+    store.set_document_cookie(&url, "sid=host");
+    store.set_document_cookie(&url, "sid=domain; Domain=example.com");
+    assert_eq!(store.document_cookie(&url), "sid=host; sid=domain");
+    assert_eq!(
+        store.cookie_header(&url).as_deref(),
+        Some("sid=host; sid=domain")
+    );
+    for (domain, remaining) in [("example.com", "sid=domain"), (".example.com", "sid=host")] {
+        let mut scoped = store.clone();
+        assert_eq!(
+            scoped.delete_cookies_with_filters(
+                Some("sid"),
+                Some(domain),
+                Some("/"),
+                None,
+                &StoredCookiePartitionFilter::Unpartitioned,
+                StoredCookieDomainMatch::Serialized
+            ),
+            1
+        );
+        assert_eq!(scoped.document_cookie(&url), remaining);
+    }
+
+    assert_eq!(store.delete_cookies_matching(|cookie| !cookie.host_only), 1);
+    assert_eq!(store.document_cookie(&url), "sid=host");
 }
 
 #[test]

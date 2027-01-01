@@ -329,11 +329,8 @@ impl SharedScannedImagePreloadLoad {
                         crate::network_host::image_response_descriptor_from_parkable(
                             response,
                             &encoded.payload,
+                            super::CanvasReadback::for_direct_response(&request_url, response),
                         )
-                        .map(|descriptor| {
-                            // Scanned preloads use the network directly.
-                            descriptor.with_canvas_readback(&request_url, response, true)
-                        })
                     })
             })
             .flatten();
@@ -354,7 +351,7 @@ impl SharedScannedImagePreloadLoad {
             retained_body_permit,
         ))));
         let completion_state_for_decode = completion_state.clone();
-        let result = self.inner.decode.submit_preload(
+        let result = self.inner.decode.submit_resource(
             runner,
             descriptor.clone(),
             encoded,
@@ -637,19 +634,23 @@ mod tests {
             .expect("the exact element should claim the decoded preload");
         let encoded = outcome.encoded().unwrap();
         let mut descriptor = outcome.resource.as_ref().unwrap().descriptor.clone();
-        descriptor.readable_from_request_origin = false;
+        descriptor.readback = crate::native_bridge::CanvasReadback::Tainted;
         drop(claimed);
         drop(outcome);
         drop(load);
         assert!(resources.complete_claimed_preload(&identity, &descriptor, &encoded));
-        assert!(
-            resources
-                .canvas_image_source(
-                    element,
-                    &moli_url::WebOrigin::from_serialized("https://example.test")
-                )
-                .is_none()
-        );
+        let (_, _, is_readable) = resources
+            .canvas_image_source(
+                element,
+                &moli_url::WebOrigin::from_serialized("https://example.test"),
+            )
+            .and_then(|source| {
+                source
+                    .pixels(crate::native_bridge::CanvasImageSize::NaturalPixels)
+                    .ok()?
+            })
+            .expect("an unreadable image still has pixels to draw");
+        assert!(!is_readable);
         let ready = resources
             .ready_for_layout(element)
             .expect("the exact element should bind the decoded preload");

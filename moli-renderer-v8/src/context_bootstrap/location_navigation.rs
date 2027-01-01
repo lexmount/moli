@@ -2,7 +2,7 @@ pub(super) use moli_webapi::navigation_values::options::NavigationNavigateHistor
 
 use super::location_runtime::{
     is_same_document_fragment_navigation, location_href_slot, resolve_location_navigation_target,
-    sync_location_object, urls_equal_ignoring_fragment,
+    sync_location_object,
 };
 use super::navigation_activation::install_navigation_transition;
 use super::navigation_callbacks::cancel_active_intercepted_same_document_navigation;
@@ -15,12 +15,12 @@ use super::navigation_entry_state::{
 };
 use super::navigation_events::{
     NavigationDispatchOutcome, cancel_active_navigation_event,
-    dispatch_cross_document_navigation_navigate_event_for_window_with_type_and_form_data,
+    dispatch_cross_document_navigation_navigate_event_for_window_with_type_form_data_and_intercept,
     dispatch_navigation_navigate_event_with_form_data_and_outcome,
     dispatch_navigation_navigate_event_with_outcome, dispatch_popstate_event,
     queue_hash_change_for_runtime_owner,
 };
-use super::navigation_lifecycle::finish_navigation_error_events;
+use super::navigation_lifecycle::{finish_navigation_error_events, scroll_navigated_document};
 use super::navigation_mutation::{
     apply_local_window_location_navigation, apply_navigation_navigate_same_document,
     sync_local_document_front_from_window, update_navigation_current_entry_for_same_document,
@@ -208,16 +208,11 @@ pub(crate) fn queue_related_popup_navigation<'s>(
     .then(|| LocationNavigateEvent {
         source_element,
         user_initiated,
-        can_intercept: urls_equal_ignoring_fragment(&current_url, &target)
-            || (matches!(current_url.scheme(), "http" | "https")
-                && moli_url::same_origin(&current_url, &target)
-                && current_url.username() == target.username()
-                && current_url.password() == target.password()),
+        can_intercept: can_intercept_navigation(&current_url, &target),
     });
     navigate_top_level_cross_document_location(
         scope,
         window,
-        None,
         current_url.as_str(),
         target,
         kind,
@@ -264,7 +259,7 @@ pub(crate) fn meta_refresh_navigation_kind(
     target_url: &url::Url,
     delay_ms: u32,
 ) -> LocationNavigationKind {
-    if urls_equal_ignoring_fragment(current_url, target_url) {
+    if moli_url::equal_ignoring_fragment(current_url, target_url) {
         if target_url.fragment().is_some() {
             LocationNavigationKind::Assign
         } else {
@@ -352,6 +347,7 @@ pub(crate) fn navigate_location_object_with_source_element<'s>(
         raw_target,
         LocationNavigationOptions {
             source_element,
+            dispatch_child_navigate_event_for_all_kinds: true,
             ..Default::default()
         },
     );
@@ -578,27 +574,6 @@ fn navigate_location_object_with_options<'s>(
         {
             return;
         }
-        // Hyperlink fragment activation runs after navigate accepts it.
-        // Intercepted navigation controls its own scroll timing.
-        if source_element.is_some()
-            && runtime_window_is_global(scope, owner)
-            && !navigate_outcome
-                .as_ref()
-                .is_some_and(|outcome| outcome.intercepted)
-            && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
-            && let Err(error) = crate::native_bridge::element::scroll_to_document_fragment_target(
-                scope, host_ptr, &resolved,
-            )
-        {
-            if let Some(message) = v8_string(
-                scope,
-                &format!("Layout failed while scrolling to fragment: {error}"),
-            ) {
-                let exception = v8::Exception::error(scope, message);
-                scope.throw_exception(exception);
-            }
-            return;
-        }
         if let Some(navigation) = navigation {
             cancel_pending_same_document_navigation_finishes(scope, navigation);
         }
@@ -660,33 +635,43 @@ fn navigate_location_object_with_options<'s>(
         } else {
             sync_local_document_front_from_window(scope, owner);
         }
+        if let Some(navigation) = navigation
+            && let Some(outcome) = navigate_outcome.take_if(|outcome| outcome.intercepted)
+        {
+            settle_location_intercepted_same_document_navigation(
+                scope,
+                navigation,
+                outcome,
+                transition_resolver,
+                &current_href,
+            );
+            return;
+        }
+
+        // Commit the URL and fire popstate before the synchronous fragment scroll.
+        // A second scroll at navigatesuccess would overwrite subsequent script scrolls.
+        // Opaque origins take this same path without Navigation API events.
+        if let Err(error) = scroll_navigated_document(scope, owner, &resolved) {
+            crate::native_bridge::element::throw_scroll_layout_error(
+                scope,
+                "fragment navigation",
+                error,
+            );
+            return;
+        }
         if let Some(navigation) = navigation {
-            if navigate_outcome
-                .as_ref()
-                .is_some_and(|outcome| outcome.intercepted)
-            {
-                let outcome = navigate_outcome
-                    .take()
-                    .expect("checked intercepted outcome");
-                settle_location_intercepted_same_document_navigation(
-                    scope,
-                    navigation,
-                    outcome,
-                    transition_resolver,
-                    &current_href,
-                );
-            } else {
-                queue_same_document_navigation_success(
-                    scope,
-                    navigation,
-                    navigate_outcome.as_ref().and_then(|outcome| outcome.signal),
-                    Some(resolved.as_str()),
-                );
-            }
+            queue_same_document_navigation_success(
+                scope,
+                navigation,
+                navigate_outcome.as_ref().and_then(|outcome| outcome.signal),
+            );
         }
         return;
     }
 
+    let can_intercept = current_url
+        .as_ref()
+        .is_some_and(|current| can_intercept_navigation(current, &resolved));
     let child_handle = if runtime_window_is_global(scope, owner) {
         None
     } else {
@@ -724,7 +709,7 @@ fn navigate_location_object_with_options<'s>(
             || dispatch_child_navigate_event_for_all_kinds)
             && !is_javascript_url
             && let Some(window) = window_for_child_cross_document_location_navigation(scope, owner)
-            && !dispatch_cross_document_navigation_navigate_event_for_window_with_type_and_form_data(
+            && !dispatch_cross_document_navigation_navigate_event_for_window_with_type_form_data_and_intercept(
                 scope,
                 window,
                 resolved.as_str(),
@@ -737,6 +722,7 @@ fn navigate_location_object_with_options<'s>(
                 user_initiated,
                 None,
                 None,
+                can_intercept,
             )
         {
             return;
@@ -771,17 +757,28 @@ fn navigate_location_object_with_options<'s>(
     navigate_top_level_cross_document_location(
         scope,
         owner,
-        Some(location),
         &current_href,
         resolved,
         kind,
         Some(LocationNavigateEvent {
             source_element,
             user_initiated,
-            can_intercept: true,
+            can_intercept,
         }),
         navigation_source,
     );
+}
+
+// Interception can turn a cross-document load into a same-document URL change.
+// Use the destination Window's current URL even when another Window initiated it.
+pub(super) fn can_intercept_navigation(current: &url::Url, target: &url::Url) -> bool {
+    if matches!(current.scheme(), "http" | "https") {
+        // The normalized prefix includes the scheme, credentials, host and port.
+        // A blob URL can have the same origin but cannot replace this URL.
+        current[..url::Position::BeforePath] == target[..url::Position::BeforePath]
+    } else {
+        moli_url::equal_ignoring_fragment(current, target)
+    }
 }
 
 struct LocationNavigateEvent<'s> {
@@ -793,7 +790,6 @@ struct LocationNavigateEvent<'s> {
 fn navigate_top_level_cross_document_location<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
-    location: Option<v8::Local<'s, v8::Object>>,
     current_href: &str,
     resolved: url::Url,
     kind: LocationNavigationKind,
@@ -853,31 +849,25 @@ fn navigate_top_level_cross_document_location<'s>(
         }
     }
 
-    if let Some(location) = location
-        && resolved.scheme() != "javascript"
-    {
-        sync_location_object(scope, location, resolved.as_str());
-    }
-
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    let entry_seed = match kind {
-        LocationNavigationKind::Assign => history_entry_seed_for_cross_document_location(
-            scope,
-            owner,
-            &resolved,
-            NavigationHistoryMutation::Push,
-        ),
-        LocationNavigationKind::Replace => history_entry_seed_for_cross_document_location(
-            scope,
-            owner,
-            &resolved,
-            NavigationHistoryMutation::Replace,
-        ),
-        LocationNavigationKind::Reload => history_entry_seed_for_reload(scope, owner),
+    let history_mutation = match kind {
+        LocationNavigationKind::Assign => Some(NavigationHistoryMutation::Push),
+        LocationNavigationKind::Replace => Some(NavigationHistoryMutation::Replace),
+        LocationNavigationKind::Reload => None,
     };
-    unsafe { &mut *host_ptr }.record_pending_location_navigation_with_kind(
+    let entry_seed = match history_mutation {
+        Some(mutation) => {
+            history_entry_seed_for_cross_document_location(scope, owner, &resolved, mutation)
+        }
+        None => history_entry_seed_for_reload(scope, owner),
+    };
+
+    // Location keeps the address of the current Document until the new one
+    // commits. Script can still change that address in the meantime.
+    let host = unsafe { &mut *host_ptr };
+    host.record_pending_location_navigation_with_kind(
         resolved,
         entry_seed,
         if matches!(kind, LocationNavigationKind::Reload) {
@@ -887,6 +877,9 @@ fn navigate_top_level_cross_document_location<'s>(
         },
         navigation_source,
     );
+    if let Some(mutation) = history_mutation {
+        host.set_pending_location_navigation_history(mutation);
+    }
 }
 
 /// Cross-origin Location functions are borrowable onto any concrete Location.
@@ -965,12 +958,7 @@ fn capture_location_navigation_source<'s>(
     let initiator_url = host
         .document_referrer_source_url_for_dispatch_scope(dispatch)
         .unwrap_or_else(|| host.document_url().clone());
-    let mut policy = match dispatch {
-        crate::native_bridge::OwnerDispatchScope::Child(handle) => {
-            host.child_browsing_context_policy_container_snapshot(handle)?
-        }
-        _ => host.document_policy_container().clone(),
-    };
+    let mut policy = host.document_policy_container_for_inheritance(dispatch)?;
     policy.referrer_policy =
         current_document_referrer_policy(scope, source).or(policy.referrer_policy);
     let initiator = crate::runtime::RendererNavigationInitiator::new(

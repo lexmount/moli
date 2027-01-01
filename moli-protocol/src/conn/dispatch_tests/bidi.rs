@@ -228,7 +228,6 @@ async fn bidi_fetch_control_resolves_background_request_owner() {
                     requested_url: url::Url::parse("https://example.test/background").unwrap(),
                     request_method: "GET".to_owned(),
                     request_body: None,
-                    request_body_bytes: None,
                     request_headers: Vec::new().into(),
                     request_load_policy:
                         crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,

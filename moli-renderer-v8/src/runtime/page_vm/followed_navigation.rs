@@ -18,7 +18,7 @@ use crate::network::{
 use crate::runtime::page::PageVmNavigationResponse;
 use crate::runtime::phase_one::{
     ConcurrentParseTimeRuntime, ParseTimePageVmCreationOutcome,
-    StreamingNavigationPageCreationResult, response_headers_indicate_download,
+    StreamingNavigationPageCreationResult,
 };
 use crate::runtime::{
     ExternalRawDocumentBodyStream, PageId, PageVmFollowNavigationTurnOutcome,
@@ -107,7 +107,7 @@ async fn load_followed_location_navigation(
     source: FollowedNavigationSource,
     url: Url,
     request_method: String,
-    request_body: Option<bytes::Bytes>,
+    request_body: Option<moli_fetch::RequestBody>,
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: BrowserNavigationRequestKind,
     stream_downloads: bool,
@@ -123,8 +123,8 @@ async fn load_followed_location_navigation(
     let (url, request_method, local) = match url.scheme() {
         "blob" | "data" => {
             tokio::task::spawn_blocking(move || {
-                let response =
-                    crate::network_host::local_url_response_result(&url, &request_method);
+                let response = crate::network_host::LocalUrlAccess::TopLevelNavigation
+                    .resolve(&url, &request_method);
                 (url, request_method, response)
             })
             .await?
@@ -139,7 +139,7 @@ async fn load_followed_location_navigation(
         if matches!(response.status, 204 | 205) {
             return Ok(LoadedFollowedLocationNavigation::NoDocument);
         }
-        if response_headers_indicate_download(&response.headers) {
+        if moli_web_mime::response_headers_indicate_raw_document(&response.headers) {
             let (head, body) = response.into_body();
             let body = body
                 .try_into_materialized_bytes()
@@ -225,7 +225,7 @@ async fn load_followed_location_navigation(
         response.finish().await?;
         return Ok(LoadedFollowedLocationNavigation::NoDocument);
     }
-    if response_headers_indicate_download(&response.headers) {
+    if moli_web_mime::response_headers_indicate_raw_document(&response.headers) {
         let response = resource.fetch_result.into_response();
         let final_url = response.final_url.as_str().to_owned();
         let status = response.status;
@@ -639,14 +639,14 @@ fn build_followed_location_navigation_request(
     source: &FollowedNavigationSource,
     url: &Url,
     request_method: &str,
-    request_body: Option<bytes::Bytes>,
+    request_body: Option<moli_fetch::RequestBody>,
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: BrowserNavigationRequestKind,
 ) -> Result<Request> {
-    Request::new_bytes(request_method, url.as_str(), request_body, request_headers).map(|request| {
+    Request::new_bytes(request_method, url.as_str(), None, request_headers).map(|request| {
+        let request = request.with_body(request_body);
         let request = request
-            .with_request_mode(moli_fetch::RequestMode::Navigate)
-            .with_top_level_navigation_cookie_context()
+            .into_top_level_navigation()
             .with_browser_navigation_kind(browser_navigation_kind);
         match source {
             FollowedNavigationSource::Captured(initiator) => initiator
@@ -665,14 +665,11 @@ fn build_followed_location_navigation_request(
                 } else {
                     request
                 };
-                request
-                    .with_request_origin(moli_url::WebOrigin::Opaque)
-                    .without_inferred_referrer()
-                    .with_cookie_context(
-                        moli_cookie_jar::NetworkCookieRequestContext::browser_ui_navigation(
-                            request_method,
-                        ),
-                    )
+                request.without_inferred_referrer().with_cookie_context(
+                    moli_cookie_jar::NetworkCookieRequestContext::browser_ui_navigation(
+                        request_method,
+                    ),
+                )
             }
         }
     })
@@ -764,10 +761,9 @@ impl PageVmFollowedNavigationRequest {
         } else if pending.from_browser_ui {
             FollowedNavigationSource::BrowserUi
         } else {
-            FollowedNavigationSource::Document(initiator_url.clone())
+            FollowedNavigationSource::Document(initiator_url)
         };
         let continuation = FollowedNavigationContinuation {
-            initiator_url,
             navigation_handoff: pending.handoff,
             initial_document_environment: pending.initial_document_environment,
             navigation_bootstrap_entry: pending.entry_seed,
@@ -801,7 +797,6 @@ pub(in crate::runtime) struct PageVmPreparedFollowedNavigationCommit {
 }
 
 struct FollowedNavigationContinuation {
-    initiator_url: Url,
     navigation_handoff: crate::page_task_queue::RendererTopLevelNavigationHandoff,
     initial_document_environment: Option<RendererCapturedDocumentEnvironment>,
     navigation_bootstrap_entry: Option<crate::native_bridge::NavigationHistoryEntrySeed>,
@@ -867,7 +862,6 @@ struct PreparedResponseBootstrapPayload {
 pub(in crate::runtime) struct PageVmCommittedNavigationBootstrap {
     payload: Option<PageVmCommittedNavigationBootstrapPayload>,
     browser_context_runtime: RendererBrowserContextRuntime,
-    initiator_url: Option<Url>,
     navigation_handoff: crate::page_task_queue::RendererTopLevelNavigationHandoff,
     reserved_service_worker_client_id: Option<crate::service_worker_runtime::ServiceWorkerClientId>,
     service_worker_client_navigate: Option<crate::types::ServiceWorkerClientNavigateContinuation>,
@@ -962,14 +956,12 @@ impl PageVmCommittedNavigationBootstrap {
                         .complete_pending_service_worker_client_navigate_after_follow(continuation);
                 }
                 self.reserved_service_worker_client_id = None;
-                self.initiator_url = None;
             }
             PageVmFollowedNavigationBuildOutcome::PendingPhaseOne(pending) => {
                 pending.metadata.service_worker_client_navigate =
                     self.service_worker_client_navigate.take();
                 pending.metadata.abort_reserved_service_worker_client_id =
                     self.reserved_service_worker_client_id.take();
-                pending.metadata.abort_navigation_initiator_url = self.initiator_url.take();
             }
             PageVmFollowedNavigationBuildOutcome::Download(download) => {
                 return Err(anyhow!(
@@ -988,11 +980,9 @@ impl PageVmCommittedNavigationBootstrap {
             ..PageVmFollowedNavigationMetadata::default()
         };
         metadata.reject(
-            None,
             &self.browser_context_runtime,
             format!("Cannot navigate to URL: {failure}"),
         );
-        self.initiator_url = None;
     }
 }
 
@@ -1051,9 +1041,6 @@ impl PageVm {
                 Ok(LocationNavigationStep::Javascript(Box::new(pending)))
             }
             PendingLocationNavigationKind::Document => {
-                let source = self.vm().document_runtime.document_url().clone();
-                self.vm_mut()
-                    .restore_top_level_location_runtime_state(&source);
                 let request = self.prepare_followed_document_navigation(pending, stage)?;
                 Ok(LocationNavigationStep::Load(Box::new(request)))
             }
@@ -1119,7 +1106,7 @@ impl PageVm {
         mut pending: PendingLocationNavigation,
         stage: PageVmInitStage,
     ) -> Result<PageVmFollowedNavigationRequest> {
-        if let (None, Some(mutation)) = (&pending.entry_seed, pending.history_mutation) {
+        if let Some(mutation) = pending.history_mutation {
             pending.entry_seed = match self
                 .vm_mut()
                 .capture_top_level_navigation_history(&pending.url, mutation)
@@ -1184,7 +1171,6 @@ impl PageVm {
                     self.vm_mut().fail_web_mcp_navigation(id);
                 }
                 self.reject_failed_followed_location_navigation(
-                    &continuation.initiator_url,
                     None,
                     continuation.service_worker_client_navigate,
                     &error,
@@ -1202,7 +1188,6 @@ impl PageVm {
             self.vm_mut().fail_web_mcp_navigation(id);
         }
         self.abort_followed_navigation_without_document(
-            &continuation.initiator_url,
             continuation.service_worker_client_navigate,
         );
         Ok(PageVmDocumentCommitPreparation::Uncommitted(Box::new(
@@ -1219,7 +1204,6 @@ impl PageVm {
         let PageVmPreparedFollowedNavigationCommit {
             continuation:
                 FollowedNavigationContinuation {
-                    initiator_url,
                     navigation_bootstrap_entry,
                     service_worker_client_navigate,
                     web_mcp_invocation,
@@ -1243,7 +1227,6 @@ impl PageVm {
             Ok(outcome) => outcome,
             Err(error) => {
                 self.reject_failed_followed_location_navigation(
-                    &initiator_url,
                     reserved_service_worker_client_id,
                     service_worker_client_navigate,
                     &error,
@@ -1283,8 +1266,6 @@ impl PageVm {
                             client_id,
                         );
                 }
-                self.vm_mut()
-                    .restore_top_level_location_runtime_state(&initiator_url);
                 if let Some(continuation) = service_worker_client_navigate {
                     self.vm_mut()
                         .reject_pending_service_worker_client_navigate_after_follow(
@@ -1298,7 +1279,6 @@ impl PageVm {
                 pending.metadata.service_worker_client_navigate = service_worker_client_navigate;
                 pending.metadata.abort_reserved_service_worker_client_id =
                     reserved_service_worker_client_id;
-                pending.metadata.abort_navigation_initiator_url = Some(initiator_url);
                 let error = anyhow!(
                     "standalone PageVm navigation cannot retain an owner-owned pending phase-one residence"
                 );
@@ -1308,7 +1288,6 @@ impl PageVm {
                     .browser_context_runtime
                     .clone();
                 pending.metadata.reject(
-                    None,
                     &browser_context_runtime,
                     format!("Cannot navigate to URL: {error}"),
                 );
@@ -1333,7 +1312,6 @@ impl PageVm {
         let PageVmPreparedFollowedNavigationCommit {
             continuation:
                 FollowedNavigationContinuation {
-                    initiator_url,
                     navigation_handoff,
                     initial_document_environment,
                     navigation_bootstrap_entry,
@@ -1406,7 +1384,6 @@ impl PageVm {
                     self.vm_mut().fail_web_mcp_navigation(id);
                 }
                 self.reject_failed_followed_location_navigation(
-                    &initiator_url,
                     reserved_service_worker_client_id,
                     service_worker_client_navigate,
                     &error,
@@ -1428,7 +1405,6 @@ impl PageVm {
                 }),
             )),
             browser_context_runtime,
-            initiator_url: Some(initiator_url),
             navigation_handoff,
             reserved_service_worker_client_id,
             service_worker_client_navigate,
@@ -1519,7 +1495,6 @@ impl PageVm {
                 }),
             )),
             browser_context_runtime,
-            initiator_url: None,
             navigation_handoff,
             reserved_service_worker_client_id: None,
             service_worker_client_navigate: None,
@@ -1547,9 +1522,9 @@ impl PageVm {
                 )
                 .with_content_security_policy_bypass(bypass_content_security_policy)
             });
-        let origin = inherited
-            .map(|environment| environment.origin().to_owned())
-            .unwrap_or_else(|| moli_url::origin_ascii_serialization(final_url));
+        let origin = policy
+            .sandbox
+            .document_origin(final_url, inherited.map(|environment| environment.origin()));
         let transition = self
             .vm()
             .initial_window_transition_for_commit(&origin, &policy, inherited)?;
@@ -1581,13 +1556,10 @@ impl PageVm {
 
     fn abort_followed_navigation_without_document(
         &mut self,
-        initiator_url: &Url,
         service_worker_client_navigate: Option<
             crate::types::ServiceWorkerClientNavigateContinuation,
         >,
     ) {
-        self.vm_mut()
-            .restore_top_level_location_runtime_state(initiator_url);
         if let Some(continuation) = service_worker_client_navigate {
             self.vm_mut()
                 .reject_pending_service_worker_client_navigate_after_follow(
@@ -1599,7 +1571,6 @@ impl PageVm {
 
     fn reject_failed_followed_location_navigation(
         &mut self,
-        initiator_url: &Url,
         reserved_service_worker_client_id: Option<
             crate::service_worker_runtime::ServiceWorkerClientId,
         >,
@@ -1609,10 +1580,6 @@ impl PageVm {
         error: &anyhow::Error,
     ) {
         let navigation_committed = !self.has_live_script_vm();
-        if !navigation_committed {
-            self.vm_mut()
-                .restore_top_level_location_runtime_state(initiator_url);
-        }
         if let Some(client_id) = reserved_service_worker_client_id {
             if navigation_committed {
                 self.runtime_hooks
@@ -1717,8 +1684,6 @@ impl PageVm {
             source_len = source.len(),
             "executing pending javascript location navigation"
         );
-        self.vm_mut()
-            .restore_top_level_location_runtime_state(&initiator_url);
         if self.vm().script_execution_disabled() {
             return Ok(PageVmFollowNavigationTurnOutcome::Completed);
         }
@@ -1765,10 +1730,9 @@ impl PageVm {
             permission_overrides: self.permission_overrides.clone(),
             extra_http_headers: self.extra_http_headers.clone(),
             navigator_identity: self.navigator_identity.clone(),
-            document_policy_container: crate::document_runtime::DocumentPolicyContainer {
-                document_content_security_policies: self.vm().document_content_security_policies(),
-                ..Default::default()
-            },
+            // The commit installs the response policy or an explicit inherited
+            // environment. A previous Document is never an implicit source.
+            document_policy_container: Default::default(),
             document_default_language: None,
             document_last_modified: None,
             document_settings: moli_page_types::DocumentSettings {
@@ -2122,7 +2086,7 @@ mod tests {
             &FollowedNavigationSource::Document(initiator_url),
             &target_url,
             "POST",
-            Some(body.clone()),
+            Some(body.clone().into()),
             vec![(
                 "Content-Type".to_owned(),
                 "application/x-www-form-urlencoded".to_owned(),
@@ -2132,7 +2096,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(request.method, "POST");
-        assert_eq!(request.body, Some(body));
+        assert_eq!(request.body.as_deref(), Some(body.as_ref()));
         assert_eq!(
             request.request_headers.to_byte_strings(),
             vec![(
@@ -2175,7 +2139,7 @@ mod tests {
             FollowedNavigationSource::Document(initiator),
             Url::parse("data:text/html,<p>payload</p>").unwrap(),
             "POST".to_owned(),
-            Some(bytes::Bytes::from_static(b"upload")),
+            Some(bytes::Bytes::from_static(b"upload").into()),
             Vec::new(),
             BrowserNavigationRequestKind::Navigate,
             false,

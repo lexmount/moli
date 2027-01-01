@@ -536,6 +536,7 @@ fn detached_html_media_element_accessors_reject_incompatible_receivers() {
     }
   }
 
+  globalThis.pendingPlayRejections = mediaBadReceivers.length;
   const mediaMethods = {
     play: [],
     pause: [],
@@ -549,6 +550,14 @@ fn detached_html_media_element_accessors_reject_incompatible_receivers() {
     method.call(audio, ...args);
     method.call(video, ...args);
     for (const receiver of mediaBadReceivers) {
+      if (name === "play") {
+        const promise = method.call(receiver);
+        assert(promise instanceof Promise, "play method promise");
+        promise.catch(error => {
+          if (error instanceof TypeError) --pendingPlayRejections;
+        });
+        continue;
+      }
       assert(throwsTypeError(() => method.call(receiver, ...args)), `${name} method receiver`);
     }
   }
@@ -581,6 +590,7 @@ fn detached_html_media_element_accessors_reject_incompatible_receivers() {
         .expect("detached HTML media element receiver brand checks should evaluate");
 
     assert_eq!(result, "ok");
+    assert_eq!(vm.eval("pendingPlayRejections").unwrap(), "0");
 }
 
 #[test]
@@ -1098,7 +1108,7 @@ fn detached_resource_template_accessors_use_owner_prototypes() {
     iframe.sandbox = "allow-scripts";
     iframe.allowFullscreen = true;
     assert(iframe.csp === "123456" && iframe.getAttribute("csp") === "123456", "iframe csp");
-    assert(iframe.sandbox === "allow-scripts" && iframe.getAttribute("sandbox") === "allow-scripts", "iframe sandbox");
+    assert(iframe.sandbox.value === "allow-scripts" && iframe.getAttribute("sandbox") === "allow-scripts", "iframe sandbox");
     assert(iframe.allowFullscreen === true && iframe.getAttribute("allowfullscreen") === "", "iframe allowFullscreen");
     for (const name of ["csp", "sandbox", "allowFullscreen"]) {
       assert(!own(iframe, name), `iframe.${name} should stay inherited after set`);
@@ -1107,7 +1117,7 @@ fn detached_resource_template_accessors_use_owner_prototypes() {
     }
     iframe.setAttribute("csp", "default-src 'self'");
     assert(iframe.csp === "default-src 'self'", "iframe csp after delete");
-    assert(iframe.sandbox === "allow-scripts", "iframe sandbox after delete");
+    assert(iframe.sandbox.value === "allow-scripts", "iframe sandbox after delete");
     assert(iframe.allowFullscreen === true, "iframe allowFullscreen after delete");
   }
 
@@ -1408,7 +1418,7 @@ fn detached_label_accessors_use_html_label_element_prototype() {
 }
 
 #[test]
-fn detached_document_title_getter_and_setter_walk_full_tree() {
+fn detached_document_title_getter_and_setter_follow_tree_order() {
     let mut vm = new_storage_test_vm("https://detached-title.test/");
     let result = vm
         .eval(
@@ -1780,7 +1790,12 @@ fn document_title_normalizes_direct_text_without_losing_utf16() {
                 try { doc.title = {toString() { throw sentinel; }}; return 'missing exception'; }
                 catch (e) { if (e !== sentinel) return 'wrong exception'; }
                 if (title.firstChild.data !== raw) return 'mutation after exception';
+                title.firstChild.data = '\ud801';
+                if (doc.title !== '\ud801 C') return 'changed surrogate';
+                title.firstChild.data = '\ud802';
+                if (doc.title !== '\ud802 C') return 'same lossy text';
                 doc.title = 'done';
+                if (doc.title !== 'done') return 'back to scalar text';
             }
             return 'ok';
         })()

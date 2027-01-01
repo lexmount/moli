@@ -1,11 +1,10 @@
 use super::declaration::{
-    StyleMode, is_style_intrinsic_name, resolve_known_style_property_name,
-    resolve_style_property_name, style_property_count_with_context,
+    StyleMode, style_property_count_with_context, style_property_exists,
     style_property_index_exists_with_context, style_property_name_at_with_context,
     style_runtime_and_handle_from_object,
 };
-use super::public_layout::{live_style_read_context, read_live_style_property};
-use super::{style_object_forces_empty_computed, style_object_lists_empty_computed_names};
+use super::public_layout::{StyleReadTarget, live_style_read_context, read_live_style_property};
+use super::{style_object_lists_empty_computed_names, style_object_read_target};
 use crate::{
     css_style::css_style_declaration_property_value,
     style_engine::{computed_longhand_count, computed_longhand_name_at},
@@ -15,46 +14,50 @@ use crate::{
 pub(crate) fn live_style_named_property_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-    raw_key: &str,
+    property: &str,
 ) -> Option<String> {
-    if is_style_intrinsic_name(raw_key) {
+    let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
+        throw_type_error(scope, "Illegal invocation");
         return None;
-    }
-    let (runtime_ptr, handle, mode) = style_runtime_and_handle_from_object(scope, style).ok()?;
+    };
+    let Ok(pseudo) = style_object_read_target(scope, style, mode) else {
+        return Some(String::new());
+    };
     let runtime = unsafe { &*runtime_ptr };
-    if style_object_forces_empty_computed(scope, style, mode) {
-        return resolve_known_style_property_name(raw_key).map(|_| String::new());
+    if !style_property_exists(runtime, handle, property) {
+        return Some(String::new());
     }
-    let property = resolve_style_property_name(runtime, handle, mode, raw_key)?;
-    read_live_style_property(scope, style, runtime, handle, mode, &property)
+    read_live_style_property(
+        scope,
+        style,
+        runtime,
+        handle,
+        mode,
+        pseudo.as_ref(),
+        property,
+    )
 }
 
 pub(crate) fn set_live_style_named_property_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-    raw_key: &str,
+    property: &str,
     value: v8::Local<'s, v8::Value>,
-) -> bool {
-    let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
-        return false;
+) {
+    let Ok((runtime_ptr, handle, _)) = style_runtime_and_handle_from_object(scope, style) else {
+        throw_type_error(scope, "Illegal invocation");
+        return;
     };
-    if is_style_intrinsic_name(raw_key) {
-        return false;
+    if !style_property_exists(unsafe { &*runtime_ptr }, handle, property) {
+        return;
     }
-    let property = {
-        let runtime = unsafe { &*runtime_ptr };
-        let Some(property) = resolve_style_property_name(runtime, handle, mode, raw_key) else {
-            return false;
-        };
-        property
-    };
     let Some(value) = css_style_declaration_property_value(scope, value) else {
-        return true;
+        return;
     };
     // Do not retain a native runtime lookup across author string conversion.
     let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
         throw_type_error(scope, "Illegal invocation");
-        return true;
+        return;
     };
     if mode == StyleMode::Computed {
         crate::native_bridge::throw_dom_exception(
@@ -63,17 +66,27 @@ pub(crate) fn set_live_style_named_property_value<'s>(
             7,
             "Cannot modify a read-only CSSStyleDeclaration.",
         );
-        return true;
+        return;
     }
     super::methods::set_live_inline_style_property(
         scope,
         runtime_ptr,
         handle,
-        &property,
+        property,
         &value,
         false,
     );
-    true
+}
+
+// CSSStyleProperties indexed handlers also receive rule styles. Only live
+// holders have a numeric reflector. Avoid constructing an error for rules,
+// and still validate the full reflector before using a live handle.
+fn indexed_live_style(
+    scope: &mut v8::PinScope<'_, '_>,
+    holder: v8::Local<'_, v8::Object>,
+) -> Option<(*mut super::PageScriptHost, super::DomHandle, StyleMode)> {
+    v8::Local::<v8::Number>::try_from(holder.get_internal_field(scope, 1)?).ok()?;
+    style_runtime_and_handle_from_object(scope, holder).ok()
 }
 
 pub(super) fn style_indexed_getter<'s>(
@@ -82,14 +95,12 @@ pub(super) fn style_indexed_getter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, handle, mode)) =
-        style_runtime_and_handle_from_object(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
+    let Some((runtime_ptr, handle, mode)) = indexed_live_style(scope, args.holder()) else {
+        return crate::detached_css_style::rule_style_indexed_getter(scope, index, args, rv);
     };
     let runtime = unsafe { &*runtime_ptr };
-    if style_object_forces_empty_computed(scope, args.holder(), mode) {
-        if !style_object_lists_empty_computed_names(scope, runtime, args.holder(), mode, handle) {
+    if let Err(reason) = style_object_read_target(scope, args.holder(), mode) {
+        if !style_object_lists_empty_computed_names(runtime, handle, reason) {
             return v8::Intercepted::kNo;
         }
         let Some(name) = computed_longhand_name_at(index as usize) else {
@@ -101,8 +112,14 @@ pub(super) fn style_indexed_getter<'s>(
         rv.set(value.into());
         return v8::Intercepted::kYes;
     }
-    let Some(context) = live_style_read_context(scope, args.holder(), runtime, handle, mode, None)
-    else {
+    let Some(context) = live_style_read_context(
+        scope,
+        args.holder(),
+        runtime,
+        handle,
+        mode,
+        StyleReadTarget::Names,
+    ) else {
         return v8::Intercepted::kYes;
     };
     let Some(name) =
@@ -123,14 +140,12 @@ pub(super) fn style_indexed_query<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, handle, mode)) =
-        style_runtime_and_handle_from_object(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
+    let Some((runtime_ptr, handle, mode)) = indexed_live_style(scope, args.holder()) else {
+        return crate::detached_css_style::rule_style_indexed_query(scope, index, args, rv);
     };
     let runtime = unsafe { &*runtime_ptr };
-    if style_object_forces_empty_computed(scope, args.holder(), mode) {
-        if !style_object_lists_empty_computed_names(scope, runtime, args.holder(), mode, handle)
+    if let Err(reason) = style_object_read_target(scope, args.holder(), mode) {
+        if !style_object_lists_empty_computed_names(runtime, handle, reason)
             || index as usize >= computed_longhand_count()
         {
             return v8::Intercepted::kNo;
@@ -138,8 +153,14 @@ pub(super) fn style_indexed_query<'s>(
         rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
         return v8::Intercepted::kYes;
     }
-    let Some(context) = live_style_read_context(scope, args.holder(), runtime, handle, mode, None)
-    else {
+    let Some(context) = live_style_read_context(
+        scope,
+        args.holder(),
+        runtime,
+        handle,
+        mode,
+        StyleReadTarget::Names,
+    ) else {
         return v8::Intercepted::kYes;
     };
     if !style_property_index_exists_with_context(runtime, handle, mode, context, index as usize) {
@@ -154,29 +175,30 @@ pub(super) fn style_indexed_enumerator<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Array>,
 ) {
-    let Ok((runtime_ptr, handle, mode)) =
-        style_runtime_and_handle_from_object(scope, args.holder())
-    else {
-        rv.set(v8::Array::new(scope, 0));
-        return;
+    let Some((runtime_ptr, handle, mode)) = indexed_live_style(scope, args.holder()) else {
+        return crate::detached_css_style::rule_style_indexed_enumerator(scope, args, rv);
     };
     let runtime = unsafe { &*runtime_ptr };
-    if style_object_forces_empty_computed(scope, args.holder(), mode) {
-        let count =
-            if style_object_lists_empty_computed_names(scope, runtime, args.holder(), mode, handle)
-            {
-                computed_longhand_count()
-            } else {
-                0
-            };
+    if let Err(reason) = style_object_read_target(scope, args.holder(), mode) {
+        let count = if style_object_lists_empty_computed_names(runtime, handle, reason) {
+            computed_longhand_count()
+        } else {
+            0
+        };
         let keys = (0..count)
             .map(|index| v8::Integer::new_from_unsigned(scope, index as u32).into())
             .collect::<Vec<_>>();
         rv.set(v8::Array::new_with_elements(scope, &keys));
         return;
     }
-    let Some(context) = live_style_read_context(scope, args.holder(), runtime, handle, mode, None)
-    else {
+    let Some(context) = live_style_read_context(
+        scope,
+        args.holder(),
+        runtime,
+        handle,
+        mode,
+        StyleReadTarget::Names,
+    ) else {
         return;
     };
     let keys = (0..style_property_count_with_context(runtime, handle, mode, context))

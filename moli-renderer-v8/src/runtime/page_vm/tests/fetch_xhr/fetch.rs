@@ -199,7 +199,10 @@ async fn navigator_send_beacon_posts_no_cors_ping_subresource() {
         assert_eq!(records.len(), 1);
         let record = &records[0];
         assert_eq!(record.resource_type(), SubresourceResourceType::Ping);
-        assert_eq!(record.request_body(), Some("payload"));
+        assert_eq!(
+            record.request_body().map(|body| body.text()).as_deref(),
+            Some("payload")
+        );
         let SubresourceNetworkOutcome::Success { status, .. } = record.outcome() else {
             panic!(
                 "expected sendBeacon network success, got {:?}",
@@ -705,7 +708,10 @@ async fn anchor_ping_click_posts_ping_subresource_before_navigation() {
         assert_eq!(records.len(), 1);
         let record = &records[0];
         assert_eq!(record.resource_type(), SubresourceResourceType::Ping);
-        assert_eq!(record.request_body(), Some("PING"));
+        assert_eq!(
+            record.request_body().map(|body| body.text()).as_deref(),
+            Some("PING")
+        );
     })
     .await;
 }
@@ -1335,6 +1341,19 @@ fetch("/api")
 
 #[tokio::test]
 async fn window_fetch_connection_refused_rejects_and_records_network_failure() {
+    assert_connection_failure_upload("{}", false).await;
+}
+
+#[tokio::test]
+async fn window_fetch_connection_drop_keeps_the_blob_source_on_the_failure_record() {
+    assert_connection_failure_upload(
+        "{method:'POST',body:new Blob([new Uint8Array([0, 255, 65])])}",
+        true,
+    )
+    .await;
+}
+
+async fn assert_connection_failure_upload(init: &'static str, has_upload: bool) {
     run_page_vm_async_test(async move {
             let (base_url, server) =
                 spawn_connection_drop_http_server("/fetch-connection-refused").await;
@@ -1351,7 +1370,7 @@ async fn window_fetch_connection_refused_rejects_and_records_network_failure() {
                         (() => {{
                             globalThis.__fetchDone = false;
                             globalThis.__fetchObserved = null;
-                            fetch({fetch_url_literal}).then(
+                            fetch({fetch_url_literal}, {init}).then(
                                 () => {{
                                     globalThis.__fetchObserved = JSON.stringify({{ fulfilled: true }});
                                 }},
@@ -1394,6 +1413,13 @@ async fn window_fetch_connection_refused_rejects_and_records_network_failure() {
             let record = &records[0];
             assert_eq!(record.url().as_str(), fetch_url);
             assert_eq!(record.resource_type(), SubresourceResourceType::Fetch);
+            if has_upload {
+                let body = record.request_body().expect("failed POST still has its upload");
+                assert!(body.has_blob_upload());
+                assert_eq!(&body[..], &[0, 255, 65]);
+            } else {
+                assert!(record.request_body().is_none());
+            }
             assert!(matches!(
                 record.outcome(),
                 SubresourceNetworkOutcome::Failure { error_text } if !error_text.is_empty()

@@ -21,6 +21,7 @@ struct FontFaceSetLoadArgs {
 
 pub(in crate::context_bootstrap) fn font_face_set_check_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -29,7 +30,7 @@ pub(in crate::context_bootstrap) fn font_face_set_check_callback<'s>(
         return;
     };
     let Some(faces) =
-        font_face_set_matching_faces_array(scope, args.this(), &parsed.font, &parsed.text)
+        font_face_set_matching_faces_array(scope, instance.target(), &parsed.font, &parsed.text)
     else {
         webidl::throw_dom_exception(
             scope,
@@ -52,11 +53,12 @@ pub(in crate::context_bootstrap) fn font_face_set_check_callback<'s>(
 
 pub(in crate::context_bootstrap) fn font_face_set_load_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     apply_pending_stylesheet_source_css_projections(scope);
-    let this = args.this();
+    let this = instance.target();
     let Some(parsed) = webidl::parse_args::<FontFaceSetLoadArgs>(scope, &args) else {
         return;
     };

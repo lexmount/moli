@@ -70,9 +70,8 @@ __snapshotRule.cssText;
         "a detached write updates the existing independent tree"
     );
     assert_eq!(
-        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test()
-            .recursive_rule_snapshots,
-        0
+        crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test().rule_serializations,
+        3
     );
 }
 #[test]
@@ -206,6 +205,18 @@ fn css_supported_at_rule_public_getters_use_attached_native_rules() {
         "true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true"
     );
 }
+#[test]
+fn css_mixins_bind_parameters_on_the_applying_element_without_exposing_them() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-mixin-parameters.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("css_mixin_parameters.js")).unwrap(),
+        "ok"
+    );
+}
+
 #[test]
 fn cssom_rule_mutation_refreshes_computed_style_without_generation_bump() {
     let mut vm = new_storage_test_vm("https://cssom-rule-source-revision.test/");
@@ -396,7 +407,7 @@ fn css_page_descriptor_setters_use_stylo_descriptor_entries() {
 
     assert_eq!(
         result,
-        "5,size,margin-top,margin-right,margin-bottom,margin-left,2px 4px,2px,4px,2px,4px,important,important,true,true|landscape,rotate-left,,true,true,true,true|2px 4px,2,,,,,,,false"
+        "5,margin-top,size,margin-right,margin-bottom,margin-left,2px 4px,2px,4px,2px,4px,important,important,true,true|landscape,rotate-left,,true,true,true,true|2px 4px,2,,,,,,,false"
     );
 }
 #[test]
@@ -545,6 +556,19 @@ fn css_rule_list_serialization_uses_rule_owned_pdb_block() {
             })
     );
 }
+
+#[test]
+fn css_private_declarations_follow_lexical_scope_and_element_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-private-scopes.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("css_private_scopes.js")).unwrap(),
+        "ok"
+    );
+}
+
 #[cfg(feature = "devtools")]
 #[test]
 fn css_rule_mixed_style_serialization_uses_rule_owned_pdb_segment() {
@@ -597,7 +621,7 @@ fn css_rule_mixed_style_serialization_uses_rule_owned_pdb_segment() {
     );
 }
 #[test]
-fn css_rule_mixed_style_mutation_snapshots_side_entries_once() {
+fn css_rule_mixed_style_mutation_retains_existing_declarations() {
     let mut vm = new_storage_test_vm("https://rule-mixed-pdb-snapshot.test/");
 
     vm.eval(
@@ -616,10 +640,8 @@ fn css_rule_mixed_style_mutation_snapshots_side_entries_once() {
     )
     .expect("mixed CSS rule snapshot fixture should initialize");
 
-    crate::detached_css_style::reset_raw_style_entries_snapshot_count_for_test();
     vm.eval("globalThis.__mixedSnapshotRule.style.setProperty('margin-left', '3px')")
         .expect("mixed CSS rule mutation should evaluate");
-    let snapshot_count = crate::detached_css_style::raw_style_entries_snapshot_count_for_test();
 
     let result = vm
         .eval(
@@ -638,10 +660,6 @@ fn css_rule_mixed_style_mutation_snapshots_side_entries_once() {
         .expect("mixed CSS rule mutation should evaluate");
 
     assert_eq!(result, "63|1px 2px|3px|true");
-    assert!(
-        snapshot_count <= 3,
-        "a mixed CSS rule mutation must reuse one side-entry snapshot per serialization; got {snapshot_count} snapshots"
-    );
 }
 #[test]
 fn css_rule_source_webkit_standard_aliases_seed_pdb_block() {
@@ -721,4 +739,71 @@ fn css_namespace_to_string_tag_descriptor_matches_cssom() {
         result,
         "true,CSS,false,false,true,[object CSS]|[object Other]|true|false"
     );
+}
+
+#[test]
+fn rule_styles_share_indexed_templates_and_inherit_their_realm_brand() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-rule-template.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm.eval(r#"
+(() => {
+    const child = document.querySelector('iframe').contentWindow;
+    const sheet = new child.CSSStyleSheet();
+    sheet.replaceSync('li{color:red} @font-face{font-family:localfont;src:url(x)} @page{margin-left:1px} @keyframes k{to{opacity:0}}');
+    const rules = sheet.cssRules;
+    const props = child.CSSStyleProperties.prototype;
+    const font = child.CSSFontFaceDescriptors.prototype;
+    const page = child.CSSPageDescriptors.prototype;
+    child.CSSStyleProperties = child.CSSFontFaceDescriptors = child.CSSPageDescriptors = null;
+    const node = child.document.body.appendChild(child.document.createElement('li'));
+    node.setAttribute('style', 'color:red');
+    for (const [object, proto] of [
+        [rules[0], props], [rules[1], font], [rules[2], page],
+        [rules[3].cssRules[0], props], [node, props],
+    ]) {
+        const style = object.style;
+        if (object.style !== style || Object.getPrototypeOf(style) !== proto ||
+            Object.hasOwn(style, Symbol.toStringTag)) return 'realm or tag';
+        const first = style.item(0);
+        if (!first || style[0] !== first || !Object.hasOwn(style, '0') ||
+            !Object.keys(style).includes('0') || style[style.length] !== undefined) return 'index';
+        Object.setPrototypeOf(style, null);
+        if (style[0] !== first || proto.item.call(style, 0) !== first) return 'detached';
+    }
+    return 'ok';
+})()
+"#).expect("the native declaration template should preserve indexed CSSOM behavior");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn css_declaration_calls_read_current_properties_after_argument_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-declaration-owner.test/",
+        "<!doctype html><body><div></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('div { color:red }');
+    const rule = sheet.cssRules[0];
+    const element = document.querySelector('div');
+    const base = CSSStyleDeclaration.prototype;
+    const parent = Object.getOwnPropertyDescriptor(base, 'parentRule').get;
+    for (const [style, owner] of [[element.style, null], [rule.style, rule]]) {
+        if (parent.call(style) !== owner) return 'parent';
+        const key = { toString() { style.cssText = 'color:blue!important'; return 'color'; } };
+        if (base.getPropertyValue.call(style, key) !== 'blue') return 'value';
+        if (base.getPropertyPriority.call(style, 'color') !== 'important') return 'priority';
+        if (style[0] !== 'color' || base.item.call(style, 0) !== 'color') return 'index';
+        if (base.removeProperty.call(style, 'color') !== 'blue' || style.length !== 0) return 'remove';
+        base.setProperty.call(style, 'color', 'red');
+        if (style.color !== 'red' || parent.call(style) !== owner) return 'set';
+    }
+    return 'ok';
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
 }

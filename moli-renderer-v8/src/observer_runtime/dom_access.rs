@@ -6,8 +6,8 @@ use crate::{
 };
 use moli_webidl_callback::WebIdlCallbackFunction;
 
-mod realtime_resize;
-pub(crate) use realtime_resize::*;
+mod resize;
+pub(crate) use resize::*;
 mod realtime_intersection;
 pub(crate) use realtime_intersection::*;
 
@@ -164,9 +164,10 @@ pub(crate) fn queue_mutation_records(
     if queue_mutation_delivery {
         request_task_with_access(&mut access, scope, ObserverTask::MutationDelivery);
     }
+    let realtime = access.read(|host| host.layout_policy().is_realtime());
     match intersection {
         IntersectionMutationPlan::None => {}
-        _ if access.read(|host| host.layout_policy().is_realtime()) => {
+        _ if realtime => {
             access.read(PageScriptHost::request_realtime_rendering_opportunity);
         }
         IntersectionMutationPlan::CheckNow => {
@@ -176,7 +177,10 @@ pub(crate) fn queue_mutation_records(
             request_task_with_access(&mut access, scope, ObserverTask::IntersectionCheck)
         }
     }
-    crate::context_bootstrap::queue_resize_observer_checks(scope);
+    // The source commit already requested a frame in Realtime.
+    if !realtime {
+        crate::context_bootstrap::queue_resize_observer_checks(scope);
+    }
 }
 
 pub(crate) fn coalesce_child_list_replacement_records(

@@ -209,10 +209,9 @@ impl ScriptVm {
         pending: PendingRuntimeEvaluateCall,
     ) -> Result<RuntimeEvaluateOutcome> {
         if pending.resource_owner_id != self.resource_owner_id {
-            return Err(anyhow!(
-                "internal Runtime.evaluate `{}` belongs to a replaced ScriptVm",
-                pending.call_id
-            ));
+            // Navigation can replace the document while the promise is pending.
+            // The new document may already be using the same call ID.
+            return Err(crate::runtime::RendererPageAccessError::DocumentReplaced.into());
         }
         let Some(response_rx) = self
             .pending_internal_runtime_evaluates

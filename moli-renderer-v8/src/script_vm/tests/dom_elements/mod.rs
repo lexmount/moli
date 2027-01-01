@@ -2,6 +2,7 @@ use super::*;
 
 mod ping_namespaces;
 mod reflected_attribute_collisions;
+mod reflection_namespace;
 
 mod attribute_lookup;
 mod custom_elements;
@@ -10,6 +11,7 @@ mod dom_surface;
 mod focus;
 mod form_data_brands;
 mod live_document;
+mod mathml_anchor;
 mod text_controls;
 mod wrapper_identity;
 mod zhihu_probe;

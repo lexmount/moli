@@ -119,8 +119,7 @@ pub(crate) use styles::iframe_width_attribute_viewport_width;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::marker_hosts_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleTargetContext, STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
-    STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT, STYLE_DECLARATION_READ_DOCUMENT_SLOT, StyleObservation,
+    ComputedStyleTargetContext, STYLE_DECLARATION_READ_DOCUMENT_SLOT, StyleObservation,
     cache_computed_style_target, computed_style_target_context, iframe_handle_viewport,
     style_viewport_for_document,
 };
@@ -150,7 +149,7 @@ pub(in crate::native_bridge) use self::base_prototypes::BODY_LEGACY_PROTOTYPE_AC
 pub(crate) use self::base_prototypes::install_html_select_element_prototype_bindings;
 use self::shadow_template::*;
 
-pub(super) use geometry::resolve_interpolated_transform;
+pub(super) use geometry::committed_transform;
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::scroll_node_into_view_if_needed;
 pub(crate) use geometry::{
@@ -171,9 +170,9 @@ pub(crate) use styles::computed_style_properties_for_inspector_handle;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleExportValues, StyleMode, commit_animation_style_values,
+    ComputedStyleExportValues, commit_animation_style_values,
     computed_style_export_values_for_document_snapshot, css_animation_effect_keyframes,
-    raw_inline_style_property_value, style_property_value,
+    with_inline_longhand,
 };
 
 use super::document::{
@@ -191,8 +190,7 @@ use activation::navigate_form_target_browsing_context;
 #[cfg(feature = "devtools")]
 pub(crate) use activation::perform_text_input;
 pub(crate) use activation::{
-    SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
-    navigate_named_iframe_target,
+    SpecialBrowsingContextTarget, navigate_existing_browsing_context_target, navigate_iframe_target,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use activation::{
@@ -206,8 +204,7 @@ pub(crate) use activation::{
     finish_legacy_activation_for_dispatched_click,
     perform_click_default_action_for_dispatched_event,
     prepare_legacy_activation_for_dispatched_click, replace_contenteditable_selection,
-    replace_contenteditable_selection_after_beforeinput, scroll_to_document_fragment_target,
-    scroll_to_url_fragment_or_top,
+    replace_contenteditable_selection_after_beforeinput, scroll_to_url_fragment_or_top,
 };
 pub(super) use activation::{
     input_show_picker_callback, node_click_callback, select_show_picker_callback,
@@ -242,11 +239,10 @@ pub(crate) use canvas::{
     html_canvas_height_getter_callback, html_canvas_height_setter_callback,
     html_canvas_width_getter_callback, html_canvas_width_setter_callback,
 };
-pub(crate) use class_list::install_dom_token_list_prototype_bindings;
+pub(crate) use class_list::install_dom_token_list_template_bindings;
 pub(super) use class_list::{
-    build_dom_token_list_wrapper_template, html_rel_list_getter_function,
-    html_rel_list_setter_function, link_sizes_getter_function, link_sizes_setter_function,
-    output_html_for_getter_function, output_html_for_setter_function,
+    html_rel_list_getter_function, html_rel_list_setter_function, link_sizes_getter_function,
+    link_sizes_setter_function, output_html_for_getter_function, output_html_for_setter_function,
 };
 pub(super) use content::{
     node_direct_text_content, node_get_html_callback, node_inner_html_getter_function,
@@ -261,13 +257,14 @@ use details_dialog::{
     close_dialog_element, closed_details_ancestors_to_reveal, details_open_getter_function,
     details_open_setter_function, dialog_close_callback, dialog_closed_by_getter_function,
     dialog_closed_by_setter_function, dialog_open_getter_function, dialog_open_setter_function,
-    dialog_return_value_getter_function, dialog_return_value_setter_function, dialog_show_callback,
-    dialog_show_modal_callback, perform_summary_click_default_action,
+    dialog_request_close_callback, dialog_return_value_getter_function,
+    dialog_return_value_setter_function, dialog_show_callback, dialog_show_modal_callback,
+    perform_summary_click_default_action,
 };
 pub(crate) use details_dialog::{
     perform_dialog_escape_default_action_for_dispatched_event,
     queue_details_toggle_event_for_attribute_change, queue_parser_details_toggle_event,
-    queue_parser_details_toggle_events_in_subtree,
+    queue_parser_details_toggle_events_in_subtrees,
 };
 use event_handlers::install_global_event_handler_template_bindings as install_global_event_handler_templates_for_owner;
 pub(crate) use event_handlers::{
@@ -332,9 +329,6 @@ pub(super) use forms::{
     button_form_enctype_getter_function, button_form_enctype_setter_function,
     button_form_method_getter_function, button_form_method_setter_function,
     button_form_no_validate_getter_function, button_form_no_validate_setter_function,
-    button_interest_for_element_getter_function, button_interest_for_element_setter_function,
-    button_popover_target_action_getter_function, button_popover_target_action_setter_function,
-    button_popover_target_element_getter_function, button_popover_target_element_setter_function,
     button_type_getter_function, button_type_setter_function, control_check_validity_callback,
     control_labels_getter_function, control_report_validity_callback,
     control_set_custom_validity_callback, control_validation_message_getter_function,
@@ -378,8 +372,9 @@ pub(super) use forms::{
     input_value_as_number_setter_function, input_value_getter_function,
     input_value_setter_function, input_webkitdirectory_getter_function,
     input_webkitdirectory_setter_function, input_width_getter_function,
-    input_width_setter_function, label_activation_control_handle, label_control_getter_function,
-    label_control_handle, label_form_getter_function, label_html_for_getter_function,
+    input_width_setter_function, interest_for_element_getter_function,
+    interest_for_element_setter_function, label_activation_control_handle,
+    label_control_getter_function, label_form_getter_function, label_html_for_getter_function,
     label_html_for_setter_function, label_receives_programmatic_focus, legend_form_getter_function,
     meter_high_getter_function, meter_high_setter_function, meter_low_getter_function,
     meter_low_setter_function, meter_max_getter_function, meter_max_setter_function,
@@ -392,6 +387,8 @@ pub(super) use forms::{
     option_text_setter_function, option_value_getter_function, option_value_setter_function,
     output_default_value_getter_function, output_default_value_setter_function,
     output_type_getter_function, output_value_getter_function, output_value_setter_function,
+    popover_target_action_getter_function, popover_target_action_setter_function,
+    popover_target_element_getter_function, popover_target_element_setter_function,
     progress_max_getter_function, progress_max_setter_function, progress_position_getter_function,
     progress_value_getter_function, progress_value_setter_function, select_add_callback,
     select_autocomplete_getter_function, select_autocomplete_setter_function,
@@ -401,8 +398,8 @@ pub(super) use forms::{
     select_remove_callback, select_required_getter_function, select_required_setter_function,
     select_selected_index_getter_function, select_selected_index_setter_function,
     select_selected_options_getter_function, select_size_getter_function,
-    select_size_setter_function, select_value_getter_function, select_value_setter_function,
-    set_select_indexed_option, text_control_select_callback,
+    select_size_setter_function, select_type_getter_function, select_value_getter_function,
+    select_value_setter_function, set_select_indexed_option, text_control_select_callback,
     text_control_selection_direction_getter_function,
     text_control_selection_direction_setter_function, text_control_selection_end_getter_function,
     text_control_selection_end_setter_function, text_control_selection_start_getter_function,
@@ -422,7 +419,7 @@ pub(super) use forms::{
     textarea_type_getter_function, textarea_value_getter_function, textarea_value_setter_function,
     textarea_wrap_getter_function, textarea_wrap_setter_function,
 };
-pub(crate) use forms::{control_label_handles, v8_pattern_is_usable};
+pub(crate) use forms::{control_label_handles, label_control_handle, v8_pattern_is_usable};
 pub(crate) use forms::{
     dispatch_text_control_event, is_text_control, is_text_control_user_editable,
     queue_text_control_selection_change_event, replace_text_control_selection,
@@ -434,7 +431,7 @@ pub(in crate::native_bridge) use forms::{
     resize_select_options, select_add_insertion_point, select_options_resize_target,
 };
 pub(in crate::native_bridge) use rendered_state::can_load_embedded_document;
-pub(crate) use rendered_state::selection_text_display;
+pub(crate) use rendered_state::selection_text_style;
 use rendered_state::{node_check_visibility_callback, node_current_css_zoom_getter_function};
 
 pub use geometry::ClientRect;
@@ -454,7 +451,8 @@ pub(crate) use geometry::{
     clamp_scroll_position, observable_caret_position, observable_document_metrics,
     observable_event_relative_position, observable_geometry_batch, observable_hit_test,
     observable_hit_test_all, observable_sources_with_fragments, published_geometry_batch,
-    queue_scroll_observable_effects, scroll_node_into_view_at_start, throw_scroll_layout_error,
+    queue_scroll_observable_effects, scroll_document_to_start, scroll_node_into_view_at_start,
+    throw_scroll_layout_error,
 };
 pub(super) use geometry::{element_for_hit_source, live_interaction_target, live_point_target};
 pub(super) use geometry::{
@@ -472,11 +470,10 @@ pub(super) use geometry::{
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::{observable_deep_hit_test, scroll_node_into_view_at_center};
 pub(in crate::native_bridge) use global_attributes::canonical_dir_value;
-use global_attributes::canonical_fetch_priority_value;
 pub(super) use global_attributes::{
     anchor_target_getter_function, anchor_target_setter_function, area_no_href_setter_function,
     area_target_getter_function, area_target_setter_function, base_target_getter_function,
-    base_target_setter_function, canonical_cross_origin_value, canonical_loading_value,
+    base_target_setter_function, canonical_cross_origin_getter, canonical_loading_value,
     canonical_preload_value, canonical_referrer_policy_value,
     dom_string_reflection_getter_function, dom_string_reflection_setter_function,
     html_align_getter_function, html_align_setter_function, html_alt_getter_function,
@@ -491,32 +488,31 @@ pub(super) use global_attributes::{
     html_media_getter_function, html_name_getter_function, html_name_setter_function,
     html_no_href_getter_function, html_no_resize_getter_function, html_no_resize_setter_function,
     html_no_shade_getter_function, html_no_shade_setter_function, html_ping_getter_function,
-    html_ping_setter_function, html_rel_getter_function, html_rel_setter_function,
-    html_scrolling_getter_function, html_shape_getter_function, html_size_getter_function,
-    html_sizes_getter_function, html_true_speed_getter_function, html_true_speed_setter_function,
-    html_type_getter_function, html_use_map_getter_function, html_value_getter_function,
-    html_value_type_getter_function, html_version_getter_function, html_vspace_getter_function,
-    html_width_getter_function, image_decoding_setter_function, image_long_desc_setter_function,
-    image_lowsrc_setter_function, link_target_getter_function, link_target_setter_function,
-    node_access_key_getter_function, node_access_key_label_getter_function,
-    node_access_key_setter_function, node_allow_fullscreen_getter_function,
-    node_allow_fullscreen_setter_function, node_autocapitalize_getter_function,
-    node_autocapitalize_setter_function, node_autocorrect_getter_function,
-    node_autocorrect_setter_function, node_autofocus_getter_function,
-    node_autofocus_setter_function, node_content_editable_getter_function,
-    node_content_editable_setter_function, node_credentialless_getter_function,
-    node_credentialless_setter_function, node_dir_getter_function, node_dir_setter_function,
-    node_draggable_getter_function, node_draggable_setter_function,
-    node_enter_key_hint_getter_function, node_enter_key_hint_setter_function,
-    node_focus_group_getter_function, node_focus_group_setter_function,
-    node_focus_group_start_getter_function, node_focus_group_start_setter_function,
-    node_hidden_getter_function, node_hidden_setter_function, node_inert_getter_function,
-    node_inert_setter_function, node_input_mode_getter_function, node_input_mode_setter_function,
+    html_rel_getter_function, html_rel_setter_function, html_scrolling_getter_function,
+    html_shape_getter_function, html_size_getter_function, html_sizes_getter_function,
+    html_true_speed_getter_function, html_true_speed_setter_function, html_type_getter_function,
+    html_use_map_getter_function, html_value_getter_function, html_value_type_getter_function,
+    html_version_getter_function, html_vspace_getter_function, html_width_getter_function,
+    image_decoding_setter_function, image_long_desc_setter_function, image_lowsrc_setter_function,
+    link_target_getter_function, link_target_setter_function, node_access_key_getter_function,
+    node_access_key_label_getter_function, node_access_key_setter_function,
+    node_allow_fullscreen_getter_function, node_allow_fullscreen_setter_function,
+    node_autocapitalize_getter_function, node_autocapitalize_setter_function,
+    node_autocorrect_getter_function, node_autocorrect_setter_function,
+    node_autofocus_getter_function, node_autofocus_setter_function,
+    node_content_editable_getter_function, node_content_editable_setter_function,
+    node_credentialless_getter_function, node_credentialless_setter_function,
+    node_dir_getter_function, node_dir_setter_function, node_draggable_getter_function,
+    node_draggable_setter_function, node_enter_key_hint_getter_function,
+    node_enter_key_hint_setter_function, node_focus_group_getter_function,
+    node_focus_group_setter_function, node_focus_group_start_getter_function,
+    node_focus_group_start_setter_function, node_hidden_getter_function,
+    node_hidden_setter_function, node_inert_getter_function, node_inert_setter_function,
+    node_input_mode_getter_function, node_input_mode_setter_function,
     node_is_content_editable_getter_function, node_lang_getter_function, node_lang_setter_function,
-    node_sandbox_getter_function, node_sandbox_setter_function, node_spellcheck_getter_function,
-    node_spellcheck_setter_function, node_tab_index_getter_function,
-    node_tab_index_setter_function, node_title_getter_function, node_title_setter_function,
-    node_translate_getter_function, node_translate_setter_function,
+    node_spellcheck_getter_function, node_spellcheck_setter_function,
+    node_tab_index_getter_function, node_tab_index_setter_function, node_title_getter_function,
+    node_title_setter_function, node_translate_getter_function, node_translate_setter_function,
     node_writing_suggestions_getter_function, node_writing_suggestions_setter_function,
     null_to_empty_dom_string_reflection_getter_function,
     null_to_empty_dom_string_reflection_setter_function, object_archive_getter_function,
@@ -577,7 +573,7 @@ pub(in crate::native_bridge) use media::queue_text_track_load_if_source;
 pub(crate) use media::{
     MediaLoadEventPhase, apply_default_text_track_mode_for_track, apply_text_track_load_task,
     dispatch_media_load_event_phase, dispatch_media_seek_completion, dispatch_media_seeking_event,
-    dispatch_media_volume_change, dispatch_text_track_list_change, dispatch_text_track_list_event,
+    dispatch_media_state_change, dispatch_text_track_list_change, dispatch_text_track_list_event,
     queue_default_text_track_mode_if_needed, queue_media_canplay_after_text_tracks,
     queue_media_load_if_needed, queue_media_load_if_source_or_loading_change,
     queue_media_load_network_terminal_followup, queue_revealed_lazy_media_loads,
@@ -590,6 +586,7 @@ pub(super) use media::{
     media_cross_origin_getter_function, media_cross_origin_setter_function,
     media_current_time_getter_function, media_current_time_setter_function,
     media_default_muted_getter_function, media_default_muted_setter_function,
+    media_default_playback_rate_getter_function, media_default_playback_rate_setter_function,
     media_duration_getter_function, media_ended_getter_function, media_error_getter_function,
     media_height_getter_function, media_height_setter_function, media_load_callback,
     media_loading_getter_function, media_loading_setter_function, media_loop_getter_function,
@@ -605,6 +602,8 @@ pub(super) use media::{
     media_video_width_getter_function, media_volume_getter_function, media_volume_setter_function,
     media_width_getter_function, media_width_setter_function, refresh_media_active_text_track_cues,
     track_ready_state_for_handle, track_text_track_getter_function,
+    video_disable_picture_in_picture_getter_function,
+    video_disable_picture_in_picture_setter_function,
 };
 use pointer_capture::{
     node_has_pointer_capture_callback, node_release_pointer_capture_callback,
@@ -659,6 +658,8 @@ use shadow_dom::{
     template_shadow_root_delegates_focus_getter_function,
     template_shadow_root_delegates_focus_setter_function,
     template_shadow_root_mode_getter_function, template_shadow_root_mode_setter_function,
+    template_shadow_root_reference_target_getter_function,
+    template_shadow_root_reference_target_setter_function,
     template_shadow_root_serializable_getter_function,
     template_shadow_root_serializable_setter_function,
     template_shadow_root_slot_assignment_getter_function,
@@ -669,20 +670,20 @@ pub(super) use state_callbacks::{
     bridge_set_checked_state_callback, bridge_set_indeterminate_state_callback,
     bridge_set_input_value_callback, bridge_set_selected_state_callback,
 };
-pub(super) use styles::{
-    build_style_wrapper_template, node_style_getter_function, node_style_setter_function,
-};
 pub(crate) use styles::{
-    computed_style_property_names_from_object, computed_style_property_value_from_object,
-    is_live_style_declaration_object, live_style_named_property_value,
+    StyleMapEntries, StyleMapValue, StyleMapValues, computed_style_map_entries_from_object,
+    computed_style_map_has_from_object, computed_style_map_size_from_object,
+    computed_style_map_values_from_object, computed_style_property_names_from_object,
+    edit_inline_style_declaration, install_style_indexed_handlers, live_style_named_property_value,
     set_live_style_named_property_value, style_css_text_getter_callback,
     style_css_text_setter_callback, style_get_property_priority_callback,
     style_get_property_value_callback, style_item_callback, style_length_getter_callback,
-    style_remove_property_callback, style_set_property_callback,
+    style_remove_property_callback, style_set_property_callback, with_inline_style_declarations,
 };
+pub(super) use styles::{node_style_getter_function, node_style_setter_function};
 pub(crate) use stylesheets::{
     detach_cached_style_sheet_for_element, detach_cached_style_sheet_if_live_stylesheet_changed,
-    style_sheet_for_element, style_sheet_getter_function, sync_cached_style_sheet_media_from_owner,
+    style_sheet_for_element, style_sheet_getter_function,
 };
 
 use stylesheets::{
@@ -697,12 +698,14 @@ pub(super) use tree_mutation::{
     node_insert_adjacent_text_callback,
 };
 pub(in crate::native_bridge) use url_attributes::parse_url_with_document_query_encoding;
-pub(super) use url_attributes::update_iframe_snapshot_navigation;
 use url_attributes::{
     iframe_has_inactive_child_context, iframe_is_in_own_child_document,
     iframe_is_inside_its_own_child_context_document, iframe_uses_detached_content_cache,
     parsed_url_like_attribute, resolve_url_like_attribute, set_resolved_url_attribute,
     should_block_dangling_markup_subresource,
+};
+pub(super) use url_attributes::{
+    live_frame_owner_content_window_for_handle, update_iframe_snapshot_navigation,
 };
 
 pub(in crate::native_bridge) fn set_live_element_attribute_appending_to_current_reaction_queue(
@@ -1302,20 +1305,33 @@ fn element_class_list_getter_function<'s>(
     }
 }
 
+// [PutForwards=value] observes an overridden getter and passes the original
+// value to the returned object. Only the native value setter converts it.
+fn forward_token_list_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    property: &'static str,
+    value: v8::Local<'s, v8::Value>,
+) {
+    let Some(target) = receiver.get(scope, v8str(scope, property).into()) else {
+        return;
+    };
+    let Ok(target) = v8::Local::<v8::Object>::try_from(target) else {
+        crate::util::throw_type_error(
+            scope,
+            &format!("The {property} getter did not return an object."),
+        );
+        return;
+    };
+    let _ = target.set(scope, v8str(scope, "value").into(), value);
+}
+
 fn element_class_list_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_setter_receiver(scope, args.this(), "classList")
-    else {
-        return;
-    };
-    let Some(value) = property_dom_string_value(scope, args.get(0), "Element", "classList") else {
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, "class", &value);
-    rv.set_undefined();
+    forward_token_list_value(scope, args.this(), "classList", args.get(0));
 }
 
 fn element_part_getter_function<'s>(
@@ -1340,16 +1356,9 @@ fn element_part_getter_function<'s>(
 fn element_part_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_setter_receiver(scope, args.this(), "part") else {
-        return;
-    };
-    let Some(value) = property_dom_string_value(scope, args.get(0), "Element", "part") else {
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, "part", &value);
-    rv.set_undefined();
+    forward_token_list_value(scope, args.this(), "part", args.get(0));
 }
 
 fn element_attributes_getter_function<'s>(
@@ -1357,12 +1366,11 @@ fn element_attributes_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, _handle)) = element_getter_receiver(scope, args.this(), "attributes")
-    else {
+    if element_getter_receiver(scope, args.this(), "attributes").is_none() {
         rv.set_undefined();
         return;
-    };
-    let wrapper = super::document::live_named_node_map_wrapper(scope, runtime_ptr, args.this());
+    }
+    let wrapper = super::document::live_named_node_map_wrapper(scope, args.this());
     rv.set(wrapper.into());
 }
 
@@ -1423,82 +1431,24 @@ pub(crate) fn install_element_template_bindings<'s>(
         ),
         "Document" => install!(DocumentCustomElementRegistryPrototypeDeclaration),
         "HTMLElement" => install!(
-            ElementStylePrototypeDeclaration,
-            HtmlOrForeignElementPrototypeDeclaration,
+            HtmlSharedAttributes,
             HtmlElementStandardPrototypeDeclaration,
             HtmlElementActionPrototypeDeclaration,
             HtmlElementPopoverPrototypeDeclaration,
             HtmlElementGeometryPrototypeDeclaration,
         ),
-        "SVGElement" => install!(
-            ElementStylePrototypeDeclaration,
-            HtmlOrForeignElementPrototypeDeclaration,
-            SvgElementFocusPrototypeDeclaration,
-        ),
+        "SVGElement" => install!(SvgSharedAttributes, SvgElementFocusPrototypeDeclaration,),
         "MathMLElement" => install!(
-            ElementStylePrototypeDeclaration,
-            HtmlOrForeignElementPrototypeDeclaration,
+            MathMlSharedAttributes,
             MathMlElementFocusPrototypeDeclaration,
         ),
         _ => {}
     }
 
-    if let Some(interface) = HTML_ALIGN_REFLECTION_INTERFACES
-        .iter()
-        .copied()
-        .find(|interface| interface.name() == interface_name)
-    {
-        install_html_align_template_binding(scope, prototype, interface);
+    if interface_name.starts_with("HTML") {
+        install_shared_html_attributes(scope, prototype, interface_name);
     }
-    if HTML_COMPACT_REFLECTION_INTERFACES.contains(&interface_name) {
-        install!(HtmlCompactPrototypeDeclaration);
-    }
-    if let Some(interface) = HTML_NAME_REFLECTION_INTERFACES
-        .iter()
-        .copied()
-        .find(|interface| interface.name() == interface_name)
-    {
-        install_html_name_template_binding(scope, prototype, interface);
-    }
-    if HTML_FORM_OWNER_REFLECTION_INTERFACES
-        .iter()
-        .any(|interface| interface.name() == interface_name)
-    {
-        install!(HtmlFormOwnerPrototypeDeclaration);
-    }
-    if matches!(
-        interface_name,
-        "HTMLButtonElement"
-            | "HTMLInputElement"
-            | "HTMLMeterElement"
-            | "HTMLOutputElement"
-            | "HTMLProgressElement"
-            | "HTMLSelectElement"
-            | "HTMLTextAreaElement"
-    ) {
-        install!(LabelableElementPrototypeDeclaration);
-    }
-    if matches!(interface_name, "HTMLInputElement" | "HTMLTextAreaElement") {
-        install!(
-            TextControlPrototypeMethodsDeclaration,
-            TextControlSelectionPrototypeDeclaration,
-        );
-    }
-    if matches!(
-        interface_name,
-        "HTMLButtonElement"
-            | "HTMLFieldSetElement"
-            | "HTMLInputElement"
-            | "HTMLObjectElement"
-            | "HTMLOutputElement"
-            | "HTMLSelectElement"
-            | "HTMLTextAreaElement"
-    ) {
-        install!(
-            FormControlValidationPrototypeAccessorsDeclaration,
-            FormControlValidationPrototypeMethodsDeclaration,
-        );
-    }
+    install_form_control_template_bindings(scope, prototype, interface_name);
 
     match interface_name {
         "HTMLLIElement" => install!(HtmlLiElementValuePrototypeDeclaration),
@@ -1514,6 +1464,7 @@ pub(crate) fn install_element_template_bindings<'s>(
         ),
         "HTMLHRElement" => install!(HtmlHrElementLegacyPrototypeDeclaration),
         "HTMLFontElement" => install!(HtmlFontElementLegacyPrototypeDeclaration),
+        "HTMLMapElement" => install!(HtmlMapElementPrototypeDeclaration),
         "HTMLMarqueeElement" => install!(HtmlMarqueeElementLegacyPrototypeDeclaration),
         "HTMLScriptElement" => {
             HtmlScriptElementTemplateDeclaration::initialize_template(scope, template);
@@ -1527,31 +1478,23 @@ pub(crate) fn install_element_template_bindings<'s>(
         "SVGStyleElement" => install!(SvgStyleElementPrototypeDeclaration),
         "HTMLTableElement" => install!(HtmlTableElementPrototypeDeclaration),
         "HTMLHtmlElement" => install!(HtmlHtmlElementPrototypeDeclaration),
-        "HTMLAnchorElement" => {
-            install!(
-                HtmlAnchorElementUrlPrototypeDeclaration,
-                HtmlAnchorElementTargetPrototypeDeclaration,
-                HtmlAnchorElementPrototypeDeclaration,
-            );
-            install_html_rel_template_bindings(
-                scope,
-                prototype,
-                ElementReflectionInterface::HtmlAnchorElement,
-            );
-        }
-        "HTMLAreaElement" => {
-            install!(
-                HtmlAreaElementUrlPrototypeDeclaration,
-                HtmlAreaElementTargetPrototypeDeclaration,
-                HtmlAreaElementReferrerPolicyPrototypeDeclaration,
-                HtmlAreaElementPrototypeDeclaration,
-            );
-            install_html_rel_template_bindings(
-                scope,
-                prototype,
-                ElementReflectionInterface::HtmlAreaElement,
-            );
-        }
+        "MathMLAnchorElement" => install!(
+            MathMlAnchorElementUrlPrototypeDeclaration,
+            MathMlAnchorElementPrototypeDeclaration,
+        ),
+        "HTMLAnchorElement" => install!(
+            HtmlAnchorElementUrlPrototypeDeclaration,
+            HtmlAnchorElementTargetPrototypeDeclaration,
+            HtmlAnchorElementPrototypeDeclaration,
+            HtmlAnchorRelDeclaration,
+        ),
+        "HTMLAreaElement" => install!(
+            HtmlAreaElementUrlPrototypeDeclaration,
+            HtmlAreaElementTargetPrototypeDeclaration,
+            HtmlAreaElementReferrerPolicyPrototypeDeclaration,
+            HtmlAreaElementPrototypeDeclaration,
+            HtmlAreaRelDeclaration,
+        ),
         "HTMLFrameElement" => install!(HtmlFrameElementLegacyPrototypeDeclaration),
         "HTMLIFrameElement" => install!(HtmlIFrameElementPrototypeDeclaration),
         "HTMLSourceElement" => install!(HtmlSourceElementUrlPrototypeDeclaration),
@@ -1560,17 +1503,11 @@ pub(crate) fn install_element_template_bindings<'s>(
             HtmlBaseElementUrlPrototypeDeclaration,
             HtmlBaseElementTargetPrototypeDeclaration,
         ),
-        "HTMLLinkElement" => {
-            install!(
-                HtmlLinkElementUrlPrototypeDeclaration,
-                HtmlLinkElementTargetPrototypeDeclaration,
-            );
-            install_html_rel_template_bindings(
-                scope,
-                prototype,
-                ElementReflectionInterface::HtmlLinkElement,
-            );
-        }
+        "HTMLLinkElement" => install!(
+            HtmlLinkElementUrlPrototypeDeclaration,
+            HtmlLinkElementTargetPrototypeDeclaration,
+            HtmlLinkRelDeclaration,
+        ),
         "HTMLMetaElement" => install!(
             HtmlMetaElementPrototypeDeclaration,
             HtmlMetaElementMediaPrototypeDeclaration,
@@ -1913,7 +1850,6 @@ fn aria_cached_frozen_element_array<'s>(
     attribute: &str,
     values: &[v8::Local<'s, v8::Value>],
 ) -> v8::Local<'s, v8::Array> {
-    let receiver = moli_webapi_declare::web_api_object_target(scope, receiver).unwrap_or(receiver);
     let slot = aria_element_reference_array_cache_slot(attribute);
     if let Some(cached) = get_private_value(scope, receiver, &slot)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
@@ -1944,7 +1880,6 @@ fn clear_aria_element_reference_array_cache<'s>(
     receiver: v8::Local<'s, v8::Object>,
     attribute: &str,
 ) {
-    let receiver = moli_webapi_declare::web_api_object_target(scope, receiver).unwrap_or(receiver);
     let slot = aria_element_reference_array_cache_slot(attribute);
     let undefined = v8::undefined(scope);
     set_private_value(scope, receiver, &slot, undefined.into());
@@ -2172,13 +2107,9 @@ pub(in crate::native_bridge::element) fn reflected_element_attribute_handle(
             element_by_id_including_disconnected(runtime, owner, &id)?
         }
     };
-    if !element_reference_is_in_valid_scope(runtime, owner, candidate) {
-        return None;
-    }
-    runtime
-        .dom_host()
-        .resolve_reference_target_chain(candidate)
-        .map(|_| candidate)
+    // IDL getters reflect the host even if its shadow target is missing.
+    // Only actions that use the reference follow the target chain.
+    element_reference_is_in_valid_scope(runtime, owner, candidate).then_some(candidate)
 }
 
 pub(in crate::native_bridge::element) fn resolved_reflected_element_attribute_handle(

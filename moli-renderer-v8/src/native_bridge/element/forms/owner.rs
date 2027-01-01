@@ -22,20 +22,10 @@ fn custom_element_form_owner(
     if let Some(form_id) = element.attribute("form")
         && runtime.dom_host().is_connected_to_document(handle)
     {
-        if form_id.is_empty() {
-            return None;
-        }
-        let tree_root = runtime.dom_host().root_node_handle(handle)?;
-        let candidate = runtime
-            .dom_host()
-            .element_handle_by_id_in_subtree(tree_root, form_id)?;
-        let resolved = runtime
-            .dom_host()
-            .resolve_reference_target_chain(candidate)?;
         return runtime
             .dom_host()
-            .is_html_element_named(resolved, "form")
-            .then_some(resolved);
+            .explicit_form_owner(handle, form_id)
+            .map(|(_, form)| form);
     }
 
     let mut current = runtime.dom_host().parent_node(handle);
@@ -61,20 +51,10 @@ fn form_associated_reflected_form_owner(
     if let Some(form_id) = element.attribute("form")
         && runtime.dom_host().is_connected_to_document(handle)
     {
-        if form_id.is_empty() {
-            return None;
-        }
-        let tree_root = runtime.dom_host().root_node_handle(handle)?;
-        let candidate = runtime
-            .dom_host()
-            .element_handle_by_id_in_subtree(tree_root, form_id)?;
-        let resolved = runtime
-            .dom_host()
-            .resolve_reference_target_chain(candidate)?;
         return runtime
             .dom_host()
-            .is_html_element_named(resolved, "form")
-            .then_some(candidate);
+            .explicit_form_owner(handle, form_id)
+            .map(|(candidate, _)| candidate);
     }
     form_associated_form_owner(runtime, handle)
 }

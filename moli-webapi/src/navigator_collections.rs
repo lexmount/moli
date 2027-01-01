@@ -1,7 +1,6 @@
 //! Native PDF plugin and MIME collections.
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{get_private_object, v8_string, v8str};
-use moli_webapi_declare::web_api_object_target;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
@@ -82,7 +81,7 @@ struct CollectionState<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MimeTypeArray, enumerable)]
+#[webapi(interface = web_api_interfaces::MimeTypeArray, signature, enumerable)]
 struct MimeTypeArrayPrototypeDeclaration {
     #[webapi(accessor_property, getter = collection_length_getter)]
     length: (),
@@ -101,7 +100,7 @@ struct MimeTypeArrayPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PluginArray, enumerable)]
+#[webapi(interface = web_api_interfaces::PluginArray, signature, enumerable)]
 struct PluginArrayPrototypeDeclaration {
     #[webapi(accessor_property, getter = collection_length_getter)]
     length: (),
@@ -123,7 +122,7 @@ struct PluginArrayPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Plugin, enumerable)]
+#[webapi(interface = web_api_interfaces::Plugin, signature, enumerable)]
 struct PluginPrototypeDeclaration {
     #[webapi(accessor_property, getter = collection_length_getter)]
     length: (),
@@ -159,18 +158,10 @@ pub fn install_navigator_collection_template_bindings<'s>(
     }
 }
 
-fn target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    web_api_object_target(scope, receiver).expect("validated native plugin receiver")
-}
-
 fn values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
-    let object = target(scope, object);
     get_private_object(scope, object, COLLECTION_VALUES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
         .expect("plugin collection has a native item list")
@@ -180,7 +171,6 @@ fn names<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
-    let object = target(scope, object);
     get_private_object(scope, object, COLLECTION_NAMES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
         .expect("plugin collection has a native name list")

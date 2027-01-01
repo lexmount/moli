@@ -15,7 +15,6 @@ pub(in crate::context_bootstrap) use collection::{
 };
 pub(in crate::context_bootstrap) use iteration::{
     font_face_set_entries_callback, font_face_set_for_each_callback, font_face_set_keys_callback,
-    font_face_set_values_callback,
 };
 pub(in crate::context_bootstrap) use loading::{
     font_face_set_check_callback, font_face_set_load_callback,

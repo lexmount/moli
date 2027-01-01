@@ -21,10 +21,8 @@ pub(super) fn create_element_wrapper_for_document<'s>(
         registry_association,
         post_construction_prefix,
     );
-    if let Some(element) = element
-        && let Ok((_, handle)) = node_runtime_and_handle_from_object(scope, element)
-    {
-        unsafe { &mut *runtime_ptr }.capture_node_creation_stack_trace(scope, handle);
+    if let Some(element) = element {
+        unsafe { &*runtime_ptr }.capture_element_creation_stack_trace(scope, element);
     }
     element
 }

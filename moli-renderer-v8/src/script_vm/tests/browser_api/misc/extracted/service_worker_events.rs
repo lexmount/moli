@@ -557,13 +557,12 @@ async fn csp_report_fetch_pause_continue_preserves_service_worker_dispatch() {
         drain_service_worker_test_turn(&mut vm, &browser_context_runtime, &loader).await;
     };
     assert_eq!(paused_report.method, "POST");
-    assert_eq!(
-        paused_report.request_body,
-        paused_report
-            .request_body_bytes
-            .as_ref()
-            .map(|body| String::from_utf8_lossy(body).into_owned())
-    );
+    let body = paused_report
+        .request_body
+        .as_ref()
+        .expect("CSP report body");
+    assert!(!body.has_blob_upload());
+    assert!(body.text().contains("blocked-data"));
 
     let outcome = vm
         .continue_pending_subresource_fetch(
@@ -1968,6 +1967,11 @@ async fn service_worker_last_native_response_branch_abort_cancels_upstream() {
             await navigator.serviceWorker.register("worker.js", {scope: "./"});
             globalThis.abortCloneResult = "activating";
             await navigator.serviceWorker.ready;
+            // An active registration can be ready before clients.claim() controls this page.
+            if (!navigator.serviceWorker.controller) {
+              await new Promise(resolve => navigator.serviceWorker.addEventListener(
+                "controllerchange", resolve, {once: true}));
+            }
             globalThis.abortCloneResult = "fetching";
             const controller = new AbortController();
             const response = await fetch("abort-clone", {signal: controller.signal});
@@ -2114,7 +2118,8 @@ async fn service_worker_cancelled_opaque_response_clone_preserves_cache_body() {
                 let reader =
                     v8::Local::new(scope, reader.expect("opaque clone has its own reader"));
                 let reason = v8::undefined(scope);
-                crate::context_bootstrap::cancel_readable_stream(scope, reader, reason.into());
+                crate::context_bootstrap::cancel_readable_stream(scope, reader, reason.into())
+                    .unwrap();
             }
         }
         Ok(())

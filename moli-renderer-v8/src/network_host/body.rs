@@ -36,17 +36,38 @@ pub(in crate::network_host) struct PreparedBodyInit {
 #[derive(Debug, Clone)]
 pub(in crate::network_host) enum PreparedBodySource {
     Bytes(bytes::Bytes),
+    BytesWithBlob(bytes::Bytes),
     Blob(v8::Global<v8::Object>),
     Stream(v8::Global<v8::Object>),
 }
 
 impl PreparedBodySource {
+    pub(in crate::network_host) fn buffered(bytes: bytes::Bytes, has_blob_upload: bool) -> Self {
+        if has_blob_upload {
+            Self::BytesWithBlob(bytes)
+        } else {
+            Self::Bytes(bytes)
+        }
+    }
+    pub(in crate::network_host) fn has_blob_upload(&self) -> bool {
+        matches!(self, Self::Blob(_) | Self::BytesWithBlob(_))
+    }
+
+    pub(in crate::network_host) fn into_request_body<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Result<moli_fetch::RequestBody, webidl::WebIdlError> {
+        let has_blob = self.has_blob_upload();
+        self.into_buffered_bytes(scope)
+            .map(|bytes| moli_fetch::RequestBody::buffered(bytes, has_blob))
+    }
+
     pub(in crate::network_host) fn into_buffered_bytes(
         self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> Result<bytes::Bytes, webidl::WebIdlError> {
         match self {
-            Self::Bytes(bytes) => Ok(bytes),
+            Self::Bytes(bytes) | Self::BytesWithBlob(bytes) => Ok(bytes),
             Self::Blob(blob) => {
                 let blob = v8::Local::new(scope, blob);
                 let data = blob::blob_data_from_object(scope, blob).ok_or_else(|| {
@@ -65,9 +86,10 @@ impl PreparedBodySource {
         scope: &mut v8::PinScope<'s, '_>,
         owner: v8::Local<'s, v8::Object>,
     ) -> Option<v8::Local<'s, v8::Object>> {
+        let has_blob_upload = self.has_blob_upload();
         match self {
-            Self::Bytes(bytes) => {
-                let buffer = set_network_body_owned_bytes(scope, owner, bytes)?;
+            Self::Bytes(bytes) | Self::BytesWithBlob(bytes) => {
+                let buffer = set_network_body_owned_bytes(scope, owner, bytes, has_blob_upload)?;
                 new_readable_stream_from_array_buffer(scope, buffer, buffer.byte_length())
             }
             Self::Blob(blob) => {
@@ -90,7 +112,7 @@ impl PreparedBodyInit {
     }
 }
 
-fn materialize_blob_for_upload(
+pub(in crate::network_host) fn materialize_blob_for_upload(
     data: &moli_file_api::BlobData,
 ) -> Result<bytes::Bytes, webidl::WebIdlError> {
     if let Some(bytes) = data.memory_bytes() {
@@ -103,28 +125,20 @@ fn materialize_blob_for_upload(
 
 pub(in crate::network_host) fn object_body_init<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
 ) -> Result<Option<PreparedBodyInit>, webidl::WebIdlError> {
-    if let Some((body, content_type)) =
-        crate::context_bootstrap::form_data_request_body(scope, object)?
-    {
-        return Ok(Some(PreparedBodyInit::new(body, Some(content_type))));
+    if let Some(form) = crate::context_bootstrap::form_data_request_body(scope, instance)? {
+        let source = PreparedBodySource::buffered(form.body.into(), form.has_blob_upload);
+        return Ok(Some(PreparedBodyInit {
+            source,
+            content_type: Some(form.content_type),
+        }));
     }
-    if let Some(body) = crate::context_bootstrap::url_search_params_request_body(scope, object) {
+    if let Some(body) = crate::context_bootstrap::url_search_params_request_body(scope, instance) {
         return Ok(Some(PreparedBodyInit::new(
             body.into_bytes(),
             Some(URL_SEARCH_PARAMS_CONTENT_TYPE.to_owned()),
         )));
-    }
-    if let Some(data) = blob::blob_data_from_object(scope, object) {
-        // A recognized Blob must never fall through to USVString on I/O failure.
-        let bytes = materialize_blob_for_upload(&data)?;
-        let mime_type = blob::blob_mime_type_from_object(scope, object).unwrap_or_default();
-        let content_type = (!mime_type.is_empty()).then_some(mime_type);
-        return Ok(Some(PreparedBodyInit {
-            source: PreparedBodySource::Bytes(bytes),
-            content_type,
-        }));
     }
     Ok(None)
 }
@@ -137,18 +151,22 @@ pub(in crate::network_host) fn body_init<'s>(
     if value.is_null_or_undefined() {
         return Ok(None);
     }
-    if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-        if web_api_interfaces::Blob::is_instance(scope, object) {
-            let mime_type = blob::blob_mime_type_from_object(scope, object).unwrap_or_default();
+    if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
+        && let Some(instance) = moli_webapi_declare::WebApiInstance::from_object(scope, object)
+    {
+        if instance.implements(scope, web_api_interfaces::Blob::DESCRIPTOR) {
+            let mime_type = moli_webapi::blob::blob_mime_type_from_instance(scope, instance)
+                .unwrap_or_default();
             return Ok(Some(PreparedBodyInit {
-                source: PreparedBodySource::Blob(v8::Global::new(scope, object)),
+                source: PreparedBodySource::Blob(v8::Global::new(scope, instance.target())),
                 content_type: (!mime_type.is_empty()).then_some(mime_type),
             }));
         }
-        if let Some(body) = object_body_init(scope, object)? {
+        if let Some(body) = object_body_init(scope, instance)? {
             return Ok(Some(body));
         }
-        if web_api_interfaces::ReadableStream::is_instance(scope, object) {
+        if instance.implements(scope, web_api_interfaces::ReadableStream::DESCRIPTOR) {
+            let object = instance.target();
             if readable_body_stream_unusable(scope, object) {
                 return Err(webidl::WebIdlError::custom_message(
                     "BodyInit ReadableStream is locked or disturbed",

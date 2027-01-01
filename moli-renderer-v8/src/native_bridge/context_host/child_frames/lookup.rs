@@ -1,5 +1,5 @@
 use super::*;
-use crate::dom::native::Node;
+use crate::{dom::native::Node, native_bridge::OwnerDispatchScope};
 use std::collections::HashSet;
 
 impl PageScriptHost {
@@ -33,6 +33,17 @@ impl PageScriptHost {
             .node(handle)
             .and_then(|node| node.owner_document())?;
         self.lightweight_popup_id_for_document_handle(owner_document)
+    }
+
+    pub(in crate::native_bridge::context_host) fn child_browsing_context_root_scope(
+        &self,
+        handle: DomHandle,
+    ) -> Option<OwnerDispatchScope> {
+        let mut owner = self.owner_dispatch_scope_for_node(handle)?;
+        while let OwnerDispatchScope::Child(parent) = owner {
+            owner = self.owner_dispatch_scope_for_node(parent)?;
+        }
+        Some(owner)
     }
 
     pub(in crate::native_bridge::context_host) fn collect_child_browsing_context_handles_in_document_order_from_document(
@@ -197,12 +208,23 @@ impl PageScriptHost {
         &self,
         parent: Option<DomHandle>,
         key: &str,
+        reader: Option<DomHandle>,
     ) -> Option<DomHandle> {
-        let handle = self.child_browsing_context_named_object_handle(parent, key)?;
         // Deduplicate before filtering by origin: a cross-origin first match
         // must not expose a later same-origin child with the same target name.
-        self.child_browsing_context_child_is_same_origin(parent, handle)
-            .then_some(handle)
+        let handle = self.child_browsing_context_named_object_handle(parent, key)?;
+        if self.child_browsing_context_child_is_same_origin(parent, handle) {
+            return Some(handle);
+        }
+
+        // Chromium also resolves an embedder-provided name for a same-origin
+        // sibling. Do not expose a name chosen by the child via window.name.
+        let reader = reader?;
+        (reader != handle
+            && self.child_browsing_context_parent_handle(reader) == parent
+            && self.dom_host().get_attribute(handle, "name").as_deref() == Some(key)
+            && self.child_browsing_context_child_is_same_origin(Some(reader), handle))
+        .then_some(handle)
     }
 
     pub(crate) fn child_browsing_context_child_is_same_origin(
@@ -277,8 +299,8 @@ impl PageScriptHost {
     }
 
     pub(crate) fn child_browsing_context_handle_by_name_for_navigation_from_document(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
+        &self,
+        _scope: &mut v8::PinScope<'_, '_>,
         key: &str,
         document: DomHandle,
     ) -> Option<DomHandle> {
@@ -293,7 +315,6 @@ impl PageScriptHost {
         {
             return Some(handle);
         }
-        self.sync_child_browsing_context_subtree(scope, document);
         self.child_browsing_context_handle_by_name_in_document_order_from_document(key, document)
     }
 

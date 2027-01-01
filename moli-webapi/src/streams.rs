@@ -1,18 +1,18 @@
 use crate::interfaces as web_api_interfaces;
 use adapter::{
-    EnqueueChunkError, QueuingStrategyMembers, call_function_result, cancel_readable_stream,
-    close_stream, enqueue_chunk, initialize_transform_stream_object,
-    initialize_webidl_readable_stream_object, initialize_webidl_transform_stream_object,
-    initialize_webidl_writable_stream_object, new_readable_stream_object,
-    new_transform_stream_shell_object, parse_readable_stream_source_object,
-    parse_transform_stream_transformer_object, parse_writable_stream_sink_object,
-    readable_stream_byob_request_respond_callback,
+    EnqueueChunkError, QueuingStrategyMembers, cancel_readable_stream, close_stream, enqueue_chunk,
+    initialize_transform_stream_object, initialize_webidl_readable_stream_object,
+    initialize_webidl_transform_stream_object, initialize_webidl_writable_stream_object,
+    new_readable_stream_object, new_transform_stream_shell_object,
+    parse_readable_stream_source_object, parse_transform_stream_transformer_object,
+    parse_writable_stream_sink_object, readable_stream_byob_request_respond_callback,
     readable_stream_byob_request_respond_with_new_view_callback,
     readable_stream_byob_request_view_getter, readable_stream_is_byte_stream,
     readable_stream_locked, rejected_promise_value, set_resolved_promise, stream_slot_object,
     suppress_promise_unhandled_rejection, writable_stream_close_internal, writable_stream_locked,
     writable_stream_snapshot,
 };
+use moli_v8_util::js::{self, JsFailure, JsResult};
 use moli_v8_util::{
     get_private_value, new_uint8_array_from_bytes, set_private_value, throw_range_error,
     throw_type_error, v8_string, v8str,
@@ -88,7 +88,6 @@ enum StreamPrototypeInstaller {
     Controller,
     QueuingStrategy,
     TransformFamily,
-    Compression,
 }
 
 #[derive(Clone, Copy)]
@@ -102,7 +101,7 @@ type StreamConstructor =
     for<'s, 'i> fn(&mut v8::PinScope<'s, 'i, ()>) -> v8::Local<'s, v8::FunctionTemplate>;
 
 impl StreamInterfaceSpec {
-    pub fn has_constructor(&self) -> bool {
+    pub const fn has_constructor(&self) -> bool {
         self.constructor.is_some()
     }
 }
@@ -216,7 +215,7 @@ const STREAM_INTERFACE_SPECS: &[StreamInterfaceSpec] = &[
                 .length(1)
                 .build(scope)
         }),
-        prototype_installer: StreamPrototypeInstaller::Compression,
+        prototype_installer: StreamPrototypeInstaller::TransformFamily,
     },
     StreamInterfaceSpec {
         interface: web_api_interfaces::DecompressionStream::DESCRIPTOR,
@@ -225,7 +224,7 @@ const STREAM_INTERFACE_SPECS: &[StreamInterfaceSpec] = &[
                 .length(1)
                 .build(scope)
         }),
-        prototype_installer: StreamPrototypeInstaller::Compression,
+        prototype_installer: StreamPrototypeInstaller::TransformFamily,
     },
     StreamInterfaceSpec {
         interface: web_api_interfaces::ReadableStreamBYOBReader::DESCRIPTOR,
@@ -259,7 +258,7 @@ struct ReadableStreamConstructorDeclaration {
     from: (),
 }
 
-pub fn interface_specs() -> &'static [StreamInterfaceSpec] {
+pub const fn interface_specs() -> &'static [StreamInterfaceSpec] {
     STREAM_INTERFACE_SPECS
 }
 
@@ -283,96 +282,96 @@ pub fn build_constructor_template<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReadableStream, enumerable)]
+#[webapi(interface = web_api_interfaces::ReadableStream, enumerable, signature)]
 struct ReadableStreamPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = readable_stream_get_reader_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_get_reader_callback)]
     get_reader: (),
-    #[webapi(returns_promise, method, length = 0, callback = readable_stream_cancel_callback)]
+    #[webapi(returns_promise, method, length = 0, resolved_callback = readable_stream_cancel_callback)]
     cancel: (),
-    #[webapi(method, length = 1, callback = readable_stream_pipe_through_callback)]
+    #[webapi(method, length = 1, resolved_callback = readable_stream_pipe_through_callback)]
     pipe_through: (),
-    #[webapi(returns_promise, method, length = 1, callback = readable_stream_pipe_to_callback)]
+    #[webapi(returns_promise, method, length = 1, resolved_callback = readable_stream_pipe_to_callback)]
     pipe_to: (),
-    #[webapi(method, length = 0, callback = readable_stream_tee_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_tee_callback)]
     tee: (),
-    #[webapi(accessor_property, getter = readable_stream_locked_getter)]
+    #[webapi(accessor_property, resolved_getter = readable_stream_locked_getter)]
     locked: (),
-    #[webapi(method, length = 0, callback = readable_stream_async_iterator_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_async_iterator_callback)]
     values: (),
     #[webapi(alias = "values", symbol = "asyncIterator")]
     async_iterator: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WritableStream, enumerable)]
+#[webapi(interface = web_api_interfaces::WritableStream, enumerable, signature)]
 struct WritableStreamPrototypeDeclaration {
-    #[webapi(method, length = 0, resolved_callback = writable_stream_get_writer_callback)]
+    #[webapi(method, length = 0, callback = writable_stream_get_writer_callback)]
     get_writer: (),
     #[webapi(method, returns_promise, length = 0, resolved_callback = writable_stream_abort_callback)]
     abort: (),
     #[webapi(method, returns_promise, length = 0, resolved_callback = writable_stream_close_callback)]
     close: (),
-    #[webapi(accessor_property, resolved_getter = writable_stream_locked_getter)]
+    #[webapi(accessor_property, getter = writable_stream_locked_getter)]
     locked: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReadableStreamDefaultReader, enumerable)]
+#[webapi(interface = web_api_interfaces::ReadableStreamDefaultReader, enumerable, signature)]
 struct ReadableStreamDefaultReaderPrototypeDeclaration {
-    #[webapi(returns_promise, method, length = 0, callback = readable_stream_reader_read_callback)]
+    #[webapi(returns_promise, method, length = 0, resolved_callback = readable_stream_reader_read_callback)]
     read: (),
-    #[webapi(method, length = 0, callback = readable_stream_reader_release_lock_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_reader_release_lock_callback)]
     release_lock: (),
-    #[webapi(returns_promise, method, length = 0, callback = readable_stream_reader_cancel_callback)]
+    #[webapi(returns_promise, method, length = 0, resolved_callback = readable_stream_reader_cancel_callback)]
     cancel: (),
-    #[webapi(returns_promise, accessor_property, getter = readable_stream_reader_closed_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = readable_stream_reader_closed_getter)]
     closed: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReadableStreamBYOBReader, enumerable)]
+#[webapi(interface = web_api_interfaces::ReadableStreamBYOBReader, enumerable, signature)]
 struct ReadableStreamByobReaderPrototypeDeclaration {
-    #[webapi(returns_promise, method, length = 1, callback = readable_stream_byob_reader_read_callback)]
+    #[webapi(returns_promise, method, length = 1, resolved_callback = readable_stream_byob_reader_read_callback)]
     read: (),
-    #[webapi(method, length = 0, callback = readable_stream_reader_release_lock_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_reader_release_lock_callback)]
     release_lock: (),
-    #[webapi(returns_promise, method, length = 0, callback = readable_stream_reader_cancel_callback)]
+    #[webapi(returns_promise, method, length = 0, resolved_callback = readable_stream_reader_cancel_callback)]
     cancel: (),
-    #[webapi(returns_promise, accessor_property, getter = readable_stream_reader_closed_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = readable_stream_reader_closed_getter)]
     closed: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReadableStreamBYOBRequest, enumerable)]
+#[webapi(interface = web_api_interfaces::ReadableStreamBYOBRequest, enumerable, signature)]
 struct ReadableStreamByobRequestPrototypeDeclaration {
-    #[webapi(accessor_property, getter = readable_stream_byob_request_view_getter)]
+    #[webapi(accessor_property, resolved_getter = readable_stream_byob_request_view_getter)]
     view: (),
-    #[webapi(method, length = 1, callback = readable_stream_byob_request_respond_callback)]
+    #[webapi(method, length = 1, resolved_callback = readable_stream_byob_request_respond_callback)]
     respond: (),
     #[webapi(
         method,
         length = 1,
-        callback = readable_stream_byob_request_respond_with_new_view_callback
+        resolved_callback = readable_stream_byob_request_respond_with_new_view_callback
     )]
     respond_with_new_view: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WritableStreamDefaultWriter, enumerable)]
+#[webapi(interface = web_api_interfaces::WritableStreamDefaultWriter, enumerable, signature)]
 struct WritableStreamDefaultWriterPrototypeDeclaration {
-    #[webapi(returns_promise, method, length = 0, callback = writable_stream_writer_write_callback)]
+    #[webapi(returns_promise, method, length = 0, resolved_callback = writable_stream_writer_write_callback)]
     write: (),
-    #[webapi(returns_promise, method, length = 0, callback = writable_stream_writer_close_callback)]
+    #[webapi(returns_promise, method, length = 0, resolved_callback = writable_stream_writer_close_callback)]
     close: (),
-    #[webapi(returns_promise, method, length = 0, callback = writable_stream_writer_abort_callback)]
+    #[webapi(returns_promise, method, length = 0, resolved_callback = writable_stream_writer_abort_callback)]
     abort: (),
-    #[webapi(method, length = 0, callback = writable_stream_writer_release_lock_callback)]
+    #[webapi(method, length = 0, resolved_callback = writable_stream_writer_release_lock_callback)]
     release_lock: (),
-    #[webapi(returns_promise, accessor_property, getter = writable_stream_writer_closed_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = writable_stream_writer_closed_getter)]
     closed: (),
-    #[webapi(accessor_property, getter = writable_stream_writer_desired_size_getter)]
+    #[webapi(accessor_property, resolved_getter = writable_stream_writer_desired_size_getter)]
     desired_size: (),
-    #[webapi(returns_promise, accessor_property, getter = writable_stream_writer_ready_getter)]
+    #[webapi(returns_promise, accessor_property, resolved_getter = writable_stream_writer_ready_getter)]
     ready: (),
 }
 
@@ -460,11 +459,8 @@ pub fn install_stream_template_bindings<'s>(
         StreamPrototypeInstaller::TransformFamily => {
             writable::install_transform_stream_template_bindings(scope, prototype, interface_name);
         }
-        StreamPrototypeInstaller::Compression => {
-            compression::install_template_bindings(scope, prototype, interface_name);
-        }
     }
 }
 
 use crate::abort_signal::ResolvedAbortSignal;
-use runtime::{streams_owner_terminating, structured_clone_value};
+use runtime::structured_clone_value;

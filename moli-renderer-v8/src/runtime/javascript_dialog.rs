@@ -67,7 +67,9 @@ impl Eq for RendererJavaScriptDialogCompletion {}
 #[derive(Debug, Default)]
 struct RendererJavaScriptDialogBrokerState {
     pending: VecDeque<RendererPendingJavaScriptDialog>,
-    open_count: usize,
+    // Taking a notification does not release the native waiter.
+    active: Vec<RendererJavaScriptDialogCompletion>,
+    closed: bool,
 }
 
 #[derive(Debug)]
@@ -100,29 +102,38 @@ pub(crate) struct RendererJavaScriptDialogWatch {
 }
 
 impl RendererJavaScriptDialogBroker {
-    fn open(&self, dialog: RendererPendingJavaScriptDialog) {
+    fn open(
+        &self,
+        dialog: RendererPendingJavaScriptDialog,
+        completion: &RendererJavaScriptDialogCompletion,
+    ) -> bool {
         {
             let mut state = self.inner.state.lock();
-            state.open_count += 1;
+            if state.closed {
+                return false;
+            }
+            state.active.push(completion.clone());
             state.pending.push_back(dialog);
         }
         self.inner.open_signal_tx.send_modify(|_| {});
+        true
     }
 
     pub(crate) fn take_pending(&self) -> Vec<RendererPendingJavaScriptDialog> {
         self.inner.state.lock().pending.drain(..).collect()
     }
 
-    pub(crate) fn dismiss_pending(&self) {
-        let pending = self
-            .inner
-            .state
-            .lock()
-            .pending
-            .drain(..)
-            .collect::<Vec<_>>();
-        for dialog in pending {
-            let _ = dialog.finish(false, String::new());
+    /// Seal admission and capture all waits under the same lock. The owner
+    /// may already have handed a notification to an external client.
+    pub(crate) fn shutdown(&self) {
+        let active = {
+            let mut state = self.inner.state.lock();
+            state.closed = true;
+            state.pending.clear();
+            std::mem::take(&mut state.active)
+        };
+        for completion in active {
+            completion.finish(false, String::new());
         }
     }
 
@@ -131,11 +142,7 @@ impl RendererJavaScriptDialogBroker {
         state
             .pending
             .retain(|dialog| !dialog.completion_matches(completion));
-        assert!(
-            state.open_count != 0,
-            "closing a JavaScript dialog requires a matching open broker entry"
-        );
-        state.open_count -= 1;
+        state.active.retain(|other| other != completion);
     }
 
     pub(crate) fn watch(&self) -> RendererJavaScriptDialogWatch {
@@ -146,7 +153,7 @@ impl RendererJavaScriptDialogBroker {
     }
 
     fn has_open_dialog(&self) -> bool {
-        self.inner.state.lock().open_count != 0
+        !self.inner.state.lock().active.is_empty()
     }
 }
 
@@ -176,20 +183,22 @@ impl RendererJavaScriptDialogRuntime {
     pub(crate) fn begin_modal(
         &self,
         mut dialog: RendererPendingJavaScriptDialog,
-    ) -> (
+    ) -> Option<(
         RendererPendingJavaScriptDialog,
         RendererModalJavaScriptDialog,
-    ) {
+    )> {
         let completion = RendererJavaScriptDialogCompletion::pending();
         dialog.install_completion(completion.clone());
-        self.broker.open(dialog.clone());
-        (
+        if !self.broker.open(dialog.clone(), &completion) {
+            return None;
+        }
+        Some((
             dialog,
             RendererModalJavaScriptDialog {
                 broker: self.broker.clone(),
                 completion,
             },
-        )
+        ))
     }
 }
 
@@ -236,8 +245,11 @@ mod tests {
     #[test]
     fn broker_drains_dialogs_in_fifo_order() {
         let broker = RendererJavaScriptDialogBroker::default();
-        broker.open(dialog("first"));
-        broker.open(dialog("second"));
+        for message in ["first", "second"] {
+            let dialog = dialog(message);
+            let completion = dialog.completion_for_test().unwrap();
+            assert!(broker.open(dialog, &completion));
+        }
 
         let dialogs = broker.take_pending();
         assert_eq!(
@@ -251,13 +263,16 @@ mod tests {
     }
 
     #[test]
-    fn dismiss_pending_unblocks_modal_completion() {
+    fn shutdown_unblocks_dispatched_modal_and_refuses_new_waits() {
         let broker = RendererJavaScriptDialogBroker::default();
-        let dialog = dialog("close");
-        let completion = dialog.completion_for_test().unwrap();
-        broker.open(dialog);
+        let initial = dialog("close");
+        let completion = initial.completion_for_test().unwrap();
+        assert!(broker.open(initial, &completion));
 
-        broker.dismiss_pending();
+        assert_eq!(broker.take_pending().len(), 1);
+        broker.shutdown();
+        let late = dialog("late");
+        assert!(!broker.open(late.clone(), &late.completion_for_test().unwrap()));
 
         assert_eq!(
             completion.wait(),
@@ -275,7 +290,7 @@ mod tests {
         let watch = broker.watch();
         let dialog = dialog("watched");
         let completion = dialog.completion_for_test().unwrap();
-        broker.open(dialog);
+        assert!(broker.open(dialog, &completion));
         assert_eq!(broker.take_pending().len(), 1);
 
         tokio::time::timeout(

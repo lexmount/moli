@@ -11,7 +11,7 @@ use super::metadata::STORAGE_INTERFACE_NAMES;
 use super::metadata::{GlobalInstallation, RealmKind, TemplateBuildProfile};
 use super::realm_registry::{IntrinsicInterfaceRegistry, RealmInterfaceEntry};
 use super::template_registry::ExposedInterfaceTemplateRegistry;
-use crate::context_bootstrap::specs::{ConstructorKind, ConstructorSpec};
+use crate::context_bootstrap::specs::{ConstructorKind, constructor_specs};
 use crate::util::{
     constructor_object, constructor_prototype_object, initialize_ecmascript_intrinsic_registry,
     register_ecmascript_intrinsic, registered_ecmascript_constructor,
@@ -55,7 +55,9 @@ pub(in crate::context_bootstrap) fn install_window_exposed_interfaces<'s>(
             GlobalInstallation::Lazy => {
                 v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter)
             }
-            GlobalInstallation::NotExposed => continue,
+            GlobalInstallation::NotExposed | GlobalInstallation::LegacyNoInterfaceObject => {
+                continue;
+            }
         };
         let data = v8::Integer::new_from_unsigned(scope, metadata.id.callback_data());
         global_template.set_lazy_data_property_with_configuration(
@@ -86,13 +88,25 @@ pub(in crate::context_bootstrap) fn install_worker_exposed_interfaces<'s>(
     global: v8::Local<'s, v8::Object>,
     realm_kind: RealmKind,
     secure_context: bool,
-    specs: Vec<ConstructorSpec>,
 ) -> Result<()> {
-    let registry = worker_interface_template_registry(scope, realm_kind, specs)?;
+    let registry = worker_interface_template_registry(scope, realm_kind)?;
     IntrinsicInterfaceRegistry::initialize_for_current_context(scope, registry.len(), realm_kind)?;
-    // Worker eager objects must exist before the intrinsic resolver is enabled
-    // by capture_eager_intrinsic_interfaces. Event constructors can run as soon
-    // as they are exposed, including in embedders without that capture step.
+    // Factories can run before eager capture, or without it in an embedder.
+    // Enable signatures only once they allocate from the registered templates.
+    install_web_api_intrinsic_resolver(scope, super::materialize::resolve_worker_instance);
+    moli_webapi_declare::enable_web_api_signatures(scope);
+    let event = crate::web_api_interfaces::Event::DESCRIPTOR;
+    if registry.id_by_name(event.name()).is_some() {
+        moli_webapi_declare::register_plain_receiver(
+            scope,
+            event,
+            Some(|scope| {
+                super::materialize::IntrinsicInterface::constructor_template(scope, "Event")
+                    .map(|_| ())
+                    .map_err(|err| moli_webapi_declare::BindError::new(err.to_string()))
+            }),
+        );
+    }
     install_event_runtime(scope);
 
     for metadata in registry.metadata_entries() {
@@ -111,6 +125,15 @@ pub(in crate::context_bootstrap) fn install_worker_exposed_interfaces<'s>(
             v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter),
         )?;
     }
+    install_lazy_global(
+        scope,
+        global,
+        "CSS",
+        0,
+        v8::LazyDataPropertyConfiguration::new(
+            moli_webapi::css_values::worker_css_namespace_getter,
+        ),
+    )?;
     if secure_context {
         install_webgpu_globals(scope, global, &registry)?;
     }
@@ -187,9 +210,11 @@ fn install_webgpu_globals<'s>(
 pub(in crate::context_bootstrap) fn prepare_worker_event_target_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     realm_kind: RealmKind,
-    specs: Vec<ConstructorSpec>,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
-    let registry = worker_interface_template_registry(scope, realm_kind, specs)?;
+    let registry = worker_interface_template_registry(scope, realm_kind)?;
+    // EventTarget and the global templates are installed before the context
+    // exists. The worker's instance resolver is in place before any JS runs.
+    moli_webapi_declare::enable_web_api_signatures(scope);
     let event_target_id = registry
         .id_by_name("EventTarget")
         .ok_or_else(|| anyhow!("worker interface registry is missing EventTarget"))?;
@@ -199,7 +224,6 @@ pub(in crate::context_bootstrap) fn prepare_worker_event_target_template<'s>(
 fn worker_interface_template_registry<C>(
     scope: &mut v8::PinScope<'_, '_, C>,
     realm_kind: RealmKind,
-    specs: Vec<ConstructorSpec>,
 ) -> Result<Rc<ExposedInterfaceTemplateRegistry>> {
     let expected_profile = TemplateBuildProfile::for_realm(realm_kind);
     if let Some(registry) = ExposedInterfaceTemplateRegistry::current(scope) {
@@ -211,7 +235,7 @@ fn worker_interface_template_registry<C>(
         }
         return Ok(registry);
     }
-    ExposedInterfaceTemplateRegistry::install(scope, specs, expected_profile)
+    ExposedInterfaceTemplateRegistry::install(scope, constructor_specs(), expected_profile)
 }
 
 pub(crate) fn filter_window_exposed_interfaces<'s>(
@@ -291,12 +315,13 @@ pub(crate) fn initialize_realm_interface_registry(
 }
 
 fn install_event_runtime(scope: &mut v8::PinScope<'_, '_>) {
-    moli_webapi::event_target::install_runtime(
+    moli_webapi::event_target::install_runtime_with_constructor(
         scope,
         moli_webapi::event_target::EventTargetRuntime {
             initialize: crate::context_bootstrap::media_queries::initialize_simple_event_target,
             set_handler: crate::context_bootstrap::media_queries::simple_object_event_set_handler,
         },
+        crate::context_bootstrap::media_queries::initialize_fresh_event_target,
     );
     crate::context_bootstrap::web_audio_runtime::install_audio_runtime(scope);
     moli_webapi::events::install_runtime(
@@ -380,7 +405,6 @@ pub(crate) fn capture_eager_intrinsic_interfaces<'s>(
                 },
                 abort_signal_owner: crate::abort_signal_route::resolve_abort_signal_owner,
                 structured_clone_value: crate::context_bootstrap::structured_clone_value,
-                owner_terminating: crate::worker::worker_termination_requested,
                 trace_callback: |scope, callback| {
                     crate::v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction::new(
                         scope, callback,
@@ -434,8 +458,19 @@ pub(in crate::context_bootstrap) fn is_lazy_exposed_interface(
 pub(in crate::context_bootstrap) fn install_interface_template_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
-    name: &'static str,
+    interface: moli_webapi_declare::WebApiInterfaceDescriptor,
+) -> Result<()> {
+    moli_webapi_declare::register_web_api_constructor(scope, interface, template)?;
+    install_interface_template_tag(scope, template, interface);
+    Ok(())
+}
+
+pub(in crate::context_bootstrap) fn install_interface_template_tag<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+    interface: moli_webapi_declare::WebApiInterfaceDescriptor,
 ) {
+    let name = interface.name();
     if name == "WebSocket" {
         // WebSocket exposes a legacy dynamic @@toStringTag accessor which
         // distinguishes the prototype object from ordinary instances.

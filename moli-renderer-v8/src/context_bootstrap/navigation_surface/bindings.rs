@@ -3,7 +3,7 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::History, enumerable)]
+#[webapi(interface = web_api_interfaces::History, signature, enumerable)]
 struct HistoryTemplateMethodsDeclaration {
     #[webapi(method, length = 0, callback = history_back_callback)]
     back: (),
@@ -22,9 +22,9 @@ struct HistoryTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Navigation, enumerable)]
+#[webapi(interface = web_api_interfaces::Navigation, enumerable, signature)]
 struct NavigationTemplateMethodsDeclaration {
-    #[webapi(method, length = 2, callback = navigation_navigate_callback)]
+    #[webapi(method, length = 1, callback = navigation_navigate_callback)]
     navigate: (),
 
     #[webapi(method, length = 0, callback = navigation_back_callback)]
@@ -62,6 +62,9 @@ pub(in crate::context_bootstrap) fn install_navigation_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
     let prototype = template.prototype_template(scope);
+    super::super::shared_event_targets::NavigationHandlers::initialize_instance_template(
+        scope, template,
+    );
     NavigationTemplateMethodsDeclaration::initialize_prototype_template(scope, prototype);
     super::accessors::NavigationPrototypeAccessorsDeclaration::initialize_prototype_template(
         scope, prototype,

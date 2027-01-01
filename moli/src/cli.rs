@@ -128,16 +128,17 @@ pub struct FetchArgs {
     #[arg(long, conflicts_with = "fail")]
     pub fail_with_body: bool,
 
-    /// Evaluate one expression after page readiness. Promises are awaited.
-    /// With --dump, discard its value and dump the resulting page state.
-    /// Otherwise write strings as text and other serializable values as JSON.
+    /// Evaluate once after page readiness, await the result and follow pending
+    /// navigation (including form submissions) with or without --dump.
+    /// Print the original value as text or JSON, or use --dump to export
+    /// the resulting page.
     #[arg(long, value_name = "EXPRESSION", conflicts_with = "eval_file")]
     pub eval: Option<String>,
 
     /// Read the JavaScript expression from a UTF-8 file, or from stdin when PATH
     /// is `-`. This avoids command-line argument length limits for large or
-    /// multiline scripts. Promises are awaited. With --dump, export the
-    /// resulting page state instead of the expression value.
+    /// multiline scripts. Like --eval, await the result and follow pending
+    /// navigation. Use --dump to export the resulting page.
     #[arg(long, value_name = "PATH", conflicts_with = "eval")]
     pub eval_file: Option<PathBuf>,
 
@@ -210,19 +211,15 @@ pub struct FetchArgs {
     )]
     pub wait_until: FetchWaitUntil,
 
-    /// Minimum milliseconds from fetch start to allow an executable 3xx-5xx
-    /// Document to begin a client-side replacement navigation. Time spent
-    /// reaching the selected lifecycle stage counts toward this minimum. A
-    /// value of 0 disables additional waiting but still accepts a navigation
-    /// already pending when the stage result is inspected. If no replacement
-    /// starts in time, the current response is returned with its body.
+    /// Minimum milliseconds from fetch start to allow a client-side redirect.
+    /// By default, only executable 3xx-5xx pages get a 1000 ms window.
+    /// Set this option explicitly to also wait on an initial HTTP 200 page.
+    /// Loading counts toward the window. A value of 0 only follows a
+    /// navigation already pending at the selected stage. If no redirect
+    /// starts in time, fetch continues with the current page.
     /// This only applies to `domcontentloaded`, `load`, and `done` waits.
-    #[arg(
-        long,
-        value_name = "MILLISECONDS",
-        default_value_t = DEFAULT_REDIRECT_WAIT_MS
-    )]
-    pub redirect_wait_ms: u64,
+    #[arg(long, value_name = "MILLISECONDS")]
+    pub redirect_wait_ms: Option<u64>,
 
     #[arg(long)]
     pub wait_selector: Option<String>,
@@ -770,6 +767,16 @@ pub struct CommonArgs {
     )]
     pub block_private_networks: bool,
 
+    /// Block private addresses except for the listed exact hosts.
+    /// Repeat or separate hosts with commas. Explicit --block-cidrs still apply.
+    #[arg(
+        long = "block-private-networks-except",
+        value_name = "HOST",
+        value_delimiter = ',',
+        value_parser = parse_private_network_exception
+    )]
+    pub private_network_exceptions: Vec<url::Host>,
+
     /// Block file URLs and automation-selected host paths.
     /// Also enabled by MOLI_BLOCK_HOST_FILE_ACCESS=1.
     #[arg(long)]
@@ -826,6 +833,14 @@ pub struct CommonArgs {
         requires = "web_bot_auth_key_file"
     )]
     pub web_bot_auth_profile: WebBotAuthProfileChoice,
+}
+
+fn parse_private_network_exception(raw: &str) -> Result<url::Host, String> {
+    let name = raw.trim();
+    if name.contains(['*', '%']) {
+        return Err("expected an exact host".into());
+    }
+    url::Host::parse(name).map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
@@ -988,13 +1003,13 @@ mod tests {
     }
 
     #[test]
-    fn fetch_defaults_keep_the_done_stage_and_one_second_redirect_window() {
+    fn fetch_defaults_keep_the_done_stage_and_leave_redirect_wait_unset() {
         let cli = Cli::parse_from(["moli", "fetch", "https://example.test/"]);
         let Commands::Fetch(args) = cli.command else {
             panic!("expected fetch command");
         };
         assert!(matches!(args.wait_until, FetchWaitUntil::Done));
-        assert_eq!(args.redirect_wait_ms, 1_000);
+        assert_eq!(args.redirect_wait_ms, None);
     }
 
     #[test]
@@ -1002,13 +1017,13 @@ mod tests {
         let args = normalize_args_for_compat([
             "moli",
             "fetch",
-            "--redirect-wait-ms=1500",
+            "--redirect-wait-ms=1000",
             "https://example.test/",
         ]);
         let cli = Cli::parse_from(args);
 
         match cli.command {
-            Commands::Fetch(args) => assert_eq!(args.redirect_wait_ms, 1_500),
+            Commands::Fetch(args) => assert_eq!(args.redirect_wait_ms, Some(1_000)),
             other => panic!("expected fetch command, got {other:?}"),
         }
     }
@@ -1023,6 +1038,7 @@ mod tests {
         assert!(!help.contains("--redirect-time"));
         assert!(help.contains("Minimum milliseconds from fetch start"));
         assert!(help.contains("executable 3xx-5xx"));
+        assert!(help.contains("HTTP 200"));
         assert!(help.contains("Maximum total readiness time in milliseconds"));
         assert!(help.contains("response match, selector, and script waits share one absolute"));
     }

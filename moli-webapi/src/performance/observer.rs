@@ -1,4 +1,4 @@
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiObject, serialize_v8_array};
 use moli_webidl::{self as webidl, SnapshotPrototype, WebIdlDictionarySerialize};
 
 #[derive(webidl::WebIdlArgs)]
@@ -21,10 +21,22 @@ pub struct PerformanceObserverInit {
 }
 
 #[derive(WebApiObject)]
-#[webapi(fragment, prototype = "PerformanceObserver")]
-struct PerformanceObserverConstructorDeclaration {
-    #[webapi(data_property = "supportedEntryTypes")]
-    supported_entry_types: &'static [&'static str],
+#[webapi(fragment, enumerable)]
+struct PerformanceObserverConstructorDeclaration<'s> {
+    #[webapi(
+        accessor_property,
+        getter = supported_entry_types_getter,
+        data = self.supported_entry_types
+    )]
+    supported_entry_types: v8::Local<'s, v8::Array>,
+}
+
+fn supported_entry_types_getter<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    rv.set(args.data());
 }
 
 pub fn finalize_performance_observer_realm_bindings<'s>(
@@ -32,7 +44,13 @@ pub fn finalize_performance_observer_realm_bindings<'s>(
     constructor: v8::Local<'s, v8::Object>,
     supported_entry_types: &'static [&'static str],
 ) -> anyhow::Result<()> {
-    PerformanceObserverConstructorDeclaration::new(supported_entry_types)
+    let entries = serialize_v8_array(scope, supported_entry_types)
+        .ok_or_else(|| anyhow::anyhow!("failed to serialize supported entry types"))?;
+    anyhow::ensure!(
+        entries.set_integrity_level(scope, v8::IntegrityLevel::Frozen) == Some(true),
+        "failed to freeze supported entry types"
+    );
+    PerformanceObserverConstructorDeclaration::new(entries)
         .initialize(scope, constructor)
         .map_err(|error| anyhow::anyhow!("failed to finalize PerformanceObserver: {error}"))
 }

@@ -58,7 +58,7 @@ pub use self::constructors::{
 pub use self::instance::idb_key_range_includes_callback;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::IDBKeyRange, enumerable)]
+#[webapi(interface = web_api_interfaces::IDBKeyRange, enumerable, signature)]
 struct IdbKeyRangePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = idb_key_range_lower_getter)]
     lower: (),

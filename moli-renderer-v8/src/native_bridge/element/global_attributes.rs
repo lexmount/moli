@@ -736,57 +736,7 @@ pub(in crate::native_bridge) fn html_ping_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = element_reflection_receiver_or_throw(scope, args.this())
-    else {
-        return;
-    };
-    let value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .and_then(|element| element.attribute("ping"))
-        .unwrap_or_default()
-        .to_owned();
-    let mut rv = rv;
-    if let Some(value) = v8_string(scope, &value) {
-        rv.set(value.into());
-    }
-}
-
-pub(in crate::native_bridge) fn html_ping_setter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(descriptor) = UsvStringReflection::descriptor_from_callback_data(scope, args.data())
-    else {
-        return;
-    };
-    let Some(value) = super::reflection::property_usv_string_value(
-        scope,
-        args.get(0),
-        descriptor.interface,
-        descriptor.member,
-    ) else {
-        return;
-    };
-    let Some((runtime_ptr, handle)) = element_reflection_receiver_or_throw(scope, args.this())
-    else {
-        return;
-    };
-    crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        super::set_live_element_attribute_ns_appending_to_current_reaction_queue(
-            scope,
-            runtime_ptr,
-            handle,
-            None,
-            None,
-            "ping",
-            "ping",
-            &value,
-        );
-    });
-    rv.set_undefined();
+    html_dom_string_attribute_getter(scope, args, "ping", rv);
 }
 
 pub(in crate::native_bridge) fn html_hreflang_getter_function<'s>(
@@ -843,6 +793,41 @@ pub(in crate::native_bridge) fn node_input_mode_setter_function<'s>(
         args.get(0),
         "HTMLElement",
         "inputMode",
+    );
+    rv.set_undefined();
+}
+
+pub(super) fn virtual_keyboard_policy_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    canonical_attribute_getter_from_object(
+        scope,
+        args.this(),
+        "virtualkeyboardpolicy",
+        |raw| {
+            ["auto", "manual"]
+                .into_iter()
+                .find(|value| raw.eq_ignore_ascii_case(value))
+                .unwrap_or("")
+        },
+        rv,
+    );
+}
+
+pub(super) fn virtual_keyboard_policy_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    set_dom_string_attribute_property_on_object(
+        scope,
+        args.this(),
+        "virtualkeyboardpolicy",
+        args.get(0),
+        "HTMLElement",
+        "virtualKeyboardPolicy",
     );
     rv.set_undefined();
 }
@@ -1023,7 +1008,7 @@ pub(in crate::native_bridge) fn canonical_referrer_policy_value(raw: &str) -> &'
     ""
 }
 
-pub(in crate::native_bridge) fn canonical_cross_origin_value(raw: &str) -> &'static str {
+fn canonical_cross_origin_value(raw: &str) -> &'static str {
     // "Limited to only known values" with the special invalid-value default
     // "anonymous" (per HTML spec, an unrecognised content attribute maps to
     // CORS-anonymous mode, not the missing-value default). The IDL getter
@@ -1032,6 +1017,24 @@ pub(in crate::native_bridge) fn canonical_cross_origin_value(raw: &str) -> &'sta
         "use-credentials"
     } else {
         "anonymous"
+    }
+}
+
+pub(in crate::native_bridge) fn canonical_cross_origin_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let value = runtime
+        .dom_host()
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("crossorigin"))
+        .and_then(|raw| v8_string(scope, canonical_cross_origin_value(raw)));
+    match value {
+        Some(value) => rv.set(value.into()),
+        None => rv.set_null(),
     }
 }
 
@@ -1065,30 +1068,6 @@ pub(in crate::native_bridge) fn html_color_getter_function<'s>(
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     attribute_property_getter_from_object_or_detached(scope, args.this(), "color", rv);
-}
-
-pub(in crate::native_bridge) fn node_sandbox_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    attribute_property_getter_from_object_or_detached(scope, args.this(), "sandbox", rv);
-}
-
-pub(in crate::native_bridge) fn node_sandbox_setter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    set_dom_string_attribute_property_on_object(
-        scope,
-        args.this(),
-        "sandbox",
-        args.get(0),
-        "HTMLIFrameElement",
-        "sandbox",
-    );
-    rv.set_undefined();
 }
 
 pub(super) fn set_dom_string_treat_null_as_empty_on_object<'s>(
@@ -1741,7 +1720,7 @@ pub(in crate::native_bridge) fn canonical_preload_value(raw: &str) -> &'static s
     }
 }
 
-pub(super) fn canonical_fetch_priority_value(raw: &str) -> &'static str {
+fn canonical_fetch_priority_value(raw: &str) -> &'static str {
     if raw.eq_ignore_ascii_case("low") {
         "low"
     } else if raw.eq_ignore_ascii_case("high") {
@@ -1754,7 +1733,7 @@ pub(super) fn canonical_fetch_priority_value(raw: &str) -> &'static str {
 pub(in crate::native_bridge) fn html_fetch_priority_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(descriptor) = DomStringReflection::descriptor_from_callback_data(scope, args.data())
     else {
@@ -1772,15 +1751,27 @@ pub(in crate::native_bridge) fn html_fetch_priority_getter_function<'s>(
     ) else {
         return;
     };
-    let Some(element) = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-    else {
+    return_fetch_priority(
+        scope,
+        unsafe { &*runtime_ptr },
+        handle,
+        descriptor.attribute,
+        rv,
+    );
+}
+
+pub(super) fn return_fetch_priority<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    attribute: &str,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some(element) = runtime.dom_host().dom().element(handle) else {
         rv.set_undefined();
         return;
     };
-    let raw = element.attribute(descriptor.attribute).unwrap_or_default();
+    let raw = element.attribute(attribute).unwrap_or_default();
     let Some(value) = v8_string(scope, canonical_fetch_priority_value(raw)) else {
         rv.set_empty_string();
         return;
@@ -1788,7 +1779,7 @@ pub(in crate::native_bridge) fn html_fetch_priority_getter_function<'s>(
     rv.set(value.into());
 }
 
-// HTMLImageElement.decoding: sync / async / auto. Missing/invalid -> "auto".
+// HTML and SVG image elements share the same decoding keywords.
 pub(in crate::native_bridge) fn html_decoding_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -2426,6 +2417,33 @@ pub(in crate::native_bridge) fn node_focus_group_setter_function<'s>(
         args.get(0),
         "HTMLOrSVGOrMathMLElement",
         "focusGroup",
+    );
+    rv.set_undefined();
+}
+
+pub(super) fn focus_group_row_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    boolean_attribute_property_getter_from_object_or_detached(
+        scope,
+        args.this(),
+        "focusgrouprow",
+        rv,
+    );
+}
+
+pub(super) fn focus_group_row_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    set_boolean_attribute_property_on_object_or_detached(
+        scope,
+        args.this(),
+        "focusgrouprow",
+        args.get(0),
     );
     rv.set_undefined();
 }

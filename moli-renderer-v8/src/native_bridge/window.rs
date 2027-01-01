@@ -22,12 +22,21 @@ pub(super) fn window_wrapper_template<'s, 'i>(
     if let Some(template) = cached_window_wrapper_template(scope) {
         return template;
     }
-    let template = v8::ObjectTemplate::new(scope);
+    let (window, _) =
+        crate::context_bootstrap::IntrinsicInterface::constructor_template(scope, "Window")
+            .expect("Window constructor template must be available");
+    // Window is already published when the first popup opens. Its indexed
+    // handler needs a fresh template that still passes V8's Window and
+    // EventTarget receiver checks.
+    let wrapper =
+        v8::FunctionTemplate::new(scope, moli_webapi_declare::illegal_constructor_callback);
+    wrapper.inherit(window);
+    let template = wrapper.instance_template(scope);
+    assert!(template.set_internal_field_count(3));
     // Unlike the high-cardinality Node wrappers, Window wrappers retain an
     // object-local host pointer for cross-realm WebIDL brand checks. Field 1
     // distinguishes a reflected Window (positive id) from a synthetic shell
     // (zero).
-    let _ = template.set_internal_field_count(2);
     // Synthetic same-origin Window wrappers (for example the lightweight
     // popup shell) are concrete Window objects too. They cannot inherit the
     // global interface surface from Window.prototype because [Global]

@@ -86,12 +86,7 @@ pub(crate) fn initialize_event_wrapper<'s>(
     state: v8::Local<'s, v8::Object>,
     interface: &'static str,
 ) -> Option<()> {
-    set_private_value(
-        scope,
-        wrapper,
-        super::base::EVENT_BACKING_SLOT,
-        state.into(),
-    );
+    moli_webapi::events::state::attach_event_backing(scope, wrapper, state)?;
     // Keep the cache on the existing intrinsic, in V8's heap. It contains only
     // field getters, never an instance/backing or a native persistent root.
     let constructor =
@@ -286,12 +281,12 @@ fn event_attribute_getter<'s, const PROJECTION: u8>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if event_initialized(scope, args.this()).is_none() {
+    let Some(state) = moli_webapi::events::state::EventState::for_accessor(scope, args.this())
+    else {
         throw_type_error(scope, "Illegal invocation");
         return;
-    }
-    let state = event_backing(scope, args.this());
-    let Some(value) = state.get(scope, args.data()) else {
+    };
+    let Some(value) = state.backing().get(scope, args.data()) else {
         return;
     };
     let projection = match PROJECTION {
@@ -307,6 +302,14 @@ fn event_attribute_getter<'s, const PROJECTION: u8>(
     }
 }
 
+pub(in crate::context_bootstrap) fn event_target_attribute_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    event_attribute_getter::<1>(scope, args, rv);
+}
+
 pub(in crate::context_bootstrap) fn event_platform_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -317,11 +320,11 @@ pub(in crate::context_bootstrap) fn event_platform_attribute_getter<'s>(
 
 pub(super) fn event_attribute_in_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    wrapper: v8::Local<'s, v8::Object>,
-    property: &str,
+    state: moli_webapi::events::state::EventState<'s>,
+    property: &'static str,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let value = event_attribute(scope, wrapper, property)?;
-    AttributeProjection::for_property(property).project(scope, wrapper, value)
+    let value = state.get(scope, property)?;
+    AttributeProjection::for_property(property).project(scope, state.event, value)
 }
 
 #[cfg(test)]

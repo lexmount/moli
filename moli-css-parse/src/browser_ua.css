@@ -542,6 +542,10 @@ option {
   min-block-size: 1.2em;
 }
 
+select selectedcontent > option:not(:checked) {
+  display: none;
+}
+
 optgroup:disabled,
 option:disabled,
 select[disabled] > option {

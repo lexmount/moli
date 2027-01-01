@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ShadowRoot, enumerable)]
+#[webapi(interface = web_api_interfaces::ShadowRoot, enumerable, signature)]
 pub(super) struct ShadowRootPrototypeReflectionDeclaration {
     #[webapi(accessor_property, enumerable, getter = shadow_root_host_getter_function)]
     host: (),
@@ -41,6 +41,12 @@ pub(super) struct ShadowRootPrototypeReflectionDeclaration {
     )]
     active_element: (),
     #[webapi(
+        accessor_property = "pointerLockElement",
+        getter = super::super::pointer_lock::pointer_lock_element_getter
+    )]
+    pointer_lock_element: (),
+    #[webapi(
+        signature = false,
         accessor_property = "fullscreenElement",
         enumerable,
         getter = super::super::fullscreen::fullscreen_element_getter,
@@ -65,8 +71,8 @@ pub(super) struct ShadowRootPrototypeReflectionDeclaration {
     #[webapi(
         accessor_property = "adoptedStyleSheets",
         enumerable,
-        getter = shadow_root_adopted_style_sheets_getter_function,
-        setter = shadow_root_adopted_style_sheets_setter_function
+        resolved_getter = shadow_root_adopted_style_sheets_getter_function,
+        resolved_setter = shadow_root_adopted_style_sheets_setter_function
     )]
     adopted_style_sheets: (),
     #[webapi(method = "getHTML", callback = node_get_html_callback)]
@@ -90,14 +96,14 @@ pub(super) struct ShadowRootPrototypeReflectionDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Text)]
+#[webapi(interface = web_api_interfaces::Text, signature)]
 pub(super) struct TextPrototypeReflectionDeclaration {
     #[webapi(accessor_property = "assignedSlot", enumerable, getter = slot_assigned_slot_getter_function)]
     assigned_slot: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLSlotElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLSlotElement, enumerable, signature)]
 pub(super) struct HtmlSlotElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -115,7 +121,7 @@ pub(super) struct HtmlSlotElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTemplateElement)]
+#[webapi(interface = web_api_interfaces::HTMLTemplateElement, signature)]
 pub(super) struct HtmlTemplateElementPrototypeDeclaration {
     #[webapi(accessor_property, enumerable, getter = template_content_getter_function)]
     content: (),
@@ -155,6 +161,13 @@ pub(super) struct HtmlTemplateElementPrototypeDeclaration {
         setter = template_shadow_root_serializable_setter_function
     )]
     shadow_root_serializable: (),
+    #[webapi(
+        accessor_property = "shadowRootReferenceTarget",
+        enumerable,
+        getter = template_shadow_root_reference_target_getter_function,
+        setter = template_shadow_root_reference_target_setter_function
+    )]
+    shadow_root_reference_target: (),
     #[webapi(
         accessor_property = "shadowRootCustomElementRegistry",
         enumerable,

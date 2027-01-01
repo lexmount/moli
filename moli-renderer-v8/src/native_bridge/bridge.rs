@@ -5,7 +5,6 @@ mod callbacks;
 mod dom_exception;
 mod lifecycle;
 mod live_collections;
-mod templates;
 mod traversal_state;
 mod validation;
 mod wrappers;
@@ -13,7 +12,7 @@ mod wrappers;
 pub(crate) use callbacks::{
     callback_arg_dom_handle, callback_value_dom_handle, runtime_ptr_from_object,
     set_wrapped_handle_array, set_wrapped_handle_or_null, set_wrapped_handle_or_null_for_receiver,
-    wrapped_handle_value, wrapped_handle_value_for_receiver,
+    wrapped_handle_value, wrapped_handle_value_for_receiver, wrapper_runtime_ptr,
 };
 pub(crate) use dom_exception::throw_dom_exception;
 pub(crate) use validation::{

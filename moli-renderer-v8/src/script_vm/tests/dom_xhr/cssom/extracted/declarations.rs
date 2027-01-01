@@ -1,6 +1,70 @@
 use super::*;
 
 #[test]
+fn removing_background_image_preserves_the_remaining_important_longhands() {
+    let mut vm = new_parsed_test_vm(
+        "https://background-remove-important-image.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.createElement('div').style;
+  style.cssText = 'background: url(a) no-repeat red !important; background-size: 10px 20px';
+  const sizePriority = style.getPropertyPriority('background-size');
+  style.removeProperty('background-image');
+  return [
+    sizePriority, style.background, style.backgroundImage, style.backgroundColor,
+    style.getPropertyPriority('background-color'), style.backgroundRepeat,
+    style.getPropertyPriority('background-repeat'), style.getPropertyPriority('background-size'),
+  ].join('|');
+})()
+"#,
+        )
+        .expect("retain important longhands when removing a background image");
+    assert_eq!(
+        result,
+        "important|||red|important|no-repeat|important|important"
+    );
+}
+
+#[test]
+fn background_priority_survives_unrelated_cssom_edits() {
+    let mut vm = new_parsed_test_vm(
+        "https://background-priority-survives-unrelated-cssom-edits.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const sheet = new CSSStyleSheet();
+                sheet.replaceSync("div {}");
+                for (const style of [document.createElement("div").style, sheet.cssRules[0].style]) {
+                    style.cssText = "background: red !important; background-color: blue";
+                    style.setProperty("--unrelated", "kept");
+                    check(style.backgroundColor === "red", "winning color");
+                    check(style.getPropertyPriority("background-color") === "important", "color priority");
+                    check(style.getPropertyPriority("background-image") === "important", "image priority");
+                    style.setProperty("background-color", "green");
+                    check(style.backgroundColor === "green" && !style.getPropertyPriority("background-color"),
+                          "imperative replacement");
+                    const before = style.cssText;
+                    style.background = "not-a-background-value";
+                    check(style.cssText === before, "invalid shorthand has no effect");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn computed_background_images_preserve_url_lists_and_stylesheet_bases() {
     let mut vm = new_storage_html_test_vm("https://background-image-urls.test/page/index.html");
     vm.eval(
@@ -52,7 +116,7 @@ for (const name of ['main', 'alt']) {
                 .with_sheet_url(sheet_url),
         );
     }
-    let result = vm.eval(r#"
+    let result = vm.eval(r##"
 (() => {
   const target = document.getElementById('target');
   const style = target.style;
@@ -61,12 +125,16 @@ for (const name of ['main', 'alt']) {
   const gradient = 'linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))';
   const images = 'image-set(' + url('page/b.svg') + ' 1dppx, ' + url('page/c.svg') + ' 2dppx)';
   const data = 'url("data:image/png;base64,AA==")';
+  const fragment = 'url("#paint")';
   const registered = url('main/foo.png') + ', ' + url('alt/foo.png');
   const cases = [
     ['none', 'none', 'none'],
     ['single URL token', 'url(icon.svg)', url('page/icon.svg')],
     ['single URL function', 'url("icon.svg")', url('page/icon.svg')],
     ['single absolute URL', 'url(https://images.test/icon.svg)', 'url("https://images.test/icon.svg")'],
+    ['local fragment', 'url(#paint)', fragment],
+    ['local and relative fragments', 'url("#paint"), url(icon.svg#paint)', fragment + ', ' + url('page/icon.svg#paint')],
+    ['nested local fragment', 'image-set(url(#paint) 1x, url(icon.svg#paint) 2x)', 'image-set(' + fragment + ' 1dppx, ' + url('page/icon.svg#paint') + ' 2dppx)'],
     ['multiple URL tokens', 'url(a.svg), url(b.svg)', url('page/a.svg') + ', ' + url('page/b.svg')],
     ['multiple URL functions', `url("a.svg"), url('b.svg')`, url('page/a.svg') + ', ' + url('page/b.svg')],
     ['URL then none', 'url(a.svg), none', url('page/a.svg') + ', none'],
@@ -100,6 +168,10 @@ for (const name of ['main', 'alt']) {
     equal(style.backgroundImage !== '', true, label + ': accepted');
     equal(computed.backgroundImage, expected, label + ': computed');
   }
+  style.cursor = 'url(#paint), pointer';
+  equal(computed.cursor, fragment + ', pointer', 'local cursor fragment');
+  style.cursor = url('page/index.html#paint') + ', pointer';
+  equal(computed.cursor, url('page/index.html#paint') + ', pointer', 'absolute cursor URL with the same fragment');
   equal(computed.getPropertyValue('--main-url'), url('main/foo.png'), 'registered main URL');
   equal(computed.getPropertyValue('--alt-url'), url('alt/foo.png'), 'registered alt URL');
   style.backgroundImage = 'var(--multi-url)';
@@ -115,9 +187,9 @@ for (const name of ['main', 'alt']) {
   equal(computed.backgroundImage, changed, 'inline declaration retains its captured base');
   return JSON.stringify({checks, failures});
 })()
-"#).expect("computed background image URL probe should evaluate");
+"##).expect("computed background image URL probe should evaluate");
     let result: serde_json::Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(result["checks"], 54, "{result}");
+    assert_eq!(result["checks"], 62, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
 
@@ -188,6 +260,74 @@ fn style_sheet_refreshes_for_direct_character_data_replacement() {
         })()
     "##).unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn outline_priority_preserves_nonconflicting_shorthand_components() {
+    let mut vm = new_parsed_test_vm(
+        "https://outline-priority-preserves-nonconflicting-shorthand.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.createElement('div');
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('div {}');
+  for (const style of [element.style, sheet.cssRules[0].style]) {
+    for (const text of ['outline-color: red !important; outline: solid 2px blue;',
+                        'outline: solid 2px blue; outline-color: red !important;']) {
+      style.cssText = text;
+      if (style.outlineColor !== 'red' || style.getPropertyPriority('outline-color') !== 'important')
+        return 'winner ' + text;
+      style.outlineColor = 'green';
+      if (style.getPropertyPriority('outline-color') || style.outlineColor !== 'green' ||
+          style.outlineStyle !== 'solid' || style.outlineWidth !== '2px') return 'write ' + text;
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("preserve outline components across mixed declaration priorities");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn mask_composite_owner_initialization_preserves_other_attribute_shorthand_priorities() {
+    let mut vm = new_storage_html_test_vm("https://mask-composite-owner.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const values = [
+    'background: red;',
+    'background-color: blue; background: red !important; background-color: green;',
+    'background-color: blue; background: red; background-color: green !important;'
+  ];
+  return JSON.stringify(values.map(value => {
+    const element = document.createElement('div');
+    element.setAttribute('style', value);
+    const style = element.style;
+    const copy = document.createElement('div');
+    copy.style.cssText = style.cssText;
+    return [style.backgroundColor, style.getPropertyPriority('background-color'),
+      style.getPropertyPriority('background-image'), copy.style.backgroundColor,
+      copy.style.getPropertyPriority('background-color')];
+  }));
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+        serde_json::json!([
+            ["red", "", "", "red", ""],
+            ["red", "important", "important", "red", "important"],
+            ["green", "important", "", "green", "important"]
+        ])
+    );
 }
 
 #[test]
@@ -621,7 +761,14 @@ fn css_style_declaration_serializes_font_variant_longhands() {
   target.style.font = 'menu';
   const fontReset = read();
 
-  eq('inline-basic', [normal, none, caps, mixedCssWide, fontReset].join('|'), 'normal,normal,normal,normal,normal,normal,normal,normal|none,none,normal,normal,normal,normal,normal,normal|small-caps,normal,small-caps,normal,normal,normal,normal,normal|,initial,normal,normal,normal,normal,normal,normal|normal,,,,,,,');
+  eq('inline-basic', [normal, none, caps, mixedCssWide, fontReset].join('|'), 'normal,normal,normal,normal,normal,normal,normal,normal|none,none,normal,normal,normal,normal,normal,normal|small-caps,normal,small-caps,normal,normal,normal,normal,normal|,initial,normal,normal,normal,normal,normal,normal|,,,,,,,');
+  eq('system-font', target.style.font, 'menu');
+  target.style.fontVariantNumeric = 'tabular-nums';
+  eq('system-variant-numeric', target.style.fontVariant, 'tabular-nums');
+  target.style.fontVariantLigatures = 'none';
+  eq('system-variant-conflicting-ligatures', target.style.fontVariant, '');
+  target.style.fontVariant = 'small-caps historical-forms';
+  eq('system-variant-explicit', target.style.fontVariant, 'small-caps historical-forms');
 
   function exercisePdbStyle(style, label, textOwner) {
     style.setProperty('font-variant', 'normal', 'important');
@@ -715,7 +862,7 @@ fn lightweight_css_declarations_inherit_cssom_prototype_surface() {
 
     assert_eq!(
         result,
-        "true|true|true|false|false|false|false|true|true|true|false|true|true|false|true|true|true|true|false|true|true|1px|1px|margin-top: 1px;"
+        "true|true|true|false|false|false|false|true|true|true|false|true|false|false|true|true|true|true|false|true|false|1px|1px|margin-top: 1px;"
     );
 }
 #[test]
@@ -1649,7 +1796,13 @@ fn live_inline_css_text_reset_preserves_all_adapter_with_pdb_storage() {
     target.getAttribute('style')
   ].join('|');
 
-  return [afterReset, afterLonghand, afterRemoveAll].join('/');
+  style.cssText = 'width: 100px; --a: a; all: inherit; --b: b; height: inherit;';
+  const afterRedundantLonghand = [style.cssText, target.getAttribute('style')].join('|');
+
+  style.cssText = 'all: var(--token); height: var(--token); --token: 10px;';
+  const pendingLonghand = style.cssText.includes('height: var(--token);');
+
+  return [afterReset, afterLonghand, afterRemoveAll, afterRedundantLonghand, pendingLonghand].join('/');
 })()
 "#,
         )
@@ -1657,7 +1810,7 @@ fn live_inline_css_text_reset_preserves_all_adapter_with_pdb_storage() {
 
     assert_eq!(
         result,
-        "2|all,padding-left|inherit|1px|true|true/|inline|1px|all,padding-left,display|true|true/|||0||"
+        "2|all,padding-left|inherit|1px|true|true/|inline|1px|all,padding-left,display|true|true/|||0||/--a: a; all: inherit; --b: b;|--a: a; all: inherit; --b: b;/true"
     );
 }
 
@@ -1744,6 +1897,47 @@ fn live_inline_all_mutations_update_pdb_storage_without_losing_cssom_order() {
         "1|all|inherit|inherit|all: inherit;|all: inherit;/|inherit|1px|true|true/|/value|unset|all: unset; --token: value;|all: unset; --token: value;/unset||value|--token: value;|--token: value;"
     );
 }
+
+#[test]
+fn style_sheet_refreshes_for_character_data_replacements_in_direct_children() {
+    let mut vm = new_storage_html_test_vm("https://style-children.test/");
+    vm.eval(
+        r#"
+for (const style of [
+  document.createElement('style'),
+  document.createElementNS('http://www.w3.org/2000/svg', 'style'),
+]) {
+  style.textContent = 'b { color: red }';
+  document.head.appendChild(style);
+  for (const child of [
+    document.createComment('x'),
+    document.createProcessingInstruction('target', 'x'),
+    document.createTextNode(' '),
+  ]) {
+    style.appendChild(child);
+    const old = style.sheet;
+    old.insertRule('p {}', 0);
+    child.appendData(' ');
+    const current = style.sheet;
+    if (current === old || old.ownerNode !== null || old.cssRules.length !== 2 ||
+        current.ownerNode !== style || current.cssRules.length !== 1) {
+      throw Error('did not replace sheet for ' + child.nodeName);
+    }
+    child.replaceData(0, child.length, child.data);
+    if (style.sheet === current) throw Error('kept sheet for equal ' + child.nodeName);
+  }
+  const span = style.appendChild(document.createElement('span'));
+  const nested = span.appendChild(document.createComment('x'));
+  const sheet = style.sheet;
+  nested.appendData('y');
+  if (style.sheet !== sheet) throw Error('replaced sheet for a descendant');
+  style.remove();
+}
+"#,
+    )
+    .expect("only CharacterData replacements directly under a style element refresh its sheet");
+}
+
 #[test]
 fn inline_style_sheet_getter_does_not_reparse_unchanged_cssom_source() {
     let mut vm = new_storage_test_vm("https://inline-sheet-getter-cache.test/");
@@ -2141,28 +2335,34 @@ fn css_style_declaration_validates_env_function_syntax() {
   const live = document.createElement('div').style;
   live.width = 'env(safe-area-inset-top, )';
   const liveValid = live.getPropertyValue('width');
-  live.width = 'env(safe-area-inset-top ())';
+  live.width = 'env({safe-area-inset-top} ())';
   const liveAfterInvalid = live.getPropertyValue('width');
   live.top = 'env(test 0 1, green)';
   const liveIndexed = live.getPropertyValue('top');
-  live.top = 'env(test1 test2, green)';
+  live.top = 'env({test} 0, green)';
   const liveAfterInvalidIndex = live.getPropertyValue('top');
+  live.top = 'env(test1 test2, green)';
+  const liveAfterUnresolvedName = live.getPropertyValue('top');
 
   const sheet = new CSSStyleSheet();
   sheet.insertRule('div {}');
   const rule = sheet.cssRules[0].style;
   rule.setProperty('width', 'env(safe-area-inset-top,)');
   const ruleValid = rule.getPropertyValue('width');
-  rule.setProperty('width', 'env(safe-area-inset-top(),)');
+  rule.setProperty('width', 'env({},)');
   const ruleAfterInvalid = rule.getPropertyValue('width');
+  rule.setProperty('width', 'env(safe-area-inset-top(),)');
+  const ruleAfterUnresolvedName = rule.getPropertyValue('width');
 
   return [
     liveValid,
     liveAfterInvalid,
     liveIndexed,
     liveAfterInvalidIndex,
+    liveAfterUnresolvedName,
     ruleValid,
     ruleAfterInvalid,
+    ruleAfterUnresolvedName,
     CSS.supports('background', 'env(test)'),
     CSS.supports('background', 'env(test, )'),
     CSS.supports('background', 'env()'),
@@ -2175,7 +2375,7 @@ fn css_style_declaration_validates_env_function_syntax() {
 
     assert_eq!(
         result,
-        "env(safe-area-inset-top, )|env(safe-area-inset-top, )|env(test 0 1, green)|env(test 0 1, green)|env(safe-area-inset-top,)|env(safe-area-inset-top,)|true|true|false|false"
+        "env(safe-area-inset-top, )|env(safe-area-inset-top, )|env(test 0 1, green)|env(test 0 1, green)|env(test1 test2, green)|env(safe-area-inset-top,)|env(safe-area-inset-top,)|env(safe-area-inset-top(),)|true|true|false|true"
     );
 }
 #[test]
@@ -3285,6 +3485,43 @@ fn inline_cssom_uses_the_null_namespace_style_attribute() {
 }
 
 #[test]
+fn borrowed_style_reads_check_receivers_before_property_conversion() {
+    let mut vm = new_storage_html_test_vm("https://borrowed-style-reads.test/");
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const node = owner.document.createElement('div');
+            const style = node.style;
+            style.cssText = 'padding: 1px 2px 3px 4px; margin: 1px 3px';
+            const get = Object.getPrototypeOf(caller.document.createElement('div').style).getPropertyValue;
+            if (get.call(style, 'padding-left') !== '4px' || style.paddingLeft !== '4px' ||
+                get.call(style, 'margin') !== '1px 3px' || style.length !== 8) return 'inline';
+            const sheet = new owner.CSSStyleSheet();
+            sheet.replaceSync('div { padding-left: 8px }');
+            if (get.call(sheet.cssRules[0].style, 'padding-left') !== '8px') return 'rule';
+            const detached = owner.document.implementation.createHTMLDocument('').createElement('div');
+            detached.style.width = '22%';
+            if (get.call(detached.style, 'width') !== '22%') return 'detached';
+            let count = 0;
+            const key = {toString() { ++count; style.paddingLeft = '9px'; return 'padding-left'; }};
+            for (const bad of [Object.create(Object.getPrototypeOf(style)), node]) {
+              try {
+                get.call(bad, key);
+                return 'accepted';
+              } catch (e) {
+                if (!(e instanceof caller.TypeError) || count !== 0) return 'brand';
+              }
+            }
+            if (get.call(style, key) !== '9px' || count !== 1) return 'conversion';
+          }
+          return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn borrowed_rule_style_getters_keep_the_parent_rule_realm() {
     let mut vm = new_storage_html_test_vm(
         "https://borrowed-rule-style-getters-keep-the-parent-rule-realm.test/",
@@ -3405,5 +3642,99 @@ fn supports_preserves_declaration_whitespace_and_string_continuations() {
     "##,
         )
         .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn cssom_pending_declarations_survive_rejected_outline_offset_values() {
+    let mut vm = new_storage_html_test_vm("https://pending-invalid-tokens.test/");
+    let result = vm.eval(r#"
+(() => {
+  let checks = 0; const failures = [];
+  const equal = (actual, expected, label) => {checks++; if (actual !== expected) failures.push({label, actual, expected});};
+  for (const source of ['method', 'cssText', 'attribute', 'detached-document', 'rule']) {
+    for (const value of ['calc(1px * pow(1))', '10%', 'pow())', 'hypot(1))', '1px]', '1px}', '"bad\nstring"']) {
+      for (const priority of ['', 'important']) {
+        const doc = source === 'detached-document' ? document.implementation.createHTMLDocument('') : document;
+        const element = doc.createElement('div'); const sheet = new CSSStyleSheet(); sheet.replaceSync('div {}');
+        const style = source === 'rule' ? sheet.cssRules[0].style : element.style;
+        const initial = 'border: var(--pending) !important; outline-offset: 12px !important; --retained: marker;';
+        if (source === 'attribute') element.setAttribute('style', initial);
+        else if (source === 'method') {style.setProperty('border', 'var(--pending)', 'important'); style.setProperty('outline-offset', '12px', 'important'); style.setProperty('--retained', 'marker');}
+        else style.cssText = initial;
+        const before = style.cssText; const length = style.length;
+        style.setProperty('outline-offset', value, priority);
+        const label = source + ':' + JSON.stringify(value) + ':' + priority;
+        equal(CSS.supports('outline-offset', value), false, label + ': supports');
+        equal(style.getPropertyValue('outline-offset'), '12px', label + ': old value');
+        equal(style.getPropertyPriority('outline-offset'), 'important', label + ': old priority');
+        equal(style.cssText, before, label + ': unchanged cssText');
+        equal(style.length, length, label + ': unchanged length');
+        equal(style.getPropertyValue('border'), 'var(--pending)', label + ': pending shorthand');
+        equal(style.getPropertyPriority('border'), 'important', label + ': pending priority');
+        equal(style.getPropertyValue('border-top-color'), '', label + ': pending longhand');
+        equal(style.getPropertyPriority('border-top-color'), 'important', label + ': pending longhand priority');
+        equal(style.getPropertyValue('--retained'), 'marker', label + ': custom value');
+      }
+    }
+  }
+  return JSON.stringify({checks, failures});
+})()
+"#).expect("invalid outline-offset checks should execute");
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["checks"], 700, "{result}");
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+}
+
+#[test]
+fn css_style_declaration_members_work_on_rule_styles_and_live_declarations() {
+    let mut vm = new_parsed_test_vm(
+        "https://declaration-members.test/",
+        "<!doctype html><body><div style='color: red'></div><iframe></iframe>",
+    );
+    let result = vm.eval(r#"
+(() => {
+    const proto = CSSStyleDeclaration.prototype;
+    const get = (name, style) => Object.getOwnPropertyDescriptor(proto, name).get.call(style);
+    const div = document.querySelector('div');
+    const parsed = new DOMParser().parseFromString('<p style="color:red"></p>', 'text/html');
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('div{color:red!important} @font-face{font-family:hello;src:url(hello.woff)} @page{margin-left:5px} @keyframes test{from{color:red}}');
+    const rules = sheet.cssRules;
+    const child = document.querySelector('iframe').contentWindow.CSSStyleDeclaration.prototype;
+    for (const [style, prop, parent = null] of [
+        [div.style, 'color'],
+        [getComputedStyle(div), 'color'],
+        [parsed.querySelector('p').style, 'color'],
+        [rules[0].style, 'color', rules[0]],
+        [rules[1].style, 'font-family', rules[1]],
+        [rules[2].style, 'margin-left', rules[2]],
+        [rules[3].cssRules[0].style, 'color', rules[3].cssRules[0]],
+    ]) {
+        const owner = Object.getPrototypeOf(style);
+        for (const name of ['length','cssText','parentRule','getPropertyPriority','getPropertyValue','item','setProperty','removeProperty']) {
+            if (Object.hasOwn(owner, name) || !Object.hasOwn(proto, name)) return 'owner ' + name;
+        }
+        if (get('length', style) !== style.length || get('cssText', style) !== style.cssText ||
+            get('parentRule', style) !== parent || proto.item.call(style, 0) !== style[0]) return 'access ' + prop;
+        if (!style.getPropertyValue(prop) || child.getPropertyValue.call(style, prop) !== style.getPropertyValue(prop)) return 'read ' + prop;
+    }
+    const style = rules[0].style;
+    if (get('parentRule', style) !== rules[0] || proto.getPropertyPriority.call(style, 'color') !== 'important') return 'rule';
+    proto.setProperty.call(style, 'margin-left', '12px');
+    if (child.removeProperty.call(style, 'margin-left') !== '12px') return 'write';
+    Object.getOwnPropertyDescriptor(proto, 'cssText').set.call(style, 'margin-left:8px');
+    if (proto.getPropertyValue.call(style, 'margin-left') !== '8px') return 'replace';
+    for (const receiver of [{}, Object.create(style), new Proxy(style, {})]) {
+        try {
+            proto.getPropertyValue.call(receiver, {toString() {throw new Error('converted');}});
+            return 'accepted';
+        } catch (e) {
+            if (!(e instanceof TypeError)) throw e;
+        }
+    }
+    return 'ok';
+})()
+"#).expect("the CSSStyleDeclaration prototype handles every declaration");
     assert_eq!(result, "ok");
 }

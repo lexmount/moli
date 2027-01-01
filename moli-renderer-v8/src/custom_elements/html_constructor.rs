@@ -84,8 +84,10 @@ pub(crate) fn html_constructor_new_target_passes_early_sanity(
     constructor: v8::Local<'_, v8::Function>,
     active_constructor_name: &str,
 ) -> bool {
-    if (unsafe { &*host_ptr }).has_pending_custom_element_construction_for(scope, constructor) {
-        return true;
+    if let Some(interface) =
+        (unsafe { &*host_ptr }).pending_custom_element_constructor_interface(scope, constructor)
+    {
+        return interface == active_constructor_name;
     }
     if is_active_builtin_constructor(scope, active_constructor_name, constructor) {
         return false;

@@ -25,7 +25,7 @@ macro_rules! declare_body_window_event_handlers {
         ];
 
         #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = web_api_interfaces::HTMLBodyElement, enumerable)]
+        #[webapi(interface = web_api_interfaces::HTMLBodyElement, enumerable, signature)]
         pub(in crate::native_bridge::element) struct HtmlBodyWindowEventHandlersDeclaration {
             $(#[webapi(
                 accessor_property,
@@ -37,7 +37,7 @@ macro_rules! declare_body_window_event_handlers {
         }
 
         #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = web_api_interfaces::HTMLFrameSetElement, enumerable)]
+        #[webapi(interface = web_api_interfaces::HTMLFrameSetElement, enumerable, signature)]
         pub(in crate::native_bridge::element) struct HtmlFrameSetWindowEventHandlersDeclaration {
             $(#[webapi(
                 accessor_property,
@@ -129,6 +129,8 @@ pub(crate) const GENERIC_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onpaste",
     "onscroll",
     "onscrollend",
+    "onscrollsnapchange",
+    "onscrollsnapchanging",
     "onslotchange",
     "onresize",
     "onstorage",
@@ -140,9 +142,11 @@ pub(crate) const GENERIC_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "ontransitionend",
     "ontransitionrun",
     "ontransitioncancel",
+    "onmousewheel",
     "onwheel",
     "onbeforeinput",
     "onbeforematch",
+    "oncontentvisibilityautostatechange",
     "onbeforetoggle",
     "ontoggle",
     "oncommand",
@@ -184,13 +188,22 @@ pub(crate) const GENERIC_EVENT_HANDLER_PROPERTIES: &[&str] = &[
     "onwebkittransitionend",
 ];
 
-const IDL_ONLY_EVENT_HANDLER_PROPERTIES: &[&str] = &["onfullscreenchange", "onfullscreenerror"];
+const IDL_ONLY_EVENT_HANDLER_PROPERTIES: &[&str] = &[
+    "onbeforexrselect",
+    "onfullscreenchange",
+    "onfullscreenerror",
+];
 
 const DOCUMENT_EVENT_HANDLER_PROPERTIES: &[&str] = &[
+    "onbeforecopy",
+    "onbeforecut",
+    "onbeforepaste",
     "onfreeze",
     "onpointerlockchange",
     "onpointerlockerror",
+    "onprerenderingchange",
     "onreadystatechange",
+    "onsearch",
     "onresume",
     "onvisibilitychange",
 ];
@@ -448,6 +461,8 @@ impl PageScriptHost {
         let document = match target {
             EventTargetHandle::Node(node) => return Some(node),
             EventTargetHandle::Window => self.document_handle(),
+            // Popup Window handlers live in the Window's own listener registry.
+            EventTargetHandle::PopupWindow(_) => return None,
             EventTargetHandle::ChildWindow(child) => {
                 self.child_browsing_context_document_handle(child.child_handle())?
             }
@@ -564,6 +579,9 @@ pub(crate) fn inline_handler_event_type<'a>(
     window: bool,
 ) -> Option<&'a str> {
     let event_type = event_handler_event_type(name)?;
+    if name == "onsearch" {
+        return (!window && element.is_html_element("input")).then_some(event_type);
+    }
     // Only the HTML, SVG and MathML element interfaces mix in GlobalEventHandlers.
     if element.wrapper_prototype_name() == "Element" {
         return None;
@@ -571,6 +589,9 @@ pub(crate) fn inline_handler_event_type<'a>(
     // These IDL properties forward to Window, but have no HTML source form.
     if matches!(name, "onrejectionhandled" | "onunhandledrejection") {
         return None;
+    }
+    if matches!(name, "onbeforecopy" | "onbeforecut" | "onbeforepaste") {
+        return (!window).then_some(event_type);
     }
     let on_window = (element.is_html_element("body") || element.is_html_element("frameset"))
         && BODY_WINDOW_PROPERTIES.contains(&name);

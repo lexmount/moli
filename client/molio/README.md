@@ -8,6 +8,10 @@ cargo run --locked -p molio -- https://example.org
 
 Run `cargo run --locked -p molio -- --help` to see all startup options. By default, molio follows the display refresh rate. Use `--max-fps 60` to cap it at 60 FPS or `--max-fps 0` to remove the cap.
 
+Molio enables `audio-ext` by default. Web Audio and media tracks share one stereo output device. Web Audio can decode mono or stereo AAC in M4A and PCM in WAV, then play looping or one-shot buffer sources through gain, compressor and convolver nodes. The `media-ext` feature handles video decoding and keeps media tracks synchronized with the video clock.
+
+Use `cargo run --locked -p molio --no-default-features` to disable sound output while retaining video decoding. Add `--features audio-ext` to turn sound back on.
+
 Web pages see the window's light or dark appearance through CSS `prefers-color-scheme` and JavaScript `matchMedia()`. Changes take effect without reloading. A color scheme set in DevTools takes precedence for that tab until you clear it.
 
 Use `--profile-dir DIRECTORY` to persist your molio profile. The address field opens URLs and submits search terms to DuckDuckGo. Address suggestions use visits from the current session.

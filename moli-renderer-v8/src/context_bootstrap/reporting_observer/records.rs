@@ -74,14 +74,14 @@ struct ReportSnapshotDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ReportBody, enumerable)]
+#[webapi(interface = web_api_interfaces::ReportBody, enumerable, signature)]
 struct ReportBodyPrototypeDeclaration {
-    #[webapi(method = "toJSON", length = 0, resolved_callback = body_to_json)]
+    #[webapi(method = "toJSON", length = 0, callback = body_to_json)]
     to_json: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSPViolationReportBody, enumerable)]
+#[webapi(interface = web_api_interfaces::CSPViolationReportBody, enumerable, signature)]
 struct CspViolationReportBodyPrototypeDeclaration {
     #[webapi(accessor_property = "documentURL", resolved_getter = body_attribute, data = crate::util::v8str(scope, "documentURL"))]
     document_url: (),
@@ -105,12 +105,12 @@ struct CspViolationReportBodyPrototypeDeclaration {
     line_number: (),
     #[webapi(accessor_property, resolved_getter = body_attribute, data = crate::util::v8str(scope, "columnNumber"))]
     column_number: (),
-    #[webapi(method = "toJSON", length = 0, resolved_callback = body_to_json)]
+    #[webapi(method = "toJSON", length = 0, callback = body_to_json)]
     to_json: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::PermissionsPolicyViolationReportBody, enumerable)]
+#[webapi(interface = web_api_interfaces::PermissionsPolicyViolationReportBody, enumerable, signature)]
 struct PermissionsPolicyViolationReportBodyPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = body_attribute, data = crate::util::v8str(scope, "featureId"))]
     feature_id: (),
@@ -126,7 +126,7 @@ struct PermissionsPolicyViolationReportBodyPrototypeDeclaration {
     allow_attribute: (),
     #[webapi(accessor_property, resolved_getter = body_attribute, data = crate::util::v8str(scope, "srcAttribute"))]
     src_attribute: (),
-    #[webapi(method = "toJSON", length = 0, resolved_callback = body_to_json)]
+    #[webapi(method = "toJSON", length = 0, callback = body_to_json)]
     to_json: (),
 }
 
@@ -227,7 +227,7 @@ pub(super) fn expose<'s>(
         _ => snapshot(scope, record, BODY_JSON),
     };
     let prototype = report_prototype(scope);
-    let object = v8::Object::new(scope);
+    let object = moli_webapi_declare::web_api_object(scope);
     // Report has no global constructor. Initialize the explicit prototype
     // directly instead of resolving an author-defined global Report property.
     ReportDeclaration::new(prototype, body_json, kind, url, body)
@@ -269,11 +269,10 @@ fn report_to_json<'s>(
 
 fn body_to_json<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     rv.set(snapshot(scope, receiver, BODY_JSON));
 }
 

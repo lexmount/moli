@@ -1,17 +1,5 @@
 use super::*;
 
-#[cfg(test)]
-pub(crate) fn css_keyframes_rule_view_from_css_text(
-    css_text: &str,
-) -> Option<CssKeyframesRuleView> {
-    parse_keyframes_rule_view_with_stylo(css_text)
-}
-
-#[cfg(test)]
-pub(crate) fn css_keyframes_rule_name_from_css_text(css_text: &str) -> Option<String> {
-    css_keyframes_rule_view_from_css_text(css_text).map(|view| view.name)
-}
-
 pub(crate) fn css_grouping_rule_css_rules_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -24,34 +12,15 @@ pub(crate) fn css_grouping_rule_rules_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    let slot = css_rule_current_stylo_rule_type_from_object(scope, rule)
-        .and_then(css_rule_nested_rules_slot_for_stylo_rule_type)
-        .unwrap_or(CSS_AT_RULE_NESTED_RULES_SLOT);
-    if let Some(existing) = get_private_value(scope, rule, slot)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        install_css_rule_list_surface(scope, existing);
-        return existing;
-    }
-    let rules = new_css_rule_list_object(scope);
-    initialize_native_css_rule_child_list(scope, rule, rules);
-    set_private_value(scope, rule, slot, rules.into());
-    rules
-}
-
-#[cfg(test)]
-pub(crate) fn css_grouping_rule_child_snapshots(
-    css_text: &str,
-    kind: CssAtRuleKind,
-) -> Option<Vec<CssRuleSnapshot>> {
-    let rule_type = css_at_rule_stylo_rule_type(kind);
-    css_rule_nested_rules_slot_for_stylo_rule_type(rule_type)?;
-    let mut rules = parse_stylesheet_rule_snapshots_with_stylo(css_text).into_iter();
-    let rule = rules.next()?;
-    if rules.next().is_some() || rule.rule_type != rule_type {
-        return None;
-    }
-    Some(rule.child_rules)
+    // The native rule lookup uses the current host. Select the slot in the
+    // rule's realm too, even when a borrowed getter makes the first read.
+    with_rule_creation_context(scope, rule, |scope| {
+        let slot = css_rule_current_stylo_rule_type_from_object(scope, rule)
+            .and_then(css_rule_nested_rules_slot_for_stylo_rule_type)
+            .unwrap_or(CSS_AT_RULE_NESTED_RULES_SLOT);
+        get_private_object(scope, rule, slot)
+            .unwrap_or_else(|| new_css_rule_child_list(scope, rule, slot))
+    })
 }
 
 pub(crate) fn css_keyframes_rule_css_rules_getter_callback<'s>(
@@ -59,7 +28,7 @@ pub(crate) fn css_keyframes_rule_css_rules_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let rules = css_keyframes_rule_rules_array(scope, this);
     rv.set(rules.into());
 }
@@ -68,42 +37,37 @@ pub(crate) fn css_keyframes_rule_rules_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    if let Some(existing) = get_private_value(scope, rule, CSS_KEYFRAMES_RULE_RULES_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
+    if let Some(existing) = get_private_object(scope, rule, CSS_KEYFRAMES_RULE_RULES_SLOT) {
         return existing;
     }
-    let creation_context = rule
-        .get_creation_context(scope)
-        .expect("CSSKeyframesRule has a creation context");
-    if creation_context == scope.get_current_context() {
-        return css_keyframes_rule_rules_array_in_current_context(scope, rule);
-    }
-    let rules = {
-        let target_scope = &mut v8::ContextScope::new(scope, creation_context);
-        let rules = css_keyframes_rule_rules_array_in_current_context(target_scope, rule);
-        v8::Global::new(target_scope, rules)
-    };
-    v8::Local::new(scope, &rules)
+    with_rule_creation_context(scope, rule, |scope| {
+        new_css_rule_child_list(scope, rule, CSS_KEYFRAMES_RULE_RULES_SLOT)
+    })
 }
 
-fn css_keyframes_rule_rules_array_in_current_context<'s>(
+fn with_rule_creation_context<'s, T>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
+    f: impl FnOnce(&mut v8::PinScope<'s, '_>) -> T,
+) -> T {
+    let context = rule
+        .get_creation_context(scope)
+        .expect("CSSRule has a creation context");
+    if context == scope.get_current_context() {
+        return f(scope);
+    }
+    f(&mut v8::ContextScope::new(scope, context))
+}
+
+fn new_css_rule_child_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+    slot: &'static str,
 ) -> v8::Local<'s, v8::Object> {
     let rules = new_css_rule_list_object(scope);
     initialize_native_css_rule_child_list(scope, rule, rules);
-    set_private_value(scope, rule, CSS_KEYFRAMES_RULE_RULES_SLOT, rules.into());
+    set_private_value(scope, rule, slot, rules.into());
     rules
-}
-
-#[cfg(test)]
-pub(crate) fn css_keyframes_rule_child_snapshots(css_text: &str) -> Vec<CssRuleSnapshot> {
-    parse_stylesheet_rule_snapshots_with_stylo(css_text)
-        .into_iter()
-        .find(|rule| rule.rule_type == CssRuleType::Keyframes)
-        .map(|rule| rule.child_rules)
-        .unwrap_or_default()
 }
 
 pub(crate) fn css_grouping_rule_insert_rule_callback<'s>(
@@ -122,9 +86,8 @@ pub(crate) fn css_grouping_rule_insert_rule_callback<'s>(
     let selector_context = parent_style_sheet
         .map(|sheet| css_style_sheet_selector_namespace_context(scope, sheet))
         .unwrap_or_default();
-    let style_rule_context = css_style_rule_selector_context_for_parent_rule(scope, Some(this));
-    if let Some(containing_rule_type_bits) =
-        stylo_containing_rule_type_bits_for_parent_rule(scope, this)
+    if let Some((containing_rule_types, parse_relative_rule_type)) =
+        rule_nesting_for_parent(scope, this)
     {
         let attached_rule = parent_style_sheet.and_then(|sheet| {
             css_rule_attached_native_path(scope, this, sheet).map(|path| (sheet, path))
@@ -137,8 +100,8 @@ pub(crate) fn css_grouping_rule_insert_rule_callback<'s>(
                 parsed.index,
                 sheet,
                 &path,
-                style_rule_context,
-                containing_rule_type_bits,
+                parse_relative_rule_type,
+                containing_rule_types,
             ) {
                 throw_insert_rule_error(scope, error);
                 return;
@@ -154,8 +117,8 @@ pub(crate) fn css_grouping_rule_insert_rule_callback<'s>(
             &parsed.rule,
             parsed.index,
             &selector_context,
-            style_rule_context,
-            containing_rule_type_bits,
+            parse_relative_rule_type,
+            containing_rule_types,
         ) {
             throw_insert_rule_error(scope, error);
             return;
@@ -182,7 +145,7 @@ pub(crate) fn css_grouping_rule_delete_rule_callback<'s>(
     }
     let parent_style_sheet = get_private_value(scope, this, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    if stylo_containing_rule_type_bits_for_parent_rule(scope, this).is_some() {
+    if rule_nesting_for_parent(scope, this).is_some() {
         let attached_rule = parent_style_sheet.and_then(|sheet| {
             css_rule_attached_native_path(scope, this, sheet).map(|path| (sheet, path))
         });
@@ -219,7 +182,7 @@ pub(crate) fn css_keyframes_rule_append_rule_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CssKeyframesRuleAppendRuleArgs>(scope, &args) else {
         return;
     };
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let rules = css_keyframes_rule_rules_array(scope, this);
     let parent_style_sheet = get_private_value(scope, this, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
@@ -254,7 +217,7 @@ pub(crate) fn css_keyframes_rule_delete_rule_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CssKeyframesRuleDeleteRuleArgs>(scope, &args) else {
         return;
     };
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let rules = css_keyframes_rule_rules_array(scope, this);
     if let Some(index) = find_css_keyframe_rule_index(scope, this, &parsed.key) {
         let parent_style_sheet = get_private_value(scope, this, CSS_RULE_PARENT_STYLE_SHEET_SLOT)
@@ -291,7 +254,7 @@ pub(crate) fn css_keyframes_rule_find_rule_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CssKeyframesRuleFindRuleArgs>(scope, &args) else {
         return;
     };
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let rules = css_keyframes_rule_rules_array(scope, this);
     if let Some(index) = find_css_keyframe_rule_index(scope, this, &parsed.key)
         && let Some(rule) = css_rule_list_item(scope, rules, index)
@@ -302,129 +265,12 @@ pub(crate) fn css_keyframes_rule_find_rule_callback<'s>(
     rv.set(v8::null(scope).into());
 }
 
-#[cfg(test)]
-pub(crate) fn format_nested_grouping_rule_text(
-    kind: CssAtRuleKind,
-    prelude: &str,
-    block: &str,
-) -> String {
-    let at_keyword = css_at_rule_keyword(kind);
-    let header = if prelude.is_empty() {
-        format!("@{at_keyword}")
-    } else {
-        format!("@{at_keyword} {prelude}")
-    };
-    if block.is_empty() {
-        return format!("{header} {{\n}}");
-    }
-    let nested = block
-        .split('\n')
-        .map(|line| format!("  {line}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!("{header} {{\n{nested}\n}}")
-}
-
-#[cfg(test)]
-pub(crate) fn serialized_nested_grouping_rule_text(
-    kind: CssAtRuleKind,
-    prelude: &str,
-    block: &str,
-    selector_context: &CssomSelectorNamespaceContext,
-    style_rule_context: StyleRuleSelectorContext,
-) -> String {
-    let child_context = nested_grouping_rule_child_selector_context(kind, style_rule_context);
-    let block = if block.contains('{') || block.contains('@') {
-        canonical_nested_grouping_rule_block_text_with_stylo(
-            kind,
-            block,
-            selector_context,
-            child_context,
-        )
-        .unwrap_or_else(|| block.to_owned())
-    } else {
-        block.to_owned()
-    };
-    format_nested_grouping_rule_text(kind, prelude, &block)
-}
-
-#[cfg(test)]
-pub(crate) fn nested_grouping_rule_child_selector_context(
-    kind: CssAtRuleKind,
-    style_rule_context: StyleRuleSelectorContext,
-) -> StyleRuleSelectorContext {
-    if kind == CssAtRuleKind::Scope {
-        StyleRuleSelectorContext::Scope
-    } else {
-        style_rule_context
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn canonical_nested_grouping_rule_block_text_with_stylo(
-    kind: CssAtRuleKind,
-    block: &str,
-    selector_context: &CssomSelectorNamespaceContext,
-    style_rule_context: StyleRuleSelectorContext,
-) -> Option<String> {
-    let rule_type = css_at_rule_stylo_rule_type(kind);
-    let mutation = css_nested_rule_block_with_selector_context(
-        selector_context,
-        block,
-        rule_type,
-        nested_rule_block_containing_type_bits(rule_type, style_rule_context),
-        style_rule_context,
-        false,
-    )?;
-    Some(nested_rule_block_text_from_stylo_mutation(mutation))
-}
-
-#[cfg(test)]
-pub(crate) fn nested_rule_block_containing_type_bits(
-    rule_type: CssRuleType,
-    style_rule_context: StyleRuleSelectorContext,
-) -> u32 {
-    let mut bits = rule_type.bit();
-    match style_rule_context {
-        StyleRuleSelectorContext::TopLevel => {}
-        StyleRuleSelectorContext::Nested => {
-            bits |= CssRuleType::Style.bit();
-        }
-        StyleRuleSelectorContext::Scope => {
-            bits |= CssRuleType::Scope.bit();
-        }
-    }
-    bits
-}
-
-pub(crate) fn serialize_nested_style_rule_css_text_from_block(
-    selector: &str,
-    block: &str,
-) -> String {
-    let block = block.trim();
-    if block.is_empty() {
-        return format!("{selector} {{ }}");
-    }
-    let children = block
-        .split('\n')
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            if line.starts_with(' ') || line == "}" {
-                line.to_owned()
-            } else {
-                format!("  {line}")
-            }
-        })
-        .collect::<Vec<_>>();
-    format!("{selector} {{\n{}\n}}", children.join("\n"))
-}
-
 pub(crate) fn css_keyframes_rule_name_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     let name = css_rule_native_keyframes_name(scope, this).unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &name));
 }
@@ -439,6 +285,6 @@ pub(crate) fn css_keyframes_rule_name_setter_callback<'s>(
     else {
         return;
     };
-    let this = css_rule_receiver(scope, &args);
+    let this = args.this();
     apply_css_keyframes_rule_name_mutation(scope, this, &name);
 }

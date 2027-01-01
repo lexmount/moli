@@ -6,16 +6,16 @@ use webidl::WebIdlDictionary;
 const PARAM: &str = "__moliAudioNodePrimaryParam";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DelayNode, enumerable)]
+#[webapi(interface = web_api_interfaces::DelayNode, enumerable, signature)]
 struct DelayPrototypeDeclaration {
-    #[webapi(accessor_property, getter = param_getter)]
+    #[webapi(accessor_property, resolved_getter = param_getter)]
     delay_time: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::StereoPannerNode, enumerable)]
+#[webapi(interface = web_api_interfaces::StereoPannerNode, enumerable, signature)]
 struct StereoPannerPrototypeDeclaration {
-    #[webapi(accessor_property, getter = param_getter)]
+    #[webapi(accessor_property, resolved_getter = param_getter)]
     pan: (),
 }
 
@@ -62,10 +62,11 @@ pub fn install<'s>(
 
 fn param_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    if let Some(param) = get_private_value(scope, args.this(), PARAM) {
+    if let Some(param) = get_private_value(scope, instance.target(), PARAM) {
         rv.set(param);
     }
 }
@@ -155,7 +156,7 @@ fn initialize<'s>(
         Kind::Delay => (0.0, f64::from(options.max_delay as f32)),
         Kind::StereoPanner => (-1.0, 1.0),
     };
-    let param = audio_param(scope, kind.default_value(), min, max);
+    let param = audio_param(scope, context, kind.default_value(), min, max);
     let value = f64::from(options.value as f32).clamp(min, max);
     audio_param::set_value(scope, param, value as f32);
     set_private_value(scope, node, PARAM, param.into());
@@ -215,12 +216,11 @@ pub fn stereo_panner_constructor<'s>(
 
 fn create<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    context: v8::Local<'s, v8::Object>,
     mut rv: v8::ReturnValue<'s>,
     kind: Kind,
     max_delay: f64,
 ) {
-    let context = args.this();
     let realm = context
         .get_creation_context(scope)
         .expect("Audio context realm");
@@ -233,7 +233,7 @@ fn create<'s>(
         value: kind.default_value(),
         max_delay,
     };
-    if initialize(scope, node, args.this(), kind, options) {
+    if initialize(scope, node, context, kind, options) {
         rv.set(node.into());
     }
 }
@@ -253,7 +253,7 @@ pub fn create_delay<'s>(
     let Some(parsed) = webidl::parse_args::<DelayArgs>(scope, &args) else {
         return;
     };
-    create(scope, args, rv, Kind::Delay, parsed.max_delay_time);
+    create(scope, args.this(), rv, Kind::Delay, parsed.max_delay_time);
 }
 
 pub fn create_stereo_panner<'s>(
@@ -261,5 +261,5 @@ pub fn create_stereo_panner<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
-    create(scope, args, rv, Kind::StereoPanner, 1.0);
+    create(scope, args.this(), rv, Kind::StereoPanner, 1.0);
 }

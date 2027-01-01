@@ -290,6 +290,33 @@ async fn child_document_replacement_closes_old_broadcast_channels() {
 }
 
 #[test]
+fn borrowed_broadcast_channel_shares_handlers_and_closed_state() {
+    let mut vm = new_broadcast_channel_test_vm("https://broadcast.test/");
+    let result = vm.eval(r#"(() => {
+        const channel = new BroadcastChannel('channel-state');
+        const proto = Object.getPrototypeOf(channel);
+        if (Reflect.get(proto, 'name', channel) !== 'channel-state') return 'name';
+        const handler = () => {};
+        Reflect.set(proto, 'onmessage', handler, channel);
+        channel.onmessageerror = handler;
+        if (channel.onmessage !== handler || Reflect.get(proto, 'onmessageerror', channel) !== handler) return 'handlers';
+        proto.close.call(channel);
+        channel.close();
+        let reads = 0;
+        for (const send of [
+            value => channel.postMessage(value),
+            value => proto.postMessage.call(channel, value)
+        ]) {
+            try { send({get value() { reads++; }}); return 'open'; }
+            catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        }
+        if (reads) return 'serialized';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn broadcast_channel_declared_methods_preserve_descriptors_and_close_behavior() {
     let mut vm = new_broadcast_channel_test_vm("https://example.com/broadcast-declared-methods");
 

@@ -2,6 +2,7 @@ name: Headless Android
 on:
   pull_request:
     paths:
+      - .cargo/config.toml
       - moli-headless/**
       - Cargo.toml
       - Cargo.lock

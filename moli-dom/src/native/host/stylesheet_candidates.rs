@@ -173,8 +173,8 @@ impl NativeDom {
         };
         let owner_document = node.owner_document();
         let connected = node.flags().connected();
-        let _ = self.retarget_subtree_and_register_stylesheet_candidates(
-            tree_scope,
+        let _ = self.retarget_subtrees_and_register_stylesheet_candidates(
+            &[tree_scope],
             owner_document,
             connected,
             false,

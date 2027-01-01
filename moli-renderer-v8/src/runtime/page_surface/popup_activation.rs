@@ -10,7 +10,7 @@ pub struct RendererNavigationInitiator {
     data: Arc<RendererNavigationInitiatorData>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct RendererNavigationInitiatorData {
     url: url::Url,
     origin: String,

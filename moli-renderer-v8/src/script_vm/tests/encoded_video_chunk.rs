@@ -63,34 +63,29 @@ fn encoded_video_chunk_preserves_bytes_transfer_conversion_and_serialization() {
 }
 
 #[test]
-fn encoded_video_chunk_accepts_registered_native_proxy_receivers() {
+fn encoded_video_chunk_members_accept_detached_prototypes_and_reject_proxies() {
     let mut vm = new_storage_page_task_executor_test_vm("https://encoded-video-chunk.test/");
     vm.eval("globalThis.nativeChunk = new EncodedVideoChunk({type:'delta', timestamp:-5, data:new Uint8Array([4,5])})").unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "nativeChunk");
-        let chunk =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, chunk, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(vm.eval("nativeChunk.type + '|' + nativeChunk.timestamp + '|' + nativeChunk.duration + '|' + nativeChunk.byteLength").unwrap(), "delta|-5|null|2");
     assert_eq!(
         vm.eval(
-            "const dest = new Uint8Array(2); nativeChunk.copyTo(dest); Array.from(dest).join(',')"
+            r#"
+            const proto = EncodedVideoChunk.prototype;
+            Object.setPrototypeOf(nativeChunk, null);
+            ['type', 'timestamp', 'duration', 'byteLength']
+                .map(name => String(Reflect.get(proto, name, nativeChunk))).join('|')
+        "#
+        )
+        .unwrap(),
+        "delta|-5|null|2"
+    );
+    assert_eq!(
+        vm.eval(
+            "const dest = new Uint8Array(2); proto.copyTo.call(nativeChunk, dest); Array.from(dest).join(',')"
         )
         .unwrap(),
         "4,5"
     );
-    assert_eq!(vm.eval("try { new Proxy(nativeChunk, {}).copyTo(dest); 'accepted' } catch(error) { error.name }").unwrap(), "TypeError");
+    assert_eq!(vm.eval("try { proto.copyTo.call(new Proxy(nativeChunk, {}), dest); 'accepted' } catch(error) { error.name }").unwrap(), "TypeError");
 }
 
 #[test]

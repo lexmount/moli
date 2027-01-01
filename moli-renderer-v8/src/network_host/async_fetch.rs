@@ -602,9 +602,8 @@ pub(crate) fn spawn_async_subresource_fetch(
     request_url: url::Url,
     request_method: String,
     request_headers: moli_fetch::RequestHeaders,
-    request_body: Option<String>,
 ) {
-    let request = request.with_body_text(request_body.as_deref().map(std::sync::Arc::from));
+    let request_body = request.body.clone();
     let request = completion_tx.observe_subresource_request(&loader, request, internal_id);
     let parkable_image_manager = matches!(
         request.browser_request_metadata(),
@@ -820,7 +819,7 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
     request_url: url::Url,
     request_method: String,
     request_headers: moli_fetch::RequestHeaders,
-    request_body: Option<String>,
+    request_body: Option<moli_fetch::RequestBody>,
 ) -> Result<(), String> {
     let body_source_id = new_network_body_source_id();
     let is_xhr = matches!(
@@ -1945,7 +1944,6 @@ mod tests {
             request_url.clone(),
             "GET".to_owned(),
             request_headers.into(),
-            None,
         );
 
         match next_async_subresource_event(&mut queue).await? {
@@ -2067,7 +2065,6 @@ mod tests {
             request_url,
             "GET".to_owned(),
             request_headers.clone(),
-            None,
         );
 
         let AsyncSubresourceFetchEvent::Completion(completion) =
@@ -2168,7 +2165,6 @@ mod tests {
             target_url.clone(),
             "GET".to_owned(),
             Vec::new().into(),
-            None,
         );
 
         let body_source_id = match next_async_subresource_event(&mut queue).await? {
@@ -2265,7 +2261,6 @@ mod tests {
             request_url,
             "GET".to_owned(),
             Vec::new().into(),
-            None,
         );
 
         let event = next_async_subresource_event(&mut queue).await?;
@@ -2374,7 +2369,6 @@ mod tests {
             request_url,
             "POST".to_owned(),
             request_headers.into(),
-            Some("payload".to_owned()),
         );
 
         head_sent_rx
@@ -2537,7 +2531,6 @@ mod tests {
             request_url.clone(),
             "POST".to_owned(),
             request_headers.into(),
-            Some("payload".to_owned()),
         );
 
         head_sent_rx

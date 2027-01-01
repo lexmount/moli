@@ -194,6 +194,57 @@ fn webidl_initializer_unions_convert_url_objects_as_records() {
 }
 
 #[test]
+fn borrowed_form_data_iterators_keep_live_file_entries() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const fields = new FormData();
+        fields.append('name', 'a');
+        const upload = new File(['data'], 'a.txt');
+        fields.append('name', upload);
+        const cursor = fields.entries();
+        const keys = fields.keys();
+        const cursorProto = Object.getPrototypeOf(cursor);
+        const keysProto = Object.getPrototypeOf(keys);
+        const first = cursorProto.next.call(cursor);
+        if (first.done || first.value.join(':') !== 'name:a') return 'first';
+        fields.append('tail', 'b');
+        if (cursor.next().value[1] !== upload) return 'file';
+        if (cursorProto.next.call(cursor).value.join(':') !== 'tail:b' || !cursor.next().done) return 'tail';
+        if (keys.next().value !== 'name' || keysProto.next.call(keys).value !== 'name') return 'keys';
+        if (keysProto.next.call(keys).value !== 'tail' || !keys.next().done) return 'independent';
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn form_data_filename_override_preserves_metadata_without_mutating_the_source() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-file-rename-metadata.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const file = new File(['abc'], 'old', { type: 'TEXT/PLAIN', lastModified: 7 });
+  const data = new FormData();
+  data.append('x', file);
+  data.append('x', file, 'renamed');
+  const [same, renamed] = data.getAll('x');
+  return [
+    same === file, renamed !== file, renamed.name, file.name,
+    renamed.size, renamed.type, renamed.lastModified,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("preserve File metadata across FormData filename overrides");
+    assert_eq!(result, "true|true|renamed|old|3|text/plain|7");
+}
+
+#[test]
 fn url_search_params_form_data_initializers_convert_file_values_through_the_iterator() {
     let mut vm = new_storage_test_vm("https://form-data-initializer.test/");
     let result = vm.eval(r#"
@@ -437,6 +488,33 @@ async fn headers_for_each_uses_callback_relevant_realm() {
         result,
         r#"{"callbackRealm":true,"seen":["child:parent-this:x-realm:ok:true","child:parent-this:x-tail:tail:true"]}"#
     );
+}
+
+#[test]
+fn search_params_delete_matches_the_live_entries_after_value_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://query-delete-value-conversion.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const url = new URL('https://example.test/?a=1&b=2&a=1');
+  const params = url.searchParams;
+  params.delete('a', {
+    toString() {
+      params.set('b', 'keep');
+      params.append('a', '3');
+      return '1';
+    },
+  });
+  return [String(params), params.has('a', '1'), params.has('a', '3'), url.search].join('|');
+})()
+"#,
+        )
+        .expect("match URLSearchParams entries after value conversion");
+    assert_eq!(result, "b=keep&a=3|false|true|?b=keep&a=3");
 }
 
 #[test]
@@ -1822,6 +1900,34 @@ fn url_search_params_delete_preserves_opaque_path_trailing_space() {
 }
 
 #[test]
+fn url_search_params_has_reads_current_pairs_after_argument_conversion() {
+    let mut vm = new_storage_test_vm("https://params.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+                const url = new URL('https://params.test/?key=owner');
+                const linked = url.searchParams;
+                const direct = new URLSearchParams('key=direct');
+                const has = URLSearchParams.prototype.has;
+                if (!has.call(linked, 'key', 'owner') || !has.call(direct, 'key', 'direct'))
+                    return 'initial';
+                const key = { toString() {
+                    direct.set('key', 'updated');
+                    url.search = '?key=replaced';
+                    return 'key';
+                }};
+                if (!has.call(direct, key, 'updated') || has.call(direct, 'key', 'direct'))
+                    return 'standalone';
+                if (!has.call(linked, 'key', 'replaced') || has.call(linked, 'key', 'updated'))
+                    return 'linked';
+                return 'ok';
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn url_search_params_methods_parse_webidl_arguments() {
     let mut vm = new_storage_test_vm("https://url-search-params-webidl.test/");
 
@@ -1868,6 +1974,59 @@ fn url_search_params_methods_parse_webidl_arguments() {
         result,
         r#"{"allA":"2","hasANull":false,"hasBNull":true,"nullValue":"undefined","serialized":"a=2&b=null&null=undefined&c=3","seen":["ctx:a:2:true","ctx:b:null:true","ctx:null:undefined:true","ctx:c:3:true"],"getSymbol":"throw:TypeError","appendMissingValue":"throw:TypeError","deleteSymbolValue":"throw:TypeError","hasSymbolName":"throw:TypeError","forEachMissing":"throw:TypeError"}"#
     );
+}
+
+#[test]
+fn form_data_set_uses_the_entry_order_after_converting_a_filename() {
+    let mut vm = new_parsed_test_vm(
+        "https://formdata-reentrant-set-filename.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const data = new FormData();
+  const file = new File(['ab'], 'a');
+  data.append('x', file);
+  data.append('y', 'keep');
+  data.append('x', file);
+  const name = {
+    toString() {
+      data.delete('x');
+      data.append('x', 'nested');
+      return 'final';
+    },
+  };
+  data.set('x', file, name);
+  return [...data].map(([key, value]) => key + '=' + (value.name || value)).join('|');
+})()
+"#,
+        )
+        .expect("resolve FormData.set positions after filename conversion");
+    assert_eq!(result, "y=keep|x=final");
+}
+
+#[test]
+fn borrowed_form_data_events_return_the_same_mutable_payload() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const payload = new FormData();
+        const file = new File(['abc'], 'item.txt');
+        payload.append('entry', file);
+        const record = new FormDataEvent('formdata', {formData: payload});
+        const proto = Object.getPrototypeOf(record);
+        const get = Object.getOwnPropertyDescriptor(FormDataEvent.prototype, 'formData').get;
+        if (Reflect.get(proto, 'formData', record) !== payload || Reflect.get(proto, 'formData', record).get('entry') !== file) return 'identity';
+        Reflect.get(proto, 'formData', record).set('a', 'first');
+        if (payload.get('a') !== 'first') return 'write';
+        payload.append('a', 'second');
+        Object.defineProperty(record, 'formData', {value: null});
+        if (get.call(record).getAll('a').join(',') !== 'first,second') return 'live payload';
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -1918,6 +2077,26 @@ fn form_data_and_url_search_params_template_methods_have_webidl_descriptors() {
         result,
         r#"{"uspAppend":"function:append:2:true:true:true","uspForEach":"function:forEach:1:true:true:true","uspIterator":"true:false:true:true:entries:0","fdAppend":"function:append:2:true:true:true","fdForEach":"function:forEach:1:true:true:true","fdIterator":"true:false:true:true:entries:0"}"#
     );
+}
+
+#[test]
+fn borrowed_url_iterators_follow_query_replacement_at_the_current_index() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const url = new URL('https://example.test/?a=1&b=2');
+        const pairs = url.searchParams.entries();
+        const valuesIterator = url.searchParams.values();
+        const pairsProto = Object.getPrototypeOf(pairs);
+        const valuesIteratorProto = Object.getPrototypeOf(valuesIterator);
+        if (pairs.next().value.join(':') !== 'a:1') return 'first';
+        url.search = '?x=3&x=4&y=5';
+        if (pairsProto.next.call(pairs).value.join(':') !== 'x:4') return 'replacement';
+        if (pairs.next().value.join(':') !== 'y:5' || !pairsProto.next.call(pairs).done) return 'position';
+        if (valuesIteratorProto.next.call(valuesIterator).value !== '3' || valuesIterator.next().value !== '4') return 'kind';
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -2120,61 +2299,46 @@ fn url_search_params_subclasses_retain_their_webidl_brand() {
 }
 
 #[tokio::test]
-async fn registered_fetch_wrappers_share_slots_streams_and_live_header_iterators() {
+async fn borrowed_fetch_members_preserve_stream_state_and_live_header_iteration() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm =
         new_storage_page_task_executor_test_vm_with_loader("https://fetch-wrapper.test/", &loader);
-    vm.eval(r#"
-        globalThis.req = new Request("https://fetch-wrapper.test/path", {method:"POST", body:"input"});
-        globalThis.res = new Response("output", {status:201});
-        globalThis.headers = new Headers([["x-first", "1"]]);
-        globalThis.it = headers.entries();
-        globalThis.traps = 0;
-        const wrap = target => new Proxy(target, {
-            get() { ++traps; throw Error("unexpected property access"); },
-            getPrototypeOf() { ++traps; throw Error("unexpected prototype access"); }
-        });
-        globalThis.wrappedRequest = wrap(req);
-        globalThis.wrappedResponse = wrap(res);
-        globalThis.wrappedHeaders = wrap(headers);
-        globalThis.wrappedIterator = wrap(it);
-        void 0;
-    "#).unwrap();
-    register_test_web_api_proxies(
-        &mut vm,
-        &[
-            "wrappedRequest",
-            "wrappedResponse",
-            "wrappedHeaders",
-            "wrappedIterator",
-        ],
-    );
     vm.eval(r#"(() => {
+        const req = new Request("https://fetch-wrapper.test/path", {method:"POST", body:"input"});
+        const res = new Response("output", {status:201});
+        const headers = new Headers([["x-first", "1"]]);
+        const it = headers.entries();
+        let traps = 0;
+        const proxy = new Proxy(headers, {
+            get() { traps++; },
+            getPrototypeOf() { traps++; }
+        });
+        const next = it.next;
+        Object.setPrototypeOf(it, null);
         const get = (type, key, receiver) =>
             Object.getOwnPropertyDescriptor(type.prototype, key).get.call(receiver);
-        if (get(Request, "method", wrappedRequest) !== "POST" ||
-            get(Response, "headers", wrappedResponse) !== res.headers ||
-            Request.prototype.clone.call(wrappedRequest).url !== req.url ||
-            Response.prototype.clone.call(wrappedResponse).status !== 201) throw Error("slots or clone");
-        Headers.prototype.set.call(wrappedHeaders, "x-second", "2");
-        if (Headers.prototype.get.call(wrappedHeaders, "x-second") !== "2" ||
-            it.next.call(wrappedIterator).value.join() !== "x-first,1" ||
-            it.next().value.join() !== "x-second,2") throw Error("live iterator");
+        if (get(Request, "method", req) !== "POST" ||
+            get(Response, "headers", res) !== res.headers ||
+            Request.prototype.clone.call(req).url !== req.url ||
+            Response.prototype.clone.call(res).status !== 201) throw Error("slots or clone");
+        Headers.prototype.set.call(headers, "x-second", "2");
+        if (Headers.prototype.get.call(headers, "x-second") !== "2" ||
+            next.call(it).value.join() !== "x-first,1" ||
+            next.call(it).value.join() !== "x-second,2") throw Error("live iterator");
         const values = [];
-        Headers.prototype.forEach.call(wrappedHeaders, (v, k, self) => {
-            if (self !== wrappedHeaders) throw Error("callback receiver");
+        Headers.prototype.forEach.call(headers, (v, k, self) => {
+            if (self !== headers) throw Error("callback receiver");
             values.push(v);
         });
         if (values.join() !== "1,2") throw Error("header values");
         let converted = false;
         try {
-            Headers.prototype.get.call(new Proxy(headers, {}), {toString() { converted = true; }});
+            Headers.prototype.get.call(proxy, {toString() { converted = true; }});
             throw Error("accepted author proxy");
         } catch (e) { if (!(e instanceof TypeError) || converted) throw e; }
-
-        const text = Response.prototype.text.call(wrappedRequest);
-        const bytes = Request.prototype.bytes.call(wrappedResponse);
-        if (!req.bodyUsed || !res.bodyUsed || !get(Response, "bodyUsed", wrappedResponse))
+        const text = Response.prototype.text.call(req);
+        const bytes = Request.prototype.bytes.call(res);
+        if (!req.bodyUsed || !res.bodyUsed || !get(Response, "bodyUsed", res))
             throw Error("body state");
         const rejectType = promise => promise.then(() => false, e => e instanceof TypeError);
         const empty = new Response(null);
@@ -2191,8 +2355,33 @@ async fn registered_fetch_wrappers_share_slots_streams_and_live_header_iterators
         &loader,
         "String(globalThis.fetchResult !== undefined)",
         "true",
-        "registered_fetch_wrappers_share_slots_streams_and_live_header_iterators",
+        "borrowed_fetch_members_preserve_stream_state_and_live_header_iteration",
     )
     .await;
     assert_eq!(vm.eval("String(fetchResult)").unwrap(), "true");
+}
+
+#[test]
+fn borrowed_search_params_remain_live_on_their_owning_url() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const owner = new URL('https://params.test/?z=1&a=two&a=3');
+        const params = owner.searchParams;
+        const proto = Object.getPrototypeOf(params);
+        if (Reflect.get(proto, 'size', params) !== 3 || proto.get.call(params, 'z') !== '1' || proto.getAll.call(params, 'a').join() !== 'two,3') return 'read';
+        const iter = proto.keys.call(params);
+        if (iter.next().value !== 'z') return 'iterator';
+        params.append('x', 'a b');
+        if (Array.from(iter).join() !== 'a,a,x') return 'live';
+        proto.sort.call(params);
+        if (owner.search !== '?a=two&a=3&x=a+b&z=1') return 'sort';
+        proto.delete.call(params, 'a','two');
+        proto.set.call(params, 'z','last');
+        proto.append.call(params, 'end','!');
+        if (String(params) !== 'a=3&x=a+b&z=last&end=%21' || !params.has('end')) return 'write';
+        owner.search = '?k=next';
+        if (!proto.has.call(params, 'k','next') || Array.from(proto.values.call(params)).join() !== 'next') return 'sync';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }

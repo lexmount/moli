@@ -8,21 +8,21 @@ const CHANNELS: &str = "__moliAudioBufferChannels";
 const VIEWS: &str = "__moliAudioBufferViews";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AudioBuffer, enumerable)]
+#[webapi(interface = web_api_interfaces::AudioBuffer, enumerable, signature)]
 struct BufferPrototypeDeclaration {
-    #[webapi(accessor_property, getter = metadata_getter, data = v8str(scope, LENGTH))]
+    #[webapi(accessor_property, resolved_getter = metadata_getter, data = v8str(scope, LENGTH))]
     length: (),
-    #[webapi(accessor_property, getter = metadata_getter, data = v8str(scope, SAMPLE_RATE))]
+    #[webapi(accessor_property, resolved_getter = metadata_getter, data = v8str(scope, SAMPLE_RATE))]
     sample_rate: (),
-    #[webapi(accessor_property, getter = duration_getter)]
+    #[webapi(accessor_property, resolved_getter = duration_getter)]
     duration: (),
-    #[webapi(accessor_property, getter = channel_count_getter)]
+    #[webapi(accessor_property, resolved_getter = channel_count_getter)]
     number_of_channels: (),
-    #[webapi(method, length = 1, callback = get_channel_data)]
+    #[webapi(method, length = 1, resolved_callback = get_channel_data)]
     get_channel_data: (),
-    #[webapi(method, length = 2, callback = copy_from_channel)]
+    #[webapi(method, length = 2, resolved_callback = copy_from_channel)]
     copy_from_channel: (),
-    #[webapi(method, length = 2, callback = copy_to_channel)]
+    #[webapi(method, length = 2, resolved_callback = copy_to_channel)]
     copy_to_channel: (),
 }
 
@@ -181,6 +181,34 @@ fn new_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object>
         .expect("AudioBuffer should be installed")
 }
 
+/// A decoded buffer is immutable until JS requests a channel view. Let
+/// one-shot sources share the PCM, even for a long recording used as a sprite.
+#[cfg(feature = "audio-ext")]
+pub fn decoded<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    decoded: moli_audio::decode::Decoded,
+) -> v8::Local<'s, v8::Object> {
+    let buffer = new_object(scope);
+    let channels = private_array(scope, decoded.channels.len() as i32);
+    set_private_value(scope, buffer, CHANNELS, channels.into());
+    set_web_audio_number_slot(scope, buffer, LENGTH, decoded.channels[0].len() as f64);
+    set_web_audio_number_slot(scope, buffer, SAMPLE_RATE, decoded.rate);
+    graph::realtime::cache_samples(scope, buffer, decoded.channels);
+    buffer
+}
+
+#[cfg(feature = "audio-ext")]
+fn materialize<'s>(scope: &mut v8::PinScope<'s, '_>, buffer: v8::Local<'s, v8::Object>) {
+    if let Some(pcm) = graph::realtime::samples(scope, buffer, true) {
+        let rate = sample_rate(scope, buffer);
+        let views: Vec<_> = pcm
+            .iter()
+            .map(|channel| sample_view(scope, channel.clone()))
+            .collect();
+        initialize(scope, buffer, pcm[0].len() as u32, rate, &views);
+    }
+}
+
 pub(super) fn rendered<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     length: usize,
@@ -230,30 +258,33 @@ pub fn channel_count<'s>(
 
 fn metadata_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    if let Some(value) = get_private_value(scope, args.this(), &slot) {
+    if let Some(value) = get_private_value(scope, instance.target(), &slot) {
         rv.set(value);
     }
 }
 
 fn duration_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    let length = web_audio_number_slot(scope, args.this(), LENGTH).unwrap_or(0.0);
-    rv.set_double(length / sample_rate(scope, args.this()));
+    let length = web_audio_number_slot(scope, instance.target(), LENGTH).unwrap_or(0.0);
+    rv.set_double(length / sample_rate(scope, instance.target()));
 }
 
 fn channel_count_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    rv.set_uint32(channel_count(scope, args.this()));
+    rv.set_uint32(channel_count(scope, instance.target()));
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -265,16 +296,19 @@ struct ChannelArgs {
 
 fn get_channel_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<ChannelArgs>(scope, &args) else {
         return;
     };
-    if !valid_channel(scope, args.this(), parsed.channel) {
+    if !valid_channel(scope, instance.target(), parsed.channel) {
         return;
     }
-    let views = web_audio_array_slot(scope, args.this(), VIEWS)
+    #[cfg(feature = "audio-ext")]
+    materialize(scope, instance.target());
+    let views = web_audio_array_slot(scope, instance.target(), VIEWS)
         .expect("AudioBuffer should have channel views");
     let existing = views
         .get_index(scope, parsed.channel)
@@ -283,7 +317,7 @@ fn get_channel_data<'s>(
         rv.set(existing);
         return;
     }
-    let channels = web_audio_array_slot(scope, args.this(), CHANNELS)
+    let channels = web_audio_array_slot(scope, instance.target(), CHANNELS)
         .expect("AudioBuffer should have storage");
     let keeper = channels
         .get_index(scope, parsed.channel)
@@ -296,7 +330,7 @@ fn get_channel_data<'s>(
         .expect("AudioBuffer should have a creation realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
     let array_buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
-    let length = web_audio_number_slot(scope, args.this(), LENGTH).unwrap_or(0.0) as usize;
+    let length = web_audio_number_slot(scope, instance.target(), LENGTH).unwrap_or(0.0) as usize;
     let view = v8::Float32Array::new(scope, array_buffer, 0, length)
         .expect("Channel view should allocate");
     let _ = views.set_index(scope, parsed.channel, view.into());
@@ -325,6 +359,8 @@ pub fn acquire<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     buffer: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
+    #[cfg(feature = "audio-ext")]
+    materialize(scope, buffer);
     let result = private_array(scope, 0);
     let Some(channels) = web_audio_array_slot(scope, buffer, CHANNELS) else {
         return result;
@@ -458,24 +494,27 @@ struct CopyArgs<'s> {
 
 fn copy_channel<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    buffer: v8::Local<'s, v8::Object>,
     args: v8::FunctionCallbackArguments<'s>,
     to_channel: bool,
 ) {
     let Some(parsed) = webidl::parse_args::<CopyArgs>(scope, &args) else {
         return;
     };
-    if !valid_channel(scope, args.this(), parsed.channel) {
+    if !valid_channel(scope, buffer, parsed.channel) {
         return;
     }
-    let length = web_audio_number_slot(scope, args.this(), LENGTH).unwrap_or(0.0) as usize;
+    let length = web_audio_number_slot(scope, buffer, LENGTH).unwrap_or(0.0) as usize;
     let count = length
         .saturating_sub(parsed.offset as usize)
         .min(parsed.array.length());
     if count == 0 {
         return;
     }
-    let channels = web_audio_array_slot(scope, args.this(), CHANNELS)
-        .expect("AudioBuffer should have storage");
+    #[cfg(feature = "audio-ext")]
+    materialize(scope, buffer);
+    let channels =
+        web_audio_array_slot(scope, buffer, CHANNELS).expect("AudioBuffer should have storage");
     let channel = channels
         .get_index(scope, parsed.channel)
         .and_then(|v| v8::Local::<v8::ArrayBuffer>::try_from(v).ok())
@@ -510,15 +549,17 @@ fn copy_channel<'s>(
 
 fn copy_from_channel<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
-    copy_channel(scope, args, false);
+    copy_channel(scope, instance.target(), args, false);
 }
 fn copy_to_channel<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
-    copy_channel(scope, args, true);
+    copy_channel(scope, instance.target(), args, true);
 }

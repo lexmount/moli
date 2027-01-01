@@ -10,9 +10,7 @@ use super::subtle::{
     crypto_subtle_verify_callback, crypto_subtle_wrap_key_callback,
 };
 use super::*;
-use crate::util::{
-    callback_data_index_value, callback_data_item, get_private_value, set_private_value,
-};
+use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
@@ -28,20 +26,8 @@ struct CryptoObjectDeclaration {}
 #[webapi(interface = web_api_interfaces::SubtleCrypto)]
 struct SubtleCryptoObjectDeclaration {}
 
-#[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Crypto")]
-struct CryptoPrototypeAccessorsDeclaration {
-    #[webapi(
-        accessor_property,
-        getter = crypto_attribute_getter_callback,
-        data = callback_data_index_value(scope, 0),
-        enumerable
-    )]
-    subtle: (),
-}
-
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Crypto)]
+#[webapi(interface = web_api_interfaces::Crypto, signature)]
 struct CryptoPrototypeOperationsDeclaration {
     #[webapi(
         method = "getRandomValues",
@@ -52,46 +38,44 @@ struct CryptoPrototypeOperationsDeclaration {
     _get_random_values: (),
 }
 
+// These members must appear only after the realm's secure-context check.
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Crypto")]
-struct CryptoSecurePrototypeOperationsDeclaration {
-    #[webapi(
-        method = "randomUUID",
-        enumerable,
-        length = 0,
-        callback = crypto_random_uuid_callback
-    )]
+#[webapi(fragment, prototype = "Crypto", receiver = [web_api_interfaces::Crypto], enumerable, signature)]
+struct CryptoSecureMembers {
+    #[webapi(accessor_property, getter = crypto_subtle_getter)]
+    subtle: (),
+    #[webapi(method = "randomUUID", length = 0, callback = crypto_random_uuid_callback)]
     _random_uuid: (),
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SubtleCrypto)]
 struct SubtleCryptoPrototypeOperationsDeclaration {
-    #[webapi(method, enumerable, length = 2, callback = crypto_subtle_digest_callback)]
+    #[webapi(method, returns_promise, enumerable, length = 2, callback = crypto_subtle_digest_callback)]
     digest: (),
-    #[webapi(method = "generateKey", enumerable, length = 3, callback = crypto_subtle_generate_key_callback)]
+    #[webapi(method = "generateKey", returns_promise, enumerable, length = 3, callback = crypto_subtle_generate_key_callback)]
     _generate_key: (),
-    #[webapi(method, enumerable, length = 3, callback = crypto_subtle_encrypt_callback)]
+    #[webapi(method, returns_promise, enumerable, length = 3, callback = crypto_subtle_encrypt_callback)]
     encrypt: (),
-    #[webapi(method, enumerable, length = 3, callback = crypto_subtle_decrypt_callback)]
+    #[webapi(method, returns_promise, enumerable, length = 3, callback = crypto_subtle_decrypt_callback)]
     decrypt: (),
-    #[webapi(method, enumerable, length = 3, callback = crypto_subtle_sign_callback)]
+    #[webapi(method, returns_promise, enumerable, length = 3, callback = crypto_subtle_sign_callback)]
     sign: (),
-    #[webapi(method, enumerable, length = 4, callback = crypto_subtle_verify_callback)]
+    #[webapi(method, returns_promise, enumerable, length = 4, callback = crypto_subtle_verify_callback)]
     verify: (),
-    #[webapi(method = "deriveBits", enumerable, length = 2, callback = crypto_subtle_derive_bits_callback)]
+    #[webapi(method = "deriveBits", returns_promise, enumerable, length = 2, callback = crypto_subtle_derive_bits_callback)]
     _derive_bits: (),
-    #[webapi(method = "deriveKey", enumerable, length = 5, callback = crypto_subtle_derive_key_callback)]
+    #[webapi(method = "deriveKey", returns_promise, enumerable, length = 5, callback = crypto_subtle_derive_key_callback)]
     _derive_key: (),
-    #[webapi(method = "getPublicKey", enumerable, length = 2, callback = crypto_subtle_get_public_key_callback)]
+    #[webapi(method = "getPublicKey", returns_promise, enumerable, length = 2, callback = crypto_subtle_get_public_key_callback)]
     _get_public_key: (),
-    #[webapi(method = "importKey", enumerable, length = 5, callback = crypto_subtle_import_key_callback)]
+    #[webapi(method = "importKey", returns_promise, enumerable, length = 5, callback = crypto_subtle_import_key_callback)]
     _import_key: (),
-    #[webapi(method = "exportKey", enumerable, length = 2, callback = crypto_subtle_export_key_callback)]
+    #[webapi(method = "exportKey", returns_promise, enumerable, length = 2, callback = crypto_subtle_export_key_callback)]
     _export_key: (),
-    #[webapi(method = "wrapKey", enumerable, length = 4, callback = crypto_subtle_wrap_key_callback)]
+    #[webapi(method = "wrapKey", returns_promise, enumerable, length = 4, callback = crypto_subtle_wrap_key_callback)]
     _wrap_key: (),
-    #[webapi(method = "unwrapKey", enumerable, length = 7, callback = crypto_subtle_unwrap_key_callback)]
+    #[webapi(method = "unwrapKey", returns_promise, enumerable, length = 7, callback = crypto_subtle_unwrap_key_callback)]
     _unwrap_key: (),
 }
 
@@ -207,10 +191,7 @@ pub(in crate::context_bootstrap) fn finalize_crypto_realm_bindings<'s>(
     if !subtle_crypto_available {
         return Ok(());
     }
-    CryptoPrototypeAccessorsDeclaration::default()
-        .initialize(scope, prototype)
-        .map_err(|error| anyhow!(error))?;
-    CryptoSecurePrototypeOperationsDeclaration::default()
+    CryptoSecureMembers::default()
         .initialize(scope, prototype)
         .map_err(|error| anyhow!(error))
 }
@@ -224,37 +205,20 @@ fn remove_subtle_crypto_globals(
     }
 }
 
-fn crypto_attribute_getter_callback<'s>(
+fn crypto_subtle_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(slot) = callback_data_item(scope, &args, CRYPTO_ATTRIBUTE_SLOTS, "Crypto slots")
-    else {
-        rv.set_undefined();
-        return;
-    };
-    if !web_api_interfaces::Crypto::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
+    match ensure_crypto_subtle(scope, args.this()) {
+        Ok(Some(subtle)) => rv.set(subtle.into()),
+        Ok(None) => rv.set_undefined(),
+        Err(error) => throw_error(
+            scope,
+            &format!("Failed to materialize Crypto.subtle: {error}"),
+        ),
     }
-    if slot == CRYPTO_SUBTLE_SLOT {
-        match ensure_crypto_subtle(scope, args.this()) {
-            Ok(Some(subtle)) => rv.set(subtle.into()),
-            Ok(None) => rv.set_undefined(),
-            Err(error) => throw_error(
-                scope,
-                &format!("Failed to materialize Crypto.subtle: {error}"),
-            ),
-        }
-        return;
-    }
-    rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
-    );
 }
-
-const CRYPTO_ATTRIBUTE_SLOTS: &[&str] = &[CRYPTO_SUBTLE_SLOT];
 
 fn ensure_crypto_subtle<'s>(
     scope: &mut v8::PinScope<'s, '_>,

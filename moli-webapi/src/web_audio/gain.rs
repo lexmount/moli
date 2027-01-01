@@ -10,9 +10,9 @@ struct GainNodeObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::GainNode, enumerable)]
+#[webapi(interface = web_api_interfaces::GainNode, enumerable, signature)]
 struct GainNodePrototypeDeclaration {
-    #[webapi(accessor_property, getter = gain)]
+    #[webapi(accessor_property, resolved_getter = gain)]
     gain: (),
 }
 
@@ -97,7 +97,7 @@ fn bind_node<'s>(
     context: v8::Local<'s, v8::Object>,
     value: f32,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let gain = audio_param(scope, 1.0, f32::MIN as f64, f32::MAX as f64);
+    let gain = audio_param(scope, context, 1.0, f32::MIN as f64, f32::MAX as f64);
     audio_param::set_value(scope, gain, value);
     let node = GainNodeObjectDeclaration::new(gain)
         .bind_or_initialize(scope, receiver)
@@ -115,10 +115,11 @@ pub(super) fn gain_parameter<'s>(
 
 fn gain<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(value) = get_private_value(scope, args.this(), GAIN) {
+    if let Some(value) = get_private_value(scope, instance.target(), GAIN) {
         rv.set(value);
     }
 }

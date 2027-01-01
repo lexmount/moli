@@ -12,7 +12,7 @@
     assert(C.prototype.constructor===C,'prototype constructor');
     for(const call of [()=>C(),()=>new C()]){let error;try{call();}catch(e){error=e;}assert(error instanceof w.TypeError,'illegal constructor in callee realm');}
    });
-   const nodes=[['destination',context.destination,w.AudioDestinationNode,1,0,2,'explicit'],['oscillator',context.createOscillator(),w.OscillatorNode,0,1,2,'max'],['analyser',context.createAnalyser(),w.AnalyserNode,1,1,2,'max'],['compressor',context.createDynamicsCompressor(),w.DynamicsCompressorNode,1,1,2,'clamped-max'],['biquad',context.createBiquadFilter(),w.BiquadFilterNode,1,1,2,'max']];
+   const nodes=[['destination',context.destination,w.AudioDestinationNode,1,1,2,'explicit'],['oscillator',context.createOscillator(),w.OscillatorNode,0,1,2,'max'],['analyser',context.createAnalyser(),w.AnalyserNode,1,1,2,'max'],['compressor',context.createDynamicsCompressor(),w.DynamicsCompressorNode,1,1,2,'clamped-max'],['biquad',context.createBiquadFilter(),w.BiquadFilterNode,1,1,2,'max']];
    for(const [name,node,C,inputs,outputs,count,mode] of nodes){
     await check(label+'/'+name+'/inheritance',()=>{
      assert(node instanceof C&&node instanceof w.AudioNode&&node instanceof w.EventTarget,'native node identity');

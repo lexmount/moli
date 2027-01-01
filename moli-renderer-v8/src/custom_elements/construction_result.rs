@@ -3,12 +3,8 @@ use super::definition_builder::custom_element_constructor_prototype;
 
 use super::super::{
     document_runtime::DomHandle,
-    dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-    native_bridge::{
-        PageScriptHost, document::preserve_detached_element_bridge_for_custom_prototype,
-        node_runtime_and_handle_from_object,
-    },
-    util::get_private_object,
+    dom_parser::paired_foreign_node,
+    native_bridge::{PageScriptHost, node_runtime_and_handle_from_object},
 };
 use crate::dom::native::{DomHost, Node};
 
@@ -107,9 +103,9 @@ pub(crate) fn set_wrapper_custom_element_constructor_prototype<'s>(
     let Ok(prototype) = custom_element_constructor_prototype(scope, constructor) else {
         return;
     };
-    set_wrapper_custom_element_prototype(scope, wrapper, prototype.into());
-    if let Some(foreign) = get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT) {
-        set_wrapper_custom_element_prototype(scope, foreign, prototype.into());
+    let _ = wrapper.set_prototype(scope, prototype.into());
+    if let Some(foreign) = paired_foreign_node(scope, wrapper) {
+        let _ = foreign.set_prototype(scope, prototype.into());
     }
 }
 
@@ -145,20 +141,9 @@ fn synchronize_custom_element_prototype_between_wrappers<'s>(
         return;
     };
     if !source.strict_equals(target.into()) {
-        set_wrapper_custom_element_prototype(scope, target, prototype);
+        let _ = target.set_prototype(scope, prototype);
     }
-    if let Some(foreign) = get_private_object(scope, target, DOM_PARSER_FOREIGN_NODE_SLOT) {
-        set_wrapper_custom_element_prototype(scope, foreign, prototype);
+    if let Some(foreign) = paired_foreign_node(scope, target) {
+        let _ = foreign.set_prototype(scope, prototype);
     }
-}
-
-fn set_wrapper_custom_element_prototype<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    wrapper: v8::Local<'s, v8::Object>,
-    prototype: v8::Local<'s, v8::Value>,
-) {
-    if let Ok(object) = v8::Local::<v8::Object>::try_from(prototype) {
-        preserve_detached_element_bridge_for_custom_prototype(scope, wrapper, object);
-    }
-    let _ = wrapper.set_prototype(scope, prototype);
 }

@@ -39,8 +39,8 @@ pub(in crate::context_bootstrap) fn create_contextual_fragment_internal<'s>(
                 .node(*element)
                 .is_some_and(|node| node.is_html_element_named("html")))
     });
-    // Context selection uses the actual tree, including for windowless documents
-    // and registered native Proxies. Public Node properties are author-controlled.
+    // Use the actual tree even for windowless documents. Authors can
+    // override the public Node properties.
     let fragment = runtime.build_range_contextual_fragment_from_html(
         scope,
         host_ptr,

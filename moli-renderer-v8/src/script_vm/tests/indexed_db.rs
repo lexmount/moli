@@ -715,6 +715,28 @@ fn indexed_db_runtime_owner_ignores_object_prototype_pollution() {
 }
 
 #[test]
+fn indexed_db_dispatch_event_preserves_utf16_event_names() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://indexeddb-event-type.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const request = indexedDB.open("app");
+            const calls = [];
+            for (const name of ["\ud800", "\ud801", "\ufffd"]) {
+                request.addEventListener(name, () => calls.push(name.charCodeAt(0)));
+            }
+            request.dispatchEvent(new Event("\ud800"));
+            request.dispatchEvent(new Event("\ud801"));
+            return calls.join();
+        })()
+    "#,
+        )
+        .expect("dispatch IDB events with unpaired surrogates");
+    assert_eq!(result, "55296,55297");
+}
+
+#[test]
 fn indexed_db_dispatch_event_rejects_fake_receiver_without_host_panic() {
     let mut vm =
         new_storage_page_task_executor_test_vm("https://indexeddb-dispatch-fake-receiver.test/");
@@ -5323,6 +5345,71 @@ fn indexed_db_abort_converts_pending_request_into_abort_error_and_rolls_back() {
     assert_eq!(result, "AbortError|true|undefined");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn indexed_db_write_aborted_by_a_clone_getter_delivers_request_error_first() {
+    let loader = static_http_loader(std::iter::empty::<String>());
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://indexeddb-clone-abort.test/",
+        &loader,
+    );
+    vm.exec(
+        r#"
+        globalThis.__cloneAbortResult = 'pending';
+        (async () => {
+          const requested = request => new Promise((resolve, reject) => {
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+          });
+          const open = indexedDB.open('clone-abort-order', 1);
+          open.onupgradeneeded = () => open.result.createObjectStore('records');
+          const db = await requested(open);
+          for (const method of ['add', 'put']) {
+            for (const queued of [false, true]) {
+              const label = method + '/' + queued;
+              const blocker = queued ? db.transaction('records', 'readwrite') : null;
+              if (blocker) blocker.objectStore('records').get(1);
+              const transaction = db.transaction('records', 'readwrite');
+              const events = [];
+              const aborted = new Promise(resolve => transaction.onabort = () => {
+                events.push('abort');
+                resolve();
+              });
+              const store = transaction.objectStore('records');
+              const request = store[method]({get value() { transaction.abort(); return 'discarded'; }}, 1);
+              if (!(request instanceof IDBRequest) || request.readyState !== 'pending') {
+                throw Error(label + ': admitted write must return a pending request');
+              }
+              request.onerror = event => {
+                events.push('request:' + request.error.name);
+                event.preventDefault();
+              };
+              await aborted;
+              if (events.join('|') !== 'request:AbortError|abort' || request.readyState !== 'done') {
+                throw Error(label + ': ' + events + '/' + request.readyState);
+              }
+              const reader = db.transaction('records');
+              if (await requested(reader.objectStore('records').get(1)) !== undefined) {
+                throw Error(label + ': aborted value reached storage');
+              }
+            }
+          }
+          db.close();
+        })().then(() => __cloneAbortResult = 'ok', error => __cloneAbortResult = String(error));
+        "#,
+        None,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(__cloneAbortResult !== 'pending')",
+        "true",
+        "IndexedDB aborted write and its request error",
+    )
+    .await;
+    assert_eq!(vm.eval("String(__cloneAbortResult)").unwrap(), "ok");
+}
+
 #[test]
 fn indexed_db_aborted_upgrade_request_errors_with_abort_error() {
     let mut vm = new_storage_page_task_executor_test_vm("https://indexeddb-upgrade-abort.test/");
@@ -6312,6 +6399,55 @@ fn indexed_db_key_path_reads_iterator_once() {
 }
 
 #[test]
+fn indexed_db_snapshots_image_bitmap_pixels_without_transferring_the_source() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://indexeddb-image-bitmap.test/");
+    vm.eval(
+        r#"
+(() => {
+  globalThis.bitmapResult = 'pending';
+  const open = indexedDB.open(`image-bitmap-${Math.random()}`, 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('values');
+  open.onsuccess = () => {
+    const db = open.result;
+    const canvas = new OffscreenCanvas(2, 1);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#123456';
+    ctx.fillRect(0, 0, 1, 1);
+    const bitmap = canvas.transferToImageBitmap();
+    bitmap.expando = true;
+    const write = db.transaction('values', 'readwrite');
+    const store = write.objectStore('values');
+    store.put({bitmap, alias: bitmap}, 1);
+    const originalWidth = bitmap.width;
+    bitmap.close();
+    let closedError;
+    try { store.put(bitmap, 1); } catch (error) { closedError = error.name; }
+    write.oncomplete = () => {
+      const read = db.transaction('values').objectStore('values').get(1);
+      read.onsuccess = () => {
+        const {bitmap: copy, alias} = read.result;
+        ctx.drawImage(copy, 0, 0);
+        bitmapResult = JSON.stringify([
+          originalWidth, closedError, copy !== bitmap, copy === alias,
+          Object.getPrototypeOf(copy) === ImageBitmap.prototype,
+          copy.width, copy.height, copy.expando === undefined,
+          Array.from(ctx.getImageData(0, 0, 2, 1).data)
+        ]);
+        db.close();
+      };
+    };
+  };
+})()
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("bitmapResult").unwrap(),
+        r#"[2,"DataCloneError",true,true,true,2,1,true,[18,52,86,255,0,0,0,0]]"#
+    );
+}
+
+#[test]
 fn indexed_db_roundtrips_image_data_with_graph_identity() {
     let mut vm = new_storage_page_task_executor_test_vm("https://indexeddb-image-data.test/");
     vm.eval(
@@ -6967,63 +7103,43 @@ globalThis.databaseNameProfile = 'pending';
 }
 
 #[test]
-fn indexed_db_request_getters_preserve_native_proxy_identity_and_reject_author_wrappers() {
-    let mut vm = new_storage_page_task_executor_test_vm("https://indexeddb-request-proxy.test/");
+fn indexed_db_request_getters_preserve_identity_without_a_prototype_and_reject_proxies() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://indexeddb-request-realms.test/");
     vm.eval(
         r#"document.body.innerHTML='<iframe></iframe>';
       globalThis.childWindow=document.querySelector('iframe').contentWindow;
-      globalThis.nativeRequest=indexedDB.open('native-proxy',1);
+      globalThis.nativeRequest=indexedDB.open('native-request',1);
       nativeRequest.onupgradeneeded=()=>nativeRequest.result.createObjectStore('s');"#,
     )
     .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "nativeRequest");
-        let request =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, request, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        assert!(crate::web_api_interfaces::IDBRequest::is_instance(
-            scope,
-            proxy.into()
-        ));
-        let key = crate::util::v8str(scope, "nativeRequestProxy");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
-    vm.eval(r#"globalThis.checkRequestProxy=()=>{
+    vm.eval(r#"globalThis.checkRequest=()=>{
       for(const realm of [window,childWindow]) for(const name of ['result','error','source','transaction','readyState']) {
         const getter=Object.getOwnPropertyDescriptor(realm.IDBRequest.prototype,name).get;
         let expected,expectedError;
         try { expected=getter.call(nativeRequest); } catch(error) { expectedError=error; }
+        const prototype = Object.getPrototypeOf(nativeRequest);
+        Object.setPrototypeOf(nativeRequest, null);
         let actual,actualError;
-        try { actual=getter.call(nativeRequestProxy); } catch(error) { actualError=error; }
+        try { actual=getter.call(nativeRequest); } catch(error) { actualError=error; }
+        Object.setPrototypeOf(nativeRequest, prototype);
         if(expectedError) {
           if(Object.getPrototypeOf(expectedError)!==realm.DOMException.prototype ||
              Object.getPrototypeOf(actualError)!==realm.DOMException.prototype ||
              expectedError.name!==actualError.name) throw Error('native pending exception realm');
         } else if(actualError || actual!==expected) throw Error('native request value identity');
         let traps=0;
-        const author=new Proxy(nativeRequestProxy,{get(){traps++;throw 42;},getPrototypeOf(){traps++;throw 43;}});
-        const revoked=Proxy.revocable(nativeRequestProxy,{});revoked.revoke();
+        const author=new Proxy(nativeRequest,{get(){traps++;throw 42;},getPrototypeOf(){traps++;throw 43;}});
+        const revoked=Proxy.revocable(nativeRequest,{});revoked.revoke();
         for(const receiver of [author,revoked.proxy,Object.create(nativeRequest)]) {
           let error;try {getter.call(receiver);} catch(caught) {error=caught;}
           if(Object.getPrototypeOf(error)!==realm.TypeError.prototype || traps) throw Error('author receiver rejection');
         }
       }
       return true;
-    };checkRequestProxy()"#).unwrap();
+    };checkRequest()"#).unwrap();
     assert_eq!(
-        vm.eval_after_selected_page_tasks(
-            "checkRequestProxy() && nativeRequestProxy.readyState==='done'"
-        )
-        .unwrap(),
+        vm.eval_after_selected_page_tasks("checkRequest() && nativeRequest.readyState==='done'")
+            .unwrap(),
         "true"
     );
     vm.eval("nativeRequest.result.close()").unwrap();
@@ -7798,4 +7914,58 @@ fn indexed_db_rejects_invalid_explicit_keys() {
         .expect("indexeddb invalid-explicit key result should be readable");
 
     assert_eq!(result, "DataError|DataError|DataError|DataError");
+}
+
+#[test]
+fn indexed_db_native_cursors_and_records_allow_borrowed_getters_across_realms() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://idb-templates.test/");
+    vm.eval(
+        r#"(() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const open = indexedDB.open('template-cursors', 1);
+        globalThis.checks = [];
+        function check(type, key, target) {
+            const get = Object.getOwnPropertyDescriptor(child[type].prototype, key).get;
+            const expected = target[key];
+            const prototype = Object.getPrototypeOf(target);
+            try {
+                Object.setPrototypeOf(target, null);
+                if (get.call(target) !== expected) throw Error(type);
+                let error;
+                try { get.call(new Proxy(target, {})); } catch (caught) { error = caught; }
+                if (!(error instanceof child.TypeError)) throw Error('accepted ' + type);
+                checks.push(type);
+            } finally {
+                Object.setPrototypeOf(target, prototype);
+            }
+        }
+        check('IDBOpenDBRequest', 'onblocked', open);
+        check('IDBRequest', 'readyState', open);
+        open.onupgradeneeded = () => {
+            const db = open.result;
+            const store = db.createObjectStore('items', {keyPath: 'id'});
+            const index = store.createIndex('by-id', 'id');
+            check('IDBDatabase', 'name', db);
+            check('DOMStringList', 'length', db.objectStoreNames);
+            check('IDBTransaction', 'mode', open.transaction);
+            check('IDBObjectStore', 'name', store);
+            check('IDBIndex', 'name', index);
+            store.put({id: 1});
+            const cursor = index.openCursor();
+            cursor.onsuccess = () => {
+                check('IDBCursor', 'direction', cursor.result);
+                check('IDBCursorWithValue', 'value', cursor.result);
+            };
+            const records = store.getAllRecords();
+            records.onsuccess = () => check('IDBRecord', 'key', records.result[0]);
+        };
+        open.onsuccess = () => { open.result.close(); checks.push('closed'); };
+    })()"#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("checks.length + ':' + checks.at(-1)")
+            .unwrap(),
+        "11:closed"
+    );
 }

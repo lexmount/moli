@@ -1,10 +1,19 @@
 use super::super::headers::{HeadersGuard, headers_list};
 use super::*;
 use crate::native_bridge::WindowEnvironmentSettings;
-use crate::web_api_interfaces;
 use crate::webidl;
+use moli_fetch::{FetchPriorityHint, RequestCredentialsMode, RequestMode, RequestRedirectMode};
 use moli_url::WebOrigin;
+use moli_webapi::fetch_request::{RequestCacheWebIdl, RequestCredentialsModeWebIdl};
+use moli_webidl::WebIdlEnum;
 use url::Url;
+
+pub(super) fn normalize_fetch_request_method(method: &str) -> Result<String, webidl::WebIdlError> {
+    http::Method::from_bytes(method.as_bytes()).map_err(|_| {
+        webidl::WebIdlError::custom_message("Request method is not a valid HTTP token")
+    })?;
+    normalize_request_method(method)
+}
 
 pub(in crate::network_host) fn normalize_request_method(
     method: &str,
@@ -32,18 +41,6 @@ pub(super) fn request_method_allows_body(method: &str) -> bool {
     !matches!(method, "GET" | "HEAD")
 }
 
-pub(crate) fn validate_request_method_body(
-    method: &str,
-    body: Option<&bytes::Bytes>,
-) -> Result<(), webidl::WebIdlError> {
-    if body.is_some() && !request_method_allows_body(method) {
-        return Err(webidl::WebIdlError::custom_message(
-            "Request with GET/HEAD method cannot have body",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn request_headers_guard_for_mode(mode: &str) -> HeadersGuard {
     if mode == "no-cors" {
         HeadersGuard::RequestNoCors
@@ -57,7 +54,7 @@ pub(super) fn request_headers_guard_for_mode(mode: &str) -> HeadersGuard {
 pub(crate) enum RequestInfo<'s> {
     Native(v8::Local<'s, v8::Object>),
     Url(String),
-    Legacy(v8::Local<'s, v8::Object>, Box<RequestInputSnapshot>),
+    Legacy(Box<RequestInputSnapshot>),
 }
 
 impl<'s> webidl::WebIdlConverter<'s> for RequestInfo<'s> {
@@ -72,8 +69,8 @@ impl<'s> webidl::WebIdlConverter<'s> for RequestInfo<'s> {
             if is_branded_request_object(scope, object) {
                 return Ok(Self::Native(object));
             }
-            if let Some(snapshot) = request_input_snapshot_for_constructor(scope, value)? {
-                return Ok(Self::Legacy(object, Box::new(snapshot)));
+            if let Some(snapshot) = legacy_request_snapshot(scope, object)? {
+                return Ok(Self::Legacy(Box::new(snapshot)));
             }
         }
         webidl::convert::<webidl::UsvString>(scope, value, context).map(|value| Self::Url(value.0))
@@ -101,18 +98,18 @@ impl RequestInputUrl {
         }
     }
 
-    pub(crate) fn into_constructor_url(
-        self,
+    pub(super) fn constructor_url(
+        &self,
         scope: &mut v8::PinScope<'_, '_>,
         child_handle: Option<crate::document_runtime::DomHandle>,
         base_url: Option<Url>,
     ) -> Result<String, webidl::WebIdlError> {
         match self {
-            Self::Native(url) => Ok(url),
+            Self::Native(url) => Ok(url.clone()),
             Self::Converted(url) => {
                 let resolved = try_resolve_request_constructor_url_for_scope(
                     scope,
-                    &url,
+                    url,
                     child_handle,
                     base_url,
                 )
@@ -131,83 +128,62 @@ impl RequestInputUrl {
 }
 
 impl<'s> RequestInfo<'s> {
-    pub(crate) fn materialize_for_fetch(
+    pub(in crate::network_host) fn materialize(
         self,
         scope: &mut v8::PinScope<'s, '_>,
-        inherit_body: bool,
-    ) -> Result<
-        (
-            RequestInputUrl,
-            Option<RequestInputSnapshot>,
-            Option<v8::Local<'s, v8::Object>>,
-        ),
-        webidl::WebIdlError,
-    > {
-        let (url, mut inherited, source) = self.materialize(scope)?;
-        // Fetch's buffered transport needs the selected source bytes. Preserve
-        // read errors, and do not read an input body replaced by RequestInit.
-        if inherit_body
-            && let (Some(snapshot), Some(source)) = (inherited.as_mut(), source)
-            && is_branded_request_object(scope, source)
-            && !snapshot.body_unusable
-        {
-            snapshot.body = try_network_body_bytes_from_object(scope, source)
-                .map_err(|_| {
-                    webidl::WebIdlError::custom_message("Failed to materialize request body")
-                })?
-                .map(bytes::Bytes::from);
-        }
-        Ok((url, inherited, source))
-    }
-
-    pub(crate) fn materialize(
-        self,
-        scope: &mut v8::PinScope<'s, '_>,
-    ) -> Result<
-        (
-            RequestInputUrl,
-            Option<RequestInputSnapshot>,
-            Option<v8::Local<'s, v8::Object>>,
-        ),
-        webidl::WebIdlError,
-    > {
+    ) -> Result<(RequestInputSnapshot, Option<v8::Local<'s, v8::Object>>), webidl::WebIdlError>
+    {
         match self {
-            Self::Url(url) => Ok((RequestInputUrl::Converted(url), None, None)),
-            Self::Legacy(source, snapshot) => Ok((
-                RequestInputUrl::Converted(snapshot.url.clone()),
-                Some(*snapshot),
+            Self::Url(url) => Ok((RequestInputSnapshot::from_url(url), None)),
+            Self::Legacy(snapshot) => Ok((*snapshot, None)),
+            Self::Native(source) => Ok((
+                request_input_snapshot_from_private_slots(scope, source)?,
                 Some(source),
             )),
-            Self::Native(source) => {
-                let snapshot = request_input_snapshot_for_constructor(scope, source.into())?
-                    .expect("native Request snapshot");
-                Ok((
-                    RequestInputUrl::Native(snapshot.url.clone()),
-                    Some(snapshot),
-                    Some(source),
-                ))
-            }
         }
     }
 }
 
 pub(crate) struct RequestInputSnapshot {
-    pub(crate) url: String,
-    pub(crate) method: String,
-    pub(crate) mode: String,
-    pub(crate) cache: String,
-    pub(crate) credentials: String,
-    pub(crate) redirect: String,
-    pub(crate) referrer: String,
-    pub(crate) referrer_policy: String,
-    pub(crate) integrity: String,
-    pub(crate) keepalive: bool,
-    pub(crate) priority: moli_fetch::FetchPriorityHint,
-    pub(crate) duplex: String,
-    pub(crate) body: Option<bytes::Bytes>,
-    pub(crate) body_unusable: bool,
-    pub(crate) headers: Vec<(String, String)>,
-    pub(crate) signal: Option<v8::Global<v8::Object>>,
+    pub url: RequestInputUrl,
+    pub method: String,
+    pub mode: RequestMode,
+    pub cache: RequestCacheWebIdl,
+    pub credentials: RequestCredentialsMode,
+    pub redirect: RequestRedirectMode,
+    pub referrer: String,
+    pub referrer_policy: String,
+    pub integrity: String,
+    pub keepalive: bool,
+    pub priority: Option<FetchPriorityHint>,
+    pub duplex: String,
+    pub body: Option<moli_fetch::RequestBody>,
+    pub body_unusable: bool,
+    pub headers: Vec<(String, String)>,
+    pub signal: Option<v8::Global<v8::Object>>,
+}
+
+impl RequestInputSnapshot {
+    fn from_url(url: String) -> Self {
+        Self {
+            url: RequestInputUrl::Converted(url),
+            method: "GET".to_owned(),
+            mode: RequestMode::Cors,
+            cache: RequestCacheWebIdl::default(),
+            credentials: RequestCredentialsMode::SameOrigin,
+            redirect: RequestRedirectMode::Follow,
+            referrer: "about:client".to_owned(),
+            referrer_policy: String::new(),
+            integrity: String::new(),
+            keepalive: false,
+            priority: None,
+            duplex: "half".to_owned(),
+            body: None,
+            body_unusable: false,
+            headers: Vec::new(),
+            signal: None,
+        }
+    }
 }
 
 pub(crate) fn mark_request_input_body_used_for_fetch<'s>(
@@ -224,54 +200,58 @@ pub(crate) fn mark_request_input_body_used_for_fetch<'s>(
     }
 }
 
-pub(super) fn request_input_snapshot_for_constructor<'s>(
+fn legacy_request_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
+    object: v8::Local<'s, v8::Object>,
 ) -> Result<Option<RequestInputSnapshot>, webidl::WebIdlError> {
-    request_input_snapshot_inner(scope, value, true)
-}
-
-fn request_input_snapshot_inner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-    for_constructor: bool,
-) -> Result<Option<RequestInputSnapshot>, webidl::WebIdlError> {
-    let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
-        return Ok(None);
-    };
-    if is_branded_request_object(scope, object) {
-        return request_input_snapshot_from_private_slots(scope, object, for_constructor).map(Some);
-    }
     let Some(url) = defined_object_string_property(scope, object, "url") else {
         return Ok(None);
     };
-    let method = defined_object_string_property(scope, object, "method")
-        .map(|value| normalize_request_method(&value))
-        .transpose()?
-        .unwrap_or_else(|| "GET".to_owned());
-    let mode =
-        defined_object_string_property(scope, object, "mode").unwrap_or_else(|| "cors".to_owned());
-    let cache = defined_object_string_property(scope, object, "cache")
-        .unwrap_or_else(|| "default".to_owned());
-    let credentials = defined_object_string_property(scope, object, "credentials")
-        .unwrap_or_else(|| "same-origin".to_owned());
-    let redirect = defined_object_string_property(scope, object, "redirect")
-        .unwrap_or_else(|| "follow".to_owned());
-    let referrer = defined_object_string_property(scope, object, "referrer")
-        .unwrap_or_else(|| "about:client".to_owned());
-    let referrer_policy =
-        defined_object_string_property(scope, object, "referrerPolicy").unwrap_or_default();
-    let integrity = defined_object_string_property(scope, object, "integrity").unwrap_or_default();
-    let keepalive = object_bool_property(scope, object, "keepalive").unwrap_or(false);
-    let priority = defined_object_string_property(scope, object, REQUEST_PRIORITY_SLOT)
+    let mut request = RequestInputSnapshot::from_url(url);
+    if let Some(value) = defined_object_string_property(scope, object, "method") {
+        request.method = normalize_fetch_request_method(&value)?;
+    }
+    if let Some(mode) =
+        defined_object_string_property(scope, object, "mode").and_then(|value| value.parse().ok())
+    {
+        request.mode = mode;
+    }
+    if let Some(cache) = defined_object_string_property(scope, object, "cache") {
+        request.cache = RequestCacheWebIdl::parse_token(&cache).unwrap_or_default();
+    }
+    if let Some(credentials) =
+        webidl::optional_member::<webidl::EnumValue<RequestCredentialsModeWebIdl>>(
+            scope,
+            object,
+            "credentials",
+            webidl::Context::member("Request", "credentials"),
+        )?
+    {
+        request.credentials = credentials.0.0;
+    }
+    if let Some(redirect) = defined_object_string_property(scope, object, "redirect")
         .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
-    let duplex = defined_object_string_property(scope, object, "duplex")
-        .unwrap_or_else(|| "half".to_owned());
-    let body = try_network_body_bytes_from_object(scope, object)
+    {
+        request.redirect = redirect;
+    }
+    if let Some(referrer) = defined_object_string_property(scope, object, "referrer") {
+        request.referrer = referrer;
+    }
+    request.referrer_policy =
+        defined_object_string_property(scope, object, "referrerPolicy").unwrap_or_default();
+    request.integrity =
+        defined_object_string_property(scope, object, "integrity").unwrap_or_default();
+    request.keepalive = object_bool_property(scope, object, "keepalive").unwrap_or(false);
+    request.priority = defined_object_string_property(scope, object, REQUEST_PRIORITY_SLOT)
+        .and_then(|value| value.parse().ok())
+        .filter(|priority| *priority != FetchPriorityHint::Auto);
+    if let Some(duplex) = defined_object_string_property(scope, object, "duplex") {
+        request.duplex = duplex;
+    }
+    request.body = try_network_body_bytes_from_object(scope, object)
         .map_err(|_| webidl::WebIdlError::custom_message("Failed to materialize request body"))?
-        .map(bytes::Bytes::from);
-    let headers = webidl::property_result(
+        .map(|bytes| moli_fetch::RequestBody::from(bytes::Bytes::from(bytes)));
+    request.headers = webidl::property_result(
         scope,
         object,
         "headers",
@@ -280,45 +260,32 @@ fn request_input_snapshot_inner<'s>(
     .map(|value| headers_entries_from_init(scope, value))
     .transpose()?
     .unwrap_or_default();
-    let signal = request_signal_snapshot_from_property(scope, object)?;
-    Ok(Some(RequestInputSnapshot {
-        url,
-        method,
-        mode,
-        cache,
-        credentials,
-        redirect,
-        referrer,
-        referrer_policy,
-        integrity,
-        keepalive,
-        priority,
-        duplex,
-        body,
-        body_unusable: false,
-        headers,
-        signal,
-    }))
+    request.signal = request_signal_snapshot_from_property(scope, object)?;
+    Ok(Some(request))
 }
 
 fn request_input_snapshot_from_private_slots<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-    for_constructor: bool,
 ) -> Result<RequestInputSnapshot, webidl::WebIdlError> {
-    let url = request_slot_string(scope, object, REQUEST_URL_SLOT).unwrap_or_default();
-    let method = request_slot_string(scope, object, REQUEST_METHOD_SLOT)
-        .map(|value| normalize_request_method(&value))
-        .transpose()?
-        .unwrap_or_else(|| "GET".to_owned());
-    let mode =
-        request_slot_string(scope, object, REQUEST_MODE_SLOT).unwrap_or_else(|| "cors".to_owned());
+    let url = RequestInputUrl::Native(
+        request_slot_string(scope, object, REQUEST_URL_SLOT).unwrap_or_default(),
+    );
+    let method =
+        request_slot_string(scope, object, REQUEST_METHOD_SLOT).unwrap_or_else(|| "GET".to_owned());
+    let mode = request_slot_string(scope, object, REQUEST_MODE_SLOT)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(RequestMode::Cors);
     let cache = request_slot_string(scope, object, REQUEST_CACHE_SLOT)
-        .unwrap_or_else(|| "default".to_owned());
+        .as_deref()
+        .and_then(RequestCacheWebIdl::parse_token)
+        .unwrap_or_default();
     let credentials = request_slot_string(scope, object, REQUEST_CREDENTIALS_SLOT)
-        .unwrap_or_else(|| "same-origin".to_owned());
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(RequestCredentialsMode::SameOrigin);
     let redirect = request_slot_string(scope, object, REQUEST_REDIRECT_SLOT)
-        .unwrap_or_else(|| "follow".to_owned());
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(RequestRedirectMode::Follow);
     let referrer = request_slot_string(scope, object, REQUEST_REFERRER_SLOT)
         .unwrap_or_else(|| "about:client".to_owned());
     let referrer_policy =
@@ -327,22 +294,10 @@ fn request_input_snapshot_from_private_slots<'s>(
     let keepalive = request_slot_bool(scope, object, REQUEST_KEEPALIVE_SLOT);
     let priority = request_slot_string(scope, object, REQUEST_PRIORITY_SLOT)
         .and_then(|value| value.parse().ok())
-        .unwrap_or_default();
+        .filter(|priority| *priority != FetchPriorityHint::Auto);
     let duplex = request_slot_string(scope, object, REQUEST_DUPLEX_SLOT)
         .unwrap_or_else(|| "half".to_owned());
     let body_unusable = request_body_unusable(scope, object);
-    if body_unusable && !for_constructor {
-        return Err(request_body_already_used_error());
-    }
-    // Constructing from a Request transfers its current stream;
-    // copying its immutable source bytes would bypass pending reads and tee.
-    let body = if body_unusable || for_constructor {
-        None
-    } else {
-        try_network_body_bytes_from_object(scope, object)
-            .map_err(|_| webidl::WebIdlError::custom_message("Failed to materialize request body"))?
-            .map(bytes::Bytes::from)
-    };
     // A Request copies its internal list, without consulting a script-defined
     // headers getter or the Headers object's public iterator.
     let headers = request_slot_object(scope, object, REQUEST_HEADERS_SLOT)
@@ -365,7 +320,9 @@ fn request_input_snapshot_from_private_slots<'s>(
         keepalive,
         priority,
         duplex,
-        body,
+        // The constructor transfers the input stream. Fetch reads bytes only
+        // when it actually inherits the body.
+        body: None,
         body_unusable,
         headers,
         signal,
@@ -382,30 +339,12 @@ fn request_body_unusable<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> bool {
-    let Some(body) = request_slot_value(scope, object, REQUEST_BODY_SLOT) else {
-        return false;
-    };
-    if body.is_null_or_undefined() {
-        return false;
-    }
-    request_slot_bool(scope, object, REQUEST_BODY_USED_SLOT)
-        || request_body_stream_locked(scope, body)
-}
-
-fn request_body_stream_locked<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    body: v8::Local<'s, v8::Value>,
-) -> bool {
-    let Ok(stream) = v8::Local::<v8::Object>::try_from(body) else {
-        return false;
-    };
-    if !web_api_interfaces::ReadableStream::is_instance(scope, stream) {
-        return false;
-    }
-    stream
-        .get(scope, v8str(scope, "locked").into())
-        .map(|value| value.boolean_value(scope))
-        .unwrap_or(false)
+    // The public stream.locked property is overrideable. Consult the native
+    // state so a disturbed stream remains unusable after releaseLock().
+    body_stream_object(scope, object).is_some_and(|stream| {
+        request_slot_bool(scope, object, REQUEST_BODY_USED_SLOT)
+            || readable_body_stream_unusable(scope, stream)
+    })
 }
 
 fn request_signal_snapshot_from_property<'s>(
@@ -447,13 +386,6 @@ fn object_bool_property(
     object
         .get(scope, key.into())
         .map(|value| value.boolean_value(scope))
-}
-
-pub(super) fn resolve_request_constructor_url(
-    scope: &mut v8::PinScope<'_, '_>,
-    input: &str,
-) -> String {
-    try_resolve_request_constructor_url(scope, input).unwrap_or_else(|_| input.to_owned())
 }
 
 pub(crate) fn try_resolve_request_constructor_url(
@@ -526,20 +458,23 @@ pub(crate) fn try_resolve_request_constructor_url_for_scope(
     }
 }
 
-pub(super) fn normalize_request_referrer(scope: &mut v8::PinScope<'_, '_>, input: &str) -> String {
+pub(super) fn normalize_request_referrer(
+    scope: &mut v8::PinScope<'_, '_>,
+    input: &str,
+) -> Result<String, RequestUrlError> {
     if input.is_empty() || input == "about:client" {
-        return input.to_owned();
+        return Ok(input.to_owned());
     }
 
-    let resolved = resolve_request_constructor_url(scope, input);
+    let resolved = try_resolve_request_constructor_url(scope, input)?;
     let Some(context_origin) = current_request_context_origin(scope) else {
-        return resolved;
+        return Ok(resolved);
     };
     if Url::parse(&resolved).is_ok_and(|url| WebOrigin::from_url(&url).same_origin(&context_origin))
     {
-        resolved
+        Ok(resolved)
     } else {
-        "about:client".to_owned()
+        Ok("about:client".to_owned())
     }
 }
 

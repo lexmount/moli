@@ -1,11 +1,12 @@
 use super::{
-    dispatch_simple_event_target_event, ensure_intrinsic_interface_prototype,
-    events::initialize_event_object, initialize_simple_event_target, mark_event_trusted,
+    dispatch_simple_event_target_event, initialize_simple_event_target,
     simple_object_event_set_handler, throw_dom_exception_value,
 };
 use crate::{
     abort_signal_route::ResolvedAbortSignal,
-    native_bridge::{OwnerDispatchScope, WindowExecutionContextIdentity},
+    native_bridge::{
+        OwnerDispatchScope, WindowExecutionContextIdentity, element::construct_simple_event,
+    },
     util::{
         context_host_ptr_from_context_slot, get_private_value, set_private_value, throw_type_error,
     },
@@ -37,7 +38,7 @@ struct CloseWatcherObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CloseWatcher, enumerable)]
+#[webapi(interface = web_api_interfaces::CloseWatcher, signature, enumerable)]
 struct CloseWatcherPrototypeDeclaration {
     #[webapi(accessor_property, getter = oncancel_getter, setter = oncancel_setter)]
     oncancel: (),
@@ -242,13 +243,9 @@ fn fire_event<'s>(
         return true;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Ok(prototype) = ensure_intrinsic_interface_prototype(scope, "Event") else {
+    let Some(event) = construct_simple_event(scope, event_type, false, cancelable, false) else {
         return true;
     };
-    let event = v8::Object::new(scope);
-    let _ = event.set_prototype(scope, prototype.into());
-    initialize_event_object(scope, event, event_type, false, cancelable);
-    mark_event_trusted(scope, event);
     dispatch_simple_event_target_event(scope, watcher, event_type, event)
 }
 

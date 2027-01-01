@@ -1,9 +1,12 @@
+use std::borrow::Cow;
+
 use crate::{document_runtime::DomHandle, util::v8_string};
 use indexmap::IndexSet;
 use moli_dom::native::{DomHost, Element};
 
 use super::{
     PageScriptHost, collections,
+    element::live_frame_owner_content_window_for_handle,
     identity::{CollectionKind, LiveCollectionQueryKind},
     node::node_runtime_and_handle_from_object_or_detached,
     wrapped_handle_value,
@@ -48,8 +51,15 @@ pub(crate) fn window_named_item_handles(
     })
 }
 
-pub(crate) fn document_all_named_item_handles(dom: &DomHost, name: &str) -> Vec<DomHandle> {
-    dom.element_handles_by_id_or_name_matching(name, |handle| {
+pub(crate) fn document_all_named_item_handles(
+    dom: &DomHost,
+    root: DomHandle,
+    name: &str,
+) -> Vec<DomHandle> {
+    if name.is_empty() {
+        return Vec::new();
+    }
+    dom.element_handles_by_id_or_name_matching_in_subtree(root, name, |handle| {
         dom_element_name_attribute_is_exposed(dom, handle, LegacyNamedAccessKind::DocumentAll)
     })
 }
@@ -189,7 +199,7 @@ fn document_runtime_and_handle<'s>(
 
 fn document_named_access_context_for_name<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    name: String,
+    name: Cow<'_, str>,
     holder: v8::Local<'s, v8::Object>,
 ) -> Option<DocumentNamedAccessContext> {
     if name.is_empty() || is_document_legacy_unforgeable_property(&name) {
@@ -198,7 +208,7 @@ fn document_named_access_context_for_name<'s>(
     let (runtime_ptr, document_handle) = document_runtime_and_handle(scope, holder)?;
     let runtime = unsafe { &*runtime_ptr };
     let handles = document_named_item_handles(runtime.dom_host(), document_handle, &name);
-    (!handles.is_empty()).then_some((runtime_ptr, document_handle, name, handles))
+    (!handles.is_empty()).then(|| (runtime_ptr, document_handle, name.into_owned(), handles))
 }
 
 fn document_named_access_context<'s>(
@@ -207,7 +217,11 @@ fn document_named_access_context<'s>(
     holder: v8::Local<'s, v8::Object>,
 ) -> Option<DocumentNamedAccessContext> {
     let key = v8::Local::<v8::String>::try_from(key).ok()?;
-    document_named_access_context_for_name(scope, key.to_rust_string_lossy(scope), holder)
+    // The HTMLDocument interceptor also sees every ordinary prototype lookup.
+    // Keep short names on the stack until a matching named element is found.
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let name = key.to_rust_cow_lossy(scope, &mut buffer);
+    document_named_access_context_for_name(scope, name, holder)
 }
 
 fn document_named_access_value<'s>(
@@ -216,7 +230,17 @@ fn document_named_access_value<'s>(
 ) -> Option<v8::Local<'s, v8::Value>> {
     let (runtime_ptr, document_handle, name, handles) = context;
     match handles.as_slice() {
-        [handle] => wrapped_handle_value(scope, runtime_ptr, *handle),
+        [handle] => {
+            if unsafe { &*runtime_ptr }
+                .dom_host()
+                .is_html_element_named(*handle, "iframe")
+                && let Some(window) =
+                    live_frame_owner_content_window_for_handle(scope, runtime_ptr, *handle)
+            {
+                return Some(window.into());
+            }
+            wrapped_handle_value(scope, runtime_ptr, *handle)
+        }
         _ => build_document_named_items_collection(scope, runtime_ptr, document_handle, &name)
             .map(Into::into),
     }
@@ -258,7 +282,7 @@ fn document_indexed_property_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
     let Some(context) =
-        document_named_access_context_for_name(scope, index.to_string(), args.holder())
+        document_named_access_context_for_name(scope, Cow::Owned(index.to_string()), args.holder())
     else {
         return v8::Intercepted::kNo;
     };
@@ -275,7 +299,9 @@ fn document_indexed_property_query<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    if document_named_access_context_for_name(scope, index.to_string(), args.holder()).is_none() {
+    if document_named_access_context_for_name(scope, Cow::Owned(index.to_string()), args.holder())
+        .is_none()
+    {
         return v8::Intercepted::kNo;
     }
     rv.set_int32(v8::PropertyAttribute::NONE.as_u32() as i32);

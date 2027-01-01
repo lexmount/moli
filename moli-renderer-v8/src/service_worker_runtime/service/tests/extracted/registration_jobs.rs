@@ -1874,6 +1874,14 @@ fn update_job_rejects_when_intervening_register_changes_script_url() {
 #[test]
 fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_register() {
     let service = new_service_worker_runtime_service();
+    // Drive the queued registration explicitly. A real worker would race
+    // the simulated install and could wake the lane before its store reply.
+    let (requests, work) = std::sync::mpsc::channel();
+    service
+        .inner
+        .registration_work_for_test
+        .set(requests)
+        .unwrap();
     let registration_id = ServiceWorkerRegistrationId(1);
     let first_version_id = ServiceWorkerVersionId(1);
     let scope_url = url("https://example.test/app/");
@@ -1942,6 +1950,14 @@ fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_regis
 
     let second_version_id = ServiceWorkerVersionId(2);
     let second_run = exact_version_run(&service, second_version_id);
+    let LifecycleProgress::StartWorker(launch) = work.try_recv().unwrap() else {
+        panic!("expected the intervening register to start a worker");
+    };
+    assert_eq!(
+        launch.params.run_owner,
+        test_run_owner(second_version_id, &second_run)
+    );
+    assert_eq!(launch.params.script_kind, WorkerScriptKind::Module);
     service.finish_worker_start_completed(
         second_version_id,
         second_run.clone(),
@@ -1966,6 +1982,11 @@ fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_regis
     );
     assert!(pop_register_completion(&mut second_queue).result.is_ok());
 
+    let LifecycleProgress::StartMainScriptUpdateCheck(check) = work.try_recv().unwrap() else {
+        panic!("expected the queued update to check the main script");
+    };
+    assert_eq!(check.0, registration_id);
+    assert!(work.try_recv().is_err());
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(
         diagnostics.pending_main_script_update_check_count, 1,

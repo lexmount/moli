@@ -12,7 +12,7 @@ use moli_layout::{
 
 use crate::{
     document_runtime::DomHandle,
-    dom::native::{DomHost, Node},
+    dom::native::{DomHost, FragmentTarget, Node},
     dom_presentation::{
         flat_children, flat_parent, form_control_data, layout_element_classification, list_data,
         listbox_item_label, optional_positive_u16_attribute, select_control_data,
@@ -115,14 +115,6 @@ pub(crate) fn native_replaced_image(
     }
 }
 
-pub(crate) fn native_scroll_offset(host: &DomHost, node: DomHandle) -> moli_layout::LayoutPoint {
-    host.node(node)
-        .and_then(Node::as_element)
-        .map_or(moli_layout::LayoutPoint::ZERO, |element| {
-            moli_layout::LayoutPoint::new(element.scroll_left() as f32, element.scroll_top() as f32)
-        })
-}
-
 impl LayoutSource for NativeLayoutSourceView<'_> {
     type NodeId = DomHandle;
     type ChildIter<'a>
@@ -147,6 +139,11 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
                 .dom()
                 .document_element_handle_for_document(document)
         }) == Some(self.root)
+    }
+
+    fn page_uses_dark_scheme(&self) -> bool {
+        self.document
+            .is_some_and(|document| self.styles.borrow_mut().page_uses_dark_scheme(document))
     }
 
     fn quirks_mode(&self) -> style::context::QuirksMode {
@@ -206,17 +203,13 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         if url.scheme() == "javascript" {
             return None;
         }
-        let mut without_fragment = url.clone();
-        without_fragment.set_fragment(None);
-        let mut document_url = host.document_url_for_handle(document)?.clone();
-        document_url.set_fragment(None);
-        let destination = if without_fragment == document_url {
+        let document_url = host.document_url_for_handle(document)?;
+        let destination = if moli_url::equal_ignoring_fragment(&url, document_url) {
             let fragment = url.fragment().unwrap_or_default();
-            let decoded = percent_encoding::percent_decode_str(fragment).decode_utf8_lossy();
-            host.find_document_anchor(document, fragment)
-                .or_else(|| host.find_document_anchor(document, &decoded))
-                .or_else(|| {
-                    (decoded.is_empty() || decoded.eq_ignore_ascii_case("top")).then_some(self.root)
+            host.resolve_fragment_target(document, fragment)
+                .map(|target| match target {
+                    FragmentTarget::Element(element) => element,
+                    FragmentTarget::Top => self.root,
                 })
         } else {
             None
@@ -300,7 +293,7 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
     }
 
     fn scroll_offset(&self, node: Self::NodeId) -> moli_layout::LayoutPoint {
-        native_scroll_offset(self.host(), node)
+        self.runtime.layout_scroll_offset(node)
     }
 
     fn replaced_metrics(&self, node: Self::NodeId) -> Option<ReplacedMetrics> {

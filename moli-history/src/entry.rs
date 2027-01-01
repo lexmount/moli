@@ -21,6 +21,21 @@ impl ScrollRestoration {
     }
 }
 
+/// A lossless CSS pixel position. Navigation snapshots compare by value, so
+/// preserve the exact floating point bits, including fractional offsets.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScrollOffset(u64, u64);
+
+impl ScrollOffset {
+    pub fn new(x: f64, y: f64) -> Self {
+        Self(x.to_bits(), y.to_bits())
+    }
+
+    pub fn coordinates(self) -> (f64, f64) {
+        (f64::from_bits(self.0), f64::from_bits(self.1))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
     pub url: String,
@@ -34,7 +49,7 @@ pub struct HistoryEntry {
     pub history_state: Option<SerializedScriptValue>,
     pub navigation_state: Option<SerializedScriptValue>,
     pub scroll_restoration: ScrollRestoration,
-    pub scroll_offset: Option<(f64, f64)>,
+    pub scroll_offset: Option<ScrollOffset>,
 }
 
 impl HistoryEntry {

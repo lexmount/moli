@@ -14,18 +14,17 @@ struct WritableStreamAbortArgs<'s> {
 
 pub(in crate::streams) fn writable_stream_get_writer_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = instance.target();
+    let stream = args.this();
     if writable_stream_snapshot(scope, stream).plan_acquire_writer()
         == AcquireWriterPlan::RejectLocked
     {
         throw_type_error(scope, "WritableStream is locked");
         return;
     }
-    let Some(writer) = new_writable_stream_writer_object(scope, stream) else {
+    let Ok(writer) = new_writable_stream_writer_object(scope, stream) else {
         rv.set_undefined();
         return;
     };
@@ -86,7 +85,10 @@ pub(in crate::streams) fn writable_stream_close_callback<'s>(
         }
         UnlockedCloseEntryPlan::Continue => {}
     }
-    if let Some(close_result) = writable_stream_close_internal(scope, stream) {
+    let Ok(close_result) = writable_stream_close_internal(scope, stream) else {
+        return;
+    };
+    if let Some(close_result) = close_result {
         rv.set(close_result);
         return;
     }
@@ -95,11 +97,10 @@ pub(in crate::streams) fn writable_stream_close_callback<'s>(
 
 pub(in crate::streams) fn writable_stream_locked_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = instance.target();
+    let stream = args.this();
     let locked = writable_stream_snapshot(scope, stream).locked();
     rv.set(v8::Boolean::new(scope, locked).into());
 }
@@ -141,7 +142,7 @@ fn transform_stream_writable_getter_callback<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TransformStream, enumerable)]
+#[webapi(interface = web_api_interfaces::TransformStream, enumerable, signature)]
 struct TransformStreamPrototypeAttributesDeclaration {
     #[webapi(accessor_property, resolved_getter = transform_stream_readable_getter_callback)]
     readable: (),
@@ -151,7 +152,7 @@ struct TransformStreamPrototypeAttributesDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TextEncoderStream, enumerable)]
+#[webapi(interface = web_api_interfaces::TextEncoderStream, enumerable, signature)]
 struct TextEncoderStreamPrototypeAttributesDeclaration {
     #[webapi(accessor_property, resolved_getter = transform_stream_readable_getter_callback)]
     readable: (),
@@ -161,11 +162,29 @@ struct TextEncoderStreamPrototypeAttributesDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TextDecoderStream, enumerable)]
+#[webapi(interface = web_api_interfaces::TextDecoderStream, enumerable, signature)]
 struct TextDecoderStreamPrototypeAttributesDeclaration {
     #[webapi(accessor_property, resolved_getter = transform_stream_readable_getter_callback)]
     readable: (),
 
+    #[webapi(accessor_property, resolved_getter = transform_stream_writable_getter_callback)]
+    writable: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CompressionStream, enumerable, signature)]
+struct CompressionPrototype {
+    #[webapi(accessor_property, resolved_getter = transform_stream_readable_getter_callback)]
+    readable: (),
+    #[webapi(accessor_property, resolved_getter = transform_stream_writable_getter_callback)]
+    writable: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::DecompressionStream, enumerable, signature)]
+struct DecompressionPrototype {
+    #[webapi(accessor_property, resolved_getter = transform_stream_readable_getter_callback)]
+    readable: (),
     #[webapi(accessor_property, resolved_getter = transform_stream_writable_getter_callback)]
     writable: (),
 }
@@ -190,6 +209,12 @@ pub(super) fn install_transform_stream_template_bindings<'s>(
             TextDecoderStreamPrototypeAttributesDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
+        }
+        "CompressionStream" => {
+            CompressionPrototype::initialize_prototype_template(scope, prototype)
+        }
+        "DecompressionStream" => {
+            DecompressionPrototype::initialize_prototype_template(scope, prototype)
         }
         _ => {}
     }

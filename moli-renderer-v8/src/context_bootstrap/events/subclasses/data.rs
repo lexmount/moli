@@ -13,10 +13,10 @@ use crate::context_bootstrap::navigation_handler_callbacks::{
     NAVIGATE_EVENT_PRECOMMIT_HANDLERS_SLOT, navigation_handler_array_is_empty,
     push_navigation_handler, run_navigation_handler_array,
 };
+use crate::context_bootstrap::navigation_lifecycle::scroll_navigated_document;
 use crate::context_bootstrap::navigation_window::{
     child_browsing_context_handle_for_runtime_owner, runtime_window_is_global, runtime_window_owner,
 };
-use crate::native_bridge::element::scroll_to_url_fragment_or_top;
 use crate::native_bridge::throw_dom_exception;
 use crate::util::context_host_ptr_from_global_bridge;
 use crate::util::{get_private_value, set_private_value};
@@ -77,30 +77,27 @@ struct PrecommitControllerDeclaration<'scope> {
 }
 
 #[derive(Default, WebApiObject)]
-#[webapi(interface = web_api_interfaces::NavigateEvent)]
+#[webapi(interface = web_api_interfaces::NavigateEvent, signature)]
 struct NavigateEventMethodsDeclaration {
     #[webapi(
         method,
         length = 0,
         enumerable,
-        callback = navigate_event_intercept_callback,
-        data = object
+        callback = navigate_event_intercept_callback
     )]
     intercept: (),
     #[webapi(
         method,
         length = 0,
         enumerable,
-        callback = navigate_event_defer_page_swap_callback,
-        data = object
+        callback = navigate_event_defer_page_swap_callback
     )]
     defer_page_swap: (),
     #[webapi(
         method,
         length = 0,
         enumerable,
-        callback = navigate_event_scroll_callback,
-        data = object
+        callback = navigate_event_scroll_callback
     )]
     scroll: (),
 }
@@ -127,14 +124,11 @@ fn navigate_event_private_bool<'s>(
 
 use crate::context_bootstrap::set_event_private_bool as set_navigate_event_private_bool;
 
-fn navigate_event_can_use_navigation_api<'s>(
+fn navigate_event_is_synthetic<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
 ) -> bool {
-    let synthetic = navigate_event_private_bool(scope, event, NAVIGATE_EVENT_SYNTHETIC_SLOT, true);
-    let can_intercept =
-        crate::context_bootstrap::event_bool_attribute(scope, event, "canIntercept");
-    !synthetic && can_intercept
+    navigate_event_private_bool(scope, event, NAVIGATE_EVENT_SYNTHETIC_SLOT, true)
 }
 
 fn navigate_event_throw_synthetic_security_error(scope: &mut v8::PinScope<'_, '_>) {
@@ -199,16 +193,37 @@ fn navigate_event_can_intercept_now<'s>(
         || navigate_event_private_bool(scope, event, NAVIGATE_EVENT_INTERCEPTED_SLOT, false)
 }
 
+fn check_navigate_event_interception<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Object>,
+) -> bool {
+    if navigate_event_is_synthetic(scope, event) {
+        navigate_event_throw_synthetic_security_error(scope);
+        return false;
+    }
+    // A canceled event is invalid even when its URL also forbids interception.
+    if !navigate_event_can_intercept_now(scope, event) {
+        navigate_event_throw_invalid_state(scope);
+        return false;
+    }
+    if !crate::context_bootstrap::event_bool_attribute(scope, event, "canIntercept") {
+        throw_dom_exception(
+            scope,
+            "SecurityError",
+            18,
+            "This navigation cannot be intercepted.",
+        );
+        return false;
+    }
+    true
+}
+
 fn navigate_event_intercept_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok(event) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        navigate_event_throw_synthetic_security_error(scope);
-        return;
-    };
-    let view = event;
+    let view = args.this();
     let event = crate::context_bootstrap::events::event_backing(scope, view);
     let options = match webidl::parse_dictionary::<NavigationInterceptOptionsMembers>(
         scope,
@@ -221,12 +236,7 @@ fn navigate_event_intercept_callback<'s>(
             return;
         }
     };
-    if !navigate_event_can_use_navigation_api(scope, event) {
-        navigate_event_throw_synthetic_security_error(scope);
-        return;
-    }
-    if !navigate_event_can_intercept_now(scope, event) {
-        navigate_event_throw_invalid_state(scope);
+    if !check_navigate_event_interception(scope, event) {
         return;
     }
     if options.precommit_handler.is_some()
@@ -572,17 +582,8 @@ fn navigate_event_defer_page_swap_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok(event) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        navigate_event_throw_synthetic_security_error(scope);
-        return;
-    };
-    if !navigate_event_can_use_navigation_api(scope, event) {
-        navigate_event_throw_synthetic_security_error(scope);
-        return;
-    }
-    if !navigate_event_can_intercept_now(scope, event) {
-        navigate_event_throw_invalid_state(scope);
-    }
+    let event = args.this();
+    check_navigate_event_interception(scope, event);
 }
 
 fn navigate_event_scroll_callback<'s>(
@@ -590,11 +591,8 @@ fn navigate_event_scroll_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok(event) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        navigate_event_throw_synthetic_security_error(scope);
-        return;
-    };
-    if !navigate_event_can_use_navigation_api(scope, event) {
+    let event = args.this();
+    if navigate_event_is_synthetic(scope, event) {
         navigate_event_throw_synthetic_security_error(scope);
         return;
     }
@@ -604,43 +602,39 @@ fn navigate_event_scroll_callback<'s>(
         crate::context_bootstrap::event_bool_attribute(scope, event, "defaultPrevented");
     let already_scrolled =
         navigate_event_private_bool(scope, event, NAVIGATE_EVENT_SCROLL_CALLED_SLOT, false);
-    let navigation = crate::context_bootstrap::event_backing(scope, event)
+    let Some(navigation) = crate::context_bootstrap::event_backing(scope, event)
         .get(scope, v8str(scope, "target").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    let active = navigation
-        .is_some_and(|navigation| navigation_scroll_event_is_active(scope, navigation, event));
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    else {
+        navigate_event_throw_invalid_state(scope);
+        return;
+    };
     if !intercepted
         || default_prevented
         || already_scrolled
-        || !active
+        || !navigation_scroll_event_is_active(scope, navigation, event)
         || navigate_event_is_dispatching(scope, event)
     {
         navigate_event_throw_invalid_state(scope);
         return;
     }
     set_navigate_event_private_bool(scope, event, NAVIGATE_EVENT_SCROLL_CALLED_SLOT, true);
-    if let Some(navigation) = navigation
-        && crate::context_bootstrap::event_attribute(scope, event, "navigationType")
-            .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
-            .is_some_and(|value| value.to_rust_string_lossy(scope) == "traverse")
+    let owner = runtime_window_owner(scope, navigation);
+    if crate::context_bootstrap::event_attribute(scope, event, "navigationType")
+        .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
+        .is_some_and(|value| value.to_rust_string_lossy(scope) == "traverse")
     {
-        let owner = runtime_window_owner(scope, navigation);
         crate::context_bootstrap::navigation_entry::restore_current_navigation_entry_scroll_position(
             scope, owner,
         );
         return;
     }
-    let Some(target_url) = crate::context_bootstrap::event_backing(scope, event)
+    if let Some(url) = crate::context_bootstrap::event_backing(scope, event)
         .get(scope, v8str(scope, "destination").into())
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
         .and_then(|destination| navigation_destination_url_value(scope, destination))
-    else {
-        return;
-    };
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return;
-    };
-    if let Err(error) = scroll_to_url_fragment_or_top(scope, host_ptr, &target_url)
+        .and_then(|href| url::Url::parse(&href).ok())
+        && let Err(error) = scroll_navigated_document(scope, owner, &url)
         && let Some(message) = v8_string(
             scope,
             &format!("Layout failed while scrolling navigation: {error}"),

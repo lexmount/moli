@@ -1033,6 +1033,32 @@ fn unpromoted_child_retirement_closes_only_its_execution_resources() {
 }
 
 #[test]
+fn pending_canvas_blob_tasks_do_not_keep_the_retired_document_host_alive() {
+    let mut vm = new_vm_with_unpromoted_child_realm_for_teardown_test();
+    vm.eval(
+        r#"
+        document.createElement('canvas').toBlob(() => {});
+        new OffscreenCanvas(1, 1).convertToBlob();
+        frame.contentWindow.Function(`
+            document.createElement('canvas').toBlob(() => {});
+            new OffscreenCanvas(1, 1).convertToBlob();
+        `)();
+        "#,
+    )
+    .unwrap();
+    let weak_host = vm.context_host_weak_for_test();
+    let isolate = vm.renderer_document_isolate.clone();
+    drop(vm);
+    for _ in 0..5 {
+        isolate.with_renderer_document_isolate_mut(|isolate| isolate.low_memory_notification());
+    }
+    assert!(
+        weak_host.upgrade().is_none(),
+        "unconsumed canvas exports must not form a Context/host ownership cycle"
+    );
+}
+
+#[test]
 fn dropped_unpromoted_runtime_defers_close_and_releases_its_context() {
     let mut vm = new_vm_with_unpromoted_child_realm_for_teardown_test();
     let (child_handle, context_ptr) = {
@@ -3312,6 +3338,7 @@ fn inspector_context_created_matches_same_name_child_isolated_world_by_frame_id(
             false,
             Some("child-frame".to_owned()),
             None,
+            None,
         )
         .expect("child-frame isolated world should be created");
     assert_ne!(root_context_id, child_context_id);
@@ -3924,6 +3951,43 @@ async fn cross_origin_named_children_precede_fallbacks_and_refresh_after_removal
     assert_eq!(vm.eval_in_child_default_context(observer, "top.then === undefined && Object.getOwnPropertyDescriptor(top, 'then').value === undefined").unwrap(), "true");
 }
 
+#[tokio::test]
+async fn cross_origin_keys_preserve_long_frame_names_and_well_known_symbols() {
+    let mut vm = new_storage_test_vm("https://cross-origin-keys.test/");
+    let observer = commit_opaque_child_for_test(&mut vm, "observer").await;
+    vm.eval(
+        r#"
+        const child = document.createElement('iframe');
+        child.name = '長'.repeat(80);
+        document.body.appendChild(child);
+        void child.contentWindow;
+        "#,
+    )
+    .unwrap();
+    let result = vm.eval_in_child_default_context(observer, r#"
+        (() => {
+          const name = '長'.repeat(80);
+          if (top[name] !== top[1] || !(name in top) ||
+              Object.getOwnPropertyDescriptor(top, name).value !== top[1]) return false;
+          const location = top.location;
+          for (const key of ['then', Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable]) {
+            if (!(key in location) || location[key] !== undefined ||
+                Object.getOwnPropertyDescriptor(location, key).value !== undefined) return false;
+          }
+          for (const key of ['then' + String.fromCharCode(0), Symbol('then'), name]) {
+            for (const read of [() => location[key], () => key in location,
+                                () => Object.getOwnPropertyDescriptor(location, key)]) {
+              try { read(); return false; } catch (e) {
+                if (!(e instanceof DOMException) || e.name !== 'SecurityError') return false;
+              }
+            }
+          }
+          return true;
+        })()
+        "#).unwrap();
+    assert_eq!(result, "true");
+}
+
 #[test]
 fn frame_owner_content_accessors_live_on_exact_owner_prototypes() {
     let mut vm = new_storage_html_test_vm("https://frame-owner-content-accessors.test/");
@@ -4088,5 +4152,70 @@ fn retained_traversal_filters_release_host_after_last_reference() {
             host.upgrade().is_none(),
             "the last walker reference releases its retired host"
         );
+    }
+}
+
+#[test]
+fn interrupted_module_evaluation_cannot_publish_a_successful_module_map_entry() {
+    use crate::module_runtime::{ModuleMapEntryState, ModuleSource, NativeModuleGraphJobAdvance};
+    for prefix in ["", "await 0;"] {
+        let mut vm = new_storage_test_vm("https://module-timeout.test/");
+        let url = vm.document_runtime.document_url().clone();
+        let source = ModuleSource::text(format!(
+            "{prefix} globalThis.phase='entered'; const end=Date.now()+3000; while(Date.now()<end){{}} globalThis.phase='finished'; export const x=1;"
+        ));
+        let mut job = crate::module_runtime::runtime_owned_loaded_module_script_graph_job(
+            &mut vm,
+            source,
+            &url,
+            &url,
+            &crate::planning::ScriptFetchMetadata::default(),
+            false,
+        )
+        .unwrap();
+        let NativeModuleGraphJobAdvance::Complete(graph) =
+            job.advance_module_script_owner_lane(&mut vm).unwrap()
+        else {
+            panic!("inline module has no dependencies");
+        };
+        vm.instantiate_native_module_graph(&graph).unwrap();
+        let _timeout = crate::v8_execution_watchdog::V8ExecutionWatchdog::override_timeout_for_test(
+            crate::v8_execution_watchdog::V8ExecutionWatchdogKind::ScriptTurn,
+            std::time::Duration::from_millis(150),
+        );
+        let result = vm.evaluate_native_dynamic_module_graph(graph.root_entry);
+        if prefix.is_empty() {
+            assert!(result.is_err());
+        } else {
+            let (target, promise) = result.unwrap().into_parts();
+            let request = vm
+                .with_default_context_scope(|scope, host| {
+                    let resolver = v8::PromiseResolver::new(scope).unwrap();
+                    resolver.get_promise(scope).mark_as_handled();
+                    let owner = unsafe { &*host }
+                        .current_dynamic_module_import_owner(scope, None)
+                        .unwrap();
+                    Ok(crate::module_runtime::PendingDynamicModuleImport::new(
+                        v8::Global::new(scope, scope.get_current_context()),
+                        v8::Global::new(scope, resolver),
+                        owner,
+                        "./slow.mjs",
+                        url.clone(),
+                        crate::module_runtime::ModuleAttributesKey::empty(),
+                        crate::module_runtime::ModuleImportPhase::Evaluation,
+                    ))
+                })
+                .unwrap();
+            assert!(
+                vm.attach_native_dynamic_module_import_reactions(request, target, promise.unwrap())
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            vm.document_runtime
+                .native_module_entry_state(graph.root_entry),
+            ModuleMapEntryState::Failed
+        );
+        assert_eq!(vm.eval("globalThis.phase").unwrap(), "entered");
     }
 }

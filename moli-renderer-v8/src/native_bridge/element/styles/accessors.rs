@@ -4,10 +4,10 @@ use super::declaration::{
     StyleMode, set_inline_style_css_text, style_base_url, style_css_text_for_computed,
     style_runtime_and_handle_from_object,
 };
-use super::public_layout::live_style_read_context;
+use super::public_layout::{StyleReadTarget, live_style_read_context};
 use super::{
-    style_object_forces_empty_computed, style_object_lists_empty_computed_names,
-    style_object_property_count_with_context,
+    style_object_lists_empty_computed_names, style_object_property_count_with_context,
+    style_object_read_target,
 };
 use crate::style_engine::computed_longhand_count;
 use crate::{css_style::CssStyleDeclarationCssTextArgs, webidl};
@@ -30,9 +30,8 @@ fn set_style_length<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if style_object_forces_empty_computed(scope, style, mode) {
-        let length = if style_object_lists_empty_computed_names(scope, runtime, style, mode, handle)
-        {
+    if let Err(reason) = style_object_read_target(scope, style, mode) {
+        let length = if style_object_lists_empty_computed_names(runtime, handle, reason) {
             computed_longhand_count()
         } else {
             0
@@ -40,7 +39,9 @@ fn set_style_length<'s>(
         rv.set(v8::Integer::new(scope, length as i32).into());
         return;
     }
-    let Some(context) = live_style_read_context(scope, style, runtime, handle, mode, None) else {
+    let Some(context) =
+        live_style_read_context(scope, style, runtime, handle, mode, StyleReadTarget::Names)
+    else {
         return;
     };
     let length =
@@ -66,7 +67,7 @@ fn set_style_css_text<'s>(
         throw_style_declaration_illegal_invocation(scope, "get", "cssText");
         return;
     };
-    if style_object_forces_empty_computed(scope, style, mode) {
+    if style_object_read_target(scope, style, mode).is_err() {
         rv.set(v8::String::empty(scope).into());
         return;
     }
@@ -114,7 +115,9 @@ pub(crate) fn style_css_text_setter_callback<'s>(
         return;
     }
     let base_url = style_base_url(unsafe { &*runtime_ptr }, handle);
-    set_inline_style_css_text(scope, runtime_ptr, handle, &parsed.value, &base_url);
+    crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        set_inline_style_css_text(scope, runtime_ptr, handle, &parsed.value, &base_url);
+    });
     rv.set_undefined();
 }
 

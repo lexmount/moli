@@ -1,4 +1,4 @@
-use super::helpers::{element_option_value, select_option_handles, selected_index_for_select};
+use super::helpers::{element_option_value, selected_index_for_select};
 use super::*;
 use crate::native_bridge::bridge::wrapped_handle_value_for_receiver;
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
@@ -211,9 +211,9 @@ pub(in crate::native_bridge) fn select_indexed_getter<'s>(
     let runtime = unsafe { &mut *runtime_ptr };
     let Some(option) = runtime
         .dom_host()
-        .select_option_elements(handle)
-        .get(index as usize)
-        .copied()
+        .dom()
+        .select_options(handle)
+        .nth(index as usize)
     else {
         return v8::Intercepted::kNo;
     };
@@ -257,9 +257,10 @@ pub(in crate::native_bridge) fn select_indexed_query<'s>(
     };
     if unsafe { &*runtime_ptr }
         .dom_host()
-        .select_option_elements(handle)
-        .len()
-        <= index as usize
+        .dom()
+        .select_options(handle)
+        .nth(index as usize)
+        .is_none()
     {
         return v8::Intercepted::kNo;
     }
@@ -280,9 +281,10 @@ pub(in crate::native_bridge) fn select_indexed_deleter<'s>(
     };
     if unsafe { &*runtime_ptr }
         .dom_host()
-        .select_option_elements(handle)
-        .len()
-        <= index as usize
+        .dom()
+        .select_options(handle)
+        .nth(index as usize)
+        .is_none()
     {
         return v8::Intercepted::kNo;
     }
@@ -303,8 +305,8 @@ pub(in crate::native_bridge) fn select_indexed_enumerator<'s>(
     };
     let keys = (0..unsafe { &*runtime_ptr }
         .dom_host()
-        .select_option_elements(handle)
-        .len())
+        .dom()
+        .select_option_count(handle))
         .map(|index| v8::Integer::new_from_unsigned(scope, index as u32).into())
         .collect::<Vec<_>>();
     rv.set(v8::Array::new_with_elements(scope, &keys));
@@ -324,9 +326,9 @@ pub(in crate::native_bridge) fn select_indexed_descriptor<'s>(
     let runtime = unsafe { &mut *runtime_ptr };
     let Some(option) = runtime
         .dom_host()
-        .select_option_elements(handle)
-        .get(index as usize)
-        .copied()
+        .dom()
+        .select_options(handle)
+        .nth(index as usize)
     else {
         return v8::Intercepted::kNo;
     };
@@ -385,9 +387,9 @@ pub(in crate::native_bridge) fn select_item_callback<'s>(
     let runtime = unsafe { &mut *runtime_ptr };
     let Some(option) = runtime
         .dom_host()
-        .select_option_elements(handle)
-        .get(parsed.index as usize)
-        .copied()
+        .dom()
+        .select_options(handle)
+        .nth(parsed.index as usize)
     else {
         rv.set_null();
         return;
@@ -411,8 +413,8 @@ pub(in crate::native_bridge) fn select_named_item_callback<'s>(
     let runtime = unsafe { &mut *runtime_ptr };
     let option = runtime
         .dom_host()
-        .select_option_elements(handle)
-        .into_iter()
+        .dom()
+        .select_options(handle)
         .find(|option| {
             runtime
                 .dom_host()
@@ -478,6 +480,23 @@ pub(in crate::native_bridge) fn select_disabled_setter_function<'s>(
     rv.set_undefined();
 }
 
+pub(in crate::native_bridge) fn select_type_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let Some((runtime_ptr, handle)) = select_getter_receiver(scope, args.this(), "type") else {
+        return;
+    };
+    let multiple = super::helpers::select_is_multiple(unsafe { &*runtime_ptr }, handle);
+    let name = if multiple {
+        "select-multiple"
+    } else {
+        "select-one"
+    };
+    rv.set(crate::util::v8str(scope, name).into());
+}
+
 pub(in crate::native_bridge) fn select_multiple_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -509,7 +528,12 @@ pub(in crate::native_bridge) fn select_length_getter_function<'s>(
         rv.set_uint32(0);
         return;
     };
-    rv.set_uint32(select_option_handles(unsafe { &*runtime_ptr }, handle).len() as u32);
+    rv.set_uint32(
+        unsafe { &*runtime_ptr }
+            .dom_host()
+            .dom()
+            .select_option_count(handle) as u32,
+    );
 }
 
 pub(in crate::native_bridge) fn select_length_setter_function<'s>(
@@ -532,7 +556,10 @@ pub(in crate::native_bridge) fn select_length_setter_function<'s>(
             return;
         }
     };
-    let current_len = select_option_handles(unsafe { &*runtime_ptr }, handle).len();
+    let current_len = unsafe { &*runtime_ptr }
+        .dom_host()
+        .dom()
+        .select_option_count(handle);
     let Some(next_len) = select_options_resize_target(current_len, requested_len) else {
         rv.set_undefined();
         return;

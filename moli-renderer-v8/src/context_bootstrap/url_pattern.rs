@@ -16,7 +16,9 @@ mod component;
 mod generate;
 mod input;
 mod parser;
+use component::ComponentName;
 use input::{ConstructorArgs, Input, MatchArgs};
+use webidl::WebIdlEnumSnapshot;
 
 const COMPONENTS: &str = "__moliURLPatternComponents";
 const HAS_GROUPS: &str = "__moliURLPatternHasGroups";
@@ -25,9 +27,6 @@ const SPECIAL_SCHEME: &str = "__moliURLPatternSpecialScheme";
 const PATTERN: &str = "__moliURLPatternString";
 const REGEXP: &str = "__moliURLPatternRegExp";
 const NAMES: &str = "__moliURLPatternGroupNames";
-const KEYS: [&str; 8] = [
-    "protocol", "username", "password", "hostname", "port", "pathname", "search", "hash",
-];
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::URLPattern)]
@@ -75,31 +74,33 @@ struct MatchResult<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::URLPattern, constructor_callback = constructor, constructor_length = 0, enumerable)]
+#[webapi(interface = web_api_interfaces::URLPattern, constructor_callback = constructor, constructor_length = 0, enumerable, signature)]
 struct PatternTemplate {
-    #[webapi(method, callback = test, length = 0)]
+    #[webapi(static_method, callback = component::compare, length = 3)]
+    compare_component: (),
+    #[webapi(method, resolved_callback = test, length = 0)]
     test: (),
-    #[webapi(method, callback = exec, length = 0)]
+    #[webapi(method, resolved_callback = exec, length = 0)]
     exec: (),
-    #[webapi(method, callback = generate::generate, length = 2)]
+    #[webapi(method, resolved_callback = generate::generate, length = 2)]
     generate: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 0))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, ComponentName::Protocol as i32))]
     protocol: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, ComponentName::Username as i32))]
     username: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, ComponentName::Password as i32))]
     password: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, ComponentName::Hostname as i32))]
     hostname: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 4))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, ComponentName::Port as i32))]
     port: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 5))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, ComponentName::Pathname as i32))]
     pathname: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 6))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, ComponentName::Search as i32))]
     search: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 7))]
+    #[webapi(accessor_property, resolved_getter = component_getter, data = v8::Integer::new(scope, ComponentName::Hash as i32))]
     hash: (),
-    #[webapi(accessor_property, getter = has_groups_getter)]
+    #[webapi(accessor_property, resolved_getter = has_groups_getter)]
     has_reg_exp_groups: (),
 }
 
@@ -137,26 +138,32 @@ fn constructor<'s>(
         || pattern.protocol.pattern_string.is_empty()
         || pattern.pathname.pattern_string.starts_with('/');
     let parts = [
-        pattern.protocol,
-        pattern.username,
-        pattern.password,
-        pattern.hostname,
-        pattern.port,
-        pattern.pathname,
-        pattern.search,
-        pattern.hash,
+        (ComponentName::Protocol, pattern.protocol),
+        (ComponentName::Username, pattern.username),
+        (ComponentName::Password, pattern.password),
+        (ComponentName::Hostname, pattern.hostname),
+        (ComponentName::Port, pattern.port),
+        (ComponentName::Pathname, pattern.pathname),
+        (ComponentName::Search, pattern.search),
+        (ComponentName::Hash, pattern.hash),
     ];
-    let mut components = Vec::with_capacity(8);
-    for (index, part) in parts.into_iter().enumerate() {
+    let mut components = Vec::with_capacity(parts.len());
+    for (name, part) in parts {
+        debug_assert_eq!(components.len(), name as usize);
         let mut flags = RegExpCreationFlags::UNICODE_SETS;
         // Protocol, authority and port already use their canonical URL forms.
-        if options.ignore_case && index >= 5 {
+        if options.ignore_case
+            && matches!(
+                name,
+                ComponentName::Pathname | ComponentName::Search | ComponentName::Hash
+            )
+        {
             flags |= RegExpCreationFlags::IGNORE_CASE;
         }
         let Some(regexp) = NativeRegExp::new(scope, &part.regexp_string, flags) else {
             webidl::throw_type_error(
                 scope,
-                &format!("Invalid URLPattern {} expression", KEYS[index]),
+                &format!("Invalid URLPattern {} expression", name.snapshot_token()),
             );
             return;
         };
@@ -191,11 +198,12 @@ fn component<'s>(
 
 fn component_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if let Some(index) = args.data().uint32_value(scope)
-        && let Some(part) = component(scope, args.this(), index)
+        && let Some(part) = component(scope, instance.target(), index)
         && let Some(value) = get_private_value(scope, part, PATTERN)
     {
         rv.set(value);
@@ -204,36 +212,40 @@ fn component_getter<'s>(
 
 fn has_groups_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(value) = get_private_value(scope, args.this(), HAS_GROUPS) {
+    if let Some(value) = get_private_value(scope, instance.target(), HAS_GROUPS) {
         rv.set(value);
     }
 }
 
 fn test<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(value) = matches(scope, &args, false) {
+    if let Some(value) = matches(scope, instance.target(), &args, false) {
         rv.set(value);
     }
 }
 
 fn exec<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(value) = matches(scope, &args, true) {
+    if let Some(value) = matches(scope, instance.target(), &args, true) {
         rv.set(value);
     }
 }
 
 fn matches<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    pattern: v8::Local<'s, v8::Object>,
     args: &v8::FunctionCallbackArguments<'s>,
     result_needed: bool,
 ) -> Option<v8::Local<'s, v8::Value>> {
@@ -270,7 +282,7 @@ fn matches<'s>(
     ];
     let mut results = Vec::with_capacity(8);
     for (index, value) in values.into_iter().enumerate() {
-        let part = component(scope, args.this(), index as u32)?;
+        let part = component(scope, pattern, index as u32)?;
         let regexp =
             v8::Local::<v8::RegExp>::try_from(get_private_value(scope, part, REGEXP)?).ok()?;
         let regexp = NativeRegExp::from_compiled(scope, regexp);

@@ -332,7 +332,7 @@ fn cloned_requests_and_preserving_redirects_share_upload_storage() -> Result<()>
         redirected.apply_redirect_status(status);
         let retained = redirected.body.as_ref().unwrap();
         assert_eq!(retained.as_ptr(), original_storage);
-        assert_eq!(retained, &body);
+        assert_eq!(retained.bytes(), &body);
         assert_eq!(redirected.method, "POST");
     }
 
@@ -341,7 +341,7 @@ fn cloned_requests_and_preserving_redirects_share_upload_storage() -> Result<()>
     assert_eq!(rewritten.method, "GET");
     assert!(rewritten.body.is_none());
     assert_eq!(request.body.as_ref().unwrap().as_ptr(), original_storage);
-    assert_eq!(request.body.as_ref().unwrap(), &body);
+    assert_eq!(request.body.as_ref().unwrap().bytes(), &body);
     Ok(())
 }
 
@@ -2216,6 +2216,34 @@ fn fetch_client_rejects_private_network_targets() {
         error_chain.contains("blocked private network address `127.0.0.1`"),
         "unexpected error: {error_chain}"
     );
+}
+
+#[test]
+fn private_host_exception_stops_at_a_redirect_to_another_host() {
+    let server = ScriptedHttpServer::spawn(vec![
+        ScriptedResponse::ok("allowed"),
+        ScriptedResponse::status(302, "Found").with_header("Location", "http://127.0.0.1/blocked"),
+    ]);
+    let port = Url::parse(&server.url()).unwrap().port().unwrap();
+    let mut config = FetchConfig::default();
+    config.set_http_proxy(Some(String::new()));
+    config.set_network_blocking(true, vec![]);
+    config.set_allowed_private_hosts(vec![url::Host::parse("localhost").unwrap()]);
+    let direct = Request::get(&format!("http://localhost:{port}/direct")).unwrap();
+    assert_eq!(
+        fetch_with_config_for_test(&config, direct)
+            .unwrap()
+            .body_text(),
+        "allowed"
+    );
+    let redirect = Request::get(&format!("http://localhost:{port}/redirect")).unwrap();
+    let error = fetch_with_config_for_test(&config, redirect).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("blocked private network address `127.0.0.1`"),
+        "{error:#}"
+    );
+    assert_eq!(server.hits(), 2);
+    server.shutdown();
 }
 
 #[test]

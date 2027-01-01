@@ -6,14 +6,13 @@ use super::{
     CHILD_BROWSING_CONTEXT_HANDLE_SLOT, MessagePortRealmBinding,
     ensure_message_port_wrapper_for_id_in_realm,
     navigation_serialize::{
-        current_document_content_security_policies, current_document_referrer_policy,
-        document_referrer_policy_for_native_document,
+        current_document_referrer_policy, document_referrer_policy_for_native_document,
     },
     shared::SIMPLE_EVENT_TARGET_LISTENERS_SLOT,
     simple_object_event_set_handler,
     worker_host::{
         document_query_encoding_override, is_cross_origin_http_worker_script,
-        materialize_worker_script_source, resolve_worker_script_url, throw_worker_dom_exception,
+        resolve_worker_script_url, throw_worker_dom_exception,
         trusted_worker_script_url_string_or_throw, worker_constructor_base_url,
         worker_creator_secure_context, worker_script_resource_url, worker_script_scheme_can_load,
     },
@@ -43,11 +42,23 @@ use moli_shared_worker::{
     SharedWorkerKey, SharedWorkerSameSiteCookies, SharedWorkerScriptType,
 };
 use moli_storage_key::MoliStorageKey;
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use url::Url;
 
 const SHARED_WORKER_CLIENT_ID_SLOT: &str = "__moliSharedWorkerClientId";
 const SHARED_WORKER_ONERROR_SLOT: &str = "__moliSharedWorkerOnError";
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::SharedWorker, signature)]
+pub(super) struct SharedWorkerEventHandlers {
+    #[webapi(
+        accessor_property,
+        enumerable,
+        getter = shared_worker_onerror_getter,
+        setter = shared_worker_onerror_setter
+    )]
+    onerror: (),
+}
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::SharedWorker)]
@@ -57,14 +68,6 @@ struct SharedWorkerObjectDeclaration<'scope> {
 
     #[webapi(slot = SHARED_WORKER_ONERROR_SLOT, init = "null")]
     onerror_slot: (),
-
-    #[webapi(
-        accessor_property,
-        enumerable,
-        getter = shared_worker_onerror_getter,
-        setter = shared_worker_onerror_setter
-    )]
-    onerror: (),
 
     #[webapi(data_property, readonly)]
     port: v8::Local<'scope, v8::Object>,
@@ -341,12 +344,9 @@ fn shared_worker_constructor_context(
     SharedWorkerConstructorContext,
     *mut crate::native_bridge::PageScriptHost,
 )> {
-    let (current_context_document_referrer_policy, document_meta_content_security_policies) = {
+    let current_context_document_referrer_policy = {
         let global = scope.get_current_context().global(scope);
-        (
-            current_document_referrer_policy(scope, global),
-            current_document_content_security_policies(scope, global),
-        )
+        current_document_referrer_policy(scope, global)
     };
     if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
         let host = unsafe { &mut *host_ptr };
@@ -389,18 +389,7 @@ fn shared_worker_constructor_context(
             .unwrap_or_else(|| worker_constructor_base_url(host));
         let storage_key = storage_context.storage_key().clone();
         let top_level_site = storage_key.top_level_site().to_owned();
-        let mut document_content_security_policies = if let Some(handle) = child_handle {
-            host.child_browsing_context_content_security_policies(handle)
-                .map(<[_]>::to_vec)
-                .unwrap_or_else(|| host.document_content_security_policies().to_vec())
-        } else if let Some(policies) =
-            host.active_lightweight_popup_content_security_policies(scope)
-        {
-            policies.to_vec()
-        } else {
-            host.document_content_security_policies().to_vec()
-        };
-        document_content_security_policies.extend(document_meta_content_security_policies);
+        let document_content_security_policies = host.enforced_policies_for_owner(owner_scope)?;
         let client_owner_id = child_handle
             .map(|handle| host.shared_worker_client_owner_id_for_child_context(handle))
             .unwrap_or_else(|| host.shared_worker_client_owner_id());
@@ -590,12 +579,6 @@ fn prepare_shared_worker_script_load(
             script_url.scheme()
         )));
     }
-    if let Some(source) = materialize_worker_script_source(script_url)? {
-        return Ok(SharedWorkerScriptLoad::ready(
-            script_url.to_string(),
-            source,
-        ));
-    }
     if is_cross_origin_http_worker_script(base_url, script_url) {
         return Ok(SharedWorkerScriptLoad::failure(format!(
             "Failed to load shared worker script `{script_url}`: cross-origin worker script blocked."
@@ -615,17 +598,16 @@ pub(crate) fn dispatch_shared_worker_client_error<'s>(
     worker: v8::Local<'s, v8::Object>,
     error_event: &SharedWorkerClientError,
 ) -> bool {
-    let Some(event) = crate::context_bootstrap::construct_worker_error_event(
+    let Some(event) = super::events::construct_worker_parent_error_event(
         scope,
+        error_event.event_kind(),
         error_event.message(),
         error_event.filename(),
         error_event.lineno(),
         error_event.colno(),
-        error_event.event_kind(),
     ) else {
         return false;
     };
-    crate::context_bootstrap::mark_event_trusted(scope, event);
     crate::context_bootstrap::dispatch_simple_event_target_event_collecting_errors(
         scope, worker, "error", event, None,
     )

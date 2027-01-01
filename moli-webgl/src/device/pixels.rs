@@ -9,14 +9,43 @@ fn flip_rows(bytes: &mut [u8], stride: usize, height: usize) {
     }
 }
 
+// Many WebGL scenes use an alpha-enabled canvas but paint an opaque
+// background. Check entire blocks so that the common case can vectorize.
+fn unpremultiply_snapshot(pixels: &mut [[u8; 4]]) {
+    for block in pixels.chunks_mut(128) {
+        let mask = block
+            .iter()
+            .fold(u32::MAX, |mask, px| mask & u32::from_le_bytes(*px));
+        if mask >> 24 == 255 {
+            continue;
+        }
+        for px in block {
+            let a = u32::from(px[3]);
+            if a == 255 {
+                continue;
+            }
+            for v in &mut px[..3] {
+                *v = (u32::from(*v) * 255 + a / 2)
+                    .checked_div(a)
+                    .unwrap_or_default()
+                    .min(255) as u8;
+            }
+        }
+    }
+}
+
 impl Device {
-    pub fn snapshot(&self) -> Value {
-        let g = &self.surface.gl;
+    pub fn snapshot(&mut self) -> Vec<u8> {
         let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
         let mut bytes = vec![0; 4 * w * h];
         if bytes.is_empty() {
-            return Value::Bytes(bytes);
+            return bytes;
         }
+        if self.pack_snapshots {
+            // Preserve script errors before checking our private buffer operations.
+            self.capture_errors();
+        }
+        let g = &self.surface.gl;
         let es3 = self.cfg.version == 2;
         let target = if es3 {
             gl::READ_FRAMEBUFFER
@@ -29,8 +58,8 @@ impl Device {
             gl::FRAMEBUFFER_BINDING
         });
         let alignment = self.integer(gl::PACK_ALIGNMENT);
-        // Detach user pack buffers and row offsets for the internal read. Do
-        // not call GetError here: pending errors belong to the script.
+        // Detach user pack buffers and row offsets for the internal read.
+        let top_down;
         unsafe {
             g.BindFramebuffer(target, 0);
             let pack = [
@@ -52,19 +81,23 @@ impl Device {
                 }
             }
             g.PixelStorei(gl::PACK_ALIGNMENT, 1);
-            moli_angle::glReadPixelsRobustANGLE(
-                0,
-                0,
-                w as i32,
-                h as i32,
-                gl::RGBA,
-                gl::UNSIGNED_BYTE,
-                bytes.len() as i32,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                bytes.as_mut_ptr().cast(),
-            );
+            top_down = self.pack_snapshots && self.read_packed_snapshot(&mut bytes);
+            let g = &self.surface.gl;
+            if !top_down {
+                moli_angle::glReadPixelsRobustANGLE(
+                    0,
+                    0,
+                    w as i32,
+                    h as i32,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    bytes.len() as i32,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    bytes.as_mut_ptr().cast(),
+                );
+            }
             g.PixelStorei(gl::PACK_ALIGNMENT, alignment);
             if es3 {
                 for (p, v) in pack.into_iter().zip(params) {
@@ -75,27 +108,91 @@ impl Device {
             }
             g.BindFramebuffer(target, binding as u32);
         }
-        flip_rows(&mut bytes, 4 * w, h);
-        for px in bytes.as_chunks_mut::<4>().0 {
-            if !self.cfg.alpha {
-                px[3] = 255;
-            } else if self.cfg.premultiplied_alpha && px[3] != 255 {
-                let a = u32::from(px[3]);
-                for v in &mut px[..3] {
-                    *v = (u32::from(*v) * 255 + a / 2)
-                        .checked_div(a)
-                        .unwrap_or_default()
-                        .min(255) as u8;
-                }
-            }
+        if !top_down {
+            flip_rows(&mut bytes, 4 * w, h);
         }
-        Value::Bytes(bytes)
+        let pixels = bytes.as_chunks_mut::<4>().0;
+        if !self.cfg.alpha {
+            for px in pixels {
+                px[3] = 255;
+            }
+        } else if self.cfg.premultiplied_alpha {
+            unpremultiply_snapshot(pixels);
+        }
+        bytes
     }
 
-    pub fn discard(&self) {
+    // Reading directly into CPU memory makes Metal decompress the texture
+    // on the CPU. A pixel pack buffer lets ANGLE use a GPU blit instead.
+    fn read_packed_snapshot(&mut self, pixels: &mut [u8]) -> bool {
+        let g = &self.surface.gl;
+        let size = pixels.len() as isize;
+        let stride = self.cfg.width as usize * 4;
+        // SAFETY: the current ES3 context has tight pack state. The snapshot
+        // size is checked by Config::valid_size. ReadPixels uses offset zero
+        // only after the private buffer has been successfully bound and sized.
+        unsafe {
+            if self.snapshot_buffer == 0 {
+                g.GenBuffers(1, &mut self.snapshot_buffer);
+                g.BindBuffer(gl::PIXEL_PACK_BUFFER, self.snapshot_buffer);
+                g.BufferData(gl::PIXEL_PACK_BUFFER, size, null(), gl::STREAM_READ);
+            } else {
+                g.BindBuffer(gl::PIXEL_PACK_BUFFER, self.snapshot_buffer);
+            }
+            let mut copied = false;
+            if g.GetError() == gl::NO_ERROR && self.snapshot_buffer != 0 {
+                g.ReadPixels(
+                    0,
+                    0,
+                    self.cfg.width as i32,
+                    self.cfg.height as i32,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    null_mut(),
+                );
+                if g.GetError() == gl::NO_ERROR {
+                    let data = g.MapBufferRange(gl::PIXEL_PACK_BUFFER, 0, size, gl::MAP_READ_BIT);
+                    if !data.is_null() {
+                        // Copy in display order while the mapping is valid.
+                        let rows = std::slice::from_raw_parts(data.cast::<u8>(), pixels.len());
+                        for (dst, src) in pixels
+                            .chunks_exact_mut(stride)
+                            .zip(rows.rchunks_exact(stride))
+                        {
+                            dst.copy_from_slice(src);
+                        }
+                        copied = g.UnmapBuffer(gl::PIXEL_PACK_BUFFER) != 0;
+                    }
+                }
+            }
+            // Never pass a CPU address to GL as a buffer offset on fallback.
+            g.BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
+            if g.GetError() == gl::NO_ERROR && copied {
+                return true;
+            }
+            self.release_snapshot_buffer();
+            false
+        }
+    }
+
+    // Reuse the allocation until the drawing buffer changes size. Destroying
+    // this unshared context releases all remaining GL resources.
+    pub(super) fn release_snapshot_buffer(&mut self) {
+        if self.snapshot_buffer != 0 {
+            // SAFETY: this context owns the buffer and is current.
+            unsafe { self.surface.gl.DeleteBuffers(1, &self.snapshot_buffer) };
+            self.snapshot_buffer = 0;
+        }
+    }
+
+    // Only presentation discards the drawing buffer. Keep both operations
+    // together so the next script read sees the right contents.
+    pub fn present(&mut self) -> Vec<u8> {
+        let pixels = self.snapshot();
         if !self.cfg.preserve_drawing_buffer {
             self.clear_drawing_buffer();
         }
+        pixels
     }
 
     // Explicitly initialize all samples, including after transferToImageBitmap.
@@ -517,5 +614,27 @@ impl Device {
             }
         }
         Value::Void
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unpremultiply_snapshot;
+
+    #[test]
+    fn snapshot_alpha_preserves_opaque_blocks_and_converts_translucent_edges() {
+        let opaque = [25, 42, 233, 255];
+        let mut pixels = [opaque; 385];
+        pixels[255] = [32, 64, 128, 128];
+        pixels[256] = [255, 51, 37, 0];
+        pixels[384] = [16, 17, 255, 32];
+
+        unpremultiply_snapshot(&mut pixels);
+
+        assert_eq!(pixels[..255], [opaque; 255]);
+        assert_eq!(pixels[255], [64, 128, 255, 128]);
+        assert_eq!(pixels[256], [0, 0, 0, 0]);
+        assert_eq!(pixels[257..384], [opaque; 127]);
+        assert_eq!(pixels[384], [128, 135, 255, 32]);
     }
 }

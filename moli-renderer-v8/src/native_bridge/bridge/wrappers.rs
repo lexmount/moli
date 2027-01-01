@@ -136,12 +136,7 @@ impl NativeDomBridge {
             .instantiate_wrapper(scope, host_ptr, handle, reflector_id);
         if let Some(owner) = native_owner {
             let owner = v8::Local::new(scope, owner);
-            crate::util::set_private_value(
-                scope,
-                wrapper,
-                super::super::helpers::NATIVE_BRIDGE_OWNER_SLOT,
-                owner.into(),
-            );
+            assert!(wrapper.set_internal_field(super::super::WRAPPER_HOST_FIELD, owner.into()));
         }
         if identity == BridgeWrapperIdentity::Canonical {
             self.identity.cache_wrapper(scope, reflector_id, wrapper);

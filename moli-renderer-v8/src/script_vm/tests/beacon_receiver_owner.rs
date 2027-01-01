@@ -35,7 +35,10 @@ fn beacon_receiver_owner_follows_the_navigator_when_methods_are_borrowed() {
         assert_eq!(requests.len(), 1, "{call}");
         assert_eq!(requests[0].document_url.as_str(), expected_owner, "{call}");
         assert_eq!(requests[0].url.as_str(), expected_target, "{call}");
-        assert_eq!(requests[0].request_body.as_deref(), Some("body"));
+        assert_eq!(
+            requests[0].request_body.as_deref(),
+            Some(b"body".as_slice())
+        );
     }
 }
 
@@ -110,7 +113,10 @@ fn beacon_receiver_owner_uses_popup_markers_in_the_shared_realm() {
         assert_eq!(requests.len(), 1, "{call}");
         assert_eq!(requests[0].document_url.as_str(), expected_owner, "{call}");
         assert_eq!(requests[0].url.as_str(), expected_target, "{call}");
-        assert_eq!(requests[0].request_body.as_deref(), Some("popup-body"));
+        assert_eq!(
+            requests[0].request_body.as_deref(),
+            Some(b"popup-body".as_slice())
+        );
     }
 
     let popup_id = vm._context_host.borrow().open_lightweight_popup_ids()[0];
@@ -122,7 +128,7 @@ fn beacon_receiver_owner_uses_popup_markers_in_the_shared_realm() {
         )
         .unwrap();
         let accepted = v8::Script::compile(scope, code, None)
-            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script))
+            .and_then(|script| crate::script_execution::execute_compiled_script(scope, script).ok())
             .map(|value| value.boolean_value(scope));
         crate::native_bridge::restore_active_lightweight_popup_scope(scope, previous);
         assert_eq!(accepted, Some(true));

@@ -1,7 +1,8 @@
 //! Path geometry shared by Canvas 2D contexts and detached Path2D objects.
 
 use moli_layout::{
-    LayoutPoint, LayoutRect, LayoutTransform2D, PaintPath, PaintPathElement, PaintRect,
+    LayoutPoint, LayoutRect, LayoutTransform2D, PaintLineJoin, PaintPath, PaintPathElement,
+    PaintRect, PaintStroke,
 };
 
 /// A Bezier path in the same flat form as a kurbo path: one `MoveTo` starts a
@@ -48,7 +49,7 @@ impl Canvas2dPathState {
             }
         }
         if path.has_subpath {
-            path.move_to(path.current.0, path.current.1);
+            path.move_to_canvas(path.current);
         }
         path
     }
@@ -75,7 +76,10 @@ impl Canvas2dPathState {
         if ![x, y].into_iter().all(f64::is_finite) || !self.transform_is_finite() {
             return;
         }
-        let (x, y) = self.map_point(x, y);
+        self.move_to_canvas(self.map_point(x, y));
+    }
+
+    fn move_to_canvas(&mut self, (x, y): (f64, f64)) {
         self.elements.push(PaintPathElement::MoveTo(point(x, y)));
         self.current = (x, y);
         self.current_subpath_start = (x, y);
@@ -89,12 +93,7 @@ impl Canvas2dPathState {
             return false;
         }
         if self.just_closed {
-            self.elements.push(PaintPathElement::MoveTo(point(
-                self.current.0,
-                self.current.1,
-            )));
-            self.current_subpath_start = self.current;
-            self.just_closed = false;
+            self.move_to_canvas(self.current);
         }
         true
     }
@@ -116,10 +115,10 @@ impl Canvas2dPathState {
         if ![cpx, cpy, x, y].into_iter().all(f64::is_finite) || !self.transform_is_finite() {
             return;
         }
-        if !self.ensure_open_subpath() {
-            self.move_to(cpx, cpy);
-        }
         let (cpx, cpy) = self.map_point(cpx, cpy);
+        if !self.ensure_open_subpath() {
+            self.move_to_canvas((cpx, cpy));
+        }
         let (x, y) = self.map_point(x, y);
         self.elements
             .push(PaintPathElement::QuadTo(point(cpx, cpy), point(x, y)));
@@ -140,10 +139,10 @@ impl Canvas2dPathState {
         {
             return;
         }
-        if !self.ensure_open_subpath() {
-            self.move_to(c1x, c1y);
-        }
         let (c1x, c1y) = self.map_point(c1x, c1y);
+        if !self.ensure_open_subpath() {
+            self.move_to_canvas((c1x, c1y));
+        }
         let (c2x, c2y) = self.map_point(c2x, c2y);
         let (x, y) = self.map_point(x, y);
         self.elements.push(PaintPathElement::CubicTo(
@@ -436,6 +435,37 @@ impl Canvas2dPathState {
         })
     }
 
+    pub(super) fn contains_point(
+        &self,
+        x: f64,
+        y: f64,
+        transform: LayoutTransform2D,
+        fill_rule: moli_svg::SvgFillRule,
+    ) -> bool {
+        let affine = kurbo::Affine::new(transform.coefficients);
+        let map =
+            |point: LayoutPoint| affine * kurbo::Point::new(f64::from(point.x), f64::from(point.y));
+        let path = kurbo::BezPath::from_vec(
+            self.elements
+                .iter()
+                .map(|element| match *element {
+                    PaintPathElement::MoveTo(p) => kurbo::PathEl::MoveTo(map(p)),
+                    PaintPathElement::LineTo(p) => kurbo::PathEl::LineTo(map(p)),
+                    PaintPathElement::QuadTo(a, p) => kurbo::PathEl::QuadTo(map(a), map(p)),
+                    PaintPathElement::CubicTo(a, b, p) => {
+                        kurbo::PathEl::CurveTo(map(a), map(b), map(p))
+                    }
+                    PaintPathElement::Close => kurbo::PathEl::ClosePath,
+                })
+                .collect(),
+        );
+        moli_svg::is_point_in_path_with_rule(
+            &path,
+            moli_svg::SvgGeometryPoint::new(x, y),
+            fill_rule,
+        )
+    }
+
     /// Builds an owned `PaintPath` with conservative local bounds.
     pub(super) fn paint_path(&self) -> PaintPath {
         PaintPath {
@@ -446,6 +476,52 @@ impl Canvas2dPathState {
 
     pub(super) fn is_empty(&self) -> bool {
         self.elements.is_empty()
+    }
+}
+
+pub(super) fn stroke_raster_region(surface: kurbo::Rect, stroke: &PaintStroke) -> kurbo::Rect {
+    // Wrapped textures often repeat a short stroke just beyond the opposite
+    // canvas edge. Clip each subpath before taking the union, but rasterize
+    // the original path once so overlapping strokes share a single mask.
+    let elements = &stroke.path.elements;
+    elements
+        .chunk_by(|_, next| !matches!(next, PaintPathElement::MoveTo(_)))
+        .map(|subpath| {
+            let bounds = if subpath.len() == elements.len() {
+                stroke.path.bounds
+            } else {
+                path_bounds(subpath)
+            };
+            // A single open segment has no joins. One line width also
+            // encloses the corners of a square cap at any angle.
+            let mut outset = f64::from(stroke.width);
+            if stroke.join == PaintLineJoin::Miter && subpath.len() > 2 {
+                outset *= f64::from(stroke.miter_limit.max(1.0));
+            }
+            canvas_raster_region(surface, bounds, outset, stroke.transform)
+        })
+        .filter(|region| !region.is_zero_area())
+        .reduce(|a, b| a.union(b))
+        .unwrap_or(kurbo::Rect::ZERO)
+}
+
+pub(super) fn canvas_raster_region(
+    surface: kurbo::Rect,
+    rect: PaintRect,
+    outset: f64,
+    transform: LayoutTransform2D,
+) -> kurbo::Rect {
+    let bounds = kurbo::Rect::from_origin_size(
+        (f64::from(rect.x), f64::from(rect.y)),
+        (f64::from(rect.width), f64::from(rect.height)),
+    )
+    .inflate(outset, outset);
+    let transformed = kurbo::Affine::new(transform.coefficients).transform_rect_bbox(bounds);
+    if bounds.is_finite() && transformed.is_finite() && transform.is_finite() {
+        // Retain the antialiased fringe and preserve the canvas pixel grid.
+        surface.intersect(transformed.inflate(1.0, 1.0).expand())
+    } else {
+        surface
     }
 }
 
@@ -599,6 +675,36 @@ mod tests {
             PaintPathElement::Close,
         ]);
         assert_eq!(rect, LayoutRect::new(-1.0, 2.0, 6.0, 2.0));
+    }
+
+    #[test]
+    fn wrapped_single_segment_strokes_only_rasterize_the_visible_curve() {
+        use moli_layout::{PaintColor, PaintLineCap};
+
+        let surface = kurbo::Rect::new(0., 0., 1024., 192.);
+        let mut path = Canvas2dPathState::default();
+        for x in [8., 1032.] {
+            path.move_to(x, 0.);
+            path.quadratic_curve_to(x + 8., 10., x + 16., 1.);
+        }
+        let mut stroke = PaintStroke {
+            path: path.paint_path(),
+            color: PaintColor::BLACK,
+            width: 2.,
+            join: PaintLineJoin::Miter,
+            start_cap: PaintLineCap::Round,
+            end_cap: PaintLineCap::Round,
+            miter_limit: 1000.,
+            dash_pattern: vec![],
+            dash_offset: 0.,
+            transform: LayoutTransform2D::translation(4., 64.),
+        };
+        let expected = kurbo::Rect::new(9., 61., 31., 77.);
+        assert_eq!(stroke_raster_region(surface, &stroke), expected);
+        stroke.transform = LayoutTransform2D::translation(4. - 1024., 64.);
+        assert_eq!(stroke_raster_region(surface, &stroke), expected);
+        stroke.transform = LayoutTransform2D::translation(0., 256.);
+        assert!(stroke_raster_region(surface, &stroke).is_zero_area());
     }
 
     #[test]

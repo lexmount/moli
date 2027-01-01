@@ -7,25 +7,19 @@ use crate::native_bridge::{NativeNodeReference, RangeBoundarySide, RangeRecordHa
 use crate::util::{get_private_object, set_private_value};
 use moli_v8_util::private_key;
 
-pub(in crate::context_bootstrap) const RANGE_RECORD_LIFETIME_INTERNAL_FIELD_INDEX: usize = 0;
-pub(in crate::context_bootstrap) const RANGE_RECORD_ID_INTERNAL_FIELD_INDEX: usize = 1;
-pub(in crate::context_bootstrap) const RANGE_WRAPPER_INTERNAL_FIELD_COUNT: usize = 2;
+pub(in crate::context_bootstrap) const RANGE_RECORD_LIFETIME_INTERNAL_FIELD_INDEX: usize = 1;
+pub(in crate::context_bootstrap) const RANGE_RECORD_ID_INTERNAL_FIELD_INDEX: usize = 2;
+pub(in crate::context_bootstrap) const RANGE_WRAPPER_INTERNAL_FIELD_COUNT: usize = 3;
 const RANGE_ATTRIBUTE_CONTAINER_SLOT: &str = "__moliRangeAttributeContainer";
 
-// Constructors read ordinary wrappers before branding is complete. Only native
-// world wrappers and registered native Proxies may use another object's storage.
-pub(super) fn range_backing_object<'s>(
+// Constructors may read storage before branding is complete. Isolated
+// world wrappers keep their range state on the shared owner.
+pub(in crate::context_bootstrap) fn range_backing_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let range = world_wrappers::owner(scope, range);
-    if range.is_proxy() {
-        let target = moli_webapi_declare::web_api_object_target(scope, range)?;
-        crate::web_api_interfaces::AbstractRange::is_instance(scope, target)
-            .then(|| world_wrappers::owner(scope, target))
-    } else {
-        Some(range)
-    }
+    (!range.is_proxy()).then_some(range)
 }
 
 pub(in crate::context_bootstrap) fn range_in_current_world<'s>(
@@ -164,7 +158,12 @@ pub(in crate::context_bootstrap) fn range_boundary_container_object<'s>(
     range: v8::Local<'s, v8::Object>,
     side: RangeBoundarySide,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(native) = native_range_boundary_container_object(scope, range, side) {
+    // Only a live range record can have an Attr boundary. Snapshots can
+    // read their private endpoints without looking for a live container.
+    let Some(handle) = range_native_record_handle(scope, range) else {
+        return static_range_boundary_container_object(scope, range, side);
+    };
+    if let Some(native) = native_range_boundary_container_object(scope, handle, side) {
         return Some(native);
     }
     if let Some(attr) = range_attribute_container(scope, range)
@@ -180,7 +179,10 @@ pub(in crate::context_bootstrap) fn range_boundary_offset<'s>(
     range: v8::Local<'s, v8::Object>,
     side: RangeBoundarySide,
 ) -> f64 {
-    if let Some(native) = native_range_boundary_offset(scope, range, side) {
+    let Some(handle) = range_native_record_handle(scope, range) else {
+        return static_range_boundary_offset(scope, range, side);
+    };
+    if let Some(native) = native_range_boundary_offset(scope, handle, side) {
         return native as f64;
     }
     if range_attribute_container(scope, range).is_some() {
@@ -316,22 +318,20 @@ fn set_range_native_record_handle_storage<'s>(
 
 fn native_range_boundary_container_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    range: v8::Local<'s, v8::Object>,
+    handle: RangeRecordHandle,
     side: RangeBoundarySide,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let handle = range_native_record_handle(scope, range)?;
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     let handle = unsafe { &*host_ptr }.range_record_boundary_container(handle, side)?;
     native_bridge::wrapped_handle_value(scope, host_ptr, handle)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
-fn native_range_boundary_offset<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    range: v8::Local<'s, v8::Object>,
+fn native_range_boundary_offset(
+    scope: &mut v8::PinScope<'_, '_>,
+    handle: RangeRecordHandle,
     side: RangeBoundarySide,
 ) -> Option<u32> {
-    let handle = range_native_record_handle(scope, range)?;
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     unsafe { &mut *host_ptr }.range_record_boundary_offset(handle, side)
 }

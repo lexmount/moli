@@ -128,15 +128,9 @@ pub(super) fn install_navigation_transition<'s>(
 pub(super) fn resolve_navigation_transition_committed<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     navigation: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
 ) {
     if let Some(resolver) = take_navigation_transition_committed_resolver(scope, navigation) {
-        let context = resolver
-            .get_promise(scope)
-            .get_creation_context(scope)
-            .unwrap_or_else(|| scope.get_current_context());
-        let value = entry_wrappers::value_in_realm(scope, value, context);
-        let _ = resolver.resolve(scope, value);
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     }
 }
 
@@ -146,7 +140,7 @@ pub(super) fn reject_navigation_transition_committed<'s>(
     error: v8::Local<'s, v8::Value>,
 ) {
     if let Some(resolver) = take_navigation_transition_committed_resolver(scope, navigation) {
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     }
 }
 
@@ -218,9 +212,9 @@ fn settle_navigation_transition_callback<'s>(
     if let Some(error) = get_private_value(scope, data, NAVIGATION_TRANSITION_SETTLE_ERROR_SLOT)
         .filter(|value| !value.is_undefined())
     {
-        let _ = resolver.reject(scope, error);
+        let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
     } else {
-        let _ = resolver.resolve(scope, v8::undefined(scope).into());
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, v8::undefined(scope).into());
     }
 }
 
@@ -238,8 +232,8 @@ pub(super) fn navigation_transition_matches_resolver<'s>(
 pub(super) fn navigation_current_entry_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     navigation: v8::Local<'s, v8::Object>,
+    owner: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let owner = runtime_window_owner(scope, navigation);
     let entry = super::navigation_entry::navigation_current_entry(scope, owner)?;
     let context = navigation.get_creation_context(scope)?;
     Some(entry_wrappers::in_realm(scope, entry, context).into())
@@ -362,13 +356,13 @@ mod tests {
                     .unwrap()
                     .strict_equals(from.into())
             );
-            resolve_navigation_transition_committed(scope, navigation, from.into());
+            resolve_navigation_transition_committed(scope, navigation);
             let committed = transition
                 .get(scope, v8str(scope, "committed").into())
                 .unwrap();
             let committed = v8::Local::<v8::Promise>::try_from(committed).unwrap();
             assert_eq!(committed.state(), v8::PromiseState::Fulfilled);
-            assert!(committed.result(scope).strict_equals(from.into()));
+            assert!(committed.result(scope).is_undefined());
         }
     }
 }

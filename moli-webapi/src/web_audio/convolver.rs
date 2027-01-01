@@ -8,12 +8,30 @@ const NORMALIZE: &str = "__moliConvolverNormalize";
 const ACQUIRED_CONTENT: &str = "__moliConvolverAcquiredContent";
 const ACQUIRED_NORMALIZE: &str = "__moliConvolverAcquiredNormalize";
 
+#[cfg(feature = "audio-ext")]
+pub(super) fn realtime_filter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    rate: f64,
+) -> dsp::realtime::Processor {
+    // Bound the cost of partitioned convolution on the device thread.
+    let mut budget = (rate * 10.0) as usize;
+    let Some(channels) = web_audio_array_slot(scope, node, ACQUIRED_CONTENT)
+        .and_then(|content| buffer::render_channels(scope, content, &mut budget).ok())
+    else {
+        return dsp::realtime::Processor::Silent;
+    };
+    let normalize = get_private_value(scope, node, ACQUIRED_NORMALIZE)
+        .is_some_and(|value| value.boolean_value(scope));
+    dsp::realtime::Processor::convolver(channels, normalize, rate)
+}
+
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ConvolverNode, enumerable)]
+#[webapi(interface = web_api_interfaces::ConvolverNode, enumerable, signature)]
 struct PrototypeDeclaration {
-    #[webapi(accessor_property, getter = slot_getter, setter = buffer_setter, data = v8str(scope, BUFFER))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = buffer_setter, data = v8str(scope, BUFFER))]
     buffer: (),
-    #[webapi(accessor_property, getter = slot_getter, setter = normalize_setter, data = v8str(scope, NORMALIZE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = normalize_setter, data = v8str(scope, NORMALIZE))]
     normalize: (),
 }
 
@@ -162,11 +180,12 @@ pub fn create<'s>(
 
 fn slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    if let Some(value) = get_private_value(scope, args.this(), &slot) {
+    if let Some(value) = get_private_value(scope, instance.target(), &slot) {
         rv.set(value);
     }
 }
@@ -192,13 +211,14 @@ fn buffer_value<'s>(
 
 fn buffer_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<BufferArgs>(scope, &args) else {
         return;
     };
-    set_buffer(scope, args.this(), parsed.value);
+    set_buffer(scope, instance.target(), parsed.value);
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -210,6 +230,7 @@ struct NormalizeArgs {
 
 fn normalize_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -218,7 +239,7 @@ fn normalize_setter<'s>(
     };
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         NORMALIZE,
         v8::Boolean::new(scope, parsed.value).into(),
     );

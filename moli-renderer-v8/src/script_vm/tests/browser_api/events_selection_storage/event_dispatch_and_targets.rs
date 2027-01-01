@@ -414,7 +414,36 @@ fn dispatch_event_rejects_uninitialized_and_non_event_objects() {
 }
 
 #[test]
-fn constructed_transfer_remains_writable_after_synthetic_event_dispatch() {
+fn drag_event_retains_the_original_transfer_through_dispatch() {
+    let mut vm = new_parsed_test_vm(
+        "https://drag-event-retains-the-original.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const transfer = new DataTransfer();
+  transfer.setData('text/plain', 'first');
+  const event = new DragEvent('dragover', {dataTransfer: transfer, clientX: 7});
+  const log = [];
+  for (const target of [document.body, document.createElement('div')]) {
+    target.addEventListener('dragover', e => {
+      log.push(e.dataTransfer === transfer, e.dataTransfer.getData('text/plain'), e.clientX);
+      e.dataTransfer.setData('text/plain', 'next');
+    });
+    target.dispatchEvent(event);
+  }
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("retain a DragEvent data store across dispatch and redispatch");
+    assert_eq!(result, "true|first|7|true|next|7");
+}
+
+#[test]
+fn adding_a_format_after_synthetic_drop_preserves_existing_items() {
     let mut vm = new_storage_test_vm("https://synthetic-transfer.test/");
     assert_eq!(
         vm.eval(
@@ -422,12 +451,46 @@ fn constructed_transfer_remains_writable_after_synthetic_event_dispatch() {
 const transfer = new DataTransfer();
 const item = transfer.items.add('before', 'text/plain');
 document.dispatchEvent(new DragEvent('drop', {dataTransfer: transfer}));
-transfer.setData('text/plain', 'after');
-JSON.stringify([transfer.getData('text/plain'), transfer.items[0] === item, item.kind, transfer.items.length])
+transfer.setData('text/html', 'after');
+JSON.stringify([transfer.getData('text/html'), transfer.items[0] === item, item.kind, transfer.items.length])
     "#
         )
         .unwrap(),
-        r#"["after",true,"string",1]"#
+        r#"["after",true,"string",2]"#
+    );
+}
+
+#[test]
+fn custom_event_cancellation_survives_redispatch_until_legacy_reinitialization() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-event-cancel-reinit.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = new EventTarget();
+  const event = new CustomEvent('step', { cancelable: true, detail: { count: 0 } });
+  const seen = [];
+  target.addEventListener('step', e => {
+    e.detail.count++;
+    e.preventDefault();
+    try { target.dispatchEvent(e); }
+    catch (error) { seen.push(error.name); }
+  }, { once: true });
+  seen.push(target.dispatchEvent(event), event.currentTarget === null, event.eventPhase);
+  seen.push(event.detail.count, target.dispatchEvent(event));
+  event.initCustomEvent('other', false, false, 'done');
+  seen.push(event.defaultPrevented, event.detail, target.dispatchEvent(event));
+  return seen.join('|');
+})()
+"#,
+        )
+        .expect("track CustomEvent cancellation through redispatch and reinitialization");
+    assert_eq!(
+        result,
+        "InvalidStateError|false|true|0|1|false|false|done|true"
     );
 }
 
@@ -487,6 +550,36 @@ fn create_event_legacy_aliases_create_uninitialized_events() {
         )
         .expect("legacy createEvent alias probe should evaluate");
 
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn beforexrselect_handlers_are_cancelable_and_idl_only() {
+    let mut vm = new_parsed_test_vm(
+        "https://beforexrselect-global-handler.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const host = document.body.appendChild(document.createElement('div'));
+  if ('onbeforexrselect' in host.attachShadow({mode:'open'})) return 'shadow';
+  host.setAttribute('onbeforexrselect', 'this.ranInline = true');
+  host.dispatchEvent(new Event('beforexrselect'));
+  if (host.ranInline || host.onbeforexrselect !== null) return 'source';
+  const seen = [];
+  host.onbeforexrselect = e => { seen.push('node'); e.preventDefault(); };
+  document.onbeforexrselect = e => seen.push(e.defaultPrevented);
+  window.onbeforexrselect = () => seen.push('window');
+  if (host.dispatchEvent(new Event('beforexrselect', {bubbles:true, cancelable:true}))) return 'cancel';
+  host.onbeforexrselect = null;
+  host.dispatchEvent(new Event('beforexrselect'));
+  return seen.join(',') === 'node,true,window' ? 'ok' : seen.join(',');
+})()
+"##,
+        )
+        .expect("install beforexrselect as an IDL event handler");
     assert_eq!(result, "ok");
 }
 
@@ -705,7 +798,7 @@ fn element_prototype_accessors_are_hookable() {
                 otherNull: other.onclick === null,
                 formHandler: form.onsubmit === handler,
                 prototypeError: outcome(() => HTMLElement.prototype.onsubmit),
-                iframePrototypeSrc: HTMLIFrameElement.prototype.src,
+                iframePrototypeSrc: outcome(() => HTMLIFrameElement.prototype.src),
                 iframeSrcValue: originalIframeSrcGet.apply(iframe, []),
                 iframeSrcAttribute: iframe.getAttribute("src"),
                 copiedIframeSrcValue: copiedIframe.src,
@@ -718,7 +811,7 @@ fn element_prototype_accessors_are_hookable() {
 
     assert_eq!(
         result,
-        r#"{"clickGet":"function","clickSet":"function","clickConfigurable":true,"submitGet":"function","submitSet":"function","iframeSrcGet":"function","iframeSrcSet":"function","iframeSrcConfigurable":true,"divHandler":true,"otherNull":true,"formHandler":true,"prototypeError":"TypeError","iframePrototypeSrc":"","iframeSrcValue":"https://element-prototype-accessors.test/child.html","iframeSrcAttribute":"/child.html","copiedIframeSrcValue":"https://element-prototype-accessors.test/copied.html","copiedIframeSrcAttribute":"/copied.html"}"#
+        r#"{"clickGet":"function","clickSet":"function","clickConfigurable":true,"submitGet":"function","submitSet":"function","iframeSrcGet":"function","iframeSrcSet":"function","iframeSrcConfigurable":true,"divHandler":true,"otherNull":true,"formHandler":true,"prototypeError":"TypeError","iframePrototypeSrc":"TypeError","iframeSrcValue":"https://element-prototype-accessors.test/child.html","iframeSrcAttribute":"/child.html","copiedIframeSrcValue":"https://element-prototype-accessors.test/copied.html","copiedIframeSrcAttribute":"/copied.html"}"#
     );
 }
 
@@ -1035,6 +1128,74 @@ fn event_dispatch_internal_flags_are_not_script_writable() {
 }
 
 #[test]
+fn mousewheel_handler_is_distinct_from_wheel_and_accepts_inline_source() {
+    let mut vm = new_parsed_test_vm(
+        "https://mousewheel-global-handler.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const box = document.body.appendChild(document.createElement('div'));
+  box.setAttribute('onmousewheel', 'this.seen = event.type; return false;');
+  if (box.dispatchEvent(new Event('mousewheel', {cancelable:true})) || box.seen !== 'mousewheel') return 'inline';
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  for (const target of [box, svg, document]) {
+    let count = 0;
+    target.onmousewheel = () => ++count;
+    target.dispatchEvent(new Event('wheel'));
+    if (count) return 'wheel';
+    target.dispatchEvent(new Event('mousewheel'));
+    target.onmousewheel = null;
+    target.dispatchEvent(new Event('mousewheel'));
+    if (count !== 1) return 'handler';
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("register mousewheel on document and element handler surfaces");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn toggle_event_source_follows_the_listener_scope_and_subsequent_moves() {
+    let mut vm = new_parsed_test_vm(
+        "https://toggle-event-source-follows-the.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = host.attachShadow({mode: 'closed'});
+  const source = document.createElement('button');
+  const target = document.createElement('p');
+  root.append(source, target);
+  const event = new ToggleEvent('interaction', {source, composed: true, bubbles: true});
+  const seen = [];
+  const observe = e => seen.push(e.source === source ? 'button' : e.source === host ? 'host' : '?');
+  for (const node of [target, root, host, document]) {
+    node.addEventListener('interaction', observe);
+  }
+  target.dispatchEvent(event);
+  observe(event);
+  document.body.append(source);
+  observe(event);
+  root.append(source);
+  observe(event);
+  return seen.join('|');
+})()
+"#,
+        )
+        .expect("retarget ToggleEvent sources across closed shadow boundaries");
+    assert_eq!(result, "button|button|host|host|host|button|host");
+}
+
+#[test]
 fn callable_proxy_event_listener_does_not_require_a_string_function_name() {
     let mut vm = new_storage_test_vm("https://callable-proxy-event-listener.test/");
 
@@ -1060,6 +1221,34 @@ fn callable_proxy_event_listener_does_not_require_a_string_function_name() {
         .expect("callable Proxy listener should register and dispatch");
 
     assert_eq!(result, "function:probe");
+}
+
+#[test]
+fn document_selection_uses_native_window_even_if_default_view_is_shadowed() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-native-document-owner.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const w = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const doc = w.document;
+  const get = Document.prototype.getSelection;
+  let reads = 0;
+  Object.defineProperty(doc, 'defaultView', {get() { ++reads; throw Error('shadow'); }});
+  const selection = get.call(doc);
+  if (!(selection instanceof w.Selection) || selection !== w.getSelection()) return 'realm';
+  if (selection === document.getSelection() || get.call(doc) !== selection) return 'identity';
+  const detached = document.implementation.createHTMLDocument('other');
+  Object.defineProperty(detached, 'defaultView', {value: window});
+  return !reads && get.call(detached) === null ? 'ok' : 'windowless';
+})()
+"##,
+        )
+        .expect("resolve Document.getSelection through its associated window");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -1298,6 +1487,43 @@ fn event_listener_object_identity_uses_dynamic_handle_event_without_hidden_cache
 }
 
 #[test]
+fn search_handler_dispatch_bubbles_from_the_input_to_its_document_and_window() {
+    let mut vm = new_parsed_test_vm(
+        "https://search-event-handler.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const input = document.body.appendChild(document.createElement('input'));
+  input.type = 'search';
+  if (!Object.hasOwn(Element.prototype, 'onsearch') || input.onsearch !== null) return 'element';
+  input.setAttribute('onsearch', 'this.inlineRan = true');
+  input.dispatchEvent(new Event('search'));
+  if (!input.inlineRan) return 'inline';
+  const div = document.createElement('div');
+  div.setAttribute('onsearch', 'this.inlineRan = true');
+  div.dispatchEvent(new Event('search'));
+  if (div.inlineRan) return 'inline on div';
+  const calls = [];
+  for (const [target, label] of [[input,'input'],[document,'document'],[window,'window']]) {
+    target.onsearch = function(e) { if (this === target && e.target === input) calls.push(label); };
+  }
+  input.dispatchEvent(new Event('search', {bubbles: true}));
+  input.onsearch = null;
+  input.dispatchEvent(new Event('search'));
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  if (child.onsearch !== null) return 'child';
+  return calls.join(',') === 'input,document,window' ? 'ok' : calls.join(',');
+})()
+"##,
+        )
+        .expect("register search handlers on elements, documents and windows");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn document_open_retires_window_document_and_descendant_event_callbacks() {
     let mut vm = new_storage_test_vm("https://document-open-event-callbacks.test/");
 
@@ -1328,6 +1554,33 @@ fn document_open_retires_window_document_and_descendant_event_callbacks() {
         .expect("document.open event callback retirement probe should evaluate");
 
     assert_eq!(result, r#"{"calls":[],"windowOnclick":null}"#);
+}
+
+#[test]
+fn document_prerenderingchange_preserves_handler_order_and_ownership() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-prerendering-handler.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const key = 'onprerenderingchange';
+  if (key in window || key in document.body || document[key] !== null) return 'exposure';
+  const calls = [];
+  document[key] = () => calls.push('old');
+  document.addEventListener('prerenderingchange', () => calls.push('listener'));
+  document[key] = function(e) { if (this === document && e.target === this) calls.push('new'); };
+  document.dispatchEvent(new Event('prerenderingchange'));
+  document[key] = null;
+  document.dispatchEvent(new Event('prerenderingchange'));
+  return calls.join(',') === 'new,listener,listener' ? 'ok' : calls.join(',');
+})()
+"##,
+        )
+        .expect("register prerenderingchange handlers on Document");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -1636,6 +1889,7 @@ fn window_at_target_dispatch_takes_separate_listener_snapshots() {
             r#"
 (() => {
   const child = document.body.appendChild(document.createElement("iframe"));
+  const popup = open();
   function exercise(target) {
     const calls = [];
     const record = label => e => calls.push(label + e.eventPhase);
@@ -1658,16 +1912,17 @@ fn window_at_target_dispatch_takes_separate_listener_snapshots() {
     return calls.join(",");
   }
   try {
-    return [window, child.contentWindow].map(exercise).join("|");
+    return [window, child.contentWindow, popup].map(exercise).join("|");
   } finally {
     child.remove();
+    popup.close();
   }
 })()
 "#,
         )
-        .expect("top-level and child windows should dispatch at the target");
+        .expect("top-level, child and popup windows should dispatch at the target");
     let expected = "capture2,bubble2,new2,stop2,peer2,peer2,once2";
-    assert_eq!(result, [expected; 2].join("|"));
+    assert_eq!(result, [expected; 3].join("|"));
 }
 
 #[tokio::test]
@@ -1854,6 +2109,39 @@ fn selection_endpoints_follow_associated_live_range_mutations() {
 }
 
 #[test]
+fn iframe_src_rejects_non_frames_before_url_conversion_across_realms() {
+    let mut vm = new_parsed_test_vm(
+        "https://iframe-src-declared-receiver.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const w = frame.contentWindow;
+  const prototype = w.HTMLIFrameElement.prototype;
+  const {get, set} = Object.getOwnPropertyDescriptor(prototype, 'src');
+  let converted = 0;
+  const value = {toString() { ++converted; return '/child'; }};
+  for (const bad of [prototype, Object.create(prototype), document.createElement('div')]) {
+    for (const fn of [get, set]) {
+      try { fn.call(bad, value); return 'accepted'; }
+      catch (e) { if (!(e instanceof w.TypeError)) throw e; }
+    }
+  }
+  if (converted !== 0) return 'converted';
+  const valid = document.createElement('iframe');
+  set.call(valid, value);
+  return converted === 1 && get.call(valid).endsWith('/child') ? 'ok' : 'valid';
+})()
+"##,
+        )
+        .expect("validate iframe src before converting the assigned URL");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_tracks_associated_range_document_across_realms() {
     let mut vm = new_storage_test_vm("https://selection-range-owner.test/");
     assert_eq!(
@@ -1863,6 +2151,35 @@ fn selection_tracks_associated_range_document_across_realms() {
         .expect("associated Range mutations should update their owning Selection"),
         ""
     );
+}
+
+#[test]
+fn empty_selection_get_composed_ranges_observes_dictionary_side_effects() {
+    let mut vm = new_parsed_test_vm(
+        "https://composed-ranges-empty-conversion.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const s = getSelection();
+  s.removeAllRanges();
+  const thrown = {};
+  let reads = 0;
+  const options = {get shadowRoots(){ ++reads; throw thrown; }};
+  try { s.getComposedRanges(options); return 'missing error'; } catch (e) { if (e !== thrown) throw e; }
+  try { Selection.prototype.getComposedRanges.call({}, options); return 'brand'; }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+  if (reads !== 1 || s.rangeCount) return 'reads';
+  const text = document.body.appendChild(document.createTextNode('abc'));
+  const result = s.getComposedRanges({get shadowRoots(){ s.collapse(text, 2); return []; }});
+  return result.length === 1 && result[0].startContainer === text && result[0].startOffset === 2 ? 'ok' : 'snapshot';
+})()
+"##,
+        )
+        .expect("convert getComposedRanges options before checking for ranges");
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -1912,6 +2229,41 @@ fn standalone_event_targets_invoke_capture_before_bubble() {
 }
 
 #[test]
+fn legacy_before_clipboard_handlers_cancel_dispatch_and_support_content_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://before-clipboard-handlers.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const element = document.body.appendChild(document.createElement('div'));
+  for (const type of ['beforecopy', 'beforecut', 'beforepaste']) {
+    const key = 'on' + type;
+    if (!Object.hasOwn(Element.prototype, key) || key in window) return 'owner';
+    for (const target of [element, document]) {
+      let calls = 0;
+      target[key] = function(e) { if (this === target && e.type === type) ++calls; return false; };
+      if (target.dispatchEvent(new Event(type, {cancelable:true})) || calls !== 1) return 'cancel';
+      target[key] = null;
+      target.dispatchEvent(new Event(type));
+      if (calls !== 1) return 'clear';
+    }
+    element.setAttribute(key, 'this.lastType = event.type');
+    element.dispatchEvent(new Event(type));
+    if (element.lastType !== type) return 'inline';
+    element.removeAttribute(key);
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose legacy beforecopy, beforecut and beforepaste handlers");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn sparse_dispatch_observes_late_listeners_and_keeps_paths_private() {
     let mut vm = new_storage_test_vm("https://sparse-dispatch.test/");
     let result = vm
@@ -1951,6 +2303,35 @@ fn sparse_dispatch_observes_late_listeners_and_keeps_paths_private() {
 }
 
 #[test]
+fn document_webkit_visibility_aliases_observe_the_receiver_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-prefixed-visibility.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const detached = document.implementation.createHTMLDocument('offline');
+  for (const key of ['hidden', 'visibilityState']) {
+    const alias = 'webkit' + key[0].toUpperCase() + key.slice(1);
+    const d = Object.getOwnPropertyDescriptor(Document.prototype, alias);
+    if (!d || !d.enumerable || d.set !== undefined) return 'descriptor';
+    for (const doc of [document, frame.contentDocument, detached]) {
+      if (d.get.call(doc) !== doc[key] || doc[alias] !== doc[key]) return alias;
+    }
+    try { d.get.call(frame); return 'receiver'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("expose WebKit visibility aliases on Document");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn sparse_dispatch_recomputes_visibility_across_a_closed_shadow_root() {
     let mut vm = new_storage_test_vm("https://sparse-shadow-path.test/");
     let result = vm
@@ -1974,4 +2355,171 @@ fn sparse_dispatch_recomputes_visibility_across_a_closed_shadow_root() {
         )
         .unwrap();
     assert_eq!(result, "2:main:main|2:button:button|2:main:main");
+}
+
+#[test]
+fn redispatch_after_an_empty_target_resets_only_transient_event_state() {
+    let mut vm = new_storage_test_vm("https://event-redispatch.test/");
+    let result = vm
+        .eval(
+            r#"
+    (() => {
+      function check(target) {
+        const event = new Event("probe", {cancelable:true});
+        const done = () => event.target === target && event.srcElement === target &&
+            event.currentTarget === null && event.eventPhase === 0 &&
+            !event.cancelBubble && event.composedPath().length === 0;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        target.addEventListener("other", () => { throw new Error("wrong event"); });
+        if (target.dispatchEvent(event) || !event.defaultPrevented || !done()) return "empty";
+        event.initEvent("probe", true, true);
+        const log = [];
+        target.addEventListener("probe", e => {
+          const path = e.composedPath();
+          log.push(path.length === 1 && path[0] === target && e.eventPhase === 2);
+          try { target.dispatchEvent(e); } catch (error) { log.push(error.name); }
+          e.preventDefault();
+          log.push(e.defaultPrevented);
+          target.addEventListener("probe", later => {
+            log.push(later === e && later.currentTarget === target);
+            later.preventDefault();
+          }, {once:true});
+        }, {capture:true, once:true, passive:true});
+        if (target.dispatchEvent(event) || !done()) return "listener";
+        event.initEvent("probe", false, true);
+        if (!target.dispatchEvent(event) || !done()) return "after";
+        return log.join(",");
+      }
+      return [check(new EventTarget()), check(document.createElement("p"))].join("|");
+    })()
+    "#,
+        )
+        .expect("reuse on a previously empty event target");
+    assert_eq!(
+        result,
+        "true,InvalidStateError,false,true|true,InvalidStateError,false,true"
+    );
+}
+
+#[test]
+fn light_tree_dispatch_keeps_original_path_during_nested_shadow_dispatch() {
+    let mut vm = new_storage_test_vm("https://event-light-path.test/");
+    let result = vm
+        .eval(
+            r#"
+    (() => {
+      const root = document.createElement("main");
+      const nodes = [root];
+      for (let i = 0; i < 48; ++i)
+        nodes.push(nodes.at(-1).appendChild(document.createElement("div")));
+      const target = nodes.at(-1);
+      const host = document.createElement("section");
+      const outer = new Event("outer", {bubbles: true, composed: true});
+      const log = [];
+      function observe(owner) {
+        const path = outer.composedPath();
+        log.push(outer.currentTarget === owner && outer.target === target &&
+          path.length === nodes.length && path.every((node, i) => node === nodes.at(-i-1))
+          ? outer.eventPhase : "bad");
+        path.length = 0;
+      }
+      root.addEventListener("outer", () => {
+        const shadow = host.attachShadow({mode: "closed"});
+        shadow.appendChild(target);
+        nodes[15].remove();
+        nodes[15].addEventListener("outer", () => observe(nodes[15]));
+        target.addEventListener("outer", () => observe(target));
+        host.addEventListener("inner", inner => {
+          log.push(inner.target === host && inner.composedPath()[0] === host);
+          observe(root);
+        });
+        target.dispatchEvent(new Event("inner", {bubbles: true, composed: true}));
+      }, {capture: true});
+      root.addEventListener("outer", () => observe(root));
+      target.dispatchEvent(outer);
+      log.push(outer.target === target, outer.currentTarget === null, outer.composedPath().length);
+      return log.join(",");
+    })()
+    "#,
+        )
+        .expect("preserve the light tree path across changes to tree scopes");
+    assert_eq!(result, "true,1,2,3,3,true,true,0");
+}
+
+#[test]
+fn bubbling_starts_at_lazy_handlers_and_observes_new_listeners() {
+    let mut vm = new_parsed_test_vm(
+        "https://event-inline-path.test/",
+        r#"<body><main onclick="this.logged = event.eventPhase"><div><span></span></div></main>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+    (() => {
+      const root = document.createElement("section");
+      const clone = root.appendChild(document.querySelector("main").cloneNode(true));
+      const target = clone.firstChild.firstChild;
+      const log = [];
+      target.dispatchEvent(new Event("click", {bubbles: true}));
+      log.push(clone.logged);
+      clone.addEventListener("probe", event => {
+        log.push(event.eventPhase);
+        root.addEventListener("probe", later => log.push(later.currentTarget === root));
+      });
+      target.dispatchEvent(new Event("probe", {bubbles: true}));
+      return log.join(",");
+    })()
+    "#,
+        )
+        .expect("invoke a cloned inline handler and dynamically registered ancestors");
+    assert_eq!(result, "3,3,true");
+}
+
+#[test]
+fn light_tree_dispatch_keeps_original_wrappers_during_adoption() {
+    let mut vm = new_parsed_test_vm("https://event-adopt-path.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+    (() => {
+      const frame = document.body.appendChild(document.createElement("iframe"));
+      const root = document.createElement("main");
+      const parent = root.appendChild(document.createElement("div"));
+      const target = parent.appendChild(document.createElement("button"));
+      const log = [];
+      const observe = function(e) {
+        const path = e.composedPath();
+        log.push(e.target === target && e.currentTarget === this &&
+          path.length === 3 && path[0] === target && path[1] === parent && path[2] === root
+          ? e.eventPhase : "bad");
+      };
+      root.addEventListener("test", () => {
+        frame.contentDocument.adoptNode(parent);
+        log.push(target.ownerDocument === frame.contentDocument);
+      }, true);
+      target.addEventListener("test", observe);
+      parent.addEventListener("test", observe);
+      root.addEventListener("test", observe);
+      const event = new Event("test", {bubbles: true});
+      target.dispatchEvent(event);
+      log.push(event.target === target);
+      return log.join(",");
+    })()
+    "#,
+        )
+        .expect("preserve targets after adoption into a different window");
+    assert_eq!(result, "true,2,3,3,true");
+}
+
+#[test]
+fn selection_shadow_direction_and_composed_boundaries_follow_native_mutations() {
+    let mut vm = new_storage_test_vm("https://selection-shadow-state.test/");
+    assert_eq!(
+        vm.eval(include_str!(
+            "../../../../../tests/fixtures/selection-shadow-state.js"
+        ))
+        .expect("shadow selections should retain their composed state"),
+        ""
+    );
 }

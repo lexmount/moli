@@ -112,6 +112,7 @@ pub(crate) struct StyloStyleEnvironment {
     reduced_transparency: StyloStyleReducedPreference,
     contrast: StyloStyleContrastPreference,
     forced_colors: StyloStyleForcedColors,
+    inverted_colors: bool,
     preferred_text_scale_percent: Option<u16>,
     print_media_size: Option<[u32; 2]>,
 }
@@ -192,6 +193,7 @@ impl StyloStyleEnvironment {
                 Some("none") | None => StyloStyleForcedColors::None,
                 Some(_) => StyloStyleForcedColors::None,
             },
+            inverted_colors: overrides.inverted_colors.as_deref() == Some("inverted"),
             preferred_text_scale_percent: overrides.os_text_scale_percent,
             print_media_size: None,
         }
@@ -249,6 +251,13 @@ impl StyloStyleEnvironment {
         }
     }
 
+    pub(crate) fn page_uses_dark_scheme(self) -> bool {
+        let schemes = self.stylo_page_color_schemes();
+        schemes.contains(ColorSchemeFlags::DARK)
+            && (!schemes.contains(ColorSchemeFlags::LIGHT)
+                || self.color_scheme == StyloStyleColorScheme::Dark)
+    }
+
     pub(super) fn stylo_page_color_schemes(self) -> ColorSchemeFlags {
         ColorSchemeFlags::from_bits_retain(self.page_color_scheme_bits)
     }
@@ -268,6 +277,7 @@ impl StyloStyleEnvironment {
                 StyloStyleForcedColors::None => ForcedColors::None,
                 StyloStyleForcedColors::Active => ForcedColors::Active,
             },
+            inverted_colors: self.inverted_colors,
         }
     }
 }

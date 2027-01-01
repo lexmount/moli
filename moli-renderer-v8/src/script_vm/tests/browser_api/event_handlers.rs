@@ -4,6 +4,29 @@ mod compilation;
 mod popup;
 
 #[test]
+fn listener_names_preserve_latin1_and_unpaired_utf16_code_units() {
+    let mut vm = new_storage_test_vm("https://listener-names.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const target = new EventTarget();
+          const names = ['tick', 'caf\xe9', 'x\0y', '\ud800', '\udc00', '\ufffd', '字'];
+          const seen = [];
+          const handler = e => seen.push(names.indexOf(e.type));
+          for (const name of names) target.addEventListener(name, handler);
+          for (const name of names) target.dispatchEvent(new Event(name));
+          for (const i of [1, 3]) target.removeEventListener({toString: () => names[i]}, handler);
+          for (const name of names) target.dispatchEvent(new Event(name));
+          return seen.join();
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "0,1,2,3,4,5,6,0,2,4,5,6");
+}
+
+#[test]
 fn native_mouse_event_coordinate_accessors() {
     let mut vm = new_storage_test_vm("https://event-accessors.test/");
     let result = vm
@@ -20,6 +43,45 @@ fn native_mouse_event_coordinate_accessors() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn popup_window_content_handlers_obey_the_popup_csp_without_blocking_idl_handlers() {
+    let mut vm = new_storage_test_vm("https://popup-window-content-csp.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const w = open();
+  try {
+    const trace = w.__trace = [];
+    const meta = w.document.createElement('meta');
+    meta.httpEquiv = 'Content-Security-Policy';
+    meta.content = "script-src-attr 'none'";
+    w.document.head.appendChild(meta);
+    w.addEventListener('resize', () => trace.push('before'));
+    w.document.body.setAttribute('onresize', `__trace.push('blocked');`);
+    w.addEventListener('resize', () => trace.push('after'));
+    const blocked = w.onresize === null;
+    w.dispatchEvent(new Event('resize'));
+    w.onresize = () => trace.push('IDL');
+    w.dispatchEvent(new Event('resize'));
+    const body = document.createElement('body');
+    body.setAttribute('onresize', 'return 7');
+    const openerAllowed = typeof window.onresize === 'function' && window.onresize() === 7;
+    window.onresize = null;
+    return JSON.stringify({blocked, openerAllowed, trace});
+  } finally { w.close(); }
+})()
+"#,
+        )
+        .expect("popup content handler CSP should be document scoped");
+    assert_eq!(
+        result,
+        // CSP blocks the attribute change before activation. A later IDL
+        // handler therefore registers after both existing listeners.
+        r#"{"blocked":true,"openerAllowed":true,"trace":["before","after","before","after","IDL"]}"#
+    );
 }
 
 #[test]
@@ -201,6 +263,136 @@ fn parser_merging_body_attributes_registers_only_new_handlers_in_order() {
 }
 
 #[test]
+fn child_frameset_event_handler_property_reflects_on_its_window() {
+    let mut vm = new_parsed_test_vm(
+        "https://child-frameset-window-handler.test/",
+        "<!doctype html><iframe id='child'></iframe>",
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const frame = document.getElementById("child");
+  const childWindow = frame.contentWindow;
+  const childDocument = frame.contentDocument;
+  const frameset = childDocument.createElement("frameset");
+  childDocument.documentElement.replaceChild(frameset, childDocument.body);
+  const errorCalls = [];
+  const errorHandler = function (...args) {
+    errorCalls.push([
+      args.length,
+      this === childWindow,
+      args[0],
+      args[1],
+      args[2],
+      args[3],
+      args[4]
+    ]);
+    return true;
+  };
+  frameset.onerror = errorHandler;
+  const reflectedErrorHandler =
+    frameset.onerror === errorHandler && childWindow.onerror === errorHandler;
+  const error = new ErrorEvent("error", {
+    bubbles: true,
+    cancelable: true,
+    message: "message",
+    filename: "source",
+    lineno: 3,
+    colno: 4,
+    error: "reason"
+  });
+  frameset.dispatchEvent(error);
+
+  const ordinaryCalls = [];
+  const ordinaryHandler = function (...args) {
+    ordinaryCalls.push([args.length, this === childWindow, args[0].type]);
+    return true;
+  };
+  frameset.onerror = ordinaryHandler;
+  const reflectedOrdinaryHandler =
+    frameset.onerror === ordinaryHandler && childWindow.onerror === ordinaryHandler;
+  const ordinary = new Event("error", { bubbles: true, cancelable: true });
+  frameset.dispatchEvent(ordinary);
+
+  return JSON.stringify({
+    reflectedErrorHandler,
+    reflectedOrdinaryHandler,
+    mainWindowUntouched: window.onerror === null,
+    errorCalls,
+    errorDefaultPrevented: error.defaultPrevented,
+    ordinaryCalls,
+    ordinaryDefaultPrevented: ordinary.defaultPrevented
+  });
+})()
+"#,
+        )
+        .expect("child frameset Window event handler probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"reflectedErrorHandler":true,"reflectedOrdinaryHandler":true,"mainWindowUntouched":true,"errorCalls":[[5,true,"message","source",3,4,"reason"]],"errorDefaultPrevented":true,"ordinaryCalls":[[1,true,"error"]],"ordinaryDefaultPrevented":false}"#,
+    );
+}
+
+#[test]
+fn window_reflecting_handlers_share_listener_registration_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://window-event-handler-order.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  globalThis.__bodyErrorOrder = [];
+  window.addEventListener("error", () => __bodyErrorOrder.push("ONE"));
+  document.body.setAttribute("onerror", "__bodyErrorOrder.push('TWO'); return true");
+  window.addEventListener("error", () => __bodyErrorOrder.push("THREE"));
+  window.dispatchEvent(new ErrorEvent("error"));
+
+  globalThis.__bodyLoadOrder = [];
+  window.addEventListener("load", () => __bodyLoadOrder.push("ONE"));
+  document.body.setAttribute("onload", "__bodyLoadOrder.push('TWO')");
+  window.addEventListener("load", () => __bodyLoadOrder.push("THREE"));
+  window.dispatchEvent(new Event("load"));
+
+  globalThis.__bodyMessageErrorOrder = [];
+  window.addEventListener("messageerror", () => __bodyMessageErrorOrder.push("ONE"));
+  document.body.setAttribute(
+    "onmessageerror",
+    "__bodyMessageErrorOrder.push('TWO')"
+  );
+  window.addEventListener("messageerror", () => __bodyMessageErrorOrder.push("THREE"));
+  window.dispatchEvent(new Event("messageerror"));
+
+  const rejectionOrder = [];
+  window.addEventListener("unhandledrejection", () => rejectionOrder.push("ONE"));
+  window.onunhandledrejection = () => rejectionOrder.push("TWO");
+  window.addEventListener("unhandledrejection", () => rejectionOrder.push("THREE"));
+  const promise = Promise.resolve();
+  window.dispatchEvent(new PromiseRejectionEvent("unhandledrejection", { promise }));
+
+  return JSON.stringify({
+    bodyError: __bodyErrorOrder,
+    bodyLoad: __bodyLoadOrder,
+    bodyMessageError: __bodyMessageErrorOrder,
+    rejection: rejectionOrder
+  });
+})()
+"#,
+        )
+        .expect("window-reflecting event handler ordering probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"bodyError":["ONE","TWO","THREE"],"bodyLoad":["ONE","TWO","THREE"],"bodyMessageError":["ONE","TWO","THREE"],"rejection":["ONE","TWO","THREE"]}"#,
+    );
+}
+
+#[test]
 fn parser_inserted_frameset_window_event_handlers_reflect_on_window() {
     let mut vm = new_storage_test_vm("https://parser-frameset-window-handlers.test/");
 
@@ -301,6 +493,18 @@ fn window_event_handler_accessors_keep_realm_local_identity_and_descriptors() {
     const keys = Object.getOwnPropertyNames(win);
     if (!(keys.indexOf("onabort") < keys.indexOf("onclick") &&
           keys.indexOf("onclick") < keys.indexOf("onwheel"))) return "handler order";
+    for (const [owner, name] of [
+      [win.Document, "onvisibilitychange"],
+      [win.HTMLElement, "oncontentvisibilityautostatechange"],
+      [win.SVGElement, "onclick"],
+      [win.ShadowRoot, "onslotchange"],
+    ]) {
+      const {get, set} = Object.getOwnPropertyDescriptor(owner.prototype, name);
+      if (get.name !== "get " + name || set.name !== "set " + name ||
+          get.length !== 0 || set.length !== 1 ||
+          Object.getPrototypeOf(get) !== win.Function.prototype ||
+          Object.getPrototypeOf(set) !== win.Function.prototype) return name + ": prototype";
+    }
   }
   for (const name of ["onclick", "ondevicemotion", "ondeviceorientation",
                       "ondeviceorientationabsolute", "onpointerrawupdate"]) {
@@ -564,3 +768,158 @@ fn gamepad_handler_replacement_retains_position_until_removed() {
 }
 
 mod child_window;
+
+#[test]
+fn inline_event_handlers_retain_listener_registration_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-event-handler-order.test/",
+        "<!doctype html><html><head></head><body><div id=parsed onclick=\"this.order.push('HANDLER')\"></div></body></html>",
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const invalidForced = [];
+  const forced = document.createElement("div");
+  forced.order = invalidForced;
+  forced.addEventListener("click", () => invalidForced.push("ONE"));
+  forced.setAttribute("onclick", "window.open(");
+  forced.addEventListener("click", () => invalidForced.push("THREE"));
+  void forced.onclick;
+  forced.setAttribute("onclick", "this.order.push('TWO')");
+  forced.dispatchEvent(new Event("click"));
+
+  const invalidDispatched = [];
+  const dispatched = document.createElement("div");
+  dispatched.order = invalidDispatched;
+  dispatched.addEventListener("click", () => invalidDispatched.push("ONE"));
+  dispatched.setAttribute("onclick", "window.open(");
+  dispatched.addEventListener("click", () => invalidDispatched.push("THREE"));
+  dispatched.dispatchEvent(new Event("click"));
+  dispatched.setAttribute("onclick", "this.order.push('TWO')");
+  dispatched.dispatchEvent(new Event("click"));
+
+  const property = [];
+  const propertyTarget = document.createElement("div");
+  propertyTarget.addEventListener("click", () => property.push("ONE"));
+  propertyTarget.onclick = () => property.push("OLD");
+  propertyTarget.addEventListener("click", () => property.push("THREE"));
+  propertyTarget.onclick = () => property.push("TWO");
+  propertyTarget.dispatchEvent(new Event("click"));
+  const propertyReplacement = property.splice(0);
+  propertyTarget.onclick = null;
+  propertyTarget.onclick = () => property.push("RE-ADDED");
+  propertyTarget.dispatchEvent(new Event("click"));
+
+  const removedAttribute = [];
+  const attributeTarget = document.createElement("div");
+  attributeTarget.order = removedAttribute;
+  attributeTarget.addEventListener("click", () => removedAttribute.push("ONE"));
+  attributeTarget.setAttribute("onclick", "this.order.push('OLD')");
+  attributeTarget.addEventListener("click", () => removedAttribute.push("THREE"));
+  attributeTarget.removeAttribute("onclick");
+  attributeTarget.setAttribute("onclick", "this.order.push('RE-ADDED')");
+  attributeTarget.dispatchEvent(new Event("click"));
+
+  const capture = [];
+  const captureTarget = document.createElement("div");
+  captureTarget.onclick = () => capture.push("HANDLER");
+  captureTarget.addEventListener("click", event => {
+    capture.push("CAPTURE");
+    event.stopPropagation();
+  }, true);
+  captureTarget.addEventListener("click", () => capture.push("CAPTURE-2"), true);
+  captureTarget.addEventListener("click", () => capture.push("THREE"));
+  captureTarget.dispatchEvent(new Event("click"));
+
+  const parsed = [];
+  const parsedTarget = document.getElementById("parsed");
+  parsedTarget.order = parsed;
+  parsedTarget.addEventListener("click", () => parsed.push("LISTENER"));
+  parsedTarget.dispatchEvent(new Event("click"));
+
+  const bubbling = [];
+  const parent = document.createElement("div");
+  const child = parent.appendChild(document.createElement("span"));
+  parent.order = bubbling;
+  parent.addEventListener("click", () => bubbling.push("ONE"));
+  parent.setAttribute("onclick", "this.order.push('TWO')");
+  parent.addEventListener("click", () => bubbling.push("THREE"));
+  child.dispatchEvent(new Event("click", { bubbles: true }));
+
+  return JSON.stringify({
+    invalidForced,
+    invalidDispatched,
+    propertyReplacement,
+    propertyReadded: property,
+    removedAttribute,
+    capture,
+    parsed,
+    bubbling
+  });
+})()
+"#,
+        )
+        .expect("inline event handler ordering probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"invalidForced":["ONE","TWO","THREE"],"invalidDispatched":["ONE","THREE","ONE","TWO","THREE"],"propertyReplacement":["ONE","TWO","THREE"],"propertyReadded":["ONE","THREE","RE-ADDED"],"removedAttribute":["ONE","THREE","RE-ADDED"],"capture":["CAPTURE","CAPTURE-2"],"parsed":["HANDLER","LISTENER"],"bubbling":["ONE","TWO","THREE"]}"#,
+    );
+}
+
+#[test]
+fn window_document_and_shadow_handlers_share_listener_registration_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://event-handler-owner-order.test/",
+        "<!doctype html><html><head></head><body></body></html>",
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const windowOrder = [];
+  window.addEventListener("message", () => windowOrder.push("ONE"));
+  window.onmessage = () => windowOrder.push("TWO");
+  window.addEventListener("message", () => windowOrder.push("THREE"));
+  window.dispatchEvent(new MessageEvent("message"));
+
+  const documentOrder = {};
+  for (const type of ["readystatechange", "visibilitychange"]) {
+    const order = documentOrder[type] = [];
+    document.addEventListener(type, () => order.push("ONE"));
+    document[`on${type}`] = () => order.push("TWO");
+    document.addEventListener(type, () => order.push("THREE"));
+    document.dispatchEvent(new Event(type));
+  }
+
+  const shadowOrder = [];
+  const shadow = document.createElement("div").attachShadow({ mode: "open" });
+  shadow.addEventListener("slotchange", () => shadowOrder.push("ONE"));
+  shadow.onslotchange = () => shadowOrder.push("TWO");
+  shadow.addEventListener("slotchange", () => shadowOrder.push("THREE"));
+  shadow.dispatchEvent(new Event("slotchange"));
+
+  let customExpandoCalled = false;
+  const customTarget = document.createElement("div");
+  customTarget.onmolicustom = () => { customExpandoCalled = true; };
+  customTarget.dispatchEvent(new Event("molicustom"));
+
+  return JSON.stringify({
+    window: windowOrder,
+    document: documentOrder,
+    shadow: shadowOrder,
+    customExpandoCalled
+  });
+})()
+"#,
+        )
+        .expect("event handler owner ordering probe should evaluate");
+
+    assert_eq!(
+        result,
+        r#"{"window":["ONE","TWO","THREE"],"document":{"readystatechange":["ONE","TWO","THREE"],"visibilitychange":["ONE","TWO","THREE"]},"shadow":["ONE","TWO","THREE"],"customExpandoCalled":false}"#,
+    );
+}

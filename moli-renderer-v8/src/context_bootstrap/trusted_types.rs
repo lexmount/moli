@@ -19,7 +19,6 @@ pub(crate) use realm_state::trusted_types_factory_getter;
 #[cfg(test)]
 pub(crate) use realm_state::trusted_types_lazy_state_materialized;
 
-const TRUSTED_TYPE_POLICY_PROTOTYPE_SLOT: &str = "__moliTrustedTypePolicyPrototype";
 const TRUSTED_TYPE_POLICY_CONSTRUCTOR_SLOT: &str = "__moliTrustedTypePolicyConstructor";
 const TRUSTED_TYPES_POLICY_NAME_SLOT: &str = "__moliTrustedTypesPolicyName";
 const TRUSTED_TYPES_DEFAULT_POLICY_SLOT: &str = "__moliTrustedTypesDefaultPolicy";
@@ -40,6 +39,7 @@ struct TrustedTypesFactoryDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::TrustedTypePolicy,
+    signature,
     constructor = "illegal",
     constructor_length = 0,
     readonly_prototype,
@@ -81,8 +81,6 @@ struct TrustedTypePolicyInterfaceDeclaration {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::TrustedTypePolicy)]
 struct TrustedTypePolicyObjectDeclaration<'scope> {
-    #[webapi(prototype)]
-    prototype: v8::Local<'scope, v8::Object>,
     #[webapi(slot = TRUSTED_TYPES_POLICY_NAME_SLOT)]
     name: v8::Local<'scope, v8::String>,
 }
@@ -517,16 +515,13 @@ fn trusted_types_create_policy_callback<'s>(
     }
 
     let policy_name = v8_string(scope, &name).unwrap_or_else(|| v8::String::empty(scope));
-    let global = scope.get_current_context().global(scope);
-    let prototype = get_private_value(scope, global, TRUSTED_TYPE_POLICY_PROTOTYPE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .expect("the policy prototype must be captured when the factory materializes");
-    let policy = TrustedTypePolicyObjectDeclaration {
-        prototype,
-        name: policy_name,
-    }
-    .bind(scope)
-    .expect("TrustedTypePolicy declaration should bind");
+    let policy = realm_state::policy_template(scope)
+        .instance_template(scope)
+        .new_instance(scope)
+        .expect("TrustedTypePolicy instance");
+    TrustedTypePolicyObjectDeclaration::new(policy_name)
+        .initialize(scope, policy)
+        .expect("TrustedTypePolicy declaration should initialize");
     install_policy_callbacks(scope, policy, callbacks);
 
     if name == "default" {
@@ -570,10 +565,6 @@ fn trusted_type_policy_create_callback<'s>(
         return;
     };
     let policy = args.this();
-    if !web_api_interfaces::TrustedTypePolicy::is_instance(scope, policy) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(input) = webidl::required_argument::<webidl::DomString16>(
         scope,
         &args,
@@ -703,7 +694,9 @@ fn throw_eval_error(scope: &mut v8::PinScope<'_, '_>, message: &str) {
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
     {
         let message = v8_string(scope, message).unwrap_or_else(|| v8::String::empty(scope));
-        if let Some(error) = constructor.new_instance(scope, &[message.into()]) {
+        if let Ok(error) =
+            moli_v8_util::js::pending::construct(scope, constructor, &[message.into()])
+        {
             scope.throw_exception(error.into());
             return;
         }
@@ -717,10 +710,6 @@ fn trusted_type_policy_name_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::TrustedTypePolicy::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(name) = get_private_value(scope, args.this(), TRUSTED_TYPES_POLICY_NAME_SLOT) else {
         throw_type_error(scope, "Illegal invocation");
         return;

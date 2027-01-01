@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn html_constructors_inherit_from_their_realms_public_interface_objects() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://html-interface-chain.test/");
+    let failures = vm
+        .eval(
+            r#"
+(() => {
+  const failures = [];
+  const frame = document.createElement("iframe");
+  document.body.appendChild(frame);
+  const other = frame.contentWindow;
+  const parent = HTMLElement;
+  const childParent = other.HTMLElement;
+  if (parent === childParent) failures.push("shared HTMLElement");
+  for (const [id, w, base] of [["main", window, parent], ["frame", other, childParent]]) {
+    const video = w.HTMLVideoElement;
+    const media = w.HTMLMediaElement;
+    if (Object.getPrototypeOf(video) !== media || Object.getPrototypeOf(media) !== base)
+      failures.push(id + " media chain");
+    if (Object.getPrototypeOf(video.prototype) !== media.prototype
+        || Object.getPrototypeOf(media.prototype) !== base.prototype)
+      failures.push(id + " instance chain");
+    if (Object.getPrototypeOf(base) !== w.Element || base.prototype.constructor !== base)
+      failures.push(id + " HTMLElement chain");
+    Object.defineProperty(w, "HTMLElement", {
+      configurable: true,
+      get() { throw new Error("author global getter"); },
+    });
+    base.prototype.constructor = null;
+    const button = w.HTMLButtonElement;
+    if (Object.getPrototypeOf(button) !== base || button.prototype.constructor !== button)
+      failures.push(id + " lazy constructor");
+    const element = w.document.createElement("button");
+    if (Object.getPrototypeOf(element) !== button.prototype || !(element instanceof base))
+      failures.push(id + " button instance");
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("linking a lazy interface should not read the global binding");
+    assert_eq!(failures, "[]");
+}
+
+#[test]
 fn html_element_construction_ignores_replaced_public_reflect() {
     let mut vm = new_storage_html_test_vm("https://html-constructor-reflect-intrinsic.test/");
     assert_eq!(vm.eval(r#"(() => {
@@ -98,4 +142,35 @@ fn illegal_document_constructor_errors_identify_the_requested_interface() {
         )
         .unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn html_constructor_trap_uses_the_native_target_before_reading_new_target_prototype() {
+    let mut vm = new_storage_html_test_vm("https://html-constructor-name.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        let reads = 0;
+        const fake = new Proxy(function () {}, {
+            get(target, key) { if (key === 'prototype') reads++; return Reflect.get(target, key); }
+        });
+        for (const realm of [window, child]) {
+            for (const name of ['HTMLDivElement', 'HTMLSpanElement', 'HTMLButtonElement']) {
+                const ctor = realm[name];
+                Object.defineProperty(ctor, 'name', { get() { reads++; throw Error('name'); } });
+                try {
+                    Reflect.construct(ctor, [], fake);
+                    throw Error('accepted unregistered constructor');
+                } catch (e) {
+                    if (!(e instanceof realm.TypeError) || !e.message.includes(name)) throw e;
+                }
+            }
+        }
+        return reads;
+    })()"#
+        )
+        .unwrap(),
+        "0"
+    );
 }

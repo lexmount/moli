@@ -14,28 +14,31 @@ use moli_webapi::resize_observer_entry::{
 };
 use moli_webapi_declare::WebApiObject;
 pub(crate) use realtime::{broadcast_realtime_resize_observer, gather_realtime_resize_observers};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 use webidl::WebIdlDictionarySerialize;
 
-const RESIZE_OBSERVER_QUEUE_SLOT: &str = "__moliResizeObserverQueue";
-const RESIZE_OBSERVER_REGISTRY_SLOT: &str = "__moliResizeObservers";
-
-#[derive(Default, WebApiObject)]
-#[webapi(plain)]
-struct ResizeObserverRuntimeQueuesDeclaration {
-    #[webapi(slot = RESIZE_OBSERVER_QUEUE_SLOT, init = "array")]
-    resize_observer_queue: (),
-    #[webapi(slot = RESIZE_OBSERVER_REGISTRY_SLOT, init = "array")]
-    resize_observer_registry: (),
+// Only Realms with microtask-based delivery allocate this set. A cancelled
+// observation consumes its original turn without retaining a JS object.
+#[derive(Default)]
+struct PendingResizeObservers {
+    ids: RefCell<BTreeSet<CallbackRegistrationId>>,
 }
 
-pub(in crate::context_bootstrap) fn initialize_resize_observer_runtime_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
-) -> anyhow::Result<()> {
-    ResizeObserverRuntimeQueuesDeclaration::default()
-        .initialize(scope, global)
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    Ok(())
+impl PendingResizeObservers {
+    fn for_realm(context: v8::Local<'_, v8::Context>) -> Rc<Self> {
+        context.get_slot::<Self>().unwrap_or_else(|| {
+            let queue = Rc::new(Self::default());
+            context.set_slot(Rc::clone(&queue));
+            queue
+        })
+    }
+
+    fn schedule(&self, scope: &mut v8::PinScope<'_, '_>, id: CallbackRegistrationId) {
+        // Keep one microtask per pending ID. Promise jobs may run between them.
+        if self.ids.borrow_mut().insert(id) {
+            schedule_scope_callback(scope, resize_observer_flush_callback, None);
+        }
+    }
 }
 
 #[derive(WebApiObject)]
@@ -53,8 +56,6 @@ struct ResizeObserverObjectDeclaration<'s> {
     targets: (),
     #[webapi(slot = RESIZE_OBSERVER_PENDING_TARGETS_SLOT, init = "array")]
     pending_targets: (),
-    #[webapi(slot = RESIZE_OBSERVER_SCHEDULED_SLOT, init = false)]
-    scheduled: (),
 }
 
 #[derive(WebApiObject)]
@@ -143,17 +144,18 @@ pub(super) fn resize_observer_constructor_callback<'s>(
 
 pub(super) fn resize_observer_observe_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<ResizeObserverObserveArgs>(scope, &args) else {
         return;
     };
-    let Some(targets) = resize_observer_targets(scope, args.this()) else {
+    let Some(targets) = resize_observer_targets(scope, instance.target()) else {
         rv.set_undefined();
         return;
     };
-    let observer = args.this();
+    let observer = instance.target();
     let target = parsed.target;
     let observed_box = parsed.options.observed_box;
     rv.set_undefined();
@@ -179,18 +181,31 @@ pub(super) fn resize_observer_observe_callback<'s>(
     }
     let record = build_observed_record(scope, target, observed_box);
     let _ = targets.set_index(scope, targets.length(), record.into());
-    if realtime::activate_if_realtime(scope, observer) {
+    let Some(context) = observer.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let Some(host) = context_host_ptr_from_global_bridge(scope) else {
+        return;
+    };
+    let host = unsafe { &*host };
+    let Some(id) = resize_observer_callback_id(scope, observer) else {
+        return;
+    };
+    if !crate::observer_runtime::activate_resize_observer(scope, host, id, observer)
+        || host.layout_policy().is_realtime()
+    {
         return;
     }
     if let Some(pending) = resize_observer_pending_targets(scope, observer) {
         let _ = pending.set_index(scope, pending.length(), record.into());
     }
-    push_object_to_global_registry(scope, RESIZE_OBSERVER_REGISTRY_SLOT, observer);
-    queue_resize_observer_delivery(scope, observer);
+    PendingResizeObservers::for_realm(context).schedule(scope, id);
 }
 
 pub(super) fn resize_observer_unobserve_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -198,19 +213,19 @@ pub(super) fn resize_observer_unobserve_callback<'s>(
         return;
     };
     let target = parsed.target.into();
-    let Some(targets) = resize_observer_targets(scope, args.this()) else {
+    let Some(targets) = resize_observer_targets(scope, instance.target()) else {
         rv.set_undefined();
         return;
     };
     let next = without_target(scope, targets, target);
-    set_resize_observer_targets(scope, args.this(), next);
-    let next_pending = match resize_observer_pending_targets(scope, args.this()) {
+    set_resize_observer_targets(scope, instance.target(), next);
+    let next_pending = match resize_observer_pending_targets(scope, instance.target()) {
         Some(pending) => without_target(scope, pending, target),
         None => v8::Array::new(scope, 0),
     };
-    set_resize_observer_pending_targets(scope, args.this(), next_pending);
+    set_resize_observer_pending_targets(scope, instance.target(), next_pending);
     if next.length() == 0 {
-        remove_resize_observer_from_registry(scope, args.this());
+        remove_resize_observer_from_registry(scope, instance.target());
     }
     rv.set_undefined();
 }
@@ -233,20 +248,22 @@ fn without_target<'s>(
 
 pub(super) fn resize_observer_disconnect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let targets = v8::Array::new(scope, 0);
-    set_resize_observer_targets(scope, args.this(), targets);
+    set_resize_observer_targets(scope, instance.target(), targets);
     let pending_targets = v8::Array::new(scope, 0);
-    set_resize_observer_pending_targets(scope, args.this(), pending_targets);
-    remove_resize_observer_from_registry(scope, args.this());
+    set_resize_observer_pending_targets(scope, instance.target(), pending_targets);
+    remove_resize_observer_from_registry(scope, instance.target());
     rv.set_undefined();
 }
 
 pub(super) fn resize_observer_take_records_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     if realtime::is_enabled(scope) {
@@ -256,7 +273,7 @@ pub(super) fn resize_observer_take_records_callback<'s>(
         rv.set(v8::Array::new(scope, 0).into());
         return;
     }
-    let Some(pending_targets) = resize_observer_pending_targets(scope, args.this()) else {
+    let Some(pending_targets) = resize_observer_pending_targets(scope, instance.target()) else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
     };
@@ -268,7 +285,7 @@ pub(super) fn resize_observer_take_records_callback<'s>(
         }
     };
     let pending_targets = v8::Array::new(scope, 0);
-    set_resize_observer_pending_targets(scope, args.this(), pending_targets);
+    set_resize_observer_pending_targets(scope, instance.target(), pending_targets);
     rv.set(entries.into());
 }
 
@@ -277,11 +294,19 @@ fn resize_observer_flush_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(observer) = pop_first_object_from_global_queue(scope, RESIZE_OBSERVER_QUEUE_SLOT)
+    let Some(id) = scope
+        .get_current_context()
+        .get_slot::<PendingResizeObservers>()
+        .and_then(|pending| pending.ids.borrow_mut().pop_first())
     else {
         return;
     };
-    set_resize_observer_scheduled(scope, observer, false);
+    let Some(common) = CommonRuntimeState::from_scope(scope) else {
+        return;
+    };
+    let Some(observer) = common.callbacks.active_resize_observer(scope, id) else {
+        return;
+    };
     let Some(pending_targets) = resize_observer_pending_targets(scope, observer) else {
         return;
     };
@@ -289,9 +314,6 @@ fn resize_observer_flush_callback<'s>(
         return;
     }
     let Some(callback_residence) = resize_observer_callback_residence(scope, observer) else {
-        return;
-    };
-    let Some(common) = CommonRuntimeState::from_scope(scope) else {
         return;
     };
     let Some(callback) = common.callbacks.prepare(
@@ -750,72 +772,16 @@ fn resize_observer_callback_residence<'s>(
     ))
 }
 
-fn resize_observer_scheduled<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    observer: v8::Local<'s, v8::Object>,
-) -> bool {
-    resize_observer_slot_value(scope, observer, RESIZE_OBSERVER_SCHEDULED_SLOT)
-        .is_some_and(|value| value.boolean_value(scope))
-}
-
-fn set_resize_observer_scheduled(
-    scope: &mut v8::PinScope<'_, '_>,
-    observer: v8::Local<'_, v8::Object>,
-    scheduled: bool,
-) {
-    let value = v8::Boolean::new(scope, scheduled);
-    set_resize_observer_slot_value(
-        scope,
-        observer,
-        RESIZE_OBSERVER_SCHEDULED_SLOT,
-        value.into(),
-    );
-}
-
-fn queue_resize_observer_delivery<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    observer: v8::Local<'s, v8::Object>,
-) {
-    if realtime::is_enabled(scope) {
-        return;
-    }
-    if resize_observer_scheduled(scope, observer) {
-        return;
-    }
-    let Some(callback_id) = resize_observer_callback_id(scope, observer) else {
-        return;
-    };
+pub(crate) fn queue_resize_observer_checks(scope: &mut v8::PinScope<'_, '_>) {
     let Some(common) = CommonRuntimeState::from_scope(scope) else {
         return;
     };
-    if !common.callbacks.is_current(
-        scope,
-        callback_id,
-        observer,
-        CallbackRegistrationKind::ResizeObserver,
-    ) {
-        let pending_targets = v8::Array::new(scope, 0);
-        set_resize_observer_pending_targets(scope, observer, pending_targets);
+    let observers = common.callbacks.resize_observers_for_realm(scope);
+    if observers.is_empty() {
         return;
     }
-    set_resize_observer_scheduled(scope, observer, true);
-    push_object_to_global_queue(scope, RESIZE_OBSERVER_QUEUE_SLOT, observer);
-    schedule_scope_callback(scope, resize_observer_flush_callback, None);
-}
-
-pub(crate) fn queue_resize_observer_checks(scope: &mut v8::PinScope<'_, '_>) {
-    if realtime::is_enabled(scope) {
-        // The source commit requested native RO work before observer effects.
-        return;
-    }
-    let Some(registry) = global_queue_array(scope, RESIZE_OBSERVER_REGISTRY_SLOT) else {
-        return;
-    };
-    let observers = (0..registry.length())
-        .filter_map(|index| registry.get_index(scope, index))
-        .filter_map(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        .collect::<Vec<_>>();
-    for observer in observers {
+    let queue = PendingResizeObservers::for_realm(scope.get_current_context());
+    for (id, observer) in observers {
         let Some(targets) = resize_observer_targets(scope, observer) else {
             continue;
         };
@@ -836,7 +802,7 @@ pub(crate) fn queue_resize_observer_checks(scope: &mut v8::PinScope<'_, '_>) {
             }
         }
         set_resize_observer_pending_targets(scope, observer, pending);
-        queue_resize_observer_delivery(scope, observer);
+        queue.schedule(scope, id);
     }
 }
 
@@ -844,24 +810,15 @@ fn remove_resize_observer_from_registry<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     observer: v8::Local<'s, v8::Object>,
 ) {
-    if realtime::deactivate_if_realtime(scope, observer) {
-        return;
-    }
-    let Some(registry) = global_queue_array(scope, RESIZE_OBSERVER_REGISTRY_SLOT) else {
+    let Some(context) = observer.get_creation_context(scope) else {
         return;
     };
-    let next = v8::Array::new(scope, 0);
-    for index in 0..registry.length() {
-        let Some(candidate) = registry.get_index(scope, index) else {
-            continue;
-        };
-        if candidate.strict_equals(observer.into()) {
-            continue;
-        }
-        let _ = next.set_index(scope, next.length(), candidate);
+    let scope = &mut v8::ContextScope::new(scope, context);
+    if let Some(id) = resize_observer_callback_id(scope, observer)
+        && let Some(host) = context_host_ptr_from_global_bridge(scope)
+    {
+        crate::observer_runtime::deactivate_resize_observer(unsafe { &*host }, id);
     }
-    let global = scope.get_current_context().global(scope);
-    set_private_value(scope, global, RESIZE_OBSERVER_REGISTRY_SLOT, next.into());
 }
 
 fn resize_observer_slot_value<'s>(

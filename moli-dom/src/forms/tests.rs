@@ -41,6 +41,19 @@ fn custom_validation_message_normalizes_to_lf() {
 }
 
 #[test]
+fn submission_normalization_handles_adjacent_cr_and_is_idempotent() {
+    for (raw, expected) in [
+        ("\r\r\n", "\r\n\r\n"),
+        ("a\n\rb\r", "a\r\n\r\nb\r\n"),
+        ("😄\r\n界\n", "😄\r\n界\r\n"),
+        ("a\u{2028}b", "a\u{2028}b"),
+    ] {
+        assert_eq!(normalize_form_submission_newlines(raw), expected);
+        assert_eq!(normalize_form_submission_newlines(expected), expected);
+    }
+}
+
+#[test]
 fn form_submission_newlines_normalize_to_crlf() {
     assert_eq!(
         normalize_form_submission_newlines("a\r\nb\rc\nd"),
@@ -79,6 +92,21 @@ fn integer_prefix_parsers_follow_html_attribute_rules() {
     );
     assert_eq!(parse_non_negative_length_attribute("12\u{b}"), Some(12));
     assert_eq!(parse_non_negative_length_attribute("+\t12"), None);
+}
+
+#[test]
+fn hard_wrap_width_uses_the_positive_html_prefix_and_rejects_overflow() {
+    let wrap =
+        |cols| apply_textarea_wrapping_transformation("abcd\nefg".into(), Some("hard"), Some(cols));
+    assert_eq!(wrap(" \t+2cols"), "ab\ncd\nef\ng");
+    assert_eq!(
+        parse_positive_integer_prefix("2147483647cols"),
+        Some(i32::MAX as u32)
+    );
+    for invalid in ["-0", "+0", "-2", "++2", "2147483648cols", "\u{a0}2"] {
+        assert_eq!(wrap(invalid), "abcd\nefg", "{invalid}");
+        assert_eq!(parse_positive_integer_prefix(invalid), None, "{invalid}");
+    }
 }
 
 #[test]
@@ -450,6 +478,28 @@ fn meter_values_share_html_numeric_clamping_and_gauge_region_rules() {
             gauge_region: MeterGaugeRegion::Optimum,
         }
     );
+}
+
+#[test]
+fn decimal_step_alignment_preserves_fraction_scale_and_long_zero_prefixes() {
+    for (value, step, base, mismatch) in [
+        ("-0.003", "1e-3", "0", false),
+        (
+            "00000000000000000000000000000000000000000000000000003.25",
+            ".5",
+            ".25",
+            false,
+        ),
+        ("3.2E+1", "3", "-1", false),
+        ("3.201E1", "3", "-1", true),
+        (".0002", "0.0003", "-.0001", false),
+    ] {
+        assert_eq!(
+            number_step_mismatch(value, Some(step), Some(base), None),
+            Some(mismatch),
+            "{value}"
+        );
+    }
 }
 
 #[test]

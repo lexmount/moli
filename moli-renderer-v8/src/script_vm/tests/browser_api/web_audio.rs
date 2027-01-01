@@ -29,6 +29,28 @@ fn audio_param_cancellation_preserves_unscheduled_and_curve_state() {
 }
 
 #[test]
+fn borrowed_context_listeners_and_panners_share_only_the_owner_graph() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const audio = new OfflineAudioContext(2, 128, 48000);
+        const other = new OfflineAudioContext(2, 128, 48000);
+        const audioProto = Object.getPrototypeOf(audio);
+        const otherProto = Object.getPrototypeOf(other);
+        const listener = Reflect.get(audioProto, 'listener', audio);
+        if (listener !== audio.listener || other.listener !== Reflect.get(otherProto, 'listener', other) || listener === other.listener) return 'owner';
+        const panner = audioProto.createPanner.call(audio);
+        if (panner.context !== audio) return 'panner';
+        listener.setPosition(2, 3, 4);
+        panner.setPosition(9, 8, 7);
+        if (audio.listener.positionX.value !== 2 || other.listener.positionX.value !== 0) return 'listener';
+        if (panner.positionX.value !== 9) return 'source';
+        panner.connect(audio.destination);
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn web_audio_listener_parameters_are_owned_by_the_context_and_follow_legacy_setters() {
     let mut vm = new_storage_html_test_vm("https://audio-listener.test/");
     let result = vm.eval(r#"
@@ -128,6 +150,61 @@ fn web_audio_listener_validates_receivers_and_all_arguments_before_mutation() {
 }
 
 #[test]
+fn borrowed_filter_factories_preserve_the_context_nyquist_limit() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const audio = new OfflineAudioContext(1, 128, 48000);
+        const proto = Object.getPrototypeOf(audio);
+        const biquad = proto.createBiquadFilter.call(audio);
+        const iir = proto.createIIRFilter.call(audio, [1], [1]);
+        if (biquad.context !== audio || iir.context !== audio) return 'owner';
+        for (const node of [biquad, iir]) {
+            const magnitude = new Float32Array(2);
+            node.getFrequencyResponse(new Float32Array([23000, 25000]), magnitude, new Float32Array(2));
+            if (!Number.isFinite(magnitude[0]) || !Number.isNaN(magnitude[1])) return 'rate';
+        }
+        biquad.connect(iir);
+        iir.connect(audio.destination);
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn borrowed_audio_filters_use_target_coefficients_and_context() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const biquad = ctx.createBiquadFilter();
+        const iir = ctx.createIIRFilter([0.5, 0.25], [1, -0.25]);
+        const proto = Object.getPrototypeOf(biquad);
+        Reflect.set(proto, 'type', 'highpass', biquad);
+        if (biquad.type !== 'highpass' || Reflect.get(proto, 'frequency', biquad) !== biquad.frequency) return 'biquad';
+        function response(node, method) {
+            const mag = new Float32Array(3);
+            const phase = new Float32Array(3);
+            method.call(node, new Float32Array([50, 5000, 25000]), mag, phase);
+            if (!Number.isFinite(mag[0]) || !Number.isNaN(mag[2])) throw Error('sample range');
+            return [mag, phase].join();
+        }
+        for (const node of [biquad, iir]) {
+            const method = node.getFrequencyResponse;
+            const expected = response(node, method);
+            Object.setPrototypeOf(node, null);
+            if (response(node, method) !== expected) return 'coefficients';
+        }
+        try {
+            BiquadFilterNode.prototype.getFrequencyResponse.call(iir, null, null, null);
+            return 'incompatible receiver';
+        } catch (error) {
+            if (!(error instanceof TypeError)) throw error;
+        }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn web_audio_factories_are_shared_by_realtime_and_offline_contexts() {
     let mut vm = new_storage_test_vm("https://audio-factories.test/");
     let result = vm
@@ -159,6 +236,102 @@ fn web_audio_factories_are_shared_by_realtime_and_offline_contexts() {
         result,
         r#"[[true,true,false,false,0,"OscillatorNode","OscillatorNode",true],[true,true,false,false,0,"AnalyserNode","AnalyserNode",true],[true,true,false,false,0,"DynamicsCompressorNode","DynamicsCompressorNode",true],[true,true,false,false,0,"BiquadFilterNode","BiquadFilterNode",true]]"#
     );
+}
+
+#[test]
+fn borrowed_level_processing_factories_keep_connections_in_one_graph() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const audio = new OfflineAudioContext(1, 128, 44100);
+        const proto = Object.getPrototypeOf(audio);
+        const gain = proto.createGain.call(audio);
+        const compressor = proto.createDynamicsCompressor.call(audio);
+        const analyser = proto.createAnalyser.call(audio);
+        if ([gain, compressor, analyser].some(node => node.context !== audio)) return 'owner';
+        audio.createConstantSource().connect(gain);
+        gain.connect(compressor);
+        compressor.connect(analyser);
+        analyser.connect(audio.destination);
+        const foreign = new OfflineAudioContext(1, 128, 44100);
+        try { analyser.connect(foreign.destination); return 'foreign'; }
+        catch (e) { if (e.name !== 'InvalidAccessError') throw e; }
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn web_audio_realtime_latency_hint_converts_before_render_size() {
+    let mut vm = new_storage_test_vm("https://audio-latency.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const order = [];
+            new AudioContext({
+                get latencyHint() {
+                    order.push('latency');
+                    return {[Symbol.toPrimitive](kind) { order.push(kind); return 'balanced'; }};
+                },
+                get renderSizeHint() { order.push('size'); return 256; },
+                get sampleRate() { order.push('rate'); return 48000; },
+            });
+            if (order.join() !== 'latency,string,size,rate') return 'conversion order';
+            for (const latencyHint of [undefined, 'interactive', 'playback', 0, 0.01]) {
+                const context = new AudioContext({latencyHint});
+                if (context.baseLatency !== 128 / context.sampleRate) return 'output latency';
+            }
+            for (const latencyHint of ['other', '0.01', NaN, Infinity, new Number(1)]) {
+                try {
+                    new AudioContext({latencyHint, get renderSizeHint() { throw Error('late read'); }});
+                    return 'accepted ' + latencyHint;
+                } catch (error) {
+                    if (!(error instanceof TypeError)) throw error;
+                }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn web_audio_realtime_render_size_uses_the_context_rate_and_webidl_conversion() {
+    let mut vm = new_storage_test_vm("https://audio-render-size.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const order = [];
+            const audio = new AudioContext({
+                get renderSizeHint() { order.push('hint'); return 18000.9; },
+                get sampleRate() { order.push('rate'); return 3000; },
+            });
+            if (order.join() !== 'hint,rate' || audio.renderQuantumSize !== 18000) return 'conversion';
+            Object.defineProperties(audio, {
+                renderQuantumSize: { value: 1 },
+                sampleRate: { value: 1 },
+            });
+            if (audio.baseLatency !== 6) return 'native quantum duration';
+            for (const hint of [undefined, 'default', 'hardware', {toString: () => 'default'}]) {
+                const context = new AudioContext({renderSizeHint: hint});
+                if (context.renderQuantumSize !== 128) return 'default quantum';
+            }
+            for (const [hint, name] of [
+                [0, 'NotSupportedError'], [18001, 'NotSupportedError'], [-1, 'NotSupportedError'],
+                ['128', 'TypeError'], [new Number(128), 'TypeError'],
+            ]) {
+                try {
+                    new AudioContext({sampleRate: 3000, renderSizeHint: hint});
+                    return 'accepted ' + hint;
+                } catch (error) {
+                    if (error.name !== name) throw error;
+                }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -194,6 +367,59 @@ fn web_audio_analyser_data_methods_are_shared_on_the_prototype() {
         result,
         r#"[["function",true,false,true,true,1,true],["function",true,false,true,true,1,true],["function",true,false,true,true,1,true],["function",true,false,true,true,1,true]]"#
     );
+}
+
+#[test]
+fn borrowed_convolver_and_shaper_factories_preserve_the_graph() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const audio = new OfflineAudioContext(1, 64, 44100);
+        const proto = Object.getPrototypeOf(audio);
+        const convolver = proto.createConvolver.call(audio);
+        const shaper = proto.createWaveShaper.call(audio);
+        if (convolver.context !== audio || shaper.context !== audio) return 'graph';
+        const impulse = audio.createBuffer(1, 16, 44100);
+        convolver.buffer = impulse;
+        shaper.curve = new Float32Array([-1, 0, 1]);
+        if (convolver.buffer !== impulse || shaper.curve[2] !== 1) return 'data';
+        if (proto.createConvolver.call(audio).buffer !== null || proto.createWaveShaper.call(audio).curve !== null) return 'fresh';
+        convolver.connect(shaper);
+        shaper.connect(audio.destination);
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn borrowed_wave_shaper_shares_curve_state_but_not_array_copies() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const shaper = ctx.createWaveShaper();
+        const proto = Object.getPrototypeOf(shaper);
+        const input = new Float32Array([-1, 0, 1]);
+        try { Reflect.set(proto, 'curve', new Float32Array(1), shaper); return 'short'; }
+        catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        Reflect.set(proto, 'curve', input, shaper);
+        input[0] = 0;
+        const copy = Reflect.get(proto, 'curve', shaper);
+        copy[1] = 1;
+        if (shaper.curve.join() !== '-1,0,1') return 'copy';
+        shaper.oversample = '2x';
+        if (Reflect.get(proto, 'oversample', shaper) !== '2x') return 'read';
+        Reflect.set(proto, 'oversample', '4x', shaper);
+        if (shaper.oversample !== '4x') return 'write';
+        try { Reflect.set(proto, 'curve', new Float32Array(2), shaper); return 'second curve'; }
+        catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+        Reflect.set(proto, 'curve', null, shaper);
+        if (shaper.curve !== null) return 'clear';
+        return 'ok';
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -280,6 +506,32 @@ fn web_audio_analyser_constructor_validates_the_complete_options() {
   return 'ok';
 })()
 "#).expect("AnalyserNode should initialize through its public constructor");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn borrowed_analyser_uses_target_fft_size_and_sample_bounds() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const analyser = ctx.createAnalyser();
+        const proto = Object.getPrototypeOf(analyser);
+        Reflect.set(proto, 'fftSize', 32, analyser);
+        Reflect.set(proto, 'minDecibels', -80, analyser);
+        analyser.maxDecibels = -20;
+        if (analyser.fftSize !== 32 || Reflect.get(proto, 'frequencyBinCount', analyser) !== 16 ||
+            analyser.minDecibels !== -80 || Reflect.get(proto, 'maxDecibels', analyser) !== -20) return 'configuration';
+        for (const [method, Type, length] of [
+            ['getByteFrequencyData', Uint8Array, 16], ['getFloatFrequencyData', Float32Array, 16],
+            ['getByteTimeDomainData', Uint8Array, 32], ['getFloatTimeDomainData', Float32Array, 32]
+        ]) {
+            const output = new Type(length + 1).fill(17);
+            proto[method].call(analyser, output);
+            if (output[length - 1] === 17 || output[length] !== 17) return method;
+        }
+        return 'ok';
+    })()"#)
+        .unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -613,6 +865,35 @@ globalThis.offlineGainResult = "pending";
     )
     .expect("offline gain should render at both automation rates");
     assert_eq!(vm.eval("offlineGainResult").unwrap(), "true");
+}
+
+#[test]
+fn offline_audio_param_publication_preserves_limits_and_newer_writes() {
+    let mut vm = new_storage_test_vm("https://audio-publication.test/");
+    vm.exec(
+        r#"
+        globalThis.published = [];
+        for (const [i, value] of [9000, -9000, 9000].entries()) {
+            const context = new OfflineAudioContext(1, 384, 8192);
+            const oscillator = context.createOscillator();
+            const p = oscillator.frequency;
+            p.value = -value;
+            const initial = p.value;
+            p.setValueAtTime(value, 128 / 8192);
+            oscillator.connect(context.destination);
+            oscillator.start();
+            const promise = context.startRendering();
+            if (i === 2) p.value = 123;
+            promise.then(() => { published[i] = [initial, p.value]; });
+        }
+    "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(published)").unwrap(),
+        "[[-4096,4096],[4096,-4096],[-4096,123]]"
+    );
 }
 
 #[test]
@@ -1228,4 +1509,32 @@ fn biquad_response_uses_the_rendered_filter_controls() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn audio_context_close_rejects_invalid_receivers() {
+    let mut vm =
+        new_storage_html_test_vm("https://audio-context-close-rejects-invalid-receivers.test/");
+    let result = vm
+        .evaluate_expression_payload_with_await(
+            r#"
+(async () => {
+    const context = new AudioContext();
+    const close = AudioContext.prototype.close;
+    const invalid = close.call(Object.create(context));
+    if (!(invalid instanceof Promise) ||
+        !await invalid.then(() => false, error => error instanceof TypeError)) {
+        return "receiver";
+    }
+    if (context.state === "closed") return "closed by forged receiver";
+    await close.call(context);
+    if (context.state !== "closed") return "still open";
+    return "ok";
+})()
+"#,
+            true,
+            false,
+        )
+        .unwrap();
+    assert_eq!(result["value"], "ok");
 }

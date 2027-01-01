@@ -35,7 +35,7 @@ struct DomQuadJsonDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMQuad)]
+#[webapi(interface = web_api_interfaces::DOMQuad, signature)]
 struct DomQuadPrototypeDeclaration {
     #[webapi(
         accessor_property,

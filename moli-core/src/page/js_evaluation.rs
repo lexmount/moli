@@ -94,20 +94,17 @@ impl Page {
         self.finish_evaluate_runtime_expression(pending.wait().await?)
     }
 
+    /// Await the expression and capture its value in the original document.
+    /// Follow pending navigation before returning that value to the caller.
     pub async fn evaluate_runtime_expression_by_value_async(
         &mut self,
         expression: &str,
     ) -> Result<serde_json::Value> {
-        let command = RendererPageCommand::EvaluateExpressionByValue {
-            expression: expression.to_owned(),
-        };
-        let reply = self.dispatch_page_command_async(command).await?;
-        expect_page_reply!(
-            reply,
-            "evaluate expression by value page command",
-            "a runtime evaluation result reply",
-            RendererPageReply::RuntimeEvaluationResult(result) => Ok(result.into_protocol_payload()),
-        )
+        let pending =
+            self.start_full_page_command(RendererPageCommand::EvaluateExpressionByValue {
+                expression: expression.to_owned(),
+            })?;
+        self.finish_evaluate_runtime_expression(pending.wait().await?)
     }
 
     pub async fn evaluate_runtime_expression_in_execution_context_with_await_async(

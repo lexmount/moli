@@ -1,9 +1,7 @@
 use super::super::{BridgeHandle, PageScriptHost, ReflectorId, bridge_handle_from_object};
 use super::NativeDomBridge;
 use crate::{
-    document_runtime::DomHandle,
-    dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-    util::{get_private_object, serialize_v8_array},
+    document_runtime::DomHandle, dom_parser::paired_foreign_node, util::serialize_v8_array,
 };
 
 /// Returns the canonical JavaScript identity exposed for a native node.
@@ -51,12 +49,6 @@ pub(crate) fn wrapped_handle_value_for_receiver<'s>(
     handle: DomHandle,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let receiver = v8::Local::new(scope, receiver);
-    let receiver =
-        if receiver.is_proxy() && crate::web_api_interfaces::Node::is_instance(scope, receiver) {
-            crate::native_bridge::document::canonical_detached_node_object(scope, receiver)?
-        } else {
-            receiver
-        };
     let context = receiver.get_creation_context(scope)?;
     if context == scope.get_current_context() {
         return wrapped_handle_value(scope, runtime_ptr, handle);
@@ -76,7 +68,7 @@ pub(crate) fn wrapped_handle_value<'s>(
             .native_bridge_mut()
             .wrap_handle(scope, runtime_ptr, handle)?
     };
-    if let Some(foreign) = get_private_object(scope, live, DOM_PARSER_FOREIGN_NODE_SLOT) {
+    if let Some(foreign) = paired_foreign_node(scope, live) {
         return Some(foreign.into());
     }
     let detached_owner = unsafe { &*runtime_ptr }
@@ -123,8 +115,24 @@ pub(crate) fn runtime_ptr_from_object(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
 ) -> std::result::Result<*mut PageScriptHost, String> {
+    // Internal command bridges are not platform objects.
+    host_at(scope, object, 0)
+}
+
+pub(crate) fn wrapper_runtime_ptr(
+    scope: &mut v8::PinScope<'_, '_>,
+    object: v8::Local<'_, v8::Object>,
+) -> std::result::Result<*mut PageScriptHost, String> {
+    host_at(scope, object, crate::native_bridge::WRAPPER_HOST_FIELD)
+}
+
+fn host_at(
+    scope: &mut v8::PinScope<'_, '_>,
+    object: v8::Local<'_, v8::Object>,
+    field: usize,
+) -> std::result::Result<*mut PageScriptHost, String> {
     let value = object
-        .get_internal_field(scope, 0)
+        .get_internal_field(scope, field)
         .ok_or_else(|| "native bridge object missing runtime field".to_owned())?;
     let external = v8::Local::<v8::External>::try_from(value)
         .map_err(|_| "native bridge runtime field was not an External".to_owned())?;

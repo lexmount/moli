@@ -42,17 +42,18 @@ use crate::frame_owner_model::{
 use crate::module_runtime::{
     DynamicModuleEvaluationTarget, DynamicModuleFetchContinuation, DynamicModuleFetchFailure,
     DynamicModuleFetchFinish, DynamicModuleJoinedFetch, DynamicModuleScheduledFetch,
-    ModuleAttributesKey, ModuleEntryId, ModuleGraphFetchedSource, ModuleGraphHandle,
-    ModuleIdentityHash, ModuleImportPhase, ModuleKind, ModuleLoadError, ModuleLoadStage,
-    ModuleMapEntryState, ModuleMapKey, ModuleMapTerminalNotification, ModuleRecordEntry,
-    ModuleRequestRecord, ModuleScriptGraphFetchContinuation, ModuleSource, NativeDocumentModulator,
-    NativeDynamicImportSingleModuleClient, NativeDynamicModuleImportReady, NativeModuleGraphJob,
-    NativeModuleGraphJobAdvance, NativeModuleMapSingleModuleClient, NativeModuleOwnerEvent,
-    NativeModuleScriptSingleModuleClient, NativeModuleSingleFetchRequest,
+    ModuleAttributesKey, ModuleEntryId, ModuleEvaluationRecord, ModuleGraphFetchedSource,
+    ModuleGraphHandle, ModuleIdentityHash, ModuleImportPhase, ModuleKind, ModuleLoadError,
+    ModuleLoadStage, ModuleMapEntryState, ModuleMapKey, ModuleMapTerminalNotification,
+    ModuleRecordEntry, ModuleRequestRecord, ModuleScriptGraphFetchContinuation, ModuleSource,
+    NativeDocumentModulator, NativeDynamicImportSingleModuleClient, NativeDynamicModuleImportReady,
+    NativeModuleGraphJob, NativeModuleGraphJobAdvance, NativeModuleMapSingleModuleClient,
+    NativeModuleOwnerEvent, NativeModuleScriptSingleModuleClient, NativeModuleSingleFetchRequest,
     NativeModulepreloadFetchStart, PendingDynamicModuleImport, ResolverScopeGuard,
     WasmDependencyModuleMessages, WasmImportRecord, WasmModuleRecord,
     ensure_wasm_dependency_module_namespace_ready, evaluate_wasm_synthetic_module,
     module_identity_hash_from_v8_module, preserve_current_v8_module_exception,
+    resolve_evaluation_module_callback, resolve_evaluation_source_callback,
     resolve_static_module_callback, resolve_static_source_callback, set_synthetic_default_export,
     throw_synthetic_module_error, throw_wasm_link_error, wasm_dependency_export_value,
 };
@@ -621,6 +622,30 @@ pub(crate) struct NativeDynamicModuleEvaluation {
     promise: Option<v8::Global<v8::Promise>>,
 }
 
+/// A synchronous interruption cannot be represented by an absent promise:
+/// that is the successful terminal state for a module without top-level await.
+enum CompiledModuleEvaluation {
+    Fulfilled,
+    Pending(v8::Global<v8::Promise>),
+    Interrupted(ModuleLoadError),
+}
+
+impl CompiledModuleEvaluation {
+    fn into_promise(
+        self,
+        interrupted: impl FnOnce(ModuleLoadError),
+    ) -> std::result::Result<Option<v8::Global<v8::Promise>>, ModuleLoadError> {
+        match self {
+            Self::Fulfilled => Ok(None),
+            Self::Pending(promise) => Ok(Some(promise)),
+            Self::Interrupted(error) => {
+                interrupted(error.clone());
+                Err(error)
+            }
+        }
+    }
+}
+
 struct NativeModuleEvaluationResult {
     module: v8::Global<v8::Module>,
     promise: Option<v8::Global<v8::Promise>>,
@@ -632,11 +657,6 @@ enum DynamicModuleImportEvaluationStart {
         target: DynamicModuleEvaluationTarget,
         promise: v8::Global<v8::Promise>,
     },
-}
-
-pub(crate) enum RuntimeModuleScriptGraphStart {
-    NotModuleScript,
-    Started(NativeModuleOwnerActions),
 }
 
 impl NativeDynamicModuleEvaluation {
@@ -857,40 +877,47 @@ fn synthetic_text_module_evaluation_steps<'s>(
     module: v8::Local<'s, v8::Module>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
     v8::callback_scope!(unsafe scope, context);
-    let Some(record) =
-        crate::module_runtime::SyntheticTextModuleSource::for_module(context, module)
-    else {
-        return throw_synthetic_module_error(scope, "synthetic module source is not available");
-    };
-    let source = record.source();
-    match record.key().kind() {
-        ModuleKind::Json => evaluate_json_synthetic_module(scope, module, source),
-        ModuleKind::Text => {
-            let value = v8_string(scope, source)?;
-            set_synthetic_default_export(scope, module, value.into())
+    crate::module_runtime::run_synthetic_module_steps(scope, |scope| {
+        let Some(record) =
+            crate::module_runtime::SyntheticTextModuleSource::for_module(context, module)
+        else {
+            return throw_synthetic_module_error(scope, "synthetic module source is not available");
+        };
+        let source = record.source();
+        match record.key().kind() {
+            ModuleKind::Json => evaluate_json_synthetic_module(scope, module, source),
+            ModuleKind::Text => {
+                let value = v8_string(scope, source)?;
+                set_synthetic_default_export(scope, module, value.into())
+            }
+            ModuleKind::Css => {
+                evaluate_css_synthetic_module(scope, module, record.key().url().as_str(), source)
+            }
+            _ => throw_synthetic_module_error(scope, "unexpected synthetic text module kind"),
         }
-        ModuleKind::Css => {
-            evaluate_css_synthetic_module(scope, module, record.key().url().as_str(), source)
-        }
-        _ => throw_synthetic_module_error(scope, "unexpected synthetic text module kind"),
-    }
+    })
 }
 fn wasm_synthetic_module_evaluation_steps<'s>(
     context: v8::Local<'s, v8::Context>,
     module: v8::Local<'s, v8::Module>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
     v8::callback_scope!(unsafe scope, context);
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return throw_synthetic_module_error(scope, "synthetic module host is not available");
-    };
-    let Some(wasm_record) = (unsafe { &*host_ptr }).native_module_wasm_record_for(module) else {
-        return throw_synthetic_module_error(
-            scope,
-            "WebAssembly synthetic module record is not available",
-        );
-    };
-    evaluate_wasm_synthetic_module(scope, module, &wasm_record, |scope, import| {
-        wasm_import_value(scope, module, import)
+    crate::module_runtime::run_synthetic_module_steps(scope, |scope| {
+        let Some(record) = ModuleEvaluationRecord::for_module(context, module) else {
+            return throw_synthetic_module_error(
+                scope,
+                "WebAssembly synthetic module record is not available",
+            );
+        };
+        let Some(wasm_record) = record.wasm() else {
+            return throw_synthetic_module_error(
+                scope,
+                "synthetic module has no WebAssembly record",
+            );
+        };
+        evaluate_wasm_synthetic_module(scope, module, wasm_record, |scope, import| {
+            wasm_import_value(scope, module, import)
+        })
     })
 }
 
@@ -925,24 +952,21 @@ fn wasm_import_value<'s>(
     referrer: v8::Local<'s, v8::Module>,
     import: &WasmImportRecord,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return throw_wasm_link_error(scope, "wasm import host is not available");
+    let context = scope.get_current_context();
+    let Some(record) = ModuleEvaluationRecord::for_module(context, referrer) else {
+        return throw_wasm_link_error(scope, "wasm import module record is not available");
     };
     let attributes = ModuleAttributesKey::empty();
-    let Some(dependency) = (unsafe { &*host_ptr }).native_resolved_dependency_module_for(
-        referrer,
-        import.module(),
-        &attributes,
-    ) else {
+    let Some(dependency) = record.dependency(import.module(), &attributes) else {
         return throw_wasm_link_error(scope, "wasm import dependency is not available");
     };
     let dependency = v8::Local::new(scope, &dependency);
     ensure_dependency_module_namespace_ready(scope, dependency)?;
-    let dependency_wasm_record = (unsafe { &*host_ptr }).native_module_wasm_record_for(dependency);
+    let dependency_record = ModuleEvaluationRecord::for_module(context, dependency);
     wasm_dependency_export_value(
         scope,
         dependency,
-        dependency_wasm_record.as_ref(),
+        dependency_record.as_ref().and_then(|record| record.wasm()),
         import.name(),
         "failed to allocate wasm import export name",
         "wasm import export is not available",
@@ -953,38 +977,29 @@ fn ensure_dependency_module_namespace_ready<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     module: v8::Local<'s, v8::Module>,
 ) -> Option<()> {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        throw_synthetic_module_error(scope, "module dependency host is not available");
-        return None;
-    };
-    let document_modulator_ptr = (unsafe { &*host_ptr }).native_document_modulator_ptr();
-    let document_modulator = unsafe { &*document_modulator_ptr };
+    let context = scope.get_current_context();
     let mut dependency_modules_for =
         |_: &mut v8::PinScope<'s, '_>, dependency: v8::Local<'s, v8::Module>| {
-            document_modulator.evaluation_dependency_modules_for(dependency)
+            ModuleEvaluationRecord::for_module(context, dependency)
+                .map(|record| record.evaluation_dependencies())
         };
     ensure_wasm_dependency_module_namespace_ready(
         scope,
         module,
-        |scope: &mut v8::PinScope<'s, '_>, module: v8::Local<'s, v8::Module>| {
-            let _resolver_scope = ResolverScopeGuard::new(document_modulator_ptr);
-            match module.instantiate_module2(
+        |scope: &mut v8::PinScope<'s, '_>, module: v8::Local<'s, v8::Module>| match module
+            .instantiate_module2(
                 scope,
-                resolve_static_module_callback,
-                resolve_static_source_callback,
+                resolve_evaluation_module_callback,
+                resolve_evaluation_source_callback,
             ) {
-                Some(true) => Some(()),
-                Some(false) => {
-                    throw_synthetic_module_error(
-                        scope,
-                        "module dependency instantiate returned false",
-                    );
-                    None
-                }
-                None => {
-                    preserve_current_v8_module_exception(scope);
-                    None
-                }
+            Some(true) => Some(()),
+            Some(false) => {
+                throw_synthetic_module_error(scope, "module dependency instantiate returned false");
+                None
+            }
+            None => {
+                preserve_current_v8_module_exception(scope);
+                None
             }
         },
         &mut dependency_modules_for,
@@ -1015,6 +1030,20 @@ fn canonical_native_module_instantiate_error(exception: &str, graph_urls: &[Url]
         return error;
     }
     format!("v8 failed to instantiate native module graph: {exception}")
+}
+
+fn native_module_instantiate_load_error(
+    message: String,
+    caught_error_constructor: Option<ScriptErrorConstructorKind>,
+    has_wasm_entry: bool,
+) -> ModuleLoadError {
+    let fallback_constructor = if has_wasm_entry {
+        ScriptErrorConstructorKind::WebAssemblyLinkError
+    } else {
+        ScriptErrorConstructorKind::SyntaxError
+    };
+    ModuleLoadError::new(ModuleLoadStage::Instantiate, message)
+        .with_error_constructor(caught_error_constructor.unwrap_or(fallback_constructor))
 }
 
 fn canonical_missing_export_link_error(exception: &str, graph_urls: &[Url]) -> Option<String> {
@@ -1109,7 +1138,9 @@ fn script_error_value<'s>(
                 ORIGINAL_WEBASSEMBLY_COMPILE_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-            .and_then(|constructor| constructor.new_instance(scope, &[message.into()]))
+            .and_then(|constructor| {
+                moli_v8_util::js::pending::construct(scope, constructor, &[message.into()]).ok()
+            })
             .map(v8::Local::<v8::Value>::from)
         }
         ScriptErrorConstructorKind::WebAssemblyLinkError => captured_webassembly_error_constructor(
@@ -1117,7 +1148,9 @@ fn script_error_value<'s>(
             ORIGINAL_WEBASSEMBLY_LINK_ERROR_CONSTRUCTOR_SLOT,
         )
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-        .and_then(|constructor| constructor.new_instance(scope, &[message.into()]))
+        .and_then(|constructor| {
+            moli_v8_util::js::pending::construct(scope, constructor, &[message.into()]).ok()
+        })
         .map(v8::Local::<v8::Value>::from),
     }
 }
@@ -1137,7 +1170,9 @@ fn script_error_prototype<'s>(
                 ORIGINAL_WEBASSEMBLY_COMPILE_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-            constructor.new_instance(scope, &[])?.into()
+            moli_v8_util::js::pending::construct(scope, constructor, &[])
+                .ok()?
+                .into()
         }
         ScriptErrorConstructorKind::WebAssemblyLinkError => {
             let constructor = captured_webassembly_error_constructor(
@@ -1145,7 +1180,9 @@ fn script_error_prototype<'s>(
                 ORIGINAL_WEBASSEMBLY_LINK_ERROR_CONSTRUCTOR_SLOT,
             )
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-            constructor.new_instance(scope, &[])?.into()
+            moli_v8_util::js::pending::construct(scope, constructor, &[])
+                .ok()?
+                .into()
         }
     };
     v8::Local::<v8::Object>::try_from(error)

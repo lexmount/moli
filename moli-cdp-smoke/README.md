@@ -105,9 +105,10 @@ preload/compression-dictionary path require their own interception integration.
 
 ## Chromium Behavior Evidence
 
-CI runs every default group twice per engine: `CDP smoke` uses the HEAD Moli
-release and `CDP smoke (Chromium)` uses the Chromium revision bundled with the
-Playwright version in `uv.lock`. These are independent executions: passing the
+CI runs every default group twice per engine. `CDP smoke` uses the HEAD Moli
+release. `CDP smoke (Chromium)` uses the Chromium revision bundled with the
+Playwright version in `uv.lock` by default and pins a newer Chrome for Testing
+for specific groups via `--chromium-bin-for-group`. These are independent executions: passing the
 second repetition cannot replace a failed first repetition. Chromium additionally
 uses `--retries 3`: each failed group gets up to three retries in fresh worker and
 browser processes. Passing groups are not retried. A recovered group is marked
@@ -467,6 +468,32 @@ calibrated against Chromium 156.0.8078.73 and can run unchanged using
 `uv run moli-cdp-smoke --group cdp-ordering --endpoint URL`. Run a bounded stress
 check with `--group cdp-ordering --repeat 20 --jobs 4`; any failed run fails the
 suite.
+
+The Browser4 regressions from [#7174](https://github.com/lexmount/moli/issues/7174)
+run with the same assertions on both engines.
+
+- `target-semantics` closes a page with PUT, verifies discovery and checks that
+  a second close returns 404. The existing GET case closes the default page.
+- `browser-semantics` resolves an iframe input by both DOM identifiers and
+  checks the effect of an `instanceof HTMLElement`-guarded click in its own realm.
+- `lazy-main-world` checks empty and omitted world names on a page and its
+  iframe. Preloads run in the main world of each new document. Anonymous
+  isolated worlds have separate globals and DOM wrappers. Named worlds are
+  reused within a frame. For this group CI uses Chrome for Testing 156.0.8078.73.
+  Playwright's Chromium 145.0.7632.6 reused state across anonymous calls.
+- `error-document` checks `net::ERR_UNSAFE_PORT` across Page and Network.
+  `navigation-outcomes` follows two redirects to a 404, checking one document
+  request, one final commit and the status in `Network.responseReceived`.
+
+To repeat the comparison locally, set `MOLI_BIN` to the release binary and
+`CHROMIUM_CURRENT_ORACLE_BIN` to the Chrome 156 executable.
+
+```sh
+groups=target-semantics,browser-semantics,lazy-main-world,error-document,navigation-outcomes
+uv run --project moli-cdp-smoke --no-sync moli-cdp-smoke --browser moli --group "$groups" --repeat 2 --jobs 4
+uv run --project moli-cdp-smoke --no-sync moli-cdp-smoke --browser chromium --group "$groups" --repeat 2 --jobs 4 \
+  --chromium-bin-for-group "lazy-main-world=$CHROMIUM_CURRENT_ORACLE_BIN"
+```
 
 The `history-worlds` group was calibrated on 2026-09-25 against macOS Google
 Chrome 154.0.8037.57 using a fresh headless profile. It uses a real CDP WebSocket

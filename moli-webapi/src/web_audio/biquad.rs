@@ -57,19 +57,19 @@ struct BiquadFilterNodeObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::BiquadFilterNode, enumerable)]
+#[webapi(interface = web_api_interfaces::BiquadFilterNode, enumerable, signature)]
 struct BiquadFilterNodePrototypeDeclaration {
-    #[webapi(accessor_property = "type", getter = slot_getter, setter = type_setter, data = v8str(scope, TYPE))]
+    #[webapi(accessor_property = "type", resolved_getter = slot_getter, resolved_setter = type_setter, data = v8str(scope, TYPE))]
     kind: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, FREQUENCY))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, FREQUENCY))]
     frequency: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, DETUNE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, DETUNE))]
     detune: (),
-    #[webapi(accessor_property = "Q", getter = slot_getter, data = v8str(scope, Q))]
+    #[webapi(accessor_property = "Q", resolved_getter = slot_getter, data = v8str(scope, Q))]
     q: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, GAIN))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, GAIN))]
     gain: (),
-    #[webapi(method, length = 3, callback = get_frequency_response)]
+    #[webapi(method, length = 3, resolved_callback = get_frequency_response)]
     get_frequency_response: (),
 }
 
@@ -167,16 +167,17 @@ fn bind_node<'s>(
     options: Options,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let nyquist = audio_context_sample_rate(scope, context) / 2.0;
-    let frequency = audio_param(scope, f64::from(DEFAULT_FREQUENCY), 0.0, nyquist);
-    let detune = detune_param(scope);
+    let frequency = audio_param(scope, context, f64::from(DEFAULT_FREQUENCY), 0.0, nyquist);
+    let detune = detune_param(scope, context);
     let q = audio_param(
         scope,
+        context,
         f64::from(DEFAULT_Q),
         f64::from(f32::MIN),
         f64::from(f32::MAX),
     );
     let gain_max = (40.0_f32 * f32::MAX.log10()) as f64;
-    let gain = audio_param(scope, 0.0, f64::from(f32::MIN), gain_max);
+    let gain = audio_param(scope, context, 0.0, f64::from(f32::MIN), gain_max);
     for (param, value) in [
         (frequency, options.frequency),
         (detune, options.detune),
@@ -195,11 +196,12 @@ fn bind_node<'s>(
 
 fn slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    if let Some(value) = get_private_value(scope, args.this(), &slot) {
+    if let Some(value) = get_private_value(scope, instance.target(), &slot) {
         rv.set(value);
     }
 }
@@ -213,6 +215,7 @@ struct TypeArgs {
 
 fn type_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s>,
 ) {
@@ -222,7 +225,7 @@ fn type_setter<'s>(
     // An enum attribute ignores invalid tokens after string conversion.
     if let Some(kind) = Kind::parse_token(&parsed.value) {
         let token = v8str(scope, kind.token());
-        set_private_value(scope, args.this(), TYPE, token.into());
+        set_private_value(scope, instance.target(), TYPE, token.into());
     }
 }
 
@@ -279,6 +282,7 @@ pub(super) fn render_biquad<'s>(
 
 fn get_frequency_response<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -293,7 +297,7 @@ fn get_frequency_response<'s>(
     ) else {
         return;
     };
-    let node = args.this();
+    let node = instance.target();
     let context = graph::node_context(scope, node).expect("BiquadFilterNode context");
     let [frequency, detune, q, gain] =
         render_parameters(scope, node).map(|param| audio_param::intrinsic_value(scope, param));

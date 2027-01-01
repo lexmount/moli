@@ -153,7 +153,8 @@ pub struct ElementControlState {
     selected_dirty: bool,
     output_default_value: Option<DomStringValue>,
     select_explicit_none: bool,
-    indeterminate: bool,
+    // A write of the current value also stops following the default.
+    indeterminate_override: Option<bool>,
     script: Option<Box<ScriptElementState>>,
     style_children_parsing: bool,
     link_created_by_parser: bool,
@@ -163,12 +164,14 @@ pub struct ElementControlState {
     selection_end: Option<u32>,
     selection_direction: Option<SelectionDirection>,
     media_paused: Option<bool>,
+    media_preserves_pitch: bool,
     media_audio_source_created: bool,
     media_volume: Option<f64>,
     media_muted: Option<bool>,
     media_seeking: Option<bool>,
     media_seek_token: u64,
     media_playback_rate: Option<f64>,
+    media_default_playback_rate: Option<f64>,
     media_current_src: Option<Box<str>>,
     media_current_time: Option<f64>,
     /// An assigned playback start position waiting for the resource metadata.
@@ -336,12 +339,14 @@ impl ElementControlState {
             state.selected = Some(attribute("selected").is_some());
         } else if local_name == "audio" || local_name == "video" {
             state.media_paused = Some(true);
+            state.media_preserves_pitch = true;
             state.media_volume = Some(1.0);
             // None is the default muted state: the content attribute applies
             // until the IDL setter records an explicit boolean preference.
             state.media_muted = None;
             state.media_seeking = Some(false);
             state.media_playback_rate = Some(1.0);
+            state.media_default_playback_rate = Some(1.0);
             state.media_current_time = Some(0.0);
             state.media_ready_state = Some(0);
             state.media_network_state = Some(0);
@@ -395,8 +400,8 @@ impl ElementControlState {
         self.output_default_value.as_ref()
     }
 
-    pub fn indeterminate(&self) -> bool {
-        self.indeterminate
+    pub fn indeterminate_override(&self) -> Option<bool> {
+        self.indeterminate_override
     }
 
     pub fn select_explicit_none(&self) -> bool {
@@ -462,6 +467,10 @@ impl ElementControlState {
         self.media_paused
     }
 
+    pub fn media_preserves_pitch(&self) -> bool {
+        self.media_preserves_pitch
+    }
+
     pub fn media_audio_source_created(&self) -> bool {
         self.media_audio_source_created
     }
@@ -488,6 +497,10 @@ impl ElementControlState {
 
     pub fn media_playback_rate(&self) -> Option<f64> {
         self.media_playback_rate
+    }
+
+    pub fn media_default_playback_rate(&self) -> Option<f64> {
+        self.media_default_playback_rate
     }
 
     pub fn media_current_time(&self) -> Option<f64> {
@@ -682,11 +695,11 @@ impl ElementControlState {
         true
     }
 
-    pub fn set_indeterminate(&mut self, indeterminate: bool) -> bool {
-        if self.indeterminate == indeterminate {
+    pub fn set_indeterminate_override(&mut self, value: Option<bool>) -> bool {
+        if self.indeterminate_override == value {
             return false;
         }
-        self.indeterminate = indeterminate;
+        self.indeterminate_override = value;
         true
     }
 
@@ -834,6 +847,14 @@ impl ElementControlState {
         true
     }
 
+    pub fn set_media_preserves_pitch(&mut self, preserves_pitch: bool) -> bool {
+        if self.media_preserves_pitch == preserves_pitch {
+            return false;
+        }
+        self.media_preserves_pitch = preserves_pitch;
+        true
+    }
+
     pub fn set_media_volume(&mut self, volume: f64) -> bool {
         if self.media_volume == Some(volume) {
             return false;
@@ -868,6 +889,14 @@ impl ElementControlState {
             return false;
         }
         self.media_playback_rate = Some(rate);
+        true
+    }
+
+    pub fn set_media_default_playback_rate(&mut self, rate: f64) -> bool {
+        if self.media_default_playback_rate == Some(rate) {
+            return false;
+        }
+        self.media_default_playback_rate = Some(rate);
         true
     }
 
@@ -1015,7 +1044,11 @@ impl ElementControlState {
         }
         match (local_name, attribute_name) {
             ("input", "value") => {
-                if !self.input_value_dirty {
+                if input_type.value_mode().reflects_content_attribute() {
+                    // A previous text edit can leave a dirty value behind when
+                    // the control switches to a type that reflects this attribute.
+                    self.set_input_value_with_dirty(attribute_value.unwrap_or_default(), false);
+                } else if !self.input_value_dirty {
                     self.input_value = Some(sanitize_input_value_for_type_with_context(
                         input_type,
                         attribute_value.unwrap_or_default(),

@@ -94,17 +94,11 @@ impl ContextEffects {
         // Each context opens once, so the snapshot can take its planned filter lists.
         let filters = std::mem::take(&mut self.filters);
         let has_filter_group = filters.has_identity_effect || !filters.effects.is_empty();
-        // Filter source paint may sample outside a CSS clip. Keep the
-        // rectangle around the filtered output and omit it from the
-        // per-fragment clip chain until this context closes.
+        // Blur and shadows can sample outside ancestor overflow and CSS clips.
+        // Wrap the result in the box's clip chain. Its own overflow belongs
+        // to the content clip chain and still clips descendants before filtering.
         let filter_output_clips = if has_filter_group || !filters.backdrop.is_empty() {
-            active_clips.push_filter_output_clips(
-                projection,
-                projection
-                    .geometry(projection.world.boxes.index_of(id))
-                    .clip_chain,
-                snapshot,
-            )
+            active_clips.push_filter_output_clips(projection, geometry.clip_chain, snapshot)
         } else {
             0
         };
@@ -244,15 +238,6 @@ impl ContextEffects {
                     ),
                 );
             } else {
-                // Match the box background's overflow clips. They constrain
-                // the result only, so the read can still reach pixels outside.
-                active_clips.transition_to(
-                    projection,
-                    projection
-                        .geometry(projection.world.boxes.index_of(id))
-                        .clip_chain,
-                    snapshot,
-                );
                 snapshot.push_fragment(PaintFragment::Backdrop {
                     filters: filters.backdrop.into_boxed_slice(),
                     clip: paint_space.pixel_snapped_box_clip(
@@ -260,9 +245,8 @@ impl ContextEffects {
                         snapshot.pixel_grid(),
                     ),
                     transform: paint_space.property_transform(),
-                    ancestor_layers: ancestor_layers + active_clips.nodes.len(),
+                    ancestor_layers,
                 });
-                active_clips.clear(snapshot);
                 // A nested reader sees this panel's own background and earlier
                 // children. Keep the image imported from outside its root
                 // below that source, or nested invert() will undo the parent.

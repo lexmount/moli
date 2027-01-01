@@ -11,7 +11,7 @@ use moli_protocol_webdriver_classic::{
 };
 use serde_json::{Value, json};
 
-use super::super::AppState;
+use super::super::SharedAppState;
 use super::{
     classic_current_browsing_context_binding, classic_current_url, classic_error_into_response,
     classic_json_body, classic_success_into_response,
@@ -19,7 +19,7 @@ use super::{
 
 pub(in crate::protocol_server) async fn webdriver_classic_get_cookies(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -49,7 +49,7 @@ pub(in crate::protocol_server) async fn webdriver_classic_get_cookies(
 
 pub(in crate::protocol_server) async fn webdriver_classic_get_named_cookie(
     Path((session_id, name)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -80,7 +80,7 @@ pub(in crate::protocol_server) async fn webdriver_classic_get_named_cookie(
 
 pub(in crate::protocol_server) async fn webdriver_classic_add_cookie(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
     body: Bytes,
 ) -> Response {
     let params = match classic_json_body(&body) {
@@ -119,7 +119,7 @@ pub(in crate::protocol_server) async fn webdriver_classic_add_cookie(
 
 pub(in crate::protocol_server) async fn webdriver_classic_delete_all_cookies(
     Path(session_id): Path<String>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,
@@ -149,7 +149,7 @@ pub(in crate::protocol_server) async fn webdriver_classic_delete_all_cookies(
 
 pub(in crate::protocol_server) async fn webdriver_classic_delete_cookie(
     Path((session_id, name)): Path<(String, String)>,
-    State(state): State<AppState>,
+    State(state): State<SharedAppState>,
 ) -> Response {
     let binding = match classic_current_browsing_context_binding(&state, &session_id).await {
         Ok(binding) => binding,

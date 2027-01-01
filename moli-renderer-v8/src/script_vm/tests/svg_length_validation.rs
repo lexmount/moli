@@ -57,6 +57,68 @@ fn svg_length_absolute_unit_roundtrips_preserve_float_precision() {
 }
 
 #[test]
+fn failed_svg_unit_conversion_keeps_reentrant_attribute_edits_visible() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-length-aborted-unit-coercion.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  rect.setAttribute('x', '10px');
+  const length = rect.x.baseVal;
+  const marker = {};
+  let caught;
+  try {
+    length.convertToSpecifiedUnits({
+      valueOf() {
+        rect.setAttribute('x', '72pt');
+        throw marker;
+      },
+    });
+  } catch (error) { caught = error; }
+  return [
+    caught === marker, length.unitType === length.SVG_LENGTHTYPE_PT,
+    length.valueInSpecifiedUnits, rect.getAttribute('x'), rect.x.animVal.value,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("retain length edits made by a throwing unit converter");
+    assert_eq!(result, "true|true|72|72pt|96");
+}
+
+#[test]
+fn svg_length_unit_is_read_after_reentrant_numeric_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-length-unit-is-read.test/base.html",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  element.setAttribute('x', '12px');
+  const {baseVal, animVal} = element.x;
+  let reads = 0;
+  baseVal.valueInSpecifiedUnits = {valueOf() {
+    reads++;
+    element.setAttribute('x', '3cm');
+    return 8;
+  }};
+  return [reads, element.getAttribute('x'), baseVal.valueAsString, animVal.valueAsString,
+          baseVal.unitType === SVGLength.SVG_LENGTHTYPE_CM].join('|');
+})()
+"#,
+        )
+        .expect("resolve retained length units after numeric conversion");
+    assert_eq!(result, "1|8cm|8cm|8cm|true");
+}
+
+#[test]
 fn svg_length_unit_conversion_keeps_finite_text_beyond_float_range() {
     let mut vm = new_parsed_test_vm(
         "https://svg-length-unit-overflow.test/",
@@ -107,6 +169,46 @@ fn svg_length_unit_conversion_keeps_finite_text_beyond_float_range() {
         )
         .expect("large finite SVGLength conversions should evaluate"),
         "true"
+    );
+}
+
+#[test]
+fn animated_svg_length_converts_before_readonly_checks() {
+    let mut vm = new_parsed_test_vm(
+        "https://animated-svg-length-converts-before-readonly.test/",
+        r#"<!doctype html><body>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const svg = tag => document.createElementNS("http://www.w3.org/2000/svg", tag);
+                const caught = fn => { try { fn(); } catch (error) { return error; } };
+                for (const [tag, name] of [["rect", "x"], ["circle", "cx"]]) {
+                    const element = svg(tag);
+                    element.setAttribute(name, "12px");
+                    const length = element[name];
+                    const anim = length.animVal;
+                    let conversions = 0;
+                    const sentinel = {};
+                    const failed = caught(() => {
+                        anim.value = {valueOf() { conversions++; throw sentinel; }};
+                    });
+                    check(failed === sentinel && conversions === 1, "conversion exception");
+                    const error = caught(() => {
+                        anim.value = {valueOf() { conversions++; return 4; }};
+                    });
+                    check(conversions === 2 && error?.name === "NoModificationAllowedError", "read-only");
+                    check(element.getAttribute(name) === "12px" && length.baseVal.value === 12 &&
+                          anim.value === 12, "unchanged attribute");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
     );
 }
 

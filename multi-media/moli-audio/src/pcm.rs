@@ -5,6 +5,11 @@ use std::cell::Cell;
 mod decode;
 pub use decode::Encoding;
 
+/// Linear interpolation for a fractional PCM frame position.
+pub fn interpolate(a: f32, b: f32, fraction: f64) -> f32 {
+    a + (b - a) * fraction as f32
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
     pub sample_type: SampleType,

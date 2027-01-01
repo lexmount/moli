@@ -39,6 +39,27 @@ fn event_modifier_state_ignores_shadow_properties_and_checks_receivers() {
 }
 
 #[test]
+fn borrowed_modifier_state_checks_the_interface_before_converting_the_key() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const key = new KeyboardEvent('keydown', {shiftKey: true});
+        const pointer = new PointerEvent('pointerdown', {altKey: true});
+        const proto = Object.getPrototypeOf(key);
+        const mouse = MouseEvent.prototype.getModifierState;
+        if (!proto.getModifierState.call(key, 'Shift') || proto.getModifierState.call(key, 'Alt')) return 'key';
+        if (!mouse.call(pointer, 'Alt') || mouse.call(pointer, 'Control')) return 'pointer';
+        let converted = 0;
+        const token = {toString() { converted++; return 'Alt'; }};
+        try { mouse.call(key, token); return 'receiver'; }
+        catch (e) { if (!(e instanceof TypeError) || converted) throw e; }
+        if (!mouse.call(pointer, token) || converted !== 1) return 'conversion';
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn event_modifier_state_arguments_preserve_webidl_conversion_errors() {
     let mut vm = new_storage_test_vm("https://event-modifiers.test/");
     let result = vm.eval(r#"

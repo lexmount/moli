@@ -3,6 +3,7 @@ use super::*;
 #[cfg(feature = "devtools")]
 mod capture;
 mod chromium;
+mod edges;
 mod lifecycle;
 mod logical;
 mod sampling;

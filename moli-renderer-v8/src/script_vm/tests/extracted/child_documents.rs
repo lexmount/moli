@@ -1,5 +1,31 @@
 use super::*;
 
+#[test]
+fn document_open_fires_trusted_visibilitychange_on_descendant_document() {
+    let mut vm = new_parsed_test_vm("https://document-open.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const outer = document.body.appendChild(document.createElement("iframe"));
+            const doc = outer.contentDocument;
+            const inner = doc.body.appendChild(doc.createElement("iframe"));
+            const child = inner.contentDocument;
+            const events = [];
+            child.dispatchEvent = () => events.push("intercepted");
+            child.addEventListener("visibilitychange", e => {
+                events.push(e.isTrusted, e.bubbles, e.target === child);
+            });
+            doc.open();
+            doc.close();
+            return events.join();
+        })()
+    "#,
+        )
+        .expect("unload a descendant document with an overridden dispatchEvent");
+    assert_eq!(result, "true,true,true");
+}
+
 #[tokio::test]
 async fn child_navigation_retires_runtime_binding_context_and_stale_function() {
     let mut vm = new_storage_test_vm("https://child-runtime-binding-owner.test/");
@@ -637,7 +663,7 @@ async fn child_navigation_keeps_accepted_beacon_network_only_and_rejects_stale_s
         request_url: request_url.clone(),
         request_method: "POST".to_owned(),
         request_headers: Vec::new().into(),
-        request_body: Some("payload".to_owned()),
+        request_body: Some("payload".to_owned().into()),
         body_source_id,
         network_request_headers: None,
         head: moli_fetch::ResponseHead {
@@ -2516,9 +2542,12 @@ async fn child_window_onload_property_navigation_queues_child_navigation() {
             .get(scope, crate::util::v8str(scope, "Event").into())
             .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
             .expect("Event constructor should be installed");
-        let event = event_ctor
-            .new_instance(scope, &[crate::util::v8str(scope, "load").into()])
-            .expect("load Event should construct");
+        let event = moli_v8_util::js::pending::construct(
+            scope,
+            event_ctor,
+            &[crate::util::v8str(scope, "load").into()],
+        )
+        .expect("load Event should construct");
         unsafe { &mut *runtime_ptr }.dispatch_child_window_event(
             scope,
             child_handle,
@@ -3257,4 +3286,44 @@ async fn child_realm_sync_repairs_window_proxy_created_after_materialization() {
         .eval("__lateChildFunctionWindow.Function('return 13')()")
         .expect("late WindowProxy wrapper should sync child Function constructor");
     assert_eq!(result, "13");
+}
+
+#[tokio::test]
+async fn nested_srcdoc_replaces_opened_document() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://nested-srcdoc-navigation.test/",
+        "<!doctype html><body></body>",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const outerFrame = document.body.appendChild(document.createElement('iframe'));
+        const outer = outerFrame.contentDocument;
+        outer.open();
+        outer.write('<!doctype html><body>outer</body>');
+        outer.close();
+        globalThis.innerFrame = outer.body.appendChild(outer.createElement('iframe'));
+        const inner = innerFrame.contentDocument;
+        inner.open();
+        inner.write('<!doctype html><body>previous</body>');
+        inner.close();
+        globalThis.previousDocument = inner;
+        innerFrame.srcdoc = '<!doctype html><p>replacement</p>';
+        "#,
+    )
+    .unwrap();
+    assert!(
+        vm.drain_ready_page_task_executor_turns_for_setup(&loader, 32)
+            .await
+            .unwrap()
+            < 32
+    );
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify([innerFrame.contentDocument === previousDocument, innerFrame.contentDocument.URL, innerFrame.contentDocument.body.textContent])",
+        )
+        .unwrap(),
+        r#"[false,"about:srcdoc","replacement"]"#
+    );
 }

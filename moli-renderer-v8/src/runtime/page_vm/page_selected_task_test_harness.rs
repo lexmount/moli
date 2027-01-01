@@ -233,9 +233,9 @@ impl PageSelectedTaskTestSelector {
             Self::ResourceCompletion => matches!(
                 descriptor,
                 RendererPageReadyDescriptor::Networking {
-                    owner: RendererPageNetworkingOwner::ResourceCompletion(_),
+                    owner: RendererPageNetworkingOwner::ResourceCompletion(owner),
                     ..
-                }
+                } if !owner.is_stylesheet()
             ),
             // The production descriptor intentionally exposes only arbitration
             // metadata for this heterogeneous lane. Claiming this exact
@@ -266,9 +266,9 @@ impl PageSelectedTaskTestSelector {
             Self::StylesheetCompletion => matches!(
                 descriptor,
                 RendererPageReadyDescriptor::Networking {
-                    owner: RendererPageNetworkingOwner::StylesheetCompletion(_),
+                    owner: RendererPageNetworkingOwner::ResourceCompletion(owner),
                     ..
-                }
+                } if owner.is_stylesheet()
             ),
             Self::UserInteraction => matches!(
                 descriptor,
@@ -425,9 +425,9 @@ impl PageSelectedTaskTestSelector {
             (
                 Self::ResourceCompletion,
                 RendererPageSchedulerTask::Networking(
-                    RendererPageNetworkingTask::ResourceCompletion(_),
+                    RendererPageNetworkingTask::ResourceCompletion(completion),
                 ),
-            ) => true,
+            ) => !completion.owner().is_stylesheet(),
             (
                 Self::HistoryTraversal,
                 RendererPageSchedulerTask::NavigationAndTraversal(
@@ -459,9 +459,9 @@ impl PageSelectedTaskTestSelector {
             (
                 Self::StylesheetCompletion,
                 RendererPageSchedulerTask::Networking(
-                    RendererPageNetworkingTask::StylesheetCompletion(_),
+                    RendererPageNetworkingTask::ResourceCompletion(completion),
                 ),
-            ) => true,
+            ) => completion.owner().is_stylesheet(),
             _ => false,
         }
     }

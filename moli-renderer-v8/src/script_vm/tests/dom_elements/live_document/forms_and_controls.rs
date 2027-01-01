@@ -30,6 +30,33 @@ fn form_and_label_string_writes_preserve_attribute_on_conversion_failure() {
 }
 
 #[test]
+fn form_autocomplete_reads_the_current_keyword_with_an_on_default() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+            const form = doc.createElement('form');
+            if (form.autocomplete !== 'on') return 'missing';
+            for (const [raw, expected] of [['OfF', 'off'], [' off', 'on'], ['off ', 'on'],
+                                           ['email', 'on'], ['', 'on'], ['OFF', 'off']]) {
+                form.autocomplete = raw;
+                if (form.autocomplete !== expected || form.getAttribute('autocomplete') !== raw)
+                    return 'keyword: ' + raw;
+            }
+            form.removeAttribute('autocomplete');
+            if (form.autocomplete !== 'on') return 'removed';
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn form_autocomplete_content_reflection() {
     let mut vm =
         new_storage_test_vm("https://reflected-form-autocomplete-content-reflection.test/");
@@ -460,6 +487,41 @@ fn select_element_members_reject_incompatible_receivers() {
 }
 
 #[test]
+fn option_text_normalizes_ascii_whitespace_without_changing_child_data() {
+    let mut vm = new_parsed_test_vm(
+        "https://option-text-normalizes-ascii-whitespace-without.test/",
+        r#"<!doctype html><body><iframe id=child></iframe>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+                const check = (ok, message) => { if (!ok) throw new Error(message); };
+                const child = document.querySelector("iframe").contentWindow;
+                const text = Object.getOwnPropertyDescriptor(child.HTMLOptionElement.prototype, "text");
+                for (const doc of [document, document.implementation.createHTMLDocument("")]) {
+                    const option = doc.createElement("option");
+                    const raw = " \talpha\r\n beta\u00a0 \f";
+                    let calls = 0;
+                    text.set.call(option, {toString() { calls++; return raw; }});
+                    check(calls === 1 && option.textContent === raw, "raw child data");
+                    const normalized = "alpha beta\u00a0";
+                    check(text.get.call(option) === normalized && option.value === normalized, "fallback");
+                    option.value = "explicit";
+                    const copy = option.cloneNode(true);
+                    check(copy.textContent === raw && copy.text === normalized && copy.value === "explicit",
+                          "cloned option");
+                }
+                return "ok";
+            })()
+            "#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn option_value_reflection_preserves_text_fallback_and_conversion_errors() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm
@@ -566,6 +628,72 @@ fn option_element_accessors_reject_incompatible_receivers() {
         )
         .expect("option receiver brand checks should evaluate");
 
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn numeric_validity_uses_one_live_value_and_preserves_decimal_alignment() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.defaultValue = '0.1';
+        input.step = '0.2';
+        input.value = '0.3';
+        if (input.validity.stepMismatch) return 'decimal';
+        input.min = '0.4';
+        if (!input.validity.rangeUnderflow || !input.validity.stepMismatch) return 'base';
+        input.step = 'any';
+        input.max = '0.6';
+        input.value = '0.9';
+        if (!input.validity.rangeOverflow || input.validity.stepMismatch) return 'any';
+        input.value = '';
+        if (input.validity.rangeOverflow || input.validity.rangeUnderflow) return 'empty';
+        input.type = 'time';
+        input.min = '22:00';
+        input.max = '04:00';
+        input.value = '12:00';
+        if (!input.validity.rangeUnderflow || !input.validity.rangeOverflow) return 'time';
+        input.value = '23:00';
+        return input.validity.valid ? 'ok' : 'midnight';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn input_dimensions_follow_image_state_without_erasing_the_stored_size() {
+    let mut vm = new_parsed_test_vm(
+        "https://image-input-dimension-state.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el=document.createElement('input');
+  el.width=18;
+  el.height=20;
+  for (const type of ['text','IMAGE','checkbox','hidden','image']) {
+    el.type=type;
+    const image=type.toLowerCase()==='image';
+    if (el.width!==(image?18:0) || el.height!==(image?20:0)) return type;
+    if (el.getAttribute('width')!=='18' || el.getAttribute('height')!=='20') return 'attributes';
+  }
+  el.setAttribute('width','2147483648');
+  if (el.width!==2147483648) return 'unsigned';
+  el.type='text';
+  if (el.width!==0) return 'reset';
+  return 'ok';
+})()
+"##,
+        )
+        .expect("report input dimensions only in the image state");
     assert_eq!(result, "ok");
 }
 
@@ -679,6 +807,8 @@ fn input_element_accessors_live_on_owner_prototype() {
     ["multiple", true],
     ["pattern", true],
     ["placeholder", true],
+    ["popoverTargetElement", true],
+    ["popoverTargetAction", true],
     ["readOnly", true],
     ["required", true],
     ["size", true],
@@ -724,6 +854,8 @@ fn input_element_accessors_live_on_owner_prototype() {
   input.multiple = true;
   input.pattern = "[a-z]+";
   input.placeholder = "hint";
+  input.popoverTargetElement = datalist;
+  input.popoverTargetAction = "ShOw";
   input.readOnly = true;
   input.required = true;
   input.size = 7;
@@ -748,7 +880,7 @@ fn input_element_accessors_live_on_owner_prototype() {
   assert(input.formMethod === "post", "formMethod");
   assert(input.formNoValidate === true && input.hasAttribute("formnovalidate"), "formNoValidate");
   assert(input.formTarget === "frame", "formTarget");
-  assert(input.height === 12, "height");
+  assert(input.height === 0 && input.getAttribute("height") === "12", "height");
   assert(input.list === datalist, "list");
   assert(input.maxLength === 10, "maxLength");
   assert(input.max === "9", "max");
@@ -757,6 +889,8 @@ fn input_element_accessors_live_on_owner_prototype() {
   assert(input.multiple === true && input.hasAttribute("multiple"), "multiple");
   assert(input.pattern === "[a-z]+", "pattern");
   assert(input.placeholder === "hint", "placeholder");
+  assert(input.popoverTargetElement === datalist, "popoverTargetElement");
+  assert(input.popoverTargetAction === "show", "popoverTargetAction");
   assert(input.readOnly === true && input.hasAttribute("readonly"), "readOnly");
   assert(input.required === true && input.hasAttribute("required"), "required");
   assert(input.size === 7, "size");
@@ -765,7 +899,7 @@ fn input_element_accessors_live_on_owner_prototype() {
   assert(input.type === "number", "type number");
   assert(input.value === "6.5", "valueAsNumber writes value");
   assert(input.valueAsNumber === 6.5, "valueAsNumber");
-  assert(input.width === 20, "width");
+  assert(input.width === 0 && input.getAttribute("width") === "20", "width");
   assert(input.checked === true, "checked");
   assert(input.indeterminate === true, "indeterminate");
 
@@ -790,8 +924,10 @@ fn input_element_accessors_live_on_owner_prototype() {
   assert(input.defaultValue === "seed", "defaultValue after delete");
   assert(input.disabled === true, "disabled after delete");
   assert(input.list === datalist, "list after delete");
+  assert(input.popoverTargetElement === datalist, "popoverTargetElement after delete");
+  assert(input.popoverTargetAction === "show", "popoverTargetAction after delete");
   assert(input.value === "2020-01-02", "value after delete");
-  assert(input.width === 20, "width after delete");
+  assert(input.width === 0 && input.getAttribute("width") === "20", "width after delete");
   assert(input.checked === true, "checked after delete");
   assert(input.indeterminate === true, "indeterminate after delete");
   return "ok";
@@ -829,6 +965,33 @@ fn submitter_validation_override_uses_unqualified_attribute_presence() {
     "###,
         )
         .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn submitter_keywords_distinguish_absent_invalid_and_known_values() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+        for (const tag of ['input', 'button']) {
+            const control = document.createElement(tag);
+            if (control.formMethod || control.formEnctype) return tag + ' defaults';
+            control.formMethod = 'PUT';
+            control.formEnctype = 'text/html';
+            if (control.formMethod !== 'get' || control.formEnctype !== 'application/x-www-form-urlencoded')
+                return tag + ' invalid';
+            control.formMethod = 'DIALOG';
+            control.formEnctype = 'TEXT/PLAIN';
+            if (control.formMethod !== (tag === 'input' ? 'get' : 'dialog') ||
+                control.formEnctype !== 'text/plain' || control.getAttribute('formenctype') !== 'TEXT/PLAIN')
+                return tag + ' known';
+            control.removeAttribute('formmethod');
+            control.removeAttribute('formenctype');
+            if (control.formMethod !== '' || control.formEnctype !== '') return tag + ' removed';
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -907,6 +1070,7 @@ fn input_reflected_accessors_reject_incompatible_receivers() {
   };
 
   const input = document.createElement("input");
+  input.type = "image";
   const textarea = document.createElement("textarea");
   const button = document.createElement("button");
   const div = document.createElement("div");
@@ -925,6 +1089,8 @@ fn input_reflected_accessors_reject_incompatible_receivers() {
     ["multiple", true, value => value === true],
     ["pattern", "[a-z]+", value => value === "[a-z]+"],
     ["placeholder", "hint", value => value === "hint"],
+    ["popoverTargetElement", null, value => value === null],
+    ["popoverTargetAction", "HiDe", value => value === "hide"],
     ["readOnly", true, value => value === true],
     ["required", true, value => value === true],
     ["src", "/button.png", value => typeof value === "string" && value.endsWith("/button.png")],
@@ -1329,6 +1495,79 @@ fn button_and_textarea_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn input_popover_target_tracks_explicit_references_and_content_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-popover-target.test/",
+        r#"<!doctype html><input id="control" popovertarget="panel"><div id="panel" popover></div>"#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const check = (condition, message) => { if (!condition) throw new Error(message); };
+  const input = document.getElementById("control");
+  const panel = document.getElementById("panel");
+  const explicit = document.createElement("div");
+  check(input.popoverTargetElement === panel, "content attribute lookup");
+  input.popoverTargetElement = explicit;
+  check(input.getAttribute("popovertarget") === "", "explicit target writes an empty string");
+  check(input.popoverTargetElement === null, "target outside the tree");
+  document.body.append(explicit);
+  check(input.popoverTargetElement === explicit, "explicit target enters the tree");
+  let error;
+  try { input.popoverTargetElement = document.createTextNode("x"); } catch (e) { error = e; }
+  check(error instanceof TypeError && input.popoverTargetElement === explicit, "conversion before mutation");
+  input.setAttribute("popovertarget", "");
+  check(input.popoverTargetElement === null, "same-value write clears the explicit reference");
+  input.setAttribute("popovertarget", "panel");
+  check(input.popoverTargetElement === panel, "back to ID lookup");
+  input.popoverTargetElement = null;
+  check(!input.hasAttribute("popovertarget") && input.popoverTargetElement === null, "null removes attribute");
+  for (const control of [input, document.createElement("button")]) {
+    for (const value of [null, undefined, "ShOw", "HiDe", "unknown", "\ud83d\udcda"]) {
+      control.popoverTargetAction = value;
+      check(control.getAttribute("popovertargetaction") === String(value), "preserve DOMString");
+      const expected = value === "ShOw" ? "show" : value === "HiDe" ? "hide" : "toggle";
+      check(control.popoverTargetAction === expected, "canonical action");
+    }
+  }
+  return "ok";
+})()
+"#).expect("input popover attributes should follow reflected element and action semantics");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn input_popover_target_reflection_is_independent_of_activation_type() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-popover-click.test/",
+        "<!doctype html><input><div popover></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.querySelector("input");
+  const panel = document.querySelector("[popover]");
+  input.popoverTargetElement = panel;
+  for (const type of ["text", "button", "reset", "submit", "image", "number"]) {
+    input.type = type;
+    if (input.popoverTargetElement !== panel) return "lost target: " + type;
+    input.popoverTargetAction = "ShOw";
+    input.click();
+    const invokes = !["text", "number"].includes(type);
+    if (panel.matches(":popover-open") !== invokes) return "show: " + type;
+    input.popoverTargetAction = "hide";
+    input.click();
+    if (panel.matches(":popover-open")) return "hide: " + type;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("only button-like input types can invoke a reflected popover target");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn button_element_reflections_track_content_attribute_mutations() {
     let mut vm = new_parsed_test_vm(
         "https://button-element-reflection.test/",
@@ -1471,6 +1710,10 @@ fn button_reflected_accessors_reject_incompatible_receivers() {
   const badReceivers = [{}, text, div, input];
   const cases = [
     ["disabled", true, value => value === true],
+    ["popoverTargetElement", null, value => value === null],
+    ["popoverTargetAction", "HiDe", value => value === "hide"],
+    ["commandForElement", null, value => value === null],
+    ["interestForElement", null, value => value === null],
     ["type", "reset", value => value === "reset"],
     ["value", "go", value => value === "go"]
   ];
@@ -1494,6 +1737,36 @@ fn button_reflected_accessors_reject_incompatible_receivers() {
         )
         .expect("button reflected receiver brand checks should evaluate");
 
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn type_and_pattern_mismatch_read_the_current_input_value() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        const control = document.createElement('input');
+        control.type = 'email';
+        control.multiple = true;
+        control.pattern = '.+@example[.]test';
+        control.value = 'a@example.test, b@other.test';
+        if (control.validity.typeMismatch || !control.validity.patternMismatch) return 'pattern';
+        control.value = 'a@example.test, b@example.test';
+        if (!control.validity.valid) return 'match';
+        control.multiple = false;
+        if (!control.validity.typeMismatch) return 'single';
+        control.type = 'url';
+        control.removeAttribute('pattern');
+        control.value = 'relative';
+        if (!control.validity.typeMismatch) return 'url';
+        control.value = '';
+        return control.validity.valid ? 'ok' : 'empty';
+    })()
+    "###,
+        )
+        .unwrap();
     assert_eq!(result, "ok");
 }
 
@@ -1736,6 +2009,60 @@ fn object_param_and_data_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn select_type_is_readonly_and_follows_the_native_multiple_state() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-type-live-mode.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const el = document.createElement('select');
+  const d = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'type');
+  if (!d || d.set || !d.enumerable || el.type !== 'select-one') return 'default';
+  el.multiple = true;
+  document.body.append(el);
+  Object.defineProperty(el,'multiple',{value:false});
+  if (el.type !== 'select-multiple') return 'multiple';
+  document.implementation.createHTMLDocument().adoptNode(el);
+  el.removeAttribute('multiple');
+  if (el.type !== 'select-one') return 'adopted';
+  el.setAttribute('multiple','false');
+  if (el.type !== 'select-multiple') return 'boolean';
+  try { d.get.call(document.createElement('input')); return 'brand'; }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+  return 'ok';
+})()
+"##,
+        )
+        .expect("derive the select type from its multiple state");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn multiple_select_selectedness_tracks_flags_and_the_current_owner() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+        const list = document.createElement('select');
+        list.multiple = true;
+        list.innerHTML = '<option selected>a</option><optgroup disabled><option selected>b</option></optgroup><option>c</option>';
+        const [a,b,c] = list.options;
+        if (!a.selected || !b.selected || c.selected || list.selectedOptions.length !== 2) return 'initial';
+        a.selected = false;
+        c.selected = true;
+        if (a.selected || !b.selected || !c.selected) return 'update';
+        const single = document.createElement('select');
+        single.append(a);
+        if (!a.selected || single.selectedIndex !== 0) return 'fallback';
+        return list.selectedOptions.length === 2 ? 'ok' : 'owner';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn select_option_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-select-option-reflection.test/");
     let result = vm
@@ -1899,6 +2226,33 @@ fn custom_command_consumes_button_activation_before_popover_fallback() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn autocomplete_prefixes_are_validated_before_joining_canonical_tokens() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        for (const tag of ['input', 'textarea', 'select']) {
+            const control = document.createElement(tag);
+            for (const [raw, normalized] of [
+                [' SECTION-Ship\tShipping\fWork \n EMAIL ', 'section-ship shipping work email'],
+                ['SECTION-a billing TEL', 'section-a billing tel'],
+                ['work shipping email', ''], ['home name', ''], ['section-a section-b tel', ''],
+                ['name\vemail', ''], ['work email extra', ''], [' mobile Tel ', 'mobile tel']
+            ]) {
+                control.setAttribute('autocomplete', raw);
+                if (control.autocomplete !== normalized) return tag + ':' + raw;
+            }
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]

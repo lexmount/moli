@@ -15,6 +15,15 @@ use crate::{
 };
 
 impl ScriptVm {
+    pub(crate) fn apply_css_image_decode(
+        &mut self,
+        completion: crate::native_bridge::CssImageDecodeCompletion,
+    ) -> bool {
+        self._context_host
+            .borrow_mut()
+            .apply_css_image_decode(completion)
+    }
+
     pub(crate) fn publish_ready_stylesheet_results(&mut self) {
         self.publish_ready_stylesheet_results_for_owner(None);
     }
@@ -60,11 +69,10 @@ impl ScriptVm {
         root_document: RendererDocumentToken,
         owner: RendererPageStylesheetTaskOwner,
     ) -> bool {
-        owner.root_document() == root_document
-            && self
-                ._context_host
-                .borrow()
-                .document_task_owner_is_current(owner.document_owner())
+        let expected =
+            crate::page_resource_completion::RendererPageResourceCompletionOwner::stylesheet(owner);
+        self.current_page_resource_completion_owner_for_root(root_document, expected)
+            == Some(expected)
     }
 
     pub(crate) fn apply_page_stylesheet_networking_task(

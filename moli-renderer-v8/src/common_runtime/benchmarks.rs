@@ -16,7 +16,7 @@ fn legacy_validate_context(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<()> {
     let context = scope.get_current_context();
-    let installed = context.get_slot::<CommonRuntimeBinding>()?;
+    let installed = CommonRuntimeBinding::installed(context)?;
     if !std::ptr::eq(binding, installed.as_ref()) {
         return None;
     }
@@ -36,9 +36,7 @@ fn legacy_validate_context(
 }
 
 fn legacy_from_scope(scope: &mut v8::PinScope<'_, '_>) -> Option<Rc<CommonRuntimeBinding>> {
-    let binding = scope
-        .get_current_context()
-        .get_slot::<CommonRuntimeBinding>()?;
+    let binding = CommonRuntimeBinding::installed(scope.get_current_context())?;
     legacy_validate_context(&binding, scope)?;
     Some(binding)
 }

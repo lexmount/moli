@@ -1,5 +1,5 @@
 use super::*;
-use crate::util::{get_private_value, global_constructor_prototype, set_private_value};
+use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiObject;
 
@@ -24,8 +24,8 @@ pub(super) const XHR_PROGRESS_STATE_SLOT: &str = "__lmXhrProgressState";
 pub(crate) const XHR_WITH_CREDENTIALS_SLOT: &str = "__lmXhrWithCredentials";
 const XHR_EXECUTION_CONTEXT_BINDING_SLOT: &str = "__lmXhrExecutionContextBinding";
 
-const XHR_STATE_FIELD_INDEX: usize = 0;
-const XHR_UPLOAD_FIELD_INDEX: usize = 1;
+const XHR_STATE_FIELD_INDEX: usize = 1;
+const XHR_UPLOAD_FIELD_INDEX: usize = 2;
 
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
@@ -100,19 +100,16 @@ struct XmlHttpRequestStateDeclaration {
     onloadend: (),
 }
 
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::XMLHttpRequestUpload, prototype = "Object")]
-struct XmlHttpRequestUploadDeclaration<'scope> {
-    #[webapi(prototype)]
-    prototype: Option<v8::Local<'scope, v8::Object>>,
-}
+#[derive(Default, WebApiObject)]
+#[webapi(interface = web_api_interfaces::XMLHttpRequestUpload)]
+struct XmlHttpRequestUploadDeclaration {}
 
 pub(crate) fn configure_xml_http_request_instance_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
     let instance = template.instance_template(scope);
-    let _ = instance.set_internal_field_count(2);
+    let _ = instance.set_internal_field_count(3);
 }
 
 pub(crate) fn initialize_xml_http_request_instance(
@@ -120,19 +117,16 @@ pub(crate) fn initialize_xml_http_request_instance(
     xhr: v8::Local<'_, v8::Object>,
     execution_context: Option<&crate::native_bridge::WindowExecutionContextBinding>,
 ) {
-    let xhr = local_object_in_scope(scope, xhr);
+    let xhr = v8::Local::new(scope, xhr);
     crate::context_bootstrap::initialize_simple_event_target(scope, xhr);
     let state = XmlHttpRequestStateDeclaration::default()
         .bind(scope)
         .expect("XMLHttpRequest state declaration should bind");
     let _ = xhr.set_internal_field(XHR_STATE_FIELD_INDEX, state.into());
 
-    let upload = XmlHttpRequestUploadDeclaration::new(global_constructor_prototype(
-        scope,
-        "XMLHttpRequestUpload",
-    ))
-    .bind(scope)
-    .expect("XMLHttpRequestUpload declaration should bind");
+    let upload = XmlHttpRequestUploadDeclaration::default()
+        .bind(scope)
+        .expect("XMLHttpRequestUpload declaration should bind");
     crate::context_bootstrap::initialize_simple_event_target(scope, upload);
     let _ = xhr.set_internal_field(XHR_UPLOAD_FIELD_INDEX, upload.into());
 
@@ -252,7 +246,6 @@ pub(crate) fn xhr_execution_context_binding(
     if !host.window_execution_context_owner_is_current(owner, dispatch_scope) {
         return None;
     }
-    let xhr = local_object_in_scope(scope, xhr);
     let context = xhr.get_creation_context(scope)?;
     let context_global = v8::Global::new(scope, context);
     let realm_token = {
@@ -276,7 +269,6 @@ pub(crate) fn xhr_state_value<'s>(
     xhr: v8::Local<'_, v8::Object>,
     key: &str,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let xhr = local_object_in_scope(scope, xhr);
     let state = xhr_state_object(scope, xhr)?;
     get_private_value(scope, state, key)
 }
@@ -313,7 +305,6 @@ pub(crate) fn set_xhr_state_string(
     key: &str,
     value: &str,
 ) {
-    let xhr = local_object_in_scope(scope, xhr);
     let Some(state) = xhr_state_object(scope, xhr) else {
         return;
     };
@@ -328,7 +319,6 @@ pub(crate) fn set_xhr_state_number(
     key: &str,
     value: f64,
 ) {
-    let xhr = local_object_in_scope(scope, xhr);
     let Some(state) = xhr_state_object(scope, xhr) else {
         return;
     };
@@ -342,7 +332,6 @@ pub(crate) fn set_xhr_state_bool(
     key: &str,
     value: bool,
 ) {
-    let xhr = local_object_in_scope(scope, xhr);
     let Some(state) = xhr_state_object(scope, xhr) else {
         return;
     };
@@ -356,8 +345,6 @@ pub(crate) fn set_xhr_state_value(
     key: &str,
     value: v8::Local<'_, v8::Value>,
 ) {
-    let xhr = local_object_in_scope(scope, xhr);
-    let value = local_value_in_scope(scope, value);
     let Some(state) = xhr_state_object(scope, xhr) else {
         return;
     };
@@ -377,31 +364,14 @@ pub(crate) fn xhr_upload_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     xhr: v8::Local<'_, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let xhr = local_object_in_scope(scope, xhr);
     xhr.get_internal_field(scope, XHR_UPLOAD_FIELD_INDEX)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
 fn xhr_state_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    xhr: v8::Local<'s, v8::Object>,
+    xhr: v8::Local<'_, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     xhr.get_internal_field(scope, XHR_STATE_FIELD_INDEX)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-}
-
-fn local_object_in_scope<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'_, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    let global = v8::Global::new(scope, object);
-    v8::Local::new(scope, global)
-}
-
-fn local_value_in_scope<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'_, v8::Value>,
-) -> v8::Local<'s, v8::Value> {
-    let global = v8::Global::new(scope, value);
-    v8::Local::new(scope, global)
 }

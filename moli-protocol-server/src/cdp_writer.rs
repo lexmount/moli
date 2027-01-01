@@ -1,7 +1,7 @@
 use moli_inspector_json::InspectorJson;
 use std::time::Instant;
 
-use axum::extract::ws::Message;
+use axum::body::Bytes;
 use futures_util::{Sink, SinkExt};
 use moli_bounded_json::{BoundedJsonError, json_string_between_with_limit, to_string_with_limit};
 use serde_json::{Number, Value};
@@ -16,8 +16,8 @@ mod tests;
 // Keep the outbound boundary bounded. A slow frontend is detached instead of
 // growing protocol output without limit or blocking the target owner.
 const DEFAULT_WRITER_QUEUE_CAPACITY: usize = 1024;
-const DEFAULT_MAX_PENDING_WRITER_BYTES: usize = 64 * 1024 * 1024;
-const DEFAULT_MAX_WRITER_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+const DEFAULT_MAX_PENDING_WRITER_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_WRITER_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct CdpSocketSink {
@@ -38,7 +38,7 @@ enum SocketWriterCommand {
     CloseAfterFlush,
 }
 
-pub(crate) fn spawn_socket_sink<S: Sink<Message> + Unpin + Send + 'static>(
+pub(crate) fn spawn_socket_sink<S: Sink<Bytes> + Unpin + Send + 'static>(
     socket: S,
 ) -> (CdpSocketSink, oneshot::Receiver<S>) {
     spawn_socket_sink_with_limits(
@@ -49,7 +49,7 @@ pub(crate) fn spawn_socket_sink<S: Sink<Message> + Unpin + Send + 'static>(
     )
 }
 
-fn spawn_socket_sink_with_limits<S: Sink<Message> + Unpin + Send + 'static>(
+fn spawn_socket_sink_with_limits<S: Sink<Bytes> + Unpin + Send + 'static>(
     socket: S,
     queue_capacity: usize,
     max_pending_bytes: usize,
@@ -103,7 +103,7 @@ fn spawn_socket_sink_with_limits<S: Sink<Message> + Unpin + Send + 'static>(
             let sent = tokio::select! {
                 biased;
                 _ = close_rx.changed() => false,
-                sent = send_socket_text(&mut socket, message) => sent,
+                result = socket.send(message.into()) => result.is_ok(),
             };
             if !sent {
                 break;
@@ -355,8 +355,4 @@ impl StalledCdpSocketWriter {
     pub(crate) fn is_open(&self) -> bool {
         !*self.close_rx.borrow()
     }
-}
-
-async fn send_socket_text<S: Sink<Message> + Unpin>(socket: &mut S, text: String) -> bool {
-    socket.send(Message::Text(text.into())).await.is_ok()
 }

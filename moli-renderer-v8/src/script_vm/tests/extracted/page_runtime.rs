@@ -27,7 +27,13 @@ fn retired_runtime_evaluate_handle_cannot_poll_or_cancel_a_replacement_call() {
 
     assert_eq!(old.call_id, current.call_id);
     assert_ne!(old, current);
-    assert!(replacement.poll_pending_runtime_evaluate(old).is_err());
+    let Err(error) = replacement.poll_pending_runtime_evaluate(old) else {
+        panic!("a retired call must not poll the replacement document");
+    };
+    assert!(matches!(
+        error.downcast_ref(),
+        Some(crate::runtime::RendererPageAccessError::DocumentReplaced)
+    ));
     replacement.cancel_pending_runtime_evaluate(old);
     assert!(matches!(
         replacement.poll_pending_runtime_evaluate(current).unwrap(),
@@ -505,17 +511,15 @@ async fn child_csp_report_keeps_exact_violation_document_without_v8_after_naviga
         "accepted report must survive replacement with its original Document identity"
     );
 
-    let fields =
-        crate::content_security_policy::ContentSecurityPolicyViolationEventFields::from(&violation);
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, host_ptr| {
         crate::network_host::send_content_security_policy_reports_for_window(
             scope,
             unsafe { &mut *host_ptr },
-            document_owner,
-            Some(child_handle),
-            &fields,
-            &violation.report_uri_endpoints,
-            &violation.report_to_endpoints,
+            crate::native_bridge::WindowDocumentTaskTarget::new(
+                crate::native_bridge::WindowDocumentOwner::Frame(document_owner),
+                crate::native_bridge::OwnerDispatchScope::Child(child_handle),
+            ),
+            &violation,
         );
         Ok(())
     })
@@ -541,7 +545,7 @@ async fn child_csp_report_keeps_exact_violation_document_without_v8_after_naviga
             "application/csp-report".to_owned(),
         )]
         .into(),
-        request_body: Some("report".to_owned()),
+        request_body: Some("report".to_owned().into()),
         body_source_id,
         network_request_headers: None,
         head: moli_fetch::ResponseHead {
@@ -860,13 +864,15 @@ async fn child_detach_retires_document_modulator_at_owner_boundary() {
         })
         .expect("child document should expose an owner");
     let _ = vm
+        .document_runtime
         .child_document_modulator_store
         .take_or_create_document_modulator(task_owner.document_owner(), realm_id);
 
     vm.eval("document.getElementById('detach-owner-transition').remove()")
         .expect("child detach should evaluate");
     assert!(
-        !vm.child_document_modulator_store
+        !vm.document_runtime
+            .child_document_modulator_store
             .contains_execution_context(task_owner.document_owner()),
         "detach transition must retire ScriptVm modulator state at the enclosing owner boundary"
     );

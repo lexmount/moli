@@ -5,9 +5,7 @@ use moli_svg::SvgMatrixComponents;
 use moli_v8_util::{
     callback_data_index_value, callback_data_item, get_private_value, set_private_value,
 };
-use moli_webapi_declare::{
-    WebApiFunctionTemplate, WebApiInstance, WebApiObject, web_api_object_target,
-};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 
 const SVG_MATRIX_OWNER_TRANSFORM_SLOT: &str = "__moliSvgMatrixOwnerTransform";
@@ -22,7 +20,7 @@ const SVG_MATRIX_ACCESSOR_NAMES: &[&str] = &[
 ];
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::SVGMatrix, own_to_string_tag = "SVGMatrix")]
+#[webapi(interface = web_api_interfaces::SVGMatrix)]
 struct SvgMatrixObjectDeclaration {
     #[webapi(slot = SVG_MATRIX_A_SLOT)]
     a: f64,
@@ -87,52 +85,52 @@ struct SvgMatrixRotateFromVectorArgs {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGMatrix, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGMatrix, enumerable, signature)]
 struct SvgMatrixTemplateMethodsDeclaration {
-    #[webapi(method = "multiply", length = 1, callback = svg_matrix_multiply_callback)]
+    #[webapi(method = "multiply", length = 1, resolved_callback = svg_matrix_multiply_callback)]
     multiply: (),
 
-    #[webapi(method = "inverse", length = 0, callback = svg_matrix_inverse_callback)]
+    #[webapi(method = "inverse", length = 0, resolved_callback = svg_matrix_inverse_callback)]
     inverse: (),
 
-    #[webapi(method = "translate", length = 2, callback = svg_matrix_translate_callback)]
+    #[webapi(method = "translate", length = 2, resolved_callback = svg_matrix_translate_callback)]
     translate: (),
 
-    #[webapi(method = "scale", length = 1, callback = svg_matrix_scale_callback)]
+    #[webapi(method = "scale", length = 1, resolved_callback = svg_matrix_scale_callback)]
     scale: (),
 
     #[webapi(
         method = "scaleNonUniform",
         length = 2,
-        callback = svg_matrix_scale_non_uniform_callback
+        resolved_callback = svg_matrix_scale_non_uniform_callback
     )]
     scale_non_uniform: (),
 
-    #[webapi(method = "rotate", length = 1, callback = svg_matrix_rotate_callback)]
+    #[webapi(method = "rotate", length = 1, resolved_callback = svg_matrix_rotate_callback)]
     rotate: (),
 
     #[webapi(
         method = "rotateFromVector",
         length = 2,
-        callback = svg_matrix_rotate_from_vector_callback
+        resolved_callback = svg_matrix_rotate_from_vector_callback
     )]
     rotate_from_vector: (),
 
-    #[webapi(method = "flipX", length = 0, callback = svg_matrix_flip_x_callback)]
+    #[webapi(method = "flipX", length = 0, resolved_callback = svg_matrix_flip_x_callback)]
     flip_x: (),
 
-    #[webapi(method = "flipY", length = 0, callback = svg_matrix_flip_y_callback)]
+    #[webapi(method = "flipY", length = 0, resolved_callback = svg_matrix_flip_y_callback)]
     flip_y: (),
 
-    #[webapi(method = "skewX", length = 1, callback = svg_matrix_skew_x_callback)]
+    #[webapi(method = "skewX", length = 1, resolved_callback = svg_matrix_skew_x_callback)]
     skew_x: (),
 
-    #[webapi(method = "skewY", length = 1, callback = svg_matrix_skew_y_callback)]
+    #[webapi(method = "skewY", length = 1, resolved_callback = svg_matrix_skew_y_callback)]
     skew_y: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGMatrix, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGMatrix, enumerable, signature)]
 struct SvgMatrixTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "a",
@@ -322,7 +320,6 @@ pub fn svg_matrix_components<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> SvgMatrixComponents {
-    let object = web_api_object_target(scope, object).unwrap_or(object);
     SvgMatrixComponents {
         a: svg_number_slot(scope, object, SVG_MATRIX_A_SLOT).unwrap_or(1.0),
         b: svg_number_slot(scope, object, SVG_MATRIX_B_SLOT).unwrap_or(0.0),
@@ -423,13 +420,14 @@ fn svg_matrix_setter<'s>(
 
 fn svg_matrix_multiply_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<SvgMatrixArg>(scope, &args) else {
         return;
     };
-    let current = svg_matrix_components(scope, args.this());
+    let current = svg_matrix_components(scope, instance.target());
     let Some(other) = svg_matrix_value_or_throw(scope, parsed.matrix) else {
         return;
     };
@@ -439,10 +437,11 @@ fn svg_matrix_multiply_callback<'s>(
 
 fn svg_matrix_inverse_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let current = svg_matrix_components(scope, args.this());
+    let current = svg_matrix_components(scope, instance.target());
     if !current.is_invertible() {
         throw_dom_exception_value(scope, "The matrix is not invertible.", "InvalidStateError");
         return;
@@ -453,55 +452,60 @@ fn svg_matrix_inverse_callback<'s>(
 
 fn svg_matrix_translate_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<SvgMatrixTranslateArgs>(scope, &args) else {
         return;
     };
-    let matrix = svg_matrix_components(scope, args.this()).then_translate(parsed.x, parsed.y);
+    let matrix = svg_matrix_components(scope, instance.target()).then_translate(parsed.x, parsed.y);
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
 fn svg_matrix_scale_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<SvgMatrixScaleArg>(scope, &args) else {
         return;
     };
-    let matrix = svg_matrix_components(scope, args.this()).then_scale(parsed.scale_factor);
+    let matrix = svg_matrix_components(scope, instance.target()).then_scale(parsed.scale_factor);
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
 fn svg_matrix_scale_non_uniform_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<SvgMatrixScaleNonUniformArgs>(scope, &args) else {
         return;
     };
-    let matrix = svg_matrix_components(scope, args.this())
+    let matrix = svg_matrix_components(scope, instance.target())
         .then_scale_non_uniform(parsed.scale_factor_x, parsed.scale_factor_y);
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
 fn svg_matrix_rotate_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<SvgAngleArg>(scope, &args) else {
         return;
     };
-    let matrix = svg_matrix_components(scope, args.this()).then_rotate(parsed.angle);
+    let matrix = svg_matrix_components(scope, instance.target()).then_rotate(parsed.angle);
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
 fn svg_matrix_rotate_from_vector_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -509,7 +513,7 @@ fn svg_matrix_rotate_from_vector_callback<'s>(
         return;
     };
     let Some(matrix) =
-        svg_matrix_components(scope, args.this()).then_rotate_from_vector(parsed.x, parsed.y)
+        svg_matrix_components(scope, instance.target()).then_rotate_from_vector(parsed.x, parsed.y)
     else {
         throw_dom_exception_value(scope, "Arguments cannot be zero.", "InvalidAccessError");
         return;
@@ -519,42 +523,46 @@ fn svg_matrix_rotate_from_vector_callback<'s>(
 
 fn svg_matrix_flip_x_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = svg_matrix_components(scope, args.this()).then_flip_x();
+    let matrix = svg_matrix_components(scope, instance.target()).then_flip_x();
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
 fn svg_matrix_flip_y_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let matrix = svg_matrix_components(scope, args.this()).then_flip_y();
+    let matrix = svg_matrix_components(scope, instance.target()).then_flip_y();
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
 fn svg_matrix_skew_x_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<SvgAngleArg>(scope, &args) else {
         return;
     };
-    let matrix = svg_matrix_components(scope, args.this()).then_skew_x(parsed.angle);
+    let matrix = svg_matrix_components(scope, instance.target()).then_skew_x(parsed.angle);
     rv.set(build_svg_matrix(scope, matrix).into());
 }
 
 fn svg_matrix_skew_y_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<SvgAngleArg>(scope, &args) else {
         return;
     };
-    let matrix = svg_matrix_components(scope, args.this()).then_skew_y(parsed.angle);
+    let matrix = svg_matrix_components(scope, instance.target()).then_skew_y(parsed.angle);
     rv.set(build_svg_matrix(scope, matrix).into());
 }

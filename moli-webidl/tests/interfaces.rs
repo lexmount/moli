@@ -178,13 +178,18 @@ fn run_checks(source: &str) {
     let callee = v8::Context::new(scope, Default::default());
     let exports = {
         let scope = &mut v8::ContextScope::new(scope, callee);
-        let foreign = v8::Object::new(scope);
+        let foreign = moli_webapi_declare::web_api_object(scope);
         interfaces::Derived::DESCRIPTOR
             .initialize(scope, foreign)
             .unwrap();
-        let handler = v8::Object::new(scope);
-        let native = v8::Proxy::new(scope, foreign, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, native).unwrap();
+        let bare = moli_webapi_declare::web_api_object(scope);
+        interfaces::Derived::DESCRIPTOR
+            .initialize(scope, bare)
+            .unwrap();
+        assert_eq!(
+            bare.set_prototype(scope, v8::null(scope).into()),
+            Some(true)
+        );
         let key = v8::String::new(scope, "TypeError").unwrap();
         let type_error = callee.global(scope).get(scope, key.into()).unwrap();
         [
@@ -222,17 +227,17 @@ fn run_checks(source: &str) {
             ),
             ("CalleeTypeError", type_error),
             ("foreign", foreign.into()),
-            ("native", native.into()),
+            ("bare", bare.into()),
             ("special", callee.global(scope).into()),
         ]
     };
     let caller = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, caller);
-    let real = v8::Object::new(scope);
+    let real = moli_webapi_declare::web_api_object(scope);
     interfaces::Derived::DESCRIPTOR
         .initialize(scope, real)
         .unwrap();
-    let unrelated = v8::Object::new(scope);
+    let unrelated = moli_webapi_declare::web_api_object(scope);
     interfaces::Unrelated::DESCRIPTOR
         .initialize(scope, unrelated)
         .unwrap();
@@ -282,7 +287,7 @@ fn interface_conversion_without_arity_requirement_stays_in_field_order() {
             assert(error.message.includes('Argument 2') && error.message.includes('RenamedBase'),
                 'interface conversion context');
         }
-        assert(orderedArgs('before', native)[1] === native, 'retain original native proxy');
+        assert(orderedArgs('before', bare)[1] === bare, 'retain the prototype-less argument');
         true;
     "#,
     );
@@ -301,10 +306,10 @@ fn interface_arguments_preserve_native_identity_conversion_order_and_callee_erro
             return error;
           };
           Object.setPrototypeOf(real, null);
-          for (const value of [real, foreign, native]) {
+          for (const value of [real, foreign, bare]) {
             const result = optionalArgs('before', value, value, special, 7);
             assert(result[1] === value && result[2] === value && result[3] === special && result[4] === 7,
-              'original objects, native proxies, inheritance and cross-realm brands');
+              'original objects, prototype removal, inheritance and cross-realm brands');
             assert(requiredArgs('before', value)[1] === value, 'required object');
             assert(requiredNullableArgs(value) === value, 'required nullable object');
           }
@@ -325,7 +330,7 @@ fn interface_arguments_preserve_native_identity_conversion_order_and_callee_erro
             getPrototypeOf() { traps++; throw Error('prototype trap'); }};
           const revoked = Proxy.revocable(real, {}); revoked.revoke();
           const invalid = [null, {}, 1, 'object', true, Symbol('object'), 1n, unrelated,
-            Object.create(real), new Proxy(real, handler), new Proxy(native, handler), revoked.proxy];
+            Object.create(real), new Proxy(real, handler), new Proxy(bare, handler), revoked.proxy];
           for (const value of invalid) {
             const order = [];
             const before = {toString() { order.push('before'); return 'before'; }};
@@ -340,11 +345,11 @@ fn interface_arguments_preserve_native_identity_conversion_order_and_callee_erro
           assert(traps === 0, 'identity checks never invoke author proxy traps');
           const order = [];
           const result = optionalArgs({toString() { order.push('before'); return 'label'; }}, real,
-            native, special, {valueOf() { order.push('after'); return 9; }});
+            bare, special, {valueOf() { order.push('after'); return 9; }});
           assert(order.join() === 'before,after' && result[4] === 9, 'successful conversion order');
           assert(variadicArgs().length === 0, 'empty variadic');
-          const values = variadicArgs(real, foreign, native);
-          assert(values[0] === real && values[1] === foreign && values[2] === native, 'variadic identity');
+          const values = variadicArgs(real, foreign, bare);
+          assert(values[0] === real && values[1] === foreign && values[2] === bare, 'variadic identity');
           for (const value of [...invalid, undefined]) typeError(() => variadicArgs(real, value, foreign));
           return true;
         })()
@@ -364,8 +369,8 @@ fn interface_dictionary_members_preserve_getters_nullability_and_native_identity
             assert(error instanceof CalleeTypeError && !(error instanceof TypeError), 'callee TypeError');
             return error;
           };
-          const result = dictionary({optional: real, nullable: native, special, after: 7});
-          assert(result[1] === real && result[2] === native && result[3] === special && result[4] === 7,
+          const result = dictionary({optional: real, nullable: bare, special, after: 7});
+          assert(result[1] === real && result[2] === bare && result[3] === special && result[4] === 7,
             'interface members preserve original identity and custom predicate');
           assert(dictionary(Object.create({optional: foreign}))[1] === foreign, 'inherited dictionary member');
           for (const input of [{}, {optional: undefined, nullable: undefined}, {nullable: null}]) {
@@ -374,7 +379,7 @@ fn interface_dictionary_members_preserve_getters_nullability_and_native_identity
           typeError(() => dictionary({optional: null}));
           typeError(() => dictionary({special: real}));
           assert(requiredNullableDictionary({object: null}) === null, 'required nullable null');
-          assert(requiredNullableDictionary({object: native}) === native, 'required nullable object');
+          assert(requiredNullableDictionary({object: bare}) === bare, 'required nullable object');
           typeError(() => requiredNullableDictionary({}));
           typeError(() => requiredNullableDictionary({object: undefined}));
           const sentinel = {};
@@ -385,7 +390,7 @@ fn interface_dictionary_members_preserve_getters_nullability_and_native_identity
             const error = typeError(() => dictionary({
               get before() { order.push('before'); return 'label'; },
               get optional() { order.push('optional'); return value; },
-              get nullable() { order.push('nullable'); return native; },
+              get nullable() { order.push('nullable'); return bare; },
               get special() { order.push('special'); throw sentinel; }
             }));
             assert(error.message.includes('RenamedBase') && error.message.includes('optional'), 'interface member error context');
@@ -397,7 +402,7 @@ fn interface_dictionary_members_preserve_getters_nullability_and_native_identity
           dictionary({
             get before() { order.push('before'); return 'label'; },
             get optional() { order.push('optional'); return real; },
-            get nullable() { order.push('nullable'); return native; },
+            get nullable() { order.push('nullable'); return bare; },
             get special() { order.push('special'); return special; },
             get after() { order.push('after'); return 1; }
           });

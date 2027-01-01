@@ -35,6 +35,57 @@ fn scheduled_buffer_loops_wrap_at_the_exclusive_end_until_stop() {
 }
 
 #[test]
+fn borrowed_scheduled_source_factories_use_the_child_context() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://audio-sources.test/");
+    let result = vm.eval(r#"(() => {
+        document.body.innerHTML = '<iframe></iframe>';
+        const child = document.querySelector('iframe').contentWindow;
+        const audio = new child.OfflineAudioContext(1, 64, 44100);
+        for (const [method, type] of [['createBufferSource', 'AudioBufferSourceNode'], ['createConstantSource', 'ConstantSourceNode']]) {
+            const node = BaseAudioContext.prototype[method].call(audio);
+            if (Object.getPrototypeOf(node) !== child[type].prototype) return type;
+            if (node.context !== audio) return 'owner';
+            node.connect(audio.destination);
+            node.disconnect();
+        }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn borrowed_scheduled_sources_share_one_start_and_ended_handler() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const source = ctx.createBufferSource();
+        const constant = ctx.createConstantSource();
+        const sourceProto = Object.getPrototypeOf(source);
+        const constantProto = Object.getPrototypeOf(constant);
+        const buffer = ctx.createBuffer(1, 32, 48000);
+        Reflect.set(sourceProto, 'buffer', buffer, source);
+        Reflect.set(sourceProto, 'loop', true, source);
+        Reflect.set(sourceProto, 'loopStart', 0.125, source);
+        Reflect.set(sourceProto, 'loopEnd', 0.25, source);
+        if (source.buffer !== buffer || !source.loop || source.loopStart !== 0.125 ||
+            source.loopEnd !== 0.25 || Reflect.get(sourceProto, 'playbackRate', source) !== source.playbackRate ||
+            Reflect.get(constantProto, 'offset', constant) !== constant.offset) return 'properties';
+        for (const [proto, node] of [[sourceProto, source], [constantProto, constant]]) {
+            const ended = () => {};
+            Reflect.set(proto, 'onended', ended, node);
+            if (node.onended !== ended) return 'handler';
+            proto.start.call(node);
+            try { node.start(); return 'double start'; }
+            catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+            proto.stop.call(node, 1);
+        }
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn scheduled_sources_have_native_interfaces_conversion_and_receiver_validation() {
     let mut vm = new_storage_page_task_executor_test_vm("https://audio-source-interfaces.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
@@ -46,6 +97,29 @@ fn scheduled_sources_have_native_interfaces_conversion_and_receiver_validation()
         "[]"
     );
     assert_eq!(vm.eval("__audioSourceDone").unwrap(), "true");
+}
+
+#[test]
+fn borrowed_oscillator_updates_the_native_periodic_wave_and_type() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const ctx = new OfflineAudioContext(2, 128, 48000);
+        const osc = ctx.createOscillator();
+        const wave = ctx.createPeriodicWave(new Float32Array([0, 1]), new Float32Array([0, 0]));
+        const proto = Object.getPrototypeOf(osc);
+        Reflect.set(proto, 'type', 'square', osc);
+        if (osc.type !== 'square' || Reflect.get(proto, 'frequency', osc) !== osc.frequency || Reflect.get(proto, 'detune', osc) !== osc.detune)
+            return 'properties';
+        proto.setPeriodicWave.call(osc, wave);
+        if (osc.type !== 'custom') return 'wave';
+        try { proto.setPeriodicWave.call(osc, {}); return 'invalid'; }
+        catch (e) { if (!(e instanceof TypeError)) throw e; }
+        if (osc.type !== 'custom') return 'changed';
+        osc.type = 'sine';
+        if (Reflect.get(proto, 'type', osc) !== 'sine') return 'read';
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }
 
 #[test]
@@ -88,4 +162,31 @@ fn offline_bufferless_sources_end_only_at_a_scheduled_stop() {
     )
     .unwrap();
     assert_eq!(vm.eval("renderResult").unwrap(), "ok");
+}
+
+#[test]
+fn window_listener_and_scheduled_audio_sources_use_their_own_interfaces() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const context = new other.OfflineAudioContext(1, 128, 48000);
+        const listener = context.listener;
+        receiverChecks.getters(realm, 'AudioListener', listener, ['positionX', 'forwardZ', 'upY']);
+        check(realm, listener, realm.AudioListener.prototype.setPosition);
+        const position = listener.positionX;
+        Object.setPrototypeOf(listener, null);
+        const read = Object.getOwnPropertyDescriptor(realm.AudioListener.prototype, 'positionX').get;
+        assert(read.call(listener) === position, 'listener parameter');
+        const proto = realm.AudioScheduledSourceNode.prototype;
+        const ended = Object.getOwnPropertyDescriptor(proto, 'onended');
+        for (const node of [context.createOscillator(), context.createBufferSource(), context.createConstantSource()]) {
+          for (const fn of [ended.get, ended.set, proto.start, proto.stop]) check(realm, node, fn);
+          Object.setPrototypeOf(node, null);
+          const handler = () => {};
+          ended.set.call(node, handler);
+          assert(ended.get.call(node) === handler, 'ended handler');
+          proto.start.call(node);
+          proto.stop.call(node);
+        }
+        "#,
+    );
 }

@@ -194,12 +194,12 @@ impl PendingRendererOutputRecord {
         item: &mut ScriptNetworkOutputItem,
         observers: &crate::network::NetworkEventSubscription,
     ) -> Self {
-        let network_body = observers.stage_response_body(item);
+        let (item, network_body) = observers.stage_network_observation(item);
         Self {
             causal_command,
             item: RendererOutputItem::Observation(RendererProtocolObservation::Network {
                 source_document,
-                item: item.clone(),
+                item,
             }),
             network_body,
         }

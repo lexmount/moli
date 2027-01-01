@@ -14,7 +14,7 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebSocket, enumerable)]
+#[webapi(interface = web_api_interfaces::WebSocket, enumerable, signature)]
 struct WebSocketTemplateMethodsDeclaration {
     #[webapi(constant = "CONNECTING", value = CONNECTING)]
     connecting: (),
@@ -36,7 +36,7 @@ struct WebSocketTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebSocketStream, enumerable)]
+#[webapi(interface = web_api_interfaces::WebSocketStream, signature, enumerable)]
 struct WebSocketStreamTemplateMethodsDeclaration {
     #[webapi(method, length = 0, callback = websocket_stream_close_callback)]
     close: (),
@@ -45,6 +45,7 @@ struct WebSocketStreamTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(
     interface = web_api_interfaces::WebSocket,
+    signature,
     prototype_to_string_tag = "WebSocket"
 )]
 struct WebSocketPrototypeAccessorsDeclaration {
@@ -75,15 +76,24 @@ struct WebSocketPrototypeAccessorsDeclaration {
     binary_type: (),
 }
 
-// The stream getters preserve their empty values when the receiver has no stream.
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WebSocketStream, receiver = false)]
+#[webapi(interface = web_api_interfaces::WebSocketStream, signature)]
 struct WebSocketStreamPrototypeAccessorsDeclaration {
     #[webapi(accessor_property, getter = websocket_stream_url_getter_function, enumerable)]
     url: (),
-    #[webapi(accessor_property, getter = websocket_stream_opened_getter_function, enumerable)]
+    #[webapi(
+        returns_promise,
+        accessor_property,
+        getter = websocket_stream_opened_getter_function,
+        enumerable
+    )]
     opened: (),
-    #[webapi(accessor_property, getter = websocket_stream_closed_getter_function, enumerable)]
+    #[webapi(
+        returns_promise,
+        accessor_property,
+        getter = websocket_stream_closed_getter_function,
+        enumerable
+    )]
     closed: (),
 }
 

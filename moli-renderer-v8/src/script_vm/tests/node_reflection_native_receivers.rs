@@ -56,6 +56,36 @@ fn node_reflection_native_receivers_reject_forgery_before_conversion_in_the_call
 }
 
 #[test]
+fn table_structural_methods_are_enumerable_on_their_declaring_prototype() {
+    let mut vm = new_parsed_test_vm(
+        "https://table-structural-method-descriptors.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const proto = HTMLTableElement.prototype;
+  const keys = Object.keys(proto);
+  for (const name of ['createCaption', 'deleteCaption', 'createTHead', 'deleteTHead',
+                      'createTFoot', 'deleteTFoot', 'createTBody', 'insertRow', 'deleteRow']) {
+    const d = Object.getOwnPropertyDescriptor(proto, name);
+    if (!keys.includes(name) || !d.configurable || !d.writable) return name;
+    if (d.value.length !== (name === 'deleteRow' ? 1 : 0)) return 'length ' + name;
+  }
+  const table = document.createElement('table');
+  const row = proto.insertRow.call(table);
+  if (row !== table.rows[0] || row.parentNode !== table.tBodies[0]) return 'row';
+  proto.deleteRow.call(table, 0);
+  return table.rows.length === 0 ? 'ok' : 'delete';
+})()
+"##,
+        )
+        .expect("enumerate structural methods on the table prototype");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn table_legacy_string_reflections_observe_attribute_changes_and_null() {
     let mut vm = new_storage_html_test_vm("https://table-string-reflectors.test/");
     let result = vm.eval(r##"
@@ -80,7 +110,7 @@ fn table_legacy_string_reflections_observe_attribute_changes_and_null() {
 }
 
 #[test]
-fn node_and_svg_list_methods_use_the_registered_target() {
+fn borrowed_node_and_svg_members_validate_before_conversion() {
     let mut vm = new_storage_page_task_executor_test_vm("https://node-svg-receivers.test/");
     vm.eval(
         r#"
@@ -93,43 +123,24 @@ fn node_and_svg_list_methods_use_the_registered_target() {
     "#,
     )
     .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        for (original, wrapped) in [
-            ("owner", "nodeProxy"),
-            ("lengths", "listProxy"),
-            ("transform", "transformProxy"),
-        ] {
-            let key = crate::util::v8str(scope, original);
-            let value = global.get(scope, key.into()).unwrap();
-            let target = v8::Local::<v8::Object>::try_from(value).unwrap();
-            let handler = v8::Object::new(scope);
-            let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-            let key = crate::util::v8str(scope, wrapped);
-            assert_eq!(
-                global.create_data_property(scope, key.into(), proxy.into()),
-                Some(true)
-            );
-        }
-        Ok(())
-    })
-    .unwrap();
     assert_eq!(
         vm.eval(
             r#"(() => {
+                const ownerProto = Object.getPrototypeOf(owner);
+                const lengthsProto = Object.getPrototypeOf(lengths);
+                const transformProto = Object.getPrototypeOf(transform);
                 const child = document.createTextNode('value');
-                if (nodeProxy.appendChild(child) !== child || child.parentNode !== owner ||
-                    !nodeProxy.hasChildNodes() || nodeProxy.textContent !== 'value') return false;
-                if (nodeProxy.removeChild(child) !== child || owner.hasChildNodes()) return false;
-                transformProxy.setTranslate(12, 34);
+                if (ownerProto.appendChild.call(owner, child) !== child || child.parentNode !== owner ||
+                    !ownerProto.hasChildNodes.call(owner) || Reflect.get(ownerProto, 'textContent', owner) !== 'value') return false;
+                if (ownerProto.removeChild.call(owner, child) !== child || owner.hasChildNodes()) return false;
+                transformProto.setTranslate.call(transform, 12, 34);
                 if (transform.matrix.e !== 12 || transform.matrix.f !== 34 ||
                     !text.getAttribute('transform').includes('12')) return false;
-                transformProxy.matrix.e = 56;
+                Reflect.get(transformProto, 'matrix', transform).e = 56;
                 if (transform.matrix.e !== 56 || !text.getAttribute('transform').includes('56')) return false;
-                if (listProxy.length !== 2 || listProxy.getItem(1) !== lengths.getItem(1)) return false;
+                if (Reflect.get(lengthsProto, 'length', lengths) !== 2 || lengthsProto.getItem.call(lengths, 1) !== lengths.getItem(1)) return false;
                 text.setAttribute('x', '7 8 9');
-                if (listProxy.removeItem(1).value !== 8 || lengths.length !== 2 ||
+                if (lengthsProto.removeItem.call(lengths, 1).value !== 8 || lengths.length !== 2 ||
                     lengths.getItem(1).value !== 9) return false;
                 let converted = false;
                 try {
@@ -143,4 +154,48 @@ fn node_and_svg_list_methods_use_the_registered_target() {
         .unwrap(),
         "true"
     );
+}
+
+#[test]
+fn parent_node_mixin_members_require_the_interface_of_their_prototype() {
+    let mut vm = new_storage_html_test_vm("https://parent-node-receivers.test/");
+    let result = vm.eval(r#"(() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        for (const realm of [window, child]) {
+            const other = realm === window ? child : window;
+            const doc = other.document.implementation.createHTMLDocument('');
+            const receivers = [
+                [realm.Document, doc],
+                [realm.Element, doc.createElement('div')],
+                [realm.DocumentFragment, doc.createDocumentFragment()],
+            ];
+            let conversions = 0;
+            const poison = {toString() { ++conversions; return 'div'; }};
+            for (const [owner, target] of receivers) {
+                const proto = owner.prototype;
+                const children = Object.getOwnPropertyDescriptor(proto, 'children').get;
+                if (children.call(target) !== target.children || proto.querySelector.call(target, 'div') !== null)
+                    return owner.name + ' valid receiver';
+                for (const [otherOwner, wrong] of receivers) {
+                    if (otherOwner === owner) continue;
+                    for (const name of ['children', 'firstElementChild', 'lastElementChild', 'childElementCount',
+                                        'prepend', 'append', 'replaceChildren', 'moveBefore', 'querySelector', 'querySelectorAll']) {
+                        const desc = Object.getOwnPropertyDescriptor(proto, name);
+                        let error;
+                        try { Reflect.apply(desc.get || desc.value, wrong, [poison, poison]); }
+                        catch (caught) { error = caught; }
+                        if (!error || Object.getPrototypeOf(error) !== realm.TypeError.prototype || conversions)
+                            return owner.name + '.' + name + ' on ' + otherOwner.name;
+                    }
+                }
+            }
+            const shadow = other.document.createElement('div').attachShadow({mode: 'open'});
+            const item = other.document.createElement('span');
+            const fragment = realm.DocumentFragment.prototype;
+            fragment.append.call(shadow, item);
+            if (fragment.querySelector.call(shadow, 'span') !== item) return 'shadow root';
+        }
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
 }

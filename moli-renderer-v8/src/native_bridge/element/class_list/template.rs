@@ -3,7 +3,7 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMTokenList, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMTokenList, enumerable, signature)]
 struct DomTokenListTemplateMethodsDeclaration {
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoEntries,
@@ -65,7 +65,7 @@ struct DomTokenListTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMTokenList)]
+#[webapi(interface = web_api_interfaces::DOMTokenList, signature)]
 struct DomTokenListAttributeDescriptorsDeclaration {
     #[webapi(
         accessor_property,
@@ -83,12 +83,15 @@ struct DomTokenListAttributeDescriptorsDeclaration {
     value: (),
 }
 
-pub(in crate::native_bridge) fn build_dom_token_list_wrapper_template<'s, 'i>(
-    scope: &mut v8::PinScope<'s, 'i, ()>,
-) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = v8::ObjectTemplate::new(scope);
-    let _ = template.set_internal_field_count(1);
-    template.set_indexed_property_handler(
+pub(crate) fn install_dom_token_list_template_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+) {
+    // DOMTokenList has no public constructor. Every list uses this template,
+    // including lists first obtained from a detached or child document.
+    let instance = template.instance_template(scope);
+    assert!(instance.set_internal_field_count(2));
+    instance.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(indexed::class_list_indexed_getter)
             .setter(indexed::class_list_indexed_setter)
@@ -98,13 +101,6 @@ pub(in crate::native_bridge) fn build_dom_token_list_wrapper_template<'s, 'i>(
             .definer(indexed::class_list_indexed_definer)
             .descriptor(indexed::class_list_indexed_descriptor),
     );
-    template
-}
-
-pub(crate) fn install_dom_token_list_prototype_bindings<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    template: v8::Local<'s, v8::FunctionTemplate>,
-) {
     let proto = template.prototype_template(scope);
     DomTokenListTemplateMethodsDeclaration::initialize_prototype_template(scope, proto);
     DomTokenListAttributeDescriptorsDeclaration::initialize_prototype_template(scope, proto);

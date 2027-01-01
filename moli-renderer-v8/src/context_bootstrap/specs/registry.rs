@@ -1,9 +1,11 @@
 use super::{ConstructorKind, ConstructorSpec};
 use crate::context_bootstrap::bridge_descriptor::node_bridge_descriptors;
+use crate::context_bootstrap::css_runtime::{
+    colors as css_colors, math as css_math, transforms as css_transforms,
+};
 use crate::web_api_interfaces;
-use std::collections::HashSet;
 
-const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
+const CONSTRUCTOR_SPECS_BEFORE_TYPED_OM: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::BatteryManager::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
@@ -82,6 +84,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     },
     ConstructorSpec {
         interface: web_api_interfaces::Credential::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CrashReportContext::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
@@ -292,6 +298,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         interface: web_api_interfaces::CSSStyleDeclaration::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
+];
+
+/// Typed OM interfaces shared by Window and Worker. The writable map is Window-only.
+pub(in crate::context_bootstrap) const SHARED_TYPED_OM_SPECS: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::StylePropertyMapReadOnly::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
@@ -299,6 +309,21 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::CSSStyleValue::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSColorValue::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    css_colors::RGB,
+    css_colors::HSL,
+    css_colors::HWB,
+    css_colors::LAB,
+    css_colors::LCH,
+    css_colors::OKLAB,
+    css_colors::OKLCH,
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSColor::DESCRIPTOR,
+        kind: ConstructorKind::CssColor,
     },
     ConstructorSpec {
         interface: web_api_interfaces::CSSKeywordValue::DESCRIPTOR,
@@ -309,8 +334,58 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::CSSUnparsedValue::DESCRIPTOR,
+        kind: ConstructorKind::CssUnparsedValue,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSVariableReferenceValue::DESCRIPTOR,
+        kind: ConstructorKind::CssVariableReferenceValue,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSMathValue::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSNumericArray::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    css_math::SUM,
+    css_math::PRODUCT,
+    css_math::MIN,
+    css_math::MAX,
+    css_math::CLAMP,
+    css_math::NEGATE,
+    css_math::INVERT,
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSImageValue::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSTransformComponent::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::CSSTransformValue::DESCRIPTOR,
+        kind: ConstructorKind::CssTransformValue,
+    },
+    css_transforms::TRANSLATE,
+    css_transforms::ROTATE,
+    css_transforms::SCALE,
+    css_transforms::SKEW,
+    css_transforms::SKEW_X,
+    css_transforms::SKEW_Y,
+    css_transforms::PERSPECTIVE,
+    css_transforms::MATRIX_COMPONENT,
+    ConstructorSpec {
         interface: web_api_interfaces::CSSUnitValue::DESCRIPTOR,
         kind: ConstructorKind::CssUnitValue,
+    },
+];
+
+const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
+    ConstructorSpec {
+        interface: web_api_interfaces::StylePropertyMap::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
         interface: web_api_interfaces::CSSStyleProperties::DESCRIPTOR,
@@ -530,7 +605,7 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     },
     ConstructorSpec {
         interface: web_api_interfaces::ContentVisibilityAutoStateChangeEvent::DESCRIPTOR,
-        kind: ConstructorKind::Illegal,
+        kind: ConstructorKind::ContentVisibilityAutoStateChangeEvent,
     },
     ConstructorSpec {
         interface: web_api_interfaces::DOMException::DESCRIPTOR,
@@ -749,6 +824,10 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::Viewport::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::VisualViewport::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
@@ -863,6 +942,14 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
     ConstructorSpec {
         interface: web_api_interfaces::ClipboardItem::DESCRIPTOR,
         kind: ConstructorKind::ClipboardItem,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::MediaMetadata::DESCRIPTOR,
+        kind: ConstructorKind::MediaMetadata,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::ChapterInformation::DESCRIPTOR,
+        kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
         interface: web_api_interfaces::MediaSession::DESCRIPTOR,
@@ -1772,6 +1859,10 @@ const CONSTRUCTOR_SPECS_AFTER_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Range,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::OpaqueRange::DESCRIPTOR,
+        kind: ConstructorKind::OpaqueRange,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::StaticRange::DESCRIPTOR,
         kind: ConstructorKind::StaticRange,
     },
@@ -1841,44 +1932,100 @@ const CONSTRUCTOR_SPECS_AFTER_STREAMS: &[ConstructorSpec] = &[
     },
 ];
 
-pub(in crate::context_bootstrap) fn constructor_specs() -> Vec<ConstructorSpec> {
-    let mut seen = HashSet::new();
-    let gpu = moli_webapi::webgpu::INTERFACES
-        .iter()
-        .copied()
-        .map(|interface| ConstructorSpec {
-            interface,
-            kind: ConstructorKind::WebGpu,
-        });
-    CONSTRUCTOR_SPECS_BEFORE_STREAMS
-        .iter()
-        .copied()
-        .chain(gpu)
-        .chain(crate::context_bootstrap::streams::stream_constructor_specs())
-        .chain(CONSTRUCTOR_SPECS_AFTER_STREAMS.iter().copied())
-        .chain(
-            node_bridge_descriptors()
-                .iter()
-                .map(|descriptor| ConstructorSpec {
-                    interface: descriptor.interface,
-                    kind: constructor_kind_for_bridge_descriptor(descriptor.interface.name()),
-                }),
-        )
-        .filter(|spec| seen.insert(spec.interface.name()))
-        .collect()
+// Only the Rust descriptors are shared. Template handles and installation
+// state stay in the registry belonging to each V8 isolate.
+pub(in crate::context_bootstrap) fn constructor_specs() -> &'static [ConstructorSpec] {
+    static TABLE: ([ConstructorSpec; SPEC_CAPACITY], usize) = build_constructor_specs();
+    const SPECS: &[ConstructorSpec] = TABLE.0.split_at(TABLE.1).0;
+    SPECS
 }
 
-fn constructor_kind_for_bridge_descriptor(name: &str) -> ConstructorKind {
-    match name {
-        "Document" => ConstructorKind::Document,
-        "DocumentFragment" => ConstructorKind::DocumentFragment,
-        "Text" => ConstructorKind::Text,
-        "Comment" => ConstructorKind::Comment,
-        _ if is_html_element_constructor_name(name) => ConstructorKind::HtmlElement,
+const SPEC_CAPACITY: usize = CONSTRUCTOR_SPECS_BEFORE_TYPED_OM.len()
+    + SHARED_TYPED_OM_SPECS.len()
+    + CONSTRUCTOR_SPECS_BEFORE_STREAMS.len()
+    + moli_webapi::webgpu::INTERFACES.len()
+    + moli_webapi::streams::interface_specs().len()
+    + CONSTRUCTOR_SPECS_AFTER_STREAMS.len()
+    + node_bridge_descriptors().len();
+
+const fn build_constructor_specs() -> ([ConstructorSpec; SPEC_CAPACITY], usize) {
+    let mut specs = [CONSTRUCTOR_SPECS_BEFORE_TYPED_OM[0]; SPEC_CAPACITY];
+    let mut seen = [None; SPEC_CAPACITY * 2];
+    let mut len = 0;
+    // The order determines InterfaceId. Keep the first declaration of each name.
+    macro_rules! append {
+        ($source:expr, $entry:ident => $spec:expr) => {{
+            let mut source = $source;
+            while let Some(($entry, rest)) = source.split_first() {
+                let spec = $spec;
+                if insert_name(&mut seen, spec.interface.name()) {
+                    specs[len] = spec;
+                    len += 1;
+                }
+                source = rest;
+            }
+        }};
+    }
+    append!(CONSTRUCTOR_SPECS_BEFORE_TYPED_OM, spec => *spec);
+    append!(SHARED_TYPED_OM_SPECS, spec => *spec);
+    append!(CONSTRUCTOR_SPECS_BEFORE_STREAMS, spec => *spec);
+    append!(moli_webapi::webgpu::INTERFACES, interface => ConstructorSpec {
+        interface: *interface,
+        kind: ConstructorKind::WebGpu,
+    });
+    append!(moli_webapi::streams::interface_specs(), stream => ConstructorSpec {
+        interface: stream.interface,
+        kind: if stream.has_constructor() { ConstructorKind::Stream } else { ConstructorKind::Illegal },
+    });
+    append!(CONSTRUCTOR_SPECS_AFTER_STREAMS, spec => *spec);
+    append!(node_bridge_descriptors(), bridge => ConstructorSpec {
+        interface: bridge.interface,
+        kind: constructor_kind_for_bridge_descriptor(bridge.interface.name()),
+    });
+    (specs, len)
+}
+
+// This scratch table exists only during const evaluation. Compare complete
+// names on collision so the result is independent of the hash.
+const fn insert_name(seen: &mut [Option<&'static str>], name: &'static str) -> bool {
+    let mut hash = 0u32;
+    let mut bytes = name.as_bytes();
+    while let Some((&byte, rest)) = bytes.split_first() {
+        hash = hash.wrapping_mul(31).wrapping_add(byte as u32);
+        bytes = rest;
+    }
+    let mut slot = hash as usize % seen.len();
+    while let Some(other) = seen[slot] {
+        if other.len() == name.len() {
+            let mut i = 0;
+            while i < name.len() && other.as_bytes()[i] == name.as_bytes()[i] {
+                i += 1;
+            }
+            if i == name.len() {
+                return false;
+            }
+        }
+        slot = (slot + 1) % seen.len();
+    }
+    seen[slot] = Some(name);
+    true
+}
+
+const fn constructor_kind_for_bridge_descriptor(name: &str) -> ConstructorKind {
+    match name.as_bytes() {
+        b"Document" => ConstructorKind::Document,
+        b"DocumentFragment" => ConstructorKind::DocumentFragment,
+        b"Text" => ConstructorKind::Text,
+        b"Comment" => ConstructorKind::Comment,
+        bytes
+            if matches!(bytes.first_chunk(), Some(b"HTML"))
+                && matches!(bytes.last_chunk(), Some(b"Element")) =>
+        {
+            ConstructorKind::HtmlElement
+        }
         _ => ConstructorKind::Illegal,
     }
 }
 
-fn is_html_element_constructor_name(name: &str) -> bool {
-    name == "HTMLElement" || name.starts_with("HTML") && name.ends_with("Element")
-}
+#[cfg(test)]
+mod tests;

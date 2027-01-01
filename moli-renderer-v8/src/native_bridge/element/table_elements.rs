@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTableSectionElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTableSectionElement, enumerable, signature)]
 pub(super) struct HtmlTableSectionElementPrototypeMethodsDeclaration {
     #[webapi(method, length = 0, callback = table_section_insert_row_callback)]
     insert_row: (),
@@ -10,14 +10,14 @@ pub(super) struct HtmlTableSectionElementPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTableSectionElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTableSectionElement, enumerable, signature)]
 pub(super) struct HtmlTableSectionElementPrototypeDeclaration {
     #[webapi(accessor_property, getter = table_section_rows_getter_function)]
     rows: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTableSectionElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTableSectionElement, enumerable, signature)]
 pub(super) struct HtmlTableSectionElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -43,7 +43,7 @@ pub(super) struct HtmlTableSectionElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTableRowElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTableRowElement, enumerable, signature)]
 pub(super) struct HtmlTableRowElementPrototypeMethodsDeclaration {
     #[webapi(method, length = 0, callback = table_row_insert_cell_callback)]
     insert_cell: (),
@@ -52,7 +52,7 @@ pub(super) struct HtmlTableRowElementPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTableRowElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTableRowElement, enumerable, signature)]
 pub(super) struct HtmlTableRowElementPrototypeDeclaration {
     #[webapi(accessor_property, getter = table_row_index_getter_function)]
     row_index: (),
@@ -63,7 +63,7 @@ pub(super) struct HtmlTableRowElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTableRowElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTableRowElement, enumerable, signature)]
 pub(super) struct HtmlTableRowElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property = "bgColor",
@@ -96,7 +96,7 @@ pub(super) struct HtmlTableRowElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTableColElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTableColElement, enumerable, signature)]
 pub(super) struct HtmlTableColElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -135,7 +135,7 @@ pub(super) struct HtmlTableColElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTableCellElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTableCellElement, enumerable, signature)]
 pub(super) struct HtmlTableCellElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property = "bgColor",
@@ -216,7 +216,7 @@ pub(super) struct HtmlTableCellElementLegacyPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLTableCellElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLTableCellElement, enumerable, signature)]
 pub(super) struct HtmlTableCellElementPrototypeDeclaration {
     #[webapi(
         accessor_property,

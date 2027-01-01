@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn borrowed_byob_requests_lose_their_view_after_a_partial_response() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        let sourceController;
+        const input = new ReadableStream({type:'bytes',start(c){sourceController=c}});
+        const reader = input.getReader({mode:'byob'});
+        const pending = reader.read(new Uint8Array(8));
+        const request = sourceController.byobRequest;
+        const proto = Object.getPrototypeOf(request);
+        if (!Reflect.get(proto, 'view', request) || Reflect.get(proto, 'view', request) !== request.view || Reflect.get(proto, 'view', request).byteLength !== 8) return 'initial';
+        Reflect.get(proto, 'view', request)[0] = 41;
+        proto.respond.call(request, 1);
+        if (request.view !== null || Reflect.get(proto, 'view', request) !== null) return 'stale';
+        try { proto.respond.call(request, 1); return 'accepted'; } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        sourceController.close();
+        return 'ok';
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn readable_stream_underlying_source_algorithms_match_bad_sources_wpt() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
@@ -224,42 +245,25 @@ fn readable_stream_controller_state_checks_match_bad_sources_wpt() {
 }
 
 #[test]
-fn transform_endpoints_keep_identity_and_lock_state_through_native_wrappers() {
+fn borrowed_transform_accessors_keep_endpoint_identity_and_lock_state() {
     let mut vm = new_storage_page_task_executor_test_vm(
-        "https://transform-endpoints-keep-identity-and-lock-state-through-native-wrappers.test/",
+        "https://borrowed-transform-accessors-keep-endpoint-identity-and-lock-state.test/",
     );
     vm.eval(r###"globalThis.original = new TransformStream();"###)
         .unwrap();
-    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
-    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let key = crate::util::v8str(scope, "original");
-        let target =
-            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
-        let handler = crate::util::new_null_prototype_object(scope);
-        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
-        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
-        let key = crate::util::v8str(scope, "registered");
-        assert_eq!(
-            global.create_data_property(scope, key.into(), proxy.into()),
-            Some(true)
-        );
-        Ok(())
-    })
-    .unwrap();
-
     let result = vm
         .eval(
             r###"
     (() => {
-        if (registered.readable !== original.readable || registered.writable !== original.writable)
+        const proto = Object.getPrototypeOf(original);
+        if (Reflect.get(proto, 'readable', original) !== original.readable || Reflect.get(proto, 'writable', original) !== original.writable)
             return "identity";
-        const reader = registered.readable.getReader();
-        const writer = registered.writable.getWriter();
+        const reader = Reflect.get(proto, 'readable', original).getReader();
+        const writer = Reflect.get(proto, 'writable', original).getWriter();
         if (!original.readable.locked || !original.writable.locked) return "locks";
         reader.releaseLock();
         writer.releaseLock();
-        return registered.readable.locked || registered.writable.locked ? "release" : "ok";
+        return Reflect.get(proto, 'readable', original).locked || Reflect.get(proto, 'writable', original).locked ? "release" : "ok";
     })()
     "###,
         )
@@ -1716,4 +1720,31 @@ fn readable_byte_stream_release_hands_retained_descriptors_to_replacement_reader
         result,
         r#"{"remainder":["TypeError",true,[1,2,3],[6,7],[8],null,null],"partial":["TypeError",true,[17,34],"Uint16Array",null],"close":["TypeError",true,true,"Uint8Array",0,[],null,null],"auto":["TypeError",true,[11],4,null,null],"defaultAfterPartial":["TypeError",[17],[34],null,null],"defaultAfterRespond":["TypeError",[31,32],null,null]}"#
     );
+}
+
+#[test]
+fn borrowed_readers_preserve_closed_promises_and_release_both_kinds_of_lock() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"(() => {
+        const plain = new ReadableStream();
+        const bytes = new ReadableStream({type:'bytes'});
+        const reader = plain.getReader();
+        const byob = bytes.getReader({mode:'byob'});
+        for (const [source, actual] of [[plain, reader], [bytes, byob]]) {
+            const proto = Object.getPrototypeOf(actual);
+            if (!source.locked || Reflect.get(proto, 'closed', actual) !== actual.closed) return 'closed';
+            actual.closed.catch(() => {});
+            proto.releaseLock.call(actual);
+            if (source.locked) return 'release';
+            actual.releaseLock();
+            const next = source.getReader();
+            next.closed.catch(() => {});
+            proto.releaseLock.call(actual);
+            if (!source.locked) return 'replacement';
+            next.releaseLock();
+        }
+        return 'ok';
+    })()"#)
+        .unwrap();
+    assert_eq!(result, "ok");
 }

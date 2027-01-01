@@ -29,7 +29,7 @@ pub fn geometry_clone_payload_from_object<'s>(
     geometry_clone_payload_from_instance(scope, instance)
 }
 
-/// Reuse the serializer's native identity, including the target of a registered proxy.
+/// Reuse the serializer's validated platform object.
 pub fn geometry_clone_payload_from_instance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
