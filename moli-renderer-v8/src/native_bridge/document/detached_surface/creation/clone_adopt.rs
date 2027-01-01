@@ -2,23 +2,8 @@ use super::super::*;
 use crate::native_bridge::document::{
     parse_import_node_options, validate_registry_association_for_document,
 };
+use crate::native_bridge::node::node_runtime_and_handle_from_object_or_detached;
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
-use crate::util::context_host_ptr_from_global_bridge;
-
-use super::super::super::super::node::node_runtime_and_handle_from_object;
-
-fn native_clone_source_handle<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    node: v8::Local<'s, v8::Object>,
-) -> Option<DomHandle> {
-    if let Ok((node_runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, node)
-        && node_runtime_ptr == runtime_ptr
-    {
-        return Some(handle);
-    }
-    detached_native_handle_for_runtime(scope, runtime_ptr, node)
-}
 
 fn clone_detached_document_shell<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -64,10 +49,13 @@ pub(in crate::native_bridge) fn bridge_clone_node_into_document_callback<'a>(
         );
         return;
     }
-    if let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
-        && let Some(document_handle) =
-            detached_native_handle_for_runtime(scope, runtime_ptr, document)
-        && let Some(source_handle) = native_clone_source_handle(scope, runtime_ptr, node)
+    // The detached bridge runs in the method's realm. Resolve both
+    // operands in their own hosts before using host-local node handles.
+    if let Ok((runtime_ptr, document_handle)) =
+        node_runtime_and_handle_from_object_or_detached(scope, document)
+        && let Ok((source_runtime, source_handle)) =
+            node_runtime_and_handle_from_object_or_detached(scope, node)
+        && source_runtime == runtime_ptr
     {
         if let Some(fallback_registry) = options.fallback_registry
             && !validate_registry_association_for_document(
@@ -106,7 +94,7 @@ pub(in crate::native_bridge) fn bridge_clone_node_into_document_callback<'a>(
             scope,
             &mut rv,
             runtime_ptr,
-            args.this(),
+            document,
             Some(imported),
         );
         return;
