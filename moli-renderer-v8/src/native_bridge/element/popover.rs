@@ -149,13 +149,16 @@ fn transition_single_popover(
     }
     let old_style_state = runtime.retained_current_element_state(handle);
     let (old_state, new_state) = RendererPageElementToggleEventState::transition(open);
+    // Both toggle events refer to the same source even if a beforetoggle
+    // listener moves the invoker. Stack management still needs the invoker.
+    let event_source = source.map(|node| runtime.dom_host().retarget(node, Some(handle)));
     if let Some(event) = construct_popover_toggle_event(
         scope,
         "beforetoggle",
         old_state.as_str(),
         new_state.as_str(),
         open,
-        source,
+        event_source,
     ) {
         let outcome = dispatch_public_event(scope, runtime_ptr, handle, event);
         if open && !outcome.allows_default() {
@@ -195,7 +198,7 @@ fn transition_single_popover(
             handle,
             old_state,
             new_state,
-            source,
+            event_source,
         );
     }
     open

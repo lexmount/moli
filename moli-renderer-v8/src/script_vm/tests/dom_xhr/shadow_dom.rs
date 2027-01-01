@@ -5288,6 +5288,68 @@ target:true:true:true:targetForm,#document-fragment,middleI,#document-fragment|m
     );
 }
 #[tokio::test]
+async fn native_commands_and_popover_toggles_keep_the_source_after_shadow_removal() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_streamed_parser_page_task_executor_test_vm(
+        "https://shadow-invoker-removal.test/",
+        "<!doctype html><div popover></div><section></section>",
+        &loader,
+    );
+    let immediate = vm
+        .eval(
+            r#"
+        const saved = [];
+        const seen = [];
+        function activate(target, command) {
+          const outer = document.body.appendChild(document.createElement('section'));
+          const inner = document.createElement('div');
+          const button = document.createElement('button');
+          outer.attachShadow({mode: 'closed'}).append(inner);
+          inner.attachShadow({mode: 'closed'}).append(button);
+          if (command) {
+            button.commandForElement = target;
+            button.command = '--test';
+          } else {
+            button.popoverTargetElement = target;
+          }
+          function record(event) {
+            button.remove();
+            inner.remove();
+            seen.push(event.type + '/' + (event.source === outer));
+            saved.push([event, outer]);
+          }
+          for (const type of ['command', 'beforetoggle', 'toggle']) {
+            target.addEventListener(type, record, {once: true});
+          }
+          button.click();
+        }
+        activate(document.querySelector('section'), true);
+        activate(document.querySelector('[popover]'), false);
+        seen.join('|')
+        "#,
+        )
+        .unwrap();
+    assert_eq!(immediate, "command/true|beforetoggle/true");
+    assert!(
+        vm.run_one_dom_manipulation_task_executor_turn(
+            PageDomManipulationTestFamily::ElementToggle,
+            &loader,
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        vm.eval("seen.join('|')").unwrap(),
+        "command/true|beforetoggle/true|toggle/true"
+    );
+    assert_eq!(
+        vm.eval("saved.every(([event, host]) => event.source === host)")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[tokio::test]
 async fn toggle_and_interest_events_follow_reference_target_source_path() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_streamed_parser_page_task_executor_test_vm(

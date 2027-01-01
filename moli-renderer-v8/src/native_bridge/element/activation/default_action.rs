@@ -1491,7 +1491,9 @@ fn dispatch_button_command_event_if_needed(
     {
         return true;
     }
-    let Some(source) = node_wrapper_from_handle(scope, handle) else {
+    // A command listener can detach the invoker from its shadow tree.
+    let event_source = runtime.dom_host().retarget(handle, Some(target));
+    let Some(source) = node_wrapper_from_handle(scope, event_source) else {
         return popover_action.is_some();
     };
     let Some(event) = construct_command_event(scope, &command, source.into()) else {
