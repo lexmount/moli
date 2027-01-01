@@ -109,13 +109,13 @@ struct TrackPrototype {
     id: (),
     #[webapi(accessor_property, getter = source_slot_getter, data = v8str(scope, LABEL))]
     label: (),
-    #[webapi(accessor_property, getter = slot_getter, resolved_setter = enabled_setter, data = v8str(scope, ENABLED))]
+    #[webapi(accessor_property, getter = slot_getter, setter = enabled_setter, data = v8str(scope, ENABLED))]
     enabled: (),
     #[webapi(accessor_property, getter = source_slot_getter, data = v8str(scope, MUTED))]
     muted: (),
     #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, READY_STATE))]
     ready_state: (),
-    #[webapi(accessor_property, getter = slot_getter, resolved_setter = content_hint_setter, data = v8str(scope, CONTENT_HINT))]
+    #[webapi(accessor_property, getter = slot_getter, setter = content_hint_setter, data = v8str(scope, CONTENT_HINT))]
     content_hint: (),
     #[webapi(accessor_property, getter = slot_getter, setter = handler_setter, data = v8str(scope, "__moliMediaHandlerOnmute"))]
     onmute: (),
@@ -123,11 +123,11 @@ struct TrackPrototype {
     onunmute: (),
     #[webapi(accessor_property, getter = slot_getter, setter = handler_setter, data = v8str(scope, "__moliMediaHandlerOnended"))]
     onended: (),
-    #[webapi(method, length = 0, resolved_callback = clone_track_callback)]
+    #[webapi(method, length = 0, callback = clone_track_callback)]
     clone: (),
     #[webapi(method, length = 0, callback = canvas_capture::get_settings)]
     get_settings: (),
-    #[webapi(method, length = 0, resolved_callback = stop_track)]
+    #[webapi(method, length = 0, callback = stop_track)]
     stop: (),
 }
 
@@ -177,7 +177,6 @@ fn constructor_tracks<'s>(
     if let Ok(stream) = v8::Local::<v8::Object>::try_from(value)
         && web_api_interfaces::MediaStream::is_instance(scope, stream)
     {
-        let stream = target(scope, stream);
         return Ok(track_set(scope, stream));
     }
     let options = webidl::InterfaceOptions {
@@ -250,13 +249,6 @@ fn identifier<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::
     crate::util::v8_string(scope, &id)
 }
 
-pub(super) fn target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    moli_webapi_declare::web_api_object_target(scope, receiver).expect("validated media receiver")
-}
-
 pub(super) fn initialize_event_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -270,15 +262,12 @@ fn bind_stream<'s>(
     tracks: Vec<v8::Local<'s, v8::Object>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let id = identifier(scope)?;
+    // The constructor checks its inputs with Web IDL. The other producers
+    // supply native tracks. These wrappers are the identities stored in the
+    // private track set, including when a method is borrowed across realms.
     let mut unique: Vec<v8::Local<v8::Value>> = Vec::new();
-    let mut identities = Vec::new();
     for track in tracks {
-        let identity = target(scope, track);
-        if !identities
-            .iter()
-            .any(|other: &v8::Local<v8::Object>| other.strict_equals(identity.into()))
-        {
-            identities.push(identity);
+        if !unique.iter().any(|other| other.strict_equals(track.into())) {
             unique.push(track.into());
         }
     }
@@ -314,7 +303,7 @@ pub(super) fn slot_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = target(scope, args.this());
+    let object = args.this();
     let slot = args.data().to_rust_string_lossy(scope);
     rv.set(get_private_value(scope, object, &slot).expect("media slot"));
 }
@@ -324,7 +313,7 @@ pub(super) fn handler_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let object = target(scope, args.this());
+    let object = args.this();
     let slot = args.data().to_rust_string_lossy(scope);
     let slot = HANDLER_SLOTS
         .iter()
@@ -350,19 +339,16 @@ fn track_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     track: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    let track = target(scope, track);
     get_private_object(scope, track, SOURCE).expect("native media source")
 }
 
 fn track_live<'s>(scope: &mut v8::PinScope<'s, '_>, track: v8::Local<'s, v8::Object>) -> bool {
-    let track = target(scope, track);
     get_private_value(scope, track, READY_STATE)
         .expect("native track state")
         .strict_equals(v8str(scope, "live").into())
 }
 
 fn track_enabled<'s>(scope: &mut v8::PinScope<'s, '_>, track: v8::Local<'s, v8::Object>) -> bool {
-    let track = target(scope, track);
     get_private_value(scope, track, ENABLED)
         .expect("native track enabled state")
         .boolean_value(scope)
@@ -379,14 +365,13 @@ fn source_slot_getter<'s>(
 
 fn enabled_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<EnabledArgs>(scope, &args) else {
         return;
     };
-    let object = instance.target();
+    let object = args.this();
     set_private_value(
         scope,
         object,
@@ -400,14 +385,13 @@ fn enabled_setter<'s>(
 
 fn content_hint_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<ContentHintArgs>(scope, &args) else {
         return;
     };
-    let track = instance.target();
+    let track = args.this();
     let kind = source_value(scope, track, KIND).to_rust_string_lossy(scope);
     let allowed = match kind.as_str() {
         "audio" => &["", "speech", "speech-recognition", "music"][..],
@@ -470,8 +454,7 @@ fn track_by_id<'s>(
     let id = v8::String::new_from_two_byte(scope, &parsed.id.0, v8::NewStringType::Normal)
         .expect("track id query");
     let found = track_set(scope, stream).into_iter().find(|track| {
-        let object = target(scope, *track);
-        get_private_value(scope, object, ID)
+        get_private_value(scope, *track, ID)
             .expect("native track id")
             .strict_equals(id.into())
     });
@@ -502,11 +485,10 @@ fn add_track<'s>(
         return;
     };
     let stream = instance.target();
-    let identity = target(scope, parsed.track);
     let mut tracks = track_set(scope, stream);
     if tracks
         .iter()
-        .any(|track| target(scope, *track).strict_equals(identity.into()))
+        .any(|track| track.strict_equals(parsed.track.into()))
     {
         return;
     }
@@ -525,10 +507,9 @@ fn remove_track<'s>(
         return;
     };
     let stream = instance.target();
-    let identity = target(scope, parsed.track);
     let tracks: Vec<_> = track_set(scope, stream)
         .into_iter()
-        .filter(|track| !target(scope, *track).strict_equals(identity.into()))
+        .filter(|track| !track.strict_equals(parsed.track.into()))
         .collect();
     replace_tracks(scope, stream, &tracks);
 }
@@ -591,7 +572,6 @@ fn clone_track<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     track: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let track = target(scope, track);
     let source = get_private_object(scope, track, SOURCE).expect("native media source");
     let enabled = get_private_value(scope, track, ENABLED)
         .expect("track enabled")
@@ -609,11 +589,10 @@ fn clone_track<'s>(
 
 fn clone_track_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let track = instance.target();
+    let track = args.this();
     let context = track
         .get_creation_context(scope)
         .expect("MediaStreamTrack realm");
@@ -625,11 +604,10 @@ fn clone_track_callback<'s>(
 
 fn stop_track<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let track = instance.target();
+    let track = args.this();
     set_private_value(scope, track, READY_STATE, v8str(scope, "ended").into());
     canvas_capture::cancel_waiting(scope, track, "The capture track is not live.");
     // stop() ends only this track, synchronously, without an ended event.

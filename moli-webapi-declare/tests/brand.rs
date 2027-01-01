@@ -921,6 +921,11 @@ fn field_receivers_validate_arity_and_values_on_every_use() {
         assert!(target.set_internal_field(0, value.into()));
         assert!(web_api_object_type(scope, target).is_none(), "{source}");
         assert!(
+            catalog::Leaf::DESCRIPTOR.initialize(scope, target).is_err(),
+            "{source}"
+        );
+        assert!(web_api_object_type(scope, target).is_none(), "{source}");
+        assert!(
             web_api_object_type(scope, proxy.into()).is_none(),
             "{source}"
         );
@@ -1154,6 +1159,14 @@ fn native_inheritance_preserves_the_concrete_constructor_during_base_initializat
     let borrowed = second.get_internal_field(scope, 0).unwrap();
     assert!(first.set_internal_field(0, borrowed));
     assert!(web_api_object_type(scope, first).is_none());
+    assert!(leaf.initialize(scope, first).is_err());
+    assert!(parent.initialize(scope, first).is_err());
+    assert_eq!(
+        v8::Local::<v8::Uint32>::try_from(first.get_internal_field(scope, 0).unwrap())
+            .unwrap()
+            .value(),
+        v8::Local::<v8::Uint32>::try_from(borrowed).unwrap().value(),
+    );
     assert!(first.set_internal_field(0, original));
     assert!(catalog::Leaf::is_instance(scope, first));
 }

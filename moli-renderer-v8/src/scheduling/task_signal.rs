@@ -94,7 +94,7 @@ struct TaskSignalBindings {
     any: (),
     #[webapi(accessor_property, resolved_getter = priority)]
     priority: (),
-    #[webapi(accessor_property, resolved_getter = onprioritychange_getter, resolved_setter = onprioritychange_setter)]
+    #[webapi(accessor_property, getter = onprioritychange_getter, setter = onprioritychange_setter)]
     onprioritychange: (),
 }
 

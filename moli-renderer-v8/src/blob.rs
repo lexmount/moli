@@ -54,7 +54,7 @@ pub(crate) const RUNTIME: BlobRuntime = BlobRuntime {
         });
     },
     read: reading::read_blob,
-    stream: reading::stream_blob,
+    stream: reading::stream_blob_receiver,
 };
 
 fn current_blob_storage_partition_identity(

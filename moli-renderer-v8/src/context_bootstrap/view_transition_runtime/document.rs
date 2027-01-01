@@ -1,5 +1,4 @@
 use moli_webapi::window_values::options::parse_start_view_transition_options;
-use moli_webapi_declare::WebApiInstance;
 
 use super::{
     lifecycle::{
@@ -12,11 +11,10 @@ use crate::{dom::native::Node, native_bridge::node_runtime_and_handle_from_objec
 
 pub(super) fn document_start_view_transition_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let document = receiver.target();
+    let document = args.this();
     let Ok((host_ptr, document_handle)) =
         node_runtime_and_handle_from_object_or_detached(scope, document)
     else {
@@ -75,12 +73,11 @@ pub(super) fn document_start_view_transition_callback<'s>(
 
 pub(super) fn document_active_view_transition_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, receiver.target())
+        node_runtime_and_handle_from_object_or_detached(scope, args.this())
     else {
         throw_type_error(
             scope,
@@ -100,7 +97,7 @@ pub(super) fn document_active_view_transition_getter<'s>(
         return;
     }
     rv.set(
-        active_view_transition(scope, receiver.target())
+        active_view_transition(scope, args.this())
             .map(v8::Local::<v8::Value>::from)
             .unwrap_or_else(|| v8::null(scope).into()),
     );

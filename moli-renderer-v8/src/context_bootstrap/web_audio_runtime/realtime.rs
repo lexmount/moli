@@ -6,6 +6,7 @@ use crate::v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction;
 use crate::webidl_callback_execution::PreparedWebIdlCallbackExecution;
 use moli_audio::{decode, dsp::realtime::Completion};
 use moli_webapi::web_audio::{audio_context_sample_rate, buffer, graph::realtime};
+use moli_webapi_declare::WebApiInstance;
 
 const SOURCE: &str = "__moliAudioEndSource";
 const SUCCESS: &str = "__moliAudioDecodeSuccess";

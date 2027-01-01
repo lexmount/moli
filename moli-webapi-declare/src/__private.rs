@@ -1,4 +1,6 @@
-pub use crate::brand::{plain_instance, prototype_signature, signed_instance};
+pub use crate::brand::{
+    plain_instance, prototype_signature, signed_instance, signed_receiver_ready,
+};
 pub use crate::callback::{
     invoke_checked_member_callback, invoke_member_callback, invoke_promise_callback,
     invoke_web_api_constructor, throw_illegal_invocation,
@@ -140,6 +142,33 @@ pub fn install_function_template_accessor<'s>(
     target.set_accessor_property(property_key, Some(getter), setter, attributes);
 }
 
+/// Only the registered constructor can install its own instance members with a signature.
+#[doc(hidden)]
+pub fn instance_signature<'s>(
+    scope: &v8::PinScope<'s, '_, ()>,
+    interface: crate::WebApiInterfaceDescriptor,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+) -> Option<v8::Local<'s, v8::Signature>> {
+    let owner = crate::brand::signature_owner(scope, interface)?;
+    (owner == template).then(|| v8::Signature::new(scope, owner))
+}
+
+/// Share one signature across the eligible members of an object declaration.
+/// A fragment installs functions on a prototype. For instance properties the
+/// host can also supply a generic shell, which needs checked callbacks.
+#[doc(hidden)]
+pub fn object_signature<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    interface: crate::WebApiInterfaceDescriptor,
+    instance: Option<v8::Local<'s, v8::Object>>,
+) -> Option<v8::Local<'s, v8::Signature>> {
+    let owner = crate::brand::signature_owner(scope, interface)?;
+    if instance.is_some_and(|object| !owner.has_instance(object.into())) {
+        return None;
+    }
+    Some(v8::Signature::new(scope, owner))
+}
+
 /// Creates a declared object method or accessor without repeating V8 builder
 /// code at every installation site. Callback data remains the original value.
 #[doc(hidden)]
@@ -150,14 +179,11 @@ pub fn build_object_function<'s>(
     length: i32,
     data: Option<v8::Local<'s, v8::Value>>,
     receiver_access_check: bool,
-    signed: Option<(crate::WebApiInterfaceDescriptor, v8::FunctionCallback)>,
+    signed: Option<(v8::Local<'s, v8::Signature>, v8::FunctionCallback)>,
 ) -> Option<v8::Local<'s, v8::Function>> {
-    let signed = signed.and_then(|(interface, adapter)| {
-        let owner = crate::brand::signature_owner(scope, interface)?;
-        Some(InstalledCallback {
-            callback: adapter,
-            signature: Some(v8::Signature::new(scope, owner)),
-        })
+    let signed = signed.map(|(signature, callback)| InstalledCallback {
+        callback,
+        signature: Some(signature),
     });
     if receiver_access_check || signed.is_some() {
         return build_function_template_member(

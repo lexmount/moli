@@ -25,8 +25,7 @@ pub(in crate::context_bootstrap) fn for_window<'s>(
         .get_creation_context(scope)
         .expect("History Window realm");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let id = record.borrow().id.clone();
-    let key = v8_string(scope, &id);
+    let key = v8_string(scope, &record.borrow().id);
     let map = window_wrappers(scope, owner);
     if let Some(key) = key
         && let Some(wrapper) = map
@@ -142,7 +141,7 @@ fn allocate_in_current_realm<'s>(
         .expect("NavigationHistoryEntry declaration should bind");
     native::bind_entry(scope, wrapper, record);
     media_queries::initialize_simple_event_target(scope, wrapper);
-    shared_event_targets::install_handlers(scope, wrapper, true);
+    shared_event_targets::bind_shared_target(scope, wrapper, wrapper);
     set_runtime_window_owner(scope, wrapper, owner);
     wrapper
 }

@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 use crate::context_bootstrap::worker_host::{
-    constructor::worker_constructor_callback,
+    constructor::{WorkerEventHandlers, worker_constructor_callback},
     dispatch::dispatch_worker_messages,
     methods::{worker_post_message_callback, worker_terminate_callback},
 };
@@ -44,6 +44,8 @@ fn setup_worker_context() -> (v8::OwnedIsolate, v8::Global<v8::Context>) {
 
         let class_name = v8::String::new(scope, "Worker").unwrap();
         worker_tmpl.set_class_name(class_name);
+
+        WorkerEventHandlers::initialize_instance_template(scope, worker_tmpl);
 
         // Install prototype methods.
         let proto = worker_tmpl.prototype_template(scope);

@@ -100,22 +100,22 @@ pub struct StyleSheetBasePrototypeDeclaration {
     r#type: (),
     #[webapi(
         accessor_property,
-        resolved_getter = css_style_sheet_disabled_getter_callback,
-        resolved_setter = css_style_sheet_disabled_setter_callback
+        getter = css_style_sheet_disabled_getter_callback,
+        setter = css_style_sheet_disabled_setter_callback
     )]
     pub disabled: (),
-    #[webapi(accessor_property, resolved_getter = css_style_sheet_owner_node_getter_callback)]
+    #[webapi(accessor_property, getter = css_style_sheet_owner_node_getter_callback)]
     pub owner_node: (),
-    #[webapi(accessor_property, resolved_getter = css_style_sheet_parent_style_sheet_getter_callback)]
+    #[webapi(accessor_property, getter = css_style_sheet_parent_style_sheet_getter_callback)]
     pub parent_style_sheet: (),
-    #[webapi(accessor_property, resolved_getter = css_style_sheet_href_getter_callback)]
+    #[webapi(accessor_property, getter = css_style_sheet_href_getter_callback)]
     pub href: (),
-    #[webapi(accessor_property, resolved_getter = css_style_sheet_title_getter_callback)]
+    #[webapi(accessor_property, getter = css_style_sheet_title_getter_callback)]
     pub title: (),
     #[webapi(
         accessor_property,
-        resolved_getter = css_style_sheet_media_getter_callback,
-        resolved_setter = css_style_sheet_media_setter_callback
+        getter = css_style_sheet_media_getter_callback,
+        setter = css_style_sheet_media_setter_callback
     )]
     pub media: (),
 }
@@ -220,35 +220,35 @@ declare_link_style! {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSRule, enumerable, signature)]
 pub struct CssRulePrototypeDeclaration {
-    #[webapi(accessor_property, resolved_getter = css_rule_type_getter_callback)]
+    #[webapi(accessor_property, getter = css_rule_type_getter_callback)]
     r#type: (),
     #[webapi(
         accessor_property,
-        resolved_getter = css_rule_css_text_getter_callback,
-        resolved_setter = css_rule_css_text_setter_callback
+        getter = css_rule_css_text_getter_callback,
+        setter = css_rule_css_text_setter_callback
     )]
     pub css_text: (),
-    #[webapi(accessor_property, resolved_getter = css_rule_parent_rule_getter_callback)]
+    #[webapi(accessor_property, getter = css_rule_parent_rule_getter_callback)]
     pub parent_rule: (),
-    #[webapi(accessor_property, resolved_getter = css_rule_parent_style_sheet_getter_callback)]
+    #[webapi(accessor_property, getter = css_rule_parent_style_sheet_getter_callback)]
     pub parent_style_sheet: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSGroupingRule, enumerable, signature)]
 pub struct CssGroupingRulePrototypeDeclaration {
-    #[webapi(accessor_property, resolved_getter = css_grouping_rule_css_rules_getter_callback)]
+    #[webapi(accessor_property, getter = css_grouping_rule_css_rules_getter_callback)]
     pub css_rules: (),
-    #[webapi(method, length = 1, resolved_callback = css_grouping_rule_insert_rule_callback)]
+    #[webapi(method, length = 1, callback = css_grouping_rule_insert_rule_callback)]
     pub insert_rule: (),
-    #[webapi(method, length = 1, resolved_callback = css_grouping_rule_delete_rule_callback)]
+    #[webapi(method, length = 1, callback = css_grouping_rule_delete_rule_callback)]
     pub delete_rule: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSConditionRule, enumerable, signature)]
 pub struct CssConditionRulePrototypeDeclaration {
-    #[webapi(accessor_property, resolved_getter = css_condition_rule_condition_text_getter_callback)]
+    #[webapi(accessor_property, getter = css_condition_rule_condition_text_getter_callback)]
     pub condition_text: (),
 }
 

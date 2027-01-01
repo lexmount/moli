@@ -15,7 +15,7 @@ use moli_history::{HistoryEntry, ScrollOffset, ScrollRestoration};
 use moli_page_types::NavigationHistoryEntryId;
 use moli_session_history::NavigationHistoryDocumentId;
 use moli_session_history::NavigationHistoryEntryKey;
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 pub(super) mod wrappers;
 
@@ -32,10 +32,13 @@ enum EntryStringField {
 #[webapi(
     interface = web_api_interfaces::NavigationHistoryEntry,
     own_to_string_tag = "NavigationHistoryEntry",
-    readonly_to_string_tag,
-    enumerable
+    readonly_to_string_tag
 )]
-struct NavigationHistoryEntryObjectDeclaration {
+struct NavigationHistoryEntryObjectDeclaration {}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::NavigationHistoryEntry, enumerable, signature)]
+pub(super) struct NavigationHistoryEntryMembers {
     #[webapi(accessor_property, getter = navigation_entry_url_getter)]
     url: (),
 
@@ -286,11 +289,11 @@ fn navigation_entry_url_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !navigation_entry_is_active(scope, args.this()) {
+    let owner = runtime_window_owner(scope, args.this());
+    if !navigation_document_is_active(scope, owner) {
         rv.set(v8::String::empty(scope).into());
         return;
     }
-    let owner = runtime_window_owner(scope, args.this());
     let is_current_document = navigation_current_entry(scope, owner).is_some_and(|current| {
         current.strict_equals(args.this().into())
             || navigation_entries_share_document(scope, current, args.this())
@@ -346,11 +349,11 @@ fn navigation_entry_same_document_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !navigation_entry_is_active(scope, args.this()) {
+    let owner = runtime_window_owner(scope, args.this());
+    if !navigation_document_is_active(scope, owner) {
         rv.set_bool(false);
         return;
     }
-    let owner = runtime_window_owner(scope, args.this());
     if let Some(current_entry) = navigation_current_entry(scope, owner)
         && navigation_entries_share_document(scope, current_entry, args.this())
     {
@@ -388,10 +391,10 @@ pub(super) fn navigation_entry_index_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     entry: v8::Local<'s, v8::Object>,
 ) -> i64 {
-    if !navigation_entry_is_active(scope, entry) {
+    let owner = runtime_window_owner(scope, entry);
+    if !navigation_document_is_active(scope, owner) {
         return -1;
     }
-    let owner = runtime_window_owner(scope, entry);
     if let Some(entries) = native::window_entries(scope, owner)
         && let Some(entry) = native::entry(scope, entry)
     {

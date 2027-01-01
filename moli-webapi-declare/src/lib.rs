@@ -233,13 +233,21 @@
 //! Realm-specific members installed after template construction can use
 //! `#[webapi(fragment, receiver = [interfaces::Crypto], signature)]` when
 //! they have a single audited receiver. The realm still controls exposure.
+//! For own methods and accessors of an audited native instance, use
+//! `#[webapi(interface = interfaces::Worker, signature)]`. The installer
+//! shares one signature for the declaration and keeps checks on generic
+//! shells. The same template requirement applies to borrowed functions.
 //! Install mixin members separately for each including interface. A member's
 //! signature checks the interface whose prototype exposes that member.
 //! A member can opt out with `signature = false`. Per-member receiver overrides,
 //! access policies, receiver access checks, Promise callbacks and exported
 //! callbacks retain their regular checks. A setter is evaluated separately.
-//! The signed adapter still checks the committed type field. Derived
-//! receivers also require the ordinary field ownership check to preserve their concrete identity.
+//! An ordinary signed callback or snapshot only checks that initialization
+//! committed a compatible field. It can use `args.this()` without resolving
+//! the concrete subtype. Choose a `resolved_*` handler when the implementation
+//! needs the concrete interface. These handlers also check subtype ownership
+//! before passing out a [`WebApiInstance`]. Late dynamic subtypes keep their
+//! registry checks on both paths.
 //! Ambiguous templates and isolate-local numbering disable new signatures.
 //! Registering another constructor cannot revoke a signature already installed.
 //! Hosts with independent templates for one interface must leave signatures disabled.

@@ -50,6 +50,24 @@ pub fn initialize_node<'s>(
 ) {
     set_context(scope, node, context);
     node::initialize(scope, node);
+    initialize_connections(scope, node);
+}
+
+pub(super) fn initialize_destination<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    context: v8::Local<'s, v8::Object>,
+    channels: u32,
+) {
+    set_context(scope, node, context);
+    // The destination factory already knows the layout, including the
+    // validated channel count of an offline context.
+    node::initialize_metadata(scope, node, 1, channels, "explicit");
+    initialize_connections(scope, node);
+    set_destination(scope, context, node);
+}
+
+fn initialize_connections<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8::Object>) {
     for slot in [INPUTS, OUTPUTS] {
         let array = v8::Array::new(scope, 0);
         set_private_value(scope, node, slot, array.into());

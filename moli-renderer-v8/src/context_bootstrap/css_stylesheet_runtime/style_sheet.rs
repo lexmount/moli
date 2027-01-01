@@ -298,24 +298,21 @@ pub(crate) fn css_style_sheet_type_getter_callback<'s>(
 
 pub(crate) fn css_style_sheet_disabled_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let disabled = css_style_sheet_disabled(scope, instance.target());
+    let disabled = css_style_sheet_disabled(scope, args.this());
     rv.set(v8::Boolean::new(scope, disabled).into());
 }
 
 pub(crate) fn css_style_sheet_disabled_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let disabled = args.get(0).boolean_value(scope);
-    let change =
-        require_css_style_sheet_live_stylesheet(scope, instance.target()).set_disabled(disabled);
-    notify_css_style_sheet_runtime_state_change(scope, instance.target(), change);
+    let change = require_css_style_sheet_live_stylesheet(scope, args.this()).set_disabled(disabled);
+    notify_css_style_sheet_runtime_state_change(scope, args.this(), change);
 }
 
 pub(crate) fn css_style_sheet_disabled<'s>(
@@ -327,11 +324,10 @@ pub(crate) fn css_style_sheet_disabled<'s>(
 
 pub(crate) fn css_style_sheet_owner_node_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(owner) = css_style_sheet_owner_node(scope, instance.target()) {
+    if let Some(owner) = css_style_sheet_owner_node(scope, args.this()) {
         rv.set(owner.into());
     } else {
         rv.set(v8::null(scope).into());
@@ -340,11 +336,10 @@ pub(crate) fn css_style_sheet_owner_node_getter_callback<'s>(
 
 pub(crate) fn css_style_sheet_parent_style_sheet_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let parent = get_private_value(scope, instance.target(), CSS_STYLE_SHEET_OWNER_RULE_SLOT)
+    let parent = get_private_value(scope, args.this(), CSS_STYLE_SHEET_OWNER_RULE_SLOT)
         .and_then(|owner_rule| v8::Local::<v8::Object>::try_from(owner_rule).ok())
         .and_then(|owner_rule| owner_rule.get(scope, v8str(scope, "parentStyleSheet").into()));
     match parent {
@@ -355,24 +350,22 @@ pub(crate) fn css_style_sheet_parent_style_sheet_getter_callback<'s>(
 
 pub(crate) fn css_style_sheet_href_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(owner_rule) =
-        get_private_value(scope, instance.target(), CSS_STYLE_SHEET_OWNER_RULE_SLOT)
-            .and_then(|owner_rule| v8::Local::<v8::Object>::try_from(owner_rule).ok())
+    if let Some(owner_rule) = get_private_value(scope, args.this(), CSS_STYLE_SHEET_OWNER_RULE_SLOT)
+        .and_then(|owner_rule| v8::Local::<v8::Object>::try_from(owner_rule).ok())
         && let Some(href) = owner_rule.get(scope, v8str(scope, "href").into())
     {
         rv.set(href);
         return;
     }
-    let href = private_string(scope, instance.target(), CSS_STYLE_SHEET_HREF_SLOT);
+    let href = private_string(scope, args.this(), CSS_STYLE_SHEET_HREF_SLOT);
     if !href.is_empty() {
         rv.set(v8_dynamic_string_value(scope, &href));
         return;
     }
-    let Some(owner) = css_style_sheet_owner_node(scope, instance.target()) else {
+    let Some(owner) = css_style_sheet_owner_node(scope, args.this()) else {
         rv.set(v8::null(scope).into());
         return;
     };
@@ -390,11 +383,10 @@ pub(crate) fn css_style_sheet_href_getter_callback<'s>(
 
 pub(crate) fn css_style_sheet_title_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let title = css_style_sheet_owner_node(scope, instance.target()).and_then(|owner| {
+    let title = css_style_sheet_owner_node(scope, args.this()).and_then(|owner| {
         let (runtime, handle) =
             crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
                 .ok()?;
@@ -417,19 +409,17 @@ pub(crate) fn css_style_sheet_title_getter_callback<'s>(
 
 pub(crate) fn css_style_sheet_media_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(list) = get_private_value(scope, instance.target(), CSS_STYLE_SHEET_MEDIA_LIST_SLOT)
-    {
+    if let Some(list) = get_private_value(scope, args.this(), CSS_STYLE_SHEET_MEDIA_LIST_SLOT) {
         rv.set(list);
         return;
     }
-    let list = build_media_list_object(scope, instance.target());
+    let list = build_media_list_object(scope, args.this());
     set_private_value(
         scope,
-        instance.target(),
+        args.this(),
         CSS_STYLE_SHEET_MEDIA_LIST_SLOT,
         list.into(),
     );
@@ -438,7 +428,6 @@ pub(crate) fn css_style_sheet_media_getter_callback<'s>(
 
 pub(crate) fn css_style_sheet_media_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -846,12 +835,11 @@ pub(crate) fn css_style_sheet_owner_node<'s>(
 
 pub(crate) fn css_rule_parent_style_sheet_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     rv.set(
-        get_private_value(scope, instance.target(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
+        get_private_value(scope, args.this(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
 }

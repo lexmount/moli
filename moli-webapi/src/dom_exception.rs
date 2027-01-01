@@ -93,11 +93,11 @@ struct DomErrorObjectDeclaration<'scope> {
     intrinsic_prototype_parent = v8::Intrinsic::ErrorPrototype
 )]
 struct DomExceptionPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, resolved_getter = dom_exception_message_getter_callback, enumerable)]
+    #[webapi(accessor_property, getter = dom_exception_message_getter_callback, enumerable)]
     message: (),
-    #[webapi(accessor_property, resolved_getter = dom_exception_name_getter_callback, enumerable)]
+    #[webapi(accessor_property, getter = dom_exception_name_getter_callback, enumerable)]
     name: (),
-    #[webapi(accessor_property, resolved_getter = dom_exception_code_getter_callback, enumerable)]
+    #[webapi(accessor_property, getter = dom_exception_code_getter_callback, enumerable)]
     code: (),
 }
 
@@ -260,11 +260,10 @@ fn nullable_double_clone_slot<'s>(
 
 fn dom_exception_message_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     if let Some(message) = get_private_value(scope, receiver, DOM_EXCEPTION_MESSAGE_SLOT)
         .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
     {
@@ -276,11 +275,10 @@ fn dom_exception_message_getter_callback<'s>(
 
 fn dom_exception_name_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let name = get_private_value(scope, receiver, DOM_EXCEPTION_NAME_SLOT)
         .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
         .unwrap_or_else(|| v8str(scope, "Error"));
@@ -289,11 +287,10 @@ fn dom_exception_name_getter_callback<'s>(
 
 fn dom_exception_code_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let code = get_private_value(scope, receiver, DOM_EXCEPTION_CODE_SLOT)
         .and_then(|value| value.number_value(scope))
         .unwrap_or(0.0);

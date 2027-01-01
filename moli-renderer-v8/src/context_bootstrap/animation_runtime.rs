@@ -25,21 +25,21 @@ pub(crate) use wrappers::dispatch_animation_playback;
 struct AnimationPrototypeMethodsDeclaration {
     #[webapi(
         accessor_property,
-        resolved_getter = animation_id_getter_callback,
-        resolved_setter = animation_id_setter_callback
+        getter = animation_id_getter_callback,
+        setter = animation_id_setter_callback
     )]
     id: (),
-    #[webapi(method, length = 0, resolved_callback = animation_play_callback)]
+    #[webapi(method, length = 0, callback = animation_play_callback)]
     play: (),
-    #[webapi(method, length = 0, resolved_callback = animation_pause_callback)]
+    #[webapi(method, length = 0, callback = animation_pause_callback)]
     pause: (),
-    #[webapi(method, length = 0, resolved_callback = animation_cancel_callback)]
+    #[webapi(method, length = 0, callback = animation_cancel_callback)]
     cancel: (),
-    #[webapi(method, length = 0, resolved_callback = animation_finish_callback)]
+    #[webapi(method, length = 0, callback = animation_finish_callback)]
     finish: (),
-    #[webapi(method, length = 0, resolved_callback = animation_reverse_callback)]
+    #[webapi(method, length = 0, callback = animation_reverse_callback)]
     reverse: (),
-    #[webapi(method, length = 0, resolved_callback = animation_commit_styles_callback)]
+    #[webapi(method, length = 0, callback = animation_commit_styles_callback)]
     commit_styles: (),
 }
 
@@ -60,11 +60,10 @@ struct AnimationEventHandlersDeclaration {
 
 fn animation_id_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(instance) = animation_bindings::lookup_instance(scope, receiver.target()) else {
+    let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) else {
         return;
     };
     if let Some(id) = v8_string(scope, &instance.borrow().id) {
@@ -74,11 +73,10 @@ fn animation_id_getter_callback<'s>(
 
 fn animation_id_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(instance) = animation_bindings::lookup_instance(scope, receiver.target()) else {
+    let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) else {
         return;
     };
     let id = match crate::webidl::convert::<crate::webidl::DomString>(
@@ -113,7 +111,7 @@ struct KeyframeEffectPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element, enumerable)]
+#[webapi(interface = web_api_interfaces::Element, enumerable, signature)]
 struct ElementAnimationPrototypeDeclaration {
     #[webapi(method, length = 0, callback = element_animate_callback)]
     animate: (),
@@ -124,9 +122,9 @@ struct ElementAnimationPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface=web_api_interfaces::Animation,enumerable, signature)]
 struct AnimationTimeAccessors {
-    #[webapi(accessor_property="currentTime",resolved_getter=animation_current_time_getter,resolved_setter=animation_current_time_setter)]
+    #[webapi(accessor_property="currentTime",getter=animation_current_time_getter,setter=animation_current_time_setter)]
     current_time: (),
-    #[webapi(accessor_property="playbackRate",resolved_getter=animation_playback_rate_getter,resolved_setter=animation_playback_rate_setter)]
+    #[webapi(accessor_property="playbackRate",getter=animation_playback_rate_getter,setter=animation_playback_rate_setter)]
     playback_rate: (),
 }
 #[derive(WebApiFunctionTemplate)]
@@ -146,7 +144,7 @@ struct CssTransitionAccessors {
 struct DocumentAnimationAccessors {
     #[webapi(method, length = 0, callback = root_get_animations_callback)]
     get_animations: (),
-    #[webapi(accessor_property,resolved_getter=document_timeline_getter)]
+    #[webapi(accessor_property,getter=document_timeline_getter)]
     timeline: (),
 }
 #[derive(WebApiFunctionTemplate)]
@@ -158,7 +156,7 @@ struct ShadowRootAnimationMethods {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface=web_api_interfaces::AnimationTimeline, signature,enumerable)]
 struct TimelineAccessors {
-    #[webapi(accessor_property="currentTime",resolved_getter=timeline::timeline_current_time_getter)]
+    #[webapi(accessor_property="currentTime",getter=timeline::timeline_current_time_getter)]
     current_time: (),
 }
 
@@ -311,20 +309,18 @@ fn require_effect<'s>(
 
 pub(super) fn animation_play_state_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(animation_play_state_value(scope, receiver.target()));
+    rv.set(animation_play_state_value(scope, args.this()));
 }
 
 pub(super) fn animation_pending_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let pending = operations::observe_animation_for_script(scope, receiver.target())
+    let pending = operations::observe_animation_for_script(scope, args.this())
         .is_some_and(|a| a.borrow().playback.is_pending());
     rv.set(v8::Boolean::new(scope, pending).into());
 }
@@ -349,51 +345,46 @@ pub(super) fn animation_finished_getter<'s>(
 
 pub(super) fn animation_effect_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let effect = wrappers::animation_effect_wrapper(scope, receiver.target());
+    let effect = wrappers::animation_effect_wrapper(scope, args.this());
     rv.set(effect.map_or_else(|| v8::null(scope).into(), Into::into));
 }
 
 pub(super) fn animation_effect_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    operations::set_animation_effect_value(scope, receiver.target(), args.get(0));
+    operations::set_animation_effect_value(scope, args.this(), args.get(0));
     rv.set_undefined();
 }
 
 pub(super) fn animation_timeline_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(timeline::animation_timeline_value(scope, receiver.target()));
+    rv.set(timeline::animation_timeline_value(scope, args.this()));
 }
 
 pub(super) fn animation_timeline_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    operations::set_animation_timeline_value(scope, receiver.target(), args.get(0));
+    operations::set_animation_timeline_value(scope, args.this(), args.get(0));
     rv.set_undefined();
 }
 
 pub(super) fn animation_start_time_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let origin = timeline::animation_origin(scope, receiver.target());
-    let value = animation_bindings::lookup_instance(scope, receiver.target()).and_then(|a| {
+    let origin = timeline::animation_origin(scope, args.this());
+    let value = animation_bindings::lookup_instance(scope, args.this()).and_then(|a| {
         let a = a.borrow();
         (!a.playback.is_idle()).then_some(())?;
         a.playback.start_millis(origin?)
@@ -407,34 +398,31 @@ pub(super) fn animation_start_time_getter<'s>(
 
 pub(super) fn animation_start_time_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    operations::set_animation_start_time_value(scope, receiver.target(), args.get(0));
+    operations::set_animation_start_time_value(scope, args.this(), args.get(0));
     rv.set_undefined();
 }
 
 pub(super) fn animation_play_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    animation_play(scope, receiver.target());
+    animation_play(scope, args.this());
     rv.set_undefined();
 }
 
 pub(super) fn animation_pause_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(instance) = animation_bindings::lookup_instance(scope, receiver.target()) {
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) {
         operations::apply_command(
             scope,
-            receiver.target(),
+            args.this(),
             &instance,
             moli_animation::AnimationCommand::Pause,
             "Cannot pause this animation",
@@ -445,14 +433,13 @@ pub(super) fn animation_pause_callback<'s>(
 
 pub(super) fn animation_cancel_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(instance) = animation_bindings::lookup_instance(scope, receiver.target()) {
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) {
         operations::apply_command(
             scope,
-            receiver.target(),
+            args.this(),
             &instance,
             moli_animation::AnimationCommand::Cancel,
             "Cannot cancel this animation",
@@ -463,14 +450,13 @@ pub(super) fn animation_cancel_callback<'s>(
 
 pub(super) fn animation_finish_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(instance) = animation_bindings::lookup_instance(scope, receiver.target())
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this())
         && !operations::apply_command(
             scope,
-            receiver.target(),
+            args.this(),
             &instance,
             moli_animation::AnimationCommand::Finish,
             "Cannot finish this animation",
@@ -483,14 +469,13 @@ pub(super) fn animation_finish_callback<'s>(
 
 pub(super) fn animation_reverse_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(instance) = animation_bindings::lookup_instance(scope, receiver.target())
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this())
         && !operations::apply_command(
             scope,
-            receiver.target(),
+            args.this(),
             &instance,
             moli_animation::AnimationCommand::Reverse,
             "Cannot reverse this animation",
@@ -503,11 +488,10 @@ pub(super) fn animation_reverse_callback<'s>(
 
 pub(super) fn animation_commit_styles_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    operations::commit_animation_effect_styles(scope, receiver.target());
+    operations::commit_animation_effect_styles(scope, args.this());
     rv.set_undefined();
 }
 
@@ -796,11 +780,10 @@ fn keyframe_effect_get_computed_timing_callback<'s>(
 }
 fn animation_current_time_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = operations::observe_animation_for_script(scope, receiver.target()).and_then(|a| {
+    let value = operations::observe_animation_for_script(scope, args.this()).and_then(|a| {
         a.borrow()
             .playback
             .current_seconds(operations::animation_time(scope))
@@ -813,15 +796,14 @@ fn animation_current_time_getter<'s>(
 }
 fn animation_current_time_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(instance) = animation_bindings::lookup_instance(scope, receiver.target()) else {
+    let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) else {
         return;
     };
     if args.get(0).is_null_or_undefined() {
-        operations::refresh_timeline_for_script(scope, receiver.target(), &instance);
+        operations::refresh_timeline_for_script(scope, args.this(), &instance);
         if instance
             .borrow()
             .playback
@@ -845,7 +827,7 @@ fn animation_current_time_setter<'s>(
     };
     operations::apply_command(
         scope,
-        receiver.target(),
+        args.this(),
         &instance,
         moli_animation::AnimationCommand::Seek(value / 1000.0),
         "Cannot set the animation current time",
@@ -853,17 +835,15 @@ fn animation_current_time_setter<'s>(
 }
 fn animation_playback_rate_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(instance) = animation_bindings::lookup_instance(scope, receiver.target()) {
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) {
         rv.set_double(instance.borrow().playback.playback_rate());
     }
 }
 fn animation_playback_rate_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -878,10 +858,10 @@ fn animation_playback_rate_setter<'s>(
             return;
         }
     };
-    if let Some(instance) = animation_bindings::lookup_instance(scope, receiver.target()) {
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) {
         operations::apply_command(
             scope,
-            receiver.target(),
+            args.this(),
             &instance,
             moli_animation::AnimationCommand::SetRate(value),
             "Cannot set the animation playback rate",
@@ -903,11 +883,10 @@ fn css_animation_name_getter<'s>(
 }
 fn document_timeline_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(timeline) = timeline::timeline_for_document(scope, receiver.target()) {
+    if let Some(timeline) = timeline::timeline_for_document(scope, args.this()) {
         rv.set(timeline.into());
     }
 }

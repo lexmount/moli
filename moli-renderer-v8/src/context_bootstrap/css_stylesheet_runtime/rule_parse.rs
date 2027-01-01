@@ -50,17 +50,15 @@ pub(crate) fn font_feature_values_map_values_are_supported(slot: &str, values: &
 
 pub(crate) fn css_rule_css_text_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let css_text = css_rule_serialized_css_text(scope, instance.target());
+    let css_text = css_rule_serialized_css_text(scope, args.this());
     rv.set(v8_dynamic_string_value(scope, &css_text));
 }
 
 pub(crate) fn css_rule_css_text_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -68,7 +66,7 @@ pub(crate) fn css_rule_css_text_setter_callback<'s>(
     else {
         return;
     };
-    let this = instance.target();
+    let this = args.this();
     if let Some(binding) = css_rule_isolated_binding(scope, this) {
         let _ = replace_isolated_css_rule_text(scope, this, binding, &css_text);
     } else if css_rule_native_rule_type(scope, this) == Some(CssRuleType::Keyframe) {

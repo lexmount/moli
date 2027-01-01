@@ -42,11 +42,23 @@ use moli_shared_worker::{
     SharedWorkerKey, SharedWorkerSameSiteCookies, SharedWorkerScriptType,
 };
 use moli_storage_key::MoliStorageKey;
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use url::Url;
 
 const SHARED_WORKER_CLIENT_ID_SLOT: &str = "__moliSharedWorkerClientId";
 const SHARED_WORKER_ONERROR_SLOT: &str = "__moliSharedWorkerOnError";
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::SharedWorker, signature)]
+pub(super) struct SharedWorkerEventHandlers {
+    #[webapi(
+        accessor_property,
+        enumerable,
+        getter = shared_worker_onerror_getter,
+        setter = shared_worker_onerror_setter
+    )]
+    onerror: (),
+}
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::SharedWorker)]
@@ -56,14 +68,6 @@ struct SharedWorkerObjectDeclaration<'scope> {
 
     #[webapi(slot = SHARED_WORKER_ONERROR_SLOT, init = "null")]
     onerror_slot: (),
-
-    #[webapi(
-        accessor_property,
-        enumerable,
-        getter = shared_worker_onerror_getter,
-        setter = shared_worker_onerror_setter
-    )]
-    onerror: (),
 
     #[webapi(data_property, readonly)]
     port: v8::Local<'scope, v8::Object>,

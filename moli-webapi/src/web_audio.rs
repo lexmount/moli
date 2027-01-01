@@ -41,58 +41,58 @@ const OFFLINE_AUDIO_CHANNEL_COUNT_SLOT: &str = "__moliOfflineAudioChannelCount";
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable, signature)]
 struct BaseAudioContextNodeFactoryDeclaration {
-    #[webapi(accessor_property, resolved_getter = context::render_quantum_size_getter)]
+    #[webapi(accessor_property, getter = context::render_quantum_size_getter)]
     render_quantum_size: (),
     #[webapi(method, length = 3, callback = buffer::create)]
     create_buffer: (),
-    #[webapi(method, length = 0, resolved_callback = wave_shaper::create)]
+    #[webapi(method, length = 0, callback = wave_shaper::create)]
     create_wave_shaper: (),
-    #[webapi(method, length = 0, resolved_callback = convolver::create)]
+    #[webapi(method, length = 0, callback = convolver::create)]
     create_convolver: (),
-    #[webapi(method = "createIIRFilter", length = 2, resolved_callback = iir::create)]
+    #[webapi(method = "createIIRFilter", length = 2, callback = iir::create)]
     create_iir_filter: (),
-    #[webapi(method, length = 2, resolved_callback = periodic_wave::create)]
+    #[webapi(method, length = 2, callback = periodic_wave::create)]
     create_periodic_wave: (),
-    #[webapi(method, length = 0, resolved_callback = channel_nodes::create_channel_merger)]
+    #[webapi(method, length = 0, callback = channel_nodes::create_channel_merger)]
     create_channel_merger: (),
-    #[webapi(method, length = 0, resolved_callback = channel_nodes::create_channel_splitter)]
+    #[webapi(method, length = 0, callback = channel_nodes::create_channel_splitter)]
     create_channel_splitter: (),
-    #[webapi(method, length = 0, resolved_callback = param_nodes::create_delay)]
+    #[webapi(method, length = 0, callback = param_nodes::create_delay)]
     create_delay: (),
-    #[webapi(method, length = 0, resolved_callback = param_nodes::create_stereo_panner)]
+    #[webapi(method, length = 0, callback = param_nodes::create_stereo_panner)]
     create_stereo_panner: (),
-    #[webapi(method, length = 0, resolved_callback = source::create_buffer_source)]
+    #[webapi(method, length = 0, callback = source::create_buffer_source)]
     create_buffer_source: (),
-    #[webapi(method, length = 0, resolved_callback = source::create_constant_source)]
+    #[webapi(method, length = 0, callback = source::create_constant_source)]
     create_constant_source: (),
 
-    #[webapi(method = "createBiquadFilter", length = 0, resolved_callback = biquad::create_biquad_filter)]
+    #[webapi(method = "createBiquadFilter", length = 0, callback = biquad::create_biquad_filter)]
     create_biquad_filter: (),
 
-    #[webapi(method = "createPanner", length = 0, resolved_callback = panner::create)]
+    #[webapi(method = "createPanner", length = 0, callback = panner::create)]
     create_panner: (),
 
-    #[webapi(method = "createGain", length = 0, resolved_callback = gain::create)]
+    #[webapi(method = "createGain", length = 0, callback = gain::create)]
     create_gain: (),
 
     #[webapi(
         method = "createOscillator",
         length = 0,
-        resolved_callback = oscillator::create
+        callback = oscillator::create
     )]
     create_oscillator: (),
 
     #[webapi(
         method = "createDynamicsCompressor",
         length = 0,
-        resolved_callback = compressor::create
+        callback = compressor::create
     )]
     create_dynamics_compressor: (),
 
     #[webapi(
         method = "createAnalyser",
         length = 0,
-        resolved_callback = analyser::create
+        callback = analyser::create
     )]
     create_analyser: (),
 }
@@ -111,22 +111,20 @@ struct AudioDestinationNodeObjectDeclaration {}
 
 fn audio_node_connect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(destination) = graph::connect(scope, instance.target(), &args) {
+    if let Some(destination) = graph::connect(scope, args.this(), &args) {
         rv.set(destination.into());
     }
 }
 
 fn audio_node_disconnect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    graph::disconnect(scope, instance.target(), &args);
+    graph::disconnect(scope, args.this(), &args);
 }
 
 pub fn audio_context_sample_rate<'s>(
@@ -177,12 +175,12 @@ pub fn set_web_audio_number_slot(
 fn audio_destination_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
+    channels: u32,
 ) -> v8::Local<'s, v8::Object> {
     let node = AudioDestinationNodeObjectDeclaration::default()
         .bind(scope)
         .expect("AudioDestinationNode declaration should bind");
-    graph::initialize_node(scope, node, context);
-    graph::set_destination(scope, context, node);
+    graph::initialize_destination(scope, node, context, channels);
     node
 }
 

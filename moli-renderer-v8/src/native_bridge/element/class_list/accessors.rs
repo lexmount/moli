@@ -6,10 +6,7 @@ fn token_list_getter<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
     kind: DomTokenListKind,
 ) {
-    let Some(receiver) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
-        rv.set_undefined();
-        return;
-    };
+    let receiver = args.this();
     let Some(context) = receiver.get_creation_context(scope) else {
         rv.set_undefined();
         return;

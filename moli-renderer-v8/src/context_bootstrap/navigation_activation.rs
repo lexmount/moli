@@ -232,8 +232,8 @@ pub(super) fn navigation_transition_matches_resolver<'s>(
 pub(super) fn navigation_current_entry_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     navigation: v8::Local<'s, v8::Object>,
+    owner: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let owner = runtime_window_owner(scope, navigation);
     let entry = super::navigation_entry::navigation_current_entry(scope, owner)?;
     let context = navigation.get_creation_context(scope)?;
     Some(entry_wrappers::in_realm(scope, entry, context).into())

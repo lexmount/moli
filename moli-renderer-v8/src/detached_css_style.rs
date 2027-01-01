@@ -32,7 +32,7 @@ struct CssStyleDeclarationPrototypeDeclaration {
     css_text: (),
     #[webapi(accessor_property, getter = style_length_getter_callback)]
     length: (),
-    #[webapi(accessor_property = "parentRule", resolved_getter = style_parent_rule_getter_callback)]
+    #[webapi(accessor_property = "parentRule", getter = style_parent_rule_getter_callback)]
     parent_rule: (),
     #[webapi(
         method = "getPropertyPriority",
@@ -368,13 +368,12 @@ fn style_length_getter_callback<'s>(
 
 fn style_parent_rule_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     // Only declarations from CSS rules have a parent. A validated element
     // style needs no renderer or layout lookup to return null.
-    if let Some(rule) = style_rule_owner(scope, receiver.target()) {
+    if let Some(rule) = style_rule_owner(scope, args.this()) {
         rv.set(rule.into());
     } else {
         rv.set_null();

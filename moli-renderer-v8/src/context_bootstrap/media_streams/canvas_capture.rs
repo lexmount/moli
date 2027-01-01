@@ -266,7 +266,6 @@ fn observer_for<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     track: v8::Local<'s, v8::Object>,
 ) -> Option<Rc<Observer>> {
-    let track = target(scope, track);
     let id = observer_id(scope, track, TRACK_ID)?;
     let source = track_source(scope, track);
     let canvas = canvas(scope, source)?;

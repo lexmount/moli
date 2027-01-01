@@ -166,14 +166,12 @@ pub(super) fn window_get_selection_callback<'s>(
 
 pub(super) fn document_get_selection_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(window) = crate::native_bridge::document::associated_window_for_document_receiver(
-        scope,
-        instance.target(),
-    ) else {
+    let Some(window) =
+        crate::native_bridge::document::associated_window_for_document_receiver(scope, args.this())
+    else {
         rv.set_null();
         return;
     };

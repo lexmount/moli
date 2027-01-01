@@ -94,7 +94,7 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
         setter = media_playback_rate_setter_function
     )]
     playback_rate: (),
-    #[webapi(accessor_property = "preservesPitch", resolved_getter = media::media_preserves_pitch_getter, resolved_setter = media::media_preserves_pitch_setter)]
+    #[webapi(accessor_property = "preservesPitch", getter = media::media_preserves_pitch_getter, setter = media::media_preserves_pitch_setter)]
     preserves_pitch: (),
     #[webapi(
         accessor_property = "defaultPlaybackRate",
@@ -118,7 +118,7 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
     ready_state: (),
     #[webapi(accessor_property = "networkState", getter = media_network_state_getter_function)]
     network_state: (),
-    #[webapi(accessor_property = "textTracks", resolved_getter = media_text_tracks_getter_function)]
+    #[webapi(accessor_property = "textTracks", getter = media_text_tracks_getter_function)]
     text_tracks: (),
     #[webapi(
         accessor_property,

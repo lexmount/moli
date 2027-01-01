@@ -82,20 +82,18 @@ fn collection_named_value<'s>(
 
 pub(in crate::native_bridge::collections) fn node_list_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    collection_item_callback_for(scope, instance.target(), args, rv, is_node_list_kind);
+    collection_item_callback_for(scope, args.this(), args, rv, is_node_list_kind);
 }
 
 pub(in crate::native_bridge::collections) fn html_collection_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    collection_item_callback_for(scope, instance.target(), args, rv, is_html_collection_kind);
+    collection_item_callback_for(scope, args.this(), args, rv, is_html_collection_kind);
 }
 
 fn collection_item_callback_for<'s>(
@@ -125,7 +123,6 @@ fn collection_item_callback_for<'s>(
 
 pub(super) fn collection_named_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -134,7 +131,7 @@ pub(super) fn collection_named_item_callback<'s>(
     };
     match collection_named_value(
         scope,
-        instance.target(),
+        args.this(),
         parsed.name,
         CollectionKind::HtmlCollection,
     ) {

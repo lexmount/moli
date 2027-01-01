@@ -380,6 +380,9 @@ pub(crate) fn parse_object_attrs(attrs: &[syn::Attribute]) -> Result<ObjectAttrs
             Err(meta.error("unsupported #[webapi(...)] object attribute"))
         })?;
     }
+    let own_receiver = matches!(parsed.role, Some(ObjectRole::Instance(_)))
+        && parsed.prototype.is_none()
+        && receiver.is_none();
     parsed.receiver = resolve_receiver(receiver, || {
         parsed
             .role
@@ -388,13 +391,12 @@ pub(crate) fn parse_object_attrs(attrs: &[syn::Attribute]) -> Result<ObjectAttrs
             .cloned()
             .map(|interface| ReceiverAttr::Interfaces(vec![interface]))
     });
-    if parsed.signature
-        && !(matches!(parsed.role, Some(ObjectRole::Fragment))
-            && matches!(&parsed.receiver, Some(ReceiverAttr::Interfaces(types)) if types.len() == 1))
-    {
+    let fragment_receiver = matches!(parsed.role, Some(ObjectRole::Fragment))
+        && matches!(&parsed.receiver, Some(ReceiverAttr::Interfaces(types)) if types.len() == 1);
+    if parsed.signature && !own_receiver && !fragment_receiver {
         return Err(Error::new_spanned(
             &attrs[0],
-            "a signed object fragment requires a single interface receiver",
+            "signature requires the declared interface receiver or a single-interface fragment",
         ));
     }
     Ok(parsed)
@@ -1275,15 +1277,19 @@ mod tests {
     }
 
     #[test]
-    fn only_single_interface_fragments_can_sign_late_members() {
+    fn signed_object_members_require_one_unambiguous_receiver() {
         let attrs: Vec<syn::Attribute> =
             syn::parse_quote!(#[webapi(fragment, receiver = [Crypto], signature)]);
         assert!(parse_object_attrs(&attrs).unwrap().signature);
-        let invalid: [Vec<syn::Attribute>; 4] = [
+        let attrs: Vec<syn::Attribute> = syn::parse_quote!(#[webapi(interface = A, signature)]);
+        assert!(parse_object_attrs(&attrs).unwrap().signature);
+        let invalid: [Vec<syn::Attribute>; 6] = [
             syn::parse_quote!(#[webapi(fragment, signature)]),
             syn::parse_quote!(#[webapi(fragment, receiver = is_current_global, signature)]),
             syn::parse_quote!(#[webapi(fragment, receiver = [A, B], signature)]),
-            syn::parse_quote!(#[webapi(interface = A, signature)]),
+            syn::parse_quote!(#[webapi(interface = A, receiver = [B], signature)]),
+            syn::parse_quote!(#[webapi(interface = A, prototype = "Object", signature)]),
+            syn::parse_quote!(#[webapi(plain, receiver = [A], signature)]),
         ];
         for attrs in invalid {
             assert!(parse_object_attrs(&attrs).is_err());

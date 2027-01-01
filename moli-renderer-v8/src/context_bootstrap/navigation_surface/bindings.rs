@@ -62,6 +62,9 @@ pub(in crate::context_bootstrap) fn install_navigation_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
     let prototype = template.prototype_template(scope);
+    super::super::shared_event_targets::NavigationHandlers::initialize_instance_template(
+        scope, template,
+    );
     NavigationTemplateMethodsDeclaration::initialize_prototype_template(scope, prototype);
     super::accessors::NavigationPrototypeAccessorsDeclaration::initialize_prototype_template(
         scope, prototype,

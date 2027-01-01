@@ -77,8 +77,7 @@ fn live_track<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     capture: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = target(scope, capture);
-    let track = get_private_object(scope, object, TRACK).expect("ImageCapture track");
+    let track = get_private_object(scope, capture, TRACK).expect("ImageCapture track");
     if !track_live(scope, track) {
         webidl::throw_dom_exception(scope, "InvalidStateError", "The capture track is not live.");
         return None;

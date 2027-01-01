@@ -848,8 +848,7 @@ pub(super) fn node_runtime_and_handle_from_args_or_detached(
     scope: &mut v8::PinScope<'_, '_>,
     args: &v8::FunctionCallbackArguments<'_>,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
-    let this = v8::Global::new(scope, args.this());
-    let this = v8::Local::new(scope, this);
+    let this = v8::Local::new(scope, args.this());
     node_runtime_and_handle_from_object_or_detached(scope, this)
 }
 

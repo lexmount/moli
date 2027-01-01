@@ -266,12 +266,9 @@ fn websocket_event_handler_setter_function<'s>(
     ) else {
         return;
     };
-    let Some(target) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
-        return;
-    };
     simple_object_event_set_handler(
         scope,
-        target,
+        args.this(),
         handler.event_type,
         handler.slot_name,
         args.get(0),

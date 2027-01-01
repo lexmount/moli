@@ -275,6 +275,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::VideoPlaybackQuality::NAME
             | api::WaveShaperNode::NAME
             | api::AudioWorkletNode::NAME
+            | api::BatteryManager::NAME
             | api::Blob::NAME
             | api::ByteLengthQueuingStrategy::NAME
             | api::BroadcastChannel::NAME
@@ -387,11 +388,13 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DOMRectList::NAME
             | api::DOMRectReadOnly::NAME
             | api::Document::NAME
+            | api::SharedWorker::NAME
             | api::ShadowRoot::NAME
             | api::DecompressionStream::NAME
             | api::DeviceMotionEventAcceleration::NAME
             | api::DeviceMotionEventRotationRate::NAME
             | api::DynamicsCompressorNode::NAME
+            | api::Element::NAME
             | api::ElementInternals::NAME
             | api::EncodedAudioChunk::NAME
             | api::EncodedVideoChunk::NAME
@@ -503,9 +506,12 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::MessageChannel::NAME
             | api::MessagePort::NAME
             | api::MimeTypeArray::NAME
+            | api::NavigateEvent::NAME
             | api::NavigationDestination::NAME
+            | api::NavigationHistoryEntry::NAME
             | api::Navigator::NAME
             | api::NavigatorUAData::NAME
+            | api::NetworkInformation::NAME
             | api::Notification::NAME
             | api::OffscreenCanvas::NAME
             | api::OffscreenCanvasRenderingContext2D::NAME
@@ -630,6 +636,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::Screen::NAME
             | api::ScreenOrientation::NAME
             | api::SourceBuffer::NAME
+            | api::ServiceWorkerContainer::NAME
             | api::Selection::NAME
             | api::SourceBufferList::NAME
             | api::Storage::NAME
