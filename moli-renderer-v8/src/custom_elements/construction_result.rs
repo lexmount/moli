@@ -3,9 +3,8 @@ use super::definition_builder::custom_element_constructor_prototype;
 
 use super::super::{
     document_runtime::DomHandle,
-    dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
+    dom_parser::paired_foreign_node,
     native_bridge::{PageScriptHost, node_runtime_and_handle_from_object},
-    util::get_private_object,
 };
 use crate::dom::native::{DomHost, Node};
 
@@ -105,7 +104,7 @@ pub(crate) fn set_wrapper_custom_element_constructor_prototype<'s>(
         return;
     };
     let _ = wrapper.set_prototype(scope, prototype.into());
-    if let Some(foreign) = get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT) {
+    if let Some(foreign) = paired_foreign_node(scope, wrapper) {
         let _ = foreign.set_prototype(scope, prototype.into());
     }
 }
@@ -144,7 +143,7 @@ fn synchronize_custom_element_prototype_between_wrappers<'s>(
     if !source.strict_equals(target.into()) {
         let _ = target.set_prototype(scope, prototype);
     }
-    if let Some(foreign) = get_private_object(scope, target, DOM_PARSER_FOREIGN_NODE_SLOT) {
+    if let Some(foreign) = paired_foreign_node(scope, target) {
         let _ = foreign.set_prototype(scope, prototype);
     }
 }

@@ -1,9 +1,7 @@
 use super::super::{BridgeHandle, PageScriptHost, ReflectorId, bridge_handle_from_object};
 use super::NativeDomBridge;
 use crate::{
-    document_runtime::DomHandle,
-    dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-    util::{get_private_object, serialize_v8_array},
+    document_runtime::DomHandle, dom_parser::paired_foreign_node, util::serialize_v8_array,
 };
 
 /// Returns the canonical JavaScript identity exposed for a native node.
@@ -70,7 +68,7 @@ pub(crate) fn wrapped_handle_value<'s>(
             .native_bridge_mut()
             .wrap_handle(scope, runtime_ptr, handle)?
     };
-    if let Some(foreign) = get_private_object(scope, live, DOM_PARSER_FOREIGN_NODE_SLOT) {
+    if let Some(foreign) = paired_foreign_node(scope, live) {
         return Some(foreign.into());
     }
     let detached_owner = unsafe { &*runtime_ptr }

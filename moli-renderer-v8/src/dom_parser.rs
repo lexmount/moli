@@ -17,7 +17,7 @@ use super::{
     util::{context_host_ptr_from_global_bridge, get_private_object, throw_type_error},
 };
 
-pub(crate) const DOM_PARSER_FOREIGN_NODE_SLOT: &str = "__moliDomParserForeignNode";
+use moli_v8_util::CachedPrivateSlot;
 use moli_webapi::dom_parser_values::{DOM_PARSER_CONSTRUCTION_REALM_SLOT, DomParserSupportedType};
 const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
 const PARSER_ERROR_STYLE: &str = "display: block; white-space: pre; border: 2px solid #c77; padding: 0 1em 0 1em; margin: 1em; background-color: #fdd; color: black";
@@ -389,11 +389,34 @@ fn child_document_url_is_xml_like(url: &Url) -> bool {
     path.ends_with(".xml") || path.ends_with(".xhtml") || path.ends_with(".svg")
 }
 
-fn dom_parser_foreign_wrapper_for_live_object<'s>(
+struct ForeignNodeSlot;
+
+impl CachedPrivateSlot for ForeignNodeSlot {
+    const NAME: &'static str = "__moliDomParserForeignNode";
+}
+
+pub(crate) fn set_paired_foreign_node(
+    scope: &mut v8::PinScope<'_, '_>,
+    live: v8::Local<'_, v8::Object>,
+    foreign: Option<v8::Local<'_, v8::Object>>,
+) {
+    let value = match foreign {
+        Some(node) => node.into(),
+        None => v8::undefined(scope).into(),
+    };
+    ForeignNodeSlot::set(scope, live, value);
+}
+
+// These pairings are created only on live pages by set_paired_foreign_node.
+// Before the first write in this isolate no wrapper can have one. Cache the
+// private key only and read the current value after reparenting or navigation.
+#[inline]
+pub(crate) fn paired_foreign_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    get_private_object(scope, object, DOM_PARSER_FOREIGN_NODE_SLOT)
+    let key = ForeignNodeSlot::cached_key(scope)?;
+    v8::Local::<v8::Object>::try_from(object.get_private(scope, key)?).ok()
 }
 
 pub(crate) fn map_live_value_to_foreign<'s>(
@@ -403,7 +426,7 @@ pub(crate) fn map_live_value_to_foreign<'s>(
     let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
         return value;
     };
-    dom_parser_foreign_wrapper_for_live_object(scope, object)
+    paired_foreign_node(scope, object)
         .map(Into::into)
         .unwrap_or(value)
 }
@@ -412,6 +435,39 @@ pub(crate) fn map_live_value_to_foreign<'s>(
 mod tests {
     use super::*;
     use crate::dom::native::{NativeDom, NativeNodeId};
+
+    #[test]
+    fn foreign_node_pairing_follows_the_wrapper_across_realms() {
+        crate::ensure_v8_for_test();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let live = v8::Object::new(scope);
+        let other = v8::Object::new(scope);
+        assert_eq!(paired_foreign_node(scope, live), None);
+        assert!(ForeignNodeSlot::cached_key(scope).is_none());
+
+        let peer = v8::Context::new(scope, Default::default());
+        let foreign = {
+            let scope = &mut v8::ContextScope::new(scope, peer);
+            let node = v8::Object::new(scope);
+            set_paired_foreign_node(scope, live, Some(node));
+            node
+        };
+        assert_eq!(paired_foreign_node(scope, live), Some(foreign));
+        assert_eq!(
+            get_private_object(scope, live, ForeignNodeSlot::NAME),
+            Some(foreign)
+        );
+        assert_eq!(paired_foreign_node(scope, other), None);
+        set_paired_foreign_node(scope, live, Some(other));
+        assert_eq!(map_live_value_to_foreign(scope, live.into()), other);
+        set_paired_foreign_node(scope, live, None);
+        assert_eq!(paired_foreign_node(scope, live), None);
+        assert_eq!(map_live_value_to_foreign(scope, live.into()), live);
+    }
 
     fn first_document_element(dom: &NativeDom) -> NativeNodeId {
         dom.find_child(dom.document_node_id(), |handle| {

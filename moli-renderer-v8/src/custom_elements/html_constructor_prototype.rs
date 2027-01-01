@@ -1,8 +1,8 @@
 use super::super::{
-    dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
+    dom_parser::paired_foreign_node,
     native_bridge::PageScriptHost,
     util::{
-        constructor_prototype, get_private_object, global_constructor_prototype,
+        constructor_prototype, global_constructor_prototype,
         new_target_realm_constructor_prototype, receiver_uses_new_target_realm_object_fallback,
     },
 };
@@ -79,7 +79,7 @@ pub(super) fn set_wrapper_html_constructor_prototype<'s>(
             prototype
         };
     let _ = wrapper.set_prototype(scope, prototype);
-    if let Some(foreign) = get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT) {
+    if let Some(foreign) = paired_foreign_node(scope, wrapper) {
         let _ = foreign.set_prototype(scope, prototype);
     }
 }
