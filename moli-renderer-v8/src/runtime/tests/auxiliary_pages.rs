@@ -473,7 +473,7 @@ async fn selected_navigation_referrer_precedes_parser_and_document_start_scripts
                         secure_context_type: "Secure".to_owned(),
                         document_referrer: Some(referrer.to_owned()),
                         timestamp: 0.0,
-                        session_history_position: None,
+                        browser_history: None,
                         browsing_context_group: None,
                     }),
                     document_start_scripts: vec![crate::DocumentStartScript {

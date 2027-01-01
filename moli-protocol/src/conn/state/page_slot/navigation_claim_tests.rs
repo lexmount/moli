@@ -29,7 +29,7 @@ fn native_commit_visibility_requires_the_admitted_fact_and_current_attachment() 
         secure_context_type: "Secure".into(),
         document_referrer: None,
         timestamp: 1.0,
-        session_history_position: None,
+        browser_history: None,
         browsing_context_group: None,
     });
     assert!(slot.register_renderer_document_commit(&token, attachment, fact.clone(), None, None));

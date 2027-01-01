@@ -1221,7 +1221,7 @@ fn background_target_owns_fetch_state() {
 #[test]
 fn navigation_history_seed_entry_preserves_pending_update() {
     let mut history = TargetNavigationHistoryState::default();
-    history.mark_replace_current();
+    history.mark_reload();
 
     let seed_id = history.allocate_entry_id();
     history.seed_entry(PageNavigationHistoryEntry {
@@ -1309,7 +1309,7 @@ fn navigation_history_prune_rejects_only_pending_existing_entry_traversal() {
     ));
     let pushed_id = history.snapshot().1[1].id;
 
-    history.mark_replace_current();
+    history.mark_reload();
     assert!(
         history.can_prune_all_but_current(),
         "a new pending reload/replace entry must survive pruning"

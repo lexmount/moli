@@ -247,15 +247,20 @@ pub(super) fn capture_for_navigation<'s>(
     owner: v8::Local<'s, v8::Object>,
     seed: &mut NavigationHistoryEntrySeed,
 ) {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return;
-    };
+    if let Some(history) = root_history_for_navigation(scope, owner) {
+        capture_root_for_navigation(history, seed);
+    }
+}
+
+pub(super) fn root_history_for_navigation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+) -> Option<JointSessionHistory> {
+    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     let host = unsafe { &mut *host_ptr };
     let binding = binding(scope, host, owner);
-    if binding.context != SessionHistoryContextId::ROOT {
-        return;
-    }
-    capture_root_for_navigation(host.session_histories.get_mut(binding.popup).clone(), seed);
+    (binding.context == SessionHistoryContextId::ROOT)
+        .then(|| host.session_histories.get_mut(binding.popup).clone())
 }
 
 pub(super) fn capture_root_for_navigation(

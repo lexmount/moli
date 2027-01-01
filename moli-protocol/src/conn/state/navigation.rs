@@ -1,4 +1,6 @@
 use moli_core::page::SessionHistoryUpdateKind;
+use moli_page_types::{BrowserHistoryOperation, BrowserHistoryUpdate, NavigationHistoryMutation};
+use moli_session_history::SessionHistoryPosition;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageNavigationHistoryEntry {
@@ -39,7 +41,9 @@ impl NavigationBrowsingContextGroup {
 pub enum PendingNavigationHistoryUpdate {
     Append(&'static str),
     ReplaceCurrent(&'static str),
-    ReloadCurrent,
+    ReloadCurrent {
+        transition_type: Option<&'static str>,
+    },
     ReplaceInitialEmptyDocument(&'static str),
     TraverseToEntry(i32),
 }
@@ -157,28 +161,33 @@ impl TargetNavigationHistoryState {
         self.entries.is_empty()
     }
 
-    pub(crate) fn position_after_navigation(&self) -> moli_session_history::SessionHistoryPosition {
-        let (index, length) = match self.pending_update {
-            Some(
-                PendingNavigationHistoryUpdate::ReplaceCurrent(_)
-                | PendingNavigationHistoryUpdate::ReloadCurrent
-                | PendingNavigationHistoryUpdate::ReplaceInitialEmptyDocument(_),
-            ) => (self.current_index.unwrap_or(0), self.entries.len().max(1)),
-            Some(PendingNavigationHistoryUpdate::TraverseToEntry(entry_id)) => {
-                if let Some(index) = self.entries.iter().position(|entry| entry.id == entry_id) {
-                    (index, self.entries.len())
-                } else {
-                    let index = self.current_index.map_or(0, |index| index + 1);
-                    (index, index + 1)
-                }
+    pub(crate) fn browser_history_update(&self) -> BrowserHistoryUpdate {
+        use BrowserHistoryOperation::{Navigate, Reload, ReplaceInitial, Traverse};
+        use NavigationHistoryMutation::{Push, Replace};
+        use PendingNavigationHistoryUpdate as Pending;
+
+        let current = self.current_index.unwrap_or(0);
+        let length = self.entries.len().max(1);
+        let (operation, index, length) = match self.pending_update {
+            Some(Pending::ReloadCurrent { .. }) => (Reload, current, length),
+            Some(Pending::ReplaceInitialEmptyDocument(_)) => (ReplaceInitial, current, length),
+            Some(Pending::ReplaceCurrent(_)) => (Navigate(Replace), current, length),
+            Some(Pending::TraverseToEntry(id))
+                if let Some(index) = self.entries.iter().position(|entry| entry.id == id) =>
+            {
+                (Traverse, index, length)
             }
-            None | Some(PendingNavigationHistoryUpdate::Append(_)) => {
+            // As in record_loaded_entry, a missing traversal target appends.
+            Some(Pending::TraverseToEntry(_) | Pending::Append(_)) | None => {
                 let index = self.current_index.map_or(0, |index| index + 1);
-                (index, index + 1)
+                (Navigate(Push), index, index + 1)
             }
         };
-        moli_session_history::SessionHistoryPosition::new(index, length)
-            .expect("browser session history position must be valid")
+        BrowserHistoryUpdate {
+            operation,
+            position: SessionHistoryPosition::new(index, length)
+                .expect("browser session history position must be valid"),
+        }
     }
 
     pub(crate) fn allocate_entry_id(&mut self) -> i32 {
@@ -245,8 +254,10 @@ impl TargetNavigationHistoryState {
         self.push_entry(loaded_entry);
     }
 
-    pub(crate) fn mark_replace_current(&mut self) {
-        self.pending_update = Some(PendingNavigationHistoryUpdate::ReplaceCurrent("reload"));
+    pub(crate) fn mark_reload(&mut self) {
+        self.pending_update = Some(PendingNavigationHistoryUpdate::ReloadCurrent {
+            transition_type: Some("reload"),
+        });
     }
 
     pub(crate) fn mark_auxiliary_navigation(
@@ -262,7 +273,9 @@ impl TargetNavigationHistoryState {
                 PendingNavigationHistoryUpdate::ReplaceCurrent("link")
             }
             RendererAuxiliaryNavigationKind::Reload => {
-                PendingNavigationHistoryUpdate::ReloadCurrent
+                PendingNavigationHistoryUpdate::ReloadCurrent {
+                    transition_type: None,
+                }
             }
         });
     }
@@ -302,10 +315,7 @@ impl TargetNavigationHistoryState {
     pub(crate) fn is_pending_reload(&self) -> bool {
         matches!(
             self.pending_update,
-            Some(
-                PendingNavigationHistoryUpdate::ReloadCurrent
-                    | PendingNavigationHistoryUpdate::ReplaceCurrent("reload")
-            )
+            Some(PendingNavigationHistoryUpdate::ReloadCurrent { .. })
         )
     }
 
@@ -411,12 +421,15 @@ impl TargetNavigationHistoryState {
                 self.assign_new_document_sequence_number(&mut entry);
                 self.replace_current_entry(entry);
             }
-            Some(PendingNavigationHistoryUpdate::ReloadCurrent) => {
+            Some(PendingNavigationHistoryUpdate::ReloadCurrent { transition_type }) => {
                 if let Some(current_entry) =
                     self.current_index.and_then(|index| self.entries.get(index))
                 {
                     entry.transition_type = current_entry.transition_type.clone();
                     entry.user_typed_url = current_entry.user_typed_url.clone();
+                }
+                if let Some(transition) = transition_type {
+                    entry.transition_type = transition.to_owned();
                 }
                 self.assign_new_document_sequence_number(&mut entry);
                 self.replace_current_entry(entry);
@@ -536,6 +549,55 @@ impl TargetNavigationHistoryState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_operation_is_independent_of_the_destination_position() {
+        use BrowserHistoryOperation::{Navigate, Reload, ReplaceInitial, Traverse};
+        use NavigationHistoryMutation::{Push, Replace};
+        use moli_core::page::RendererAuxiliaryNavigationKind;
+
+        let mut history = TargetNavigationHistoryState::default();
+        history.mark_replace_initial_empty_document("link");
+        assert_eq!(history.browser_history_update().operation, ReplaceInitial);
+        history.clear_pending_update();
+        for path in ["a", "b"] {
+            assert!(history.record_session_history_update(
+                format!("https://example.test/{path}"),
+                path.to_owned(),
+                SessionHistoryUpdateKind::Push,
+            ));
+        }
+        let forward_id = history.snapshot().1[1].id;
+        assert!(history.record_session_history_update(
+            "https://example.test/a".to_owned(),
+            String::new(),
+            SessionHistoryUpdateKind::Traverse { delta: -1 },
+        ));
+        let push = history.browser_history_update();
+        assert_eq!(push.operation, Navigate(Push));
+        history.mark_traverse_to_entry(forward_id);
+        assert_eq!(
+            history.browser_history_update(),
+            BrowserHistoryUpdate {
+                operation: Traverse,
+                ..push
+            }
+        );
+        history.mark_traverse_to_entry(-1);
+        assert_eq!(history.browser_history_update(), push);
+
+        history.mark_auxiliary_navigation(RendererAuxiliaryNavigationKind::Replace);
+        let replace = history.browser_history_update();
+        assert_eq!(replace.operation, Navigate(Replace));
+        history.mark_reload();
+        let reload = BrowserHistoryUpdate {
+            operation: Reload,
+            ..replace
+        };
+        assert_eq!(history.browser_history_update(), reload);
+        history.mark_auxiliary_navigation(RendererAuxiliaryNavigationKind::Reload);
+        assert_eq!(history.browser_history_update(), reload);
+    }
 
     #[test]
     fn same_document_traversal_moves_cursor_without_allocating_or_appending() {

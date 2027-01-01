@@ -4,6 +4,24 @@ use moli_session_history::{
     JointSessionHistory, SessionHistoryEntry, SessionHistoryPosition, SessionHistoryStepId,
 };
 
+/// A browser-initiated cross-document navigation carries the actual operation.
+/// A push after going back can have exactly the same destination and cursor
+/// as a traversal, but must create a new entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrowserHistoryUpdate {
+    pub operation: BrowserHistoryOperation,
+    pub position: SessionHistoryPosition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserHistoryOperation {
+    Navigate(crate::NavigationHistoryMutation),
+    /// Discard the placeholder without exposing it as an activation source.
+    ReplaceInitial,
+    Reload,
+    Traverse,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SessionHistoryCommit {
     #[default]

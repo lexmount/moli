@@ -759,20 +759,15 @@ impl ScriptVm {
     pub(crate) fn capture_history_for_browser_commit(
         &mut self,
         url: &url::Url,
-        position: moli_session_history::SessionHistoryPosition,
+        update: moli_page_types::BrowserHistoryUpdate,
     ) -> Result<Option<crate::native_bridge::NavigationHistoryEntrySeed>> {
-        let commit = crate::context_bootstrap::BrowserHistoryCommit {
-            url,
-            position,
-            auxiliary: self
-                ._context_host
-                .borrow()
-                .window_identity()
-                .auxiliary_window()
-                .is_some(),
-        };
+        let commit = crate::context_bootstrap::BrowserHistoryCommit { url, update };
         if let Some(pending) = self.main_world.pending() {
-            return Ok(commit.capture_pending(pending.history_entry.as_ref()));
+            return Ok(commit.capture_pending(
+                pending.history_entry.as_ref(),
+                &self._context_host.borrow(),
+                pending.history_position,
+            ));
         }
         self.with_default_context_scope(|scope, _| Ok(commit.capture_window(scope)))
     }

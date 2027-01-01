@@ -182,7 +182,7 @@ pub(crate) struct TargetNavigationLoadInputs {
     pub(crate) fetch_subresource_interception: moli_core::page::SubresourceInterceptionClasses,
     pub(crate) permission_overrides: Vec<moli_core::page::PermissionOverrideRegistration>,
     main_document_commit_seed: Option<RendererMainDocumentCommitSeed>,
-    session_history_position: Option<moli_session_history::SessionHistoryPosition>,
+    browser_history: Option<moli_page_types::BrowserHistoryUpdate>,
     pub(crate) document_replacement: Option<crate::conn::CapturedPageReplacement>,
 }
 
@@ -220,7 +220,7 @@ impl TargetNavigationLoadInputs {
     ) -> Option<RendererMainDocumentCommit> {
         self.main_document_commit_seed.as_ref().map(|seed| {
             let mut commit = seed.resolve(final_url, network_error_page);
-            commit.session_history_position = self.session_history_position;
+            commit.browser_history = self.browser_history;
             commit
         })
     }
@@ -371,7 +371,7 @@ impl TargetNavigationLoadInputs {
                 .subresource_interception_config(),
             permission_overrides: Vec::new(),
             main_document_commit_seed: None,
-            session_history_position: Some(target.navigation_history.position_after_navigation()),
+            browser_history: Some(target.navigation_history.browser_history_update()),
             document_replacement: None,
         }
     }
@@ -444,7 +444,7 @@ impl TargetNavigationLoadInputs {
             fetch_subresource_interception: SubresourceInterceptionClasses::NONE,
             permission_overrides: Vec::new(),
             main_document_commit_seed: None,
-            session_history_position: None,
+            browser_history: None,
             document_replacement: None,
         }
     }
@@ -751,8 +751,8 @@ impl<'a> TargetSessionOwnerMut<'a> {
         )
     }
 
-    pub(super) fn mark_next_navigation_history_replace_current(&mut self) -> Option<()> {
-        self.target_mut().navigation_history.mark_replace_current();
+    pub(super) fn mark_next_navigation_history_reload(&mut self) -> Option<()> {
+        self.target_mut().navigation_history.mark_reload();
         Some(())
     }
 
@@ -2664,12 +2664,12 @@ impl CdpConnection {
             .can_reset_navigation_history()
     }
 
-    pub(crate) fn mark_next_navigation_history_replace_current_for_owner(
+    pub(crate) fn mark_next_navigation_history_reload_for_owner(
         &mut self,
         owner: &CommandOwnerScope,
     ) -> Option<()> {
         self.target_session_owner_mut_for_owner(owner)?
-            .mark_next_navigation_history_replace_current()
+            .mark_next_navigation_history_reload()
     }
 
     pub(crate) fn mark_next_auxiliary_navigation_history_for_owner(
@@ -2679,7 +2679,8 @@ impl CdpConnection {
     ) -> Option<()> {
         let mut target = self.target_session_owner_mut_for_owner(owner)?;
         let state = target.target_mut();
-        if kind == moli_core::page::RendererAuxiliaryNavigationKind::Assign
+        use moli_core::page::RendererAuxiliaryNavigationKind::{Assign, Replace};
+        if matches!(kind, Assign | Replace)
             && (state
                 .document
                 .initial_empty_document_state()
@@ -2992,7 +2993,7 @@ mod tests {
                 secure_context_type: "Secure".to_owned(),
                 document_referrer: None,
                 timestamp: 0.0,
-                session_history_position: None,
+                browser_history: None,
                 browsing_context_group: None,
             };
             let slot = conn
@@ -3875,7 +3876,7 @@ mod tests {
             secure_context_type: "Secure".to_owned(),
             document_referrer: None,
             timestamp: 0.0,
-            session_history_position: None,
+            browser_history: None,
             browsing_context_group: None,
         };
         background
@@ -3921,7 +3922,7 @@ mod tests {
                 "https://old.example/".to_owned(),
                 "old".to_owned(),
             ));
-            target.navigation_history.mark_replace_current();
+            target.navigation_history.mark_reload();
         }
         let identity = crate::conn::PageTargetIdentity::new("BID-background", "TID-background");
         let mut conn = CdpConnection::new();
@@ -4105,7 +4106,7 @@ mod tests {
             secure_context_type: "InsecureScheme".into(),
             document_referrer: None,
             timestamp: 1.0,
-            session_history_position: None,
+            browser_history: None,
             browsing_context_group: None,
         });
         assert!(slot.register_renderer_document_commit(

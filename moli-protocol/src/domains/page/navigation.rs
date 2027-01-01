@@ -1377,7 +1377,7 @@ fn start_devtools_reload_command(
         return PageCommandTaskStep::Complete(CommandOutputPlan::error(-31998, "TargetNotLoaded"));
     };
     if conn
-        .mark_next_navigation_history_replace_current_for_owner(&owner)
+        .mark_next_navigation_history_reload_for_owner(&owner)
         .is_none()
     {
         return PageCommandTaskStep::Complete(CommandOutputPlan::error(-31998, "TargetNotLoaded"));

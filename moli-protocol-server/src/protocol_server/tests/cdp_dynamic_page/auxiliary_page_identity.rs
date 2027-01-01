@@ -923,6 +923,7 @@ async fn auxiliary_initial_history_stays_provisional_until_document_navigation()
     send_cdp_command(&mut parent, 1, "Page.enable", None, json!({})).await;
     navigate_dynamic_page_and_wait_for_load(&mut parent, 2, &parent_url).await;
     for (index, operation) in [
+        "",
         "location.hash='one'",
         "history.pushState({value:1},'', 'about:blank#one')",
         "history.replaceState({value:1},'', 'about:blank#one')",
@@ -981,15 +982,25 @@ async fn auxiliary_initial_history_stays_provisional_until_document_navigation()
         assert_eq!(before["result"]["entries"][0]["userTypedURL"], "");
         assert_eq!(before["result"]["entries"][0]["transitionType"], "link");
         let destination = format!("http://{fixture_addr}/real-{index}");
-        navigate_dynamic_page_and_wait_for_load(&mut child, 10, &destination).await;
+        if operation.is_empty() {
+            evaluate_window_name_probe(
+                &mut parent,
+                10,
+                &format!("p.location.replace({}); true", json!(destination)),
+            )
+            .await;
+            wait_for_value(&mut child, "document.URL", json!(destination)).await;
+        } else {
+            navigate_dynamic_page_and_wait_for_load(&mut child, 10, &destination).await;
+        }
         assert_eq!(
             evaluate_window_name_probe(
                 &mut child,
                 11,
-                "[history.length,navigation.entries().length,navigation.currentEntry.url]"
+                "[history.length,navigation.entries().length,navigation.currentEntry.url,navigation.activation.from]"
             )
             .await,
-            json!([1, 1, destination])
+            json!([1, 1, destination, null])
         );
         let after =
             send_cdp_command(&mut child, 12, "Page.getNavigationHistory", None, json!({})).await;
@@ -1011,6 +1022,74 @@ async fn auxiliary_initial_history_stays_provisional_until_document_navigation()
             !targets.iter().any(|t| t["id"] == child_id)
         })
         .await;
+    }
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn navigating_to_a_forward_url_pushes_a_fresh_entry() {
+    let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
+        Router::new().fallback(get(|uri: axum::http::Uri| async move {
+            axum::response::Html(format!("<title>{}</title>", uri.path()))
+        })),
+        "browser-history-operation",
+    );
+    let a = format!("http://{fixture_addr}/a");
+    let b = format!("http://{fixture_addr}/b");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let opener_id = create_dynamic_target(&mut browser, 1).await;
+    let mut opener = connect_dynamic_page(addr, &opener_id).await;
+    send_cdp_command(&mut opener, 1, "Page.enable", None, json!({})).await;
+    navigate_dynamic_page_and_wait_for_load(&mut opener, 2, &a).await;
+    let (_, mut child) = open_auxiliary_with_url(addr, &mut opener, &a, "").await;
+    wait_for_value(&mut child, "document.title", json!("/a")).await;
+    for page in [&mut child, &mut opener] {
+        assert_eq!(
+            evaluate_window_name_probe(page, 2, "navigation.activation.from === null").await,
+            true
+        );
+        navigate_dynamic_page_and_wait_for_load(page, 3, &b).await;
+        let old_key = evaluate_window_name_probe(
+            page,
+            4,
+            "history.replaceState({draft:7}, ''); navigation.currentEntry.key",
+        )
+        .await;
+        let messages =
+            send_cdp_command(page, 5, "Page.getNavigationHistory", None, json!({})).await;
+        let result = &response_by_id(&messages, 5)["result"];
+        let index = result["currentIndex"].as_u64().unwrap() as usize;
+        let entries = &result["entries"];
+        let snapshot =
+            "[history.state, navigation.currentEntry.key, navigation.activation.navigationType]";
+        for (target, title) in [(index - 1, "/a"), (index, "/b"), (index - 1, "/a")] {
+            let messages = send_cdp_command(
+                page,
+                6,
+                "Page.navigateToHistoryEntry",
+                None,
+                json!({"entryId": entries[target]["id"]}),
+            )
+            .await;
+            assert_eq!(response_by_id(&messages, 6)["result"], json!({}));
+            wait_for_value(page, "document.title", json!(title)).await;
+            if target == index {
+                assert_eq!(
+                    evaluate_window_name_probe(page, 7, snapshot).await,
+                    json!([{"draft":7}, old_key, "traverse"]),
+                );
+            }
+        }
+
+        // The URL, destination index and resulting length are identical to forward().
+        navigate_dynamic_page_and_wait_for_load(page, 8, &b).await;
+        let fresh = evaluate_window_name_probe(page, 9, snapshot).await;
+        assert_eq!(fresh[0], json!(null));
+        assert_ne!(fresh[1], old_key);
+        assert_eq!(fresh[2], "push");
     }
     abort_test_cdp_server(server).await;
 }
@@ -1199,6 +1278,29 @@ async fn explicit_browser_and_noopener_blank_documents_keep_their_committed_hist
         evaluate_window_name_probe(&mut parent, 4, "history.length").await,
         2
     );
+    for read_before_navigation in [false, true] {
+        let mut child = open_noopener_blank(addr, &mut parent).await;
+        assert_noopener_blank_history(fixture_addr, &mut child, read_before_navigation).await;
+    }
+    let mut child = open_noopener_blank(addr, &mut parent).await;
+    let foreign = format!("http://localhost:{}/foreign", fixture_addr.port());
+    navigate_dynamic_page_and_wait_for_load(&mut child, 7, &foreign).await;
+    assert_eq!(
+        evaluate_window_name_probe(
+            &mut child,
+            8,
+            "[navigation.activation.from, navigation.entries().map(entry=>entry.url)]"
+        )
+        .await,
+        json!([null, [foreign]])
+    );
+    abort_test_cdp_server(server).await;
+}
+
+async fn open_noopener_blank(
+    addr: std::net::SocketAddr,
+    parent: &mut TestCdpSocket,
+) -> TestCdpSocket {
     let before = fetch_server_json(addr, "/json/list")
         .await
         .as_array()
@@ -1206,7 +1308,7 @@ async fn explicit_browser_and_noopener_blank_documents_keep_their_committed_hist
         .clone();
     assert_eq!(
         evaluate_window_name_probe(
-            &mut parent,
+            parent,
             5,
             "window.open('about:blank','independent','noopener')===null"
         )
@@ -1225,28 +1327,36 @@ async fn explicit_browser_and_noopener_blank_documents_keep_their_committed_hist
         .unwrap();
     let mut child = connect_dynamic_page(addr, child_id).await;
     send_cdp_command(&mut child, 1, "Page.enable", None, json!({})).await;
-    assert_eq!(
-        evaluate_window_name_probe(&mut child, 2, "history.length").await,
-        1
-    );
-    assert_eq!(
-        evaluate_window_name_probe(&mut child, 20, "navigation.entries().map(entry=>entry.url)")
-            .await,
-        json!(["about:blank"])
-    );
-    let history =
-        send_cdp_command(&mut child, 3, "Page.getNavigationHistory", None, json!({})).await;
+    child
+}
+
+async fn assert_noopener_blank_history(
+    fixture_addr: std::net::SocketAddr,
+    child: &mut TestCdpSocket,
+    read_before_navigation: bool,
+) {
+    if read_before_navigation {
+        assert_eq!(
+            evaluate_window_name_probe(child, 2, "history.length").await,
+            1
+        );
+        assert_eq!(
+            evaluate_window_name_probe(child, 20, "navigation.entries().map(entry=>entry.url)")
+                .await,
+            json!(["about:blank"])
+        );
+    }
+    let history = send_cdp_command(child, 3, "Page.getNavigationHistory", None, json!({})).await;
     let entry = &response_by_id(&history, 3)["result"]["entries"][0];
     assert_eq!(entry["userTypedURL"], "about:blank");
     assert_eq!(entry["transitionType"], "link");
     let destination = format!("http://{fixture_addr}/child");
-    navigate_dynamic_page_and_wait_for_load(&mut child, 4, &destination).await;
+    navigate_dynamic_page_and_wait_for_load(child, 4, &destination).await;
     assert_eq!(
-        evaluate_window_name_probe(&mut child, 5, "history.length").await,
+        evaluate_window_name_probe(child, 5, "history.length").await,
         2
     );
-    let history =
-        send_cdp_command(&mut child, 6, "Page.getNavigationHistory", None, json!({})).await;
+    let history = send_cdp_command(child, 6, "Page.getNavigationHistory", None, json!({})).await;
     let entries = response_by_id(&history, 6)["result"]["entries"]
         .as_array()
         .unwrap();
@@ -1258,18 +1368,24 @@ async fn explicit_browser_and_noopener_blank_documents_keep_their_committed_hist
         vec!["about:blank", destination.as_str()]
     );
     assert_eq!(
-        evaluate_window_name_probe(&mut child, 21, "navigation.entries().map(entry=>entry.url)")
-            .await,
-        json!(["about:blank", destination])
+        evaluate_window_name_probe(
+            child,
+            21,
+            "[navigation.activation.from?.url, navigation.entries().map(entry=>entry.url)]"
+        )
+        .await,
+        json!(["about:blank", ["about:blank", destination]])
     );
     let cross_origin_destination = format!("http://localhost:{}/foreign", fixture_addr.port());
-    navigate_dynamic_page_and_wait_for_load(&mut child, 22, &cross_origin_destination).await;
+    navigate_dynamic_page_and_wait_for_load(child, 22, &cross_origin_destination).await;
     assert_eq!(
-        evaluate_window_name_probe(&mut child, 23, "navigation.entries().map(entry=>entry.url)")
-            .await,
+        evaluate_window_name_probe(child, 23, "navigation.entries().map(entry=>entry.url)").await,
         json!([cross_origin_destination])
     );
-    abort_test_cdp_server(server).await;
+    assert_eq!(
+        evaluate_window_name_probe(child, 24, "navigation.activation.from === null").await,
+        true,
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

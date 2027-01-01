@@ -11,7 +11,9 @@ use moli_page_types::{
     initial_navigation_history_seed as page_initial_navigation_history_seed,
     reload_navigation_seed, traversal_navigation_seed_candidate,
 };
-use moli_session_history::NavigationHistoryEntryKey;
+use moli_session_history::{
+    NavigationHistoryEntryKey, SessionHistoryContextId, SessionHistoryStepId,
+};
 
 pub(super) fn initial_navigation_history_seed<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -76,6 +78,45 @@ pub(super) fn history_entry_seed_for_traversal<'s>(
     target_index: u32,
 ) -> Option<(url::Url, NavigationHistoryEntrySeed)> {
     let history = window_history_for_holder(scope, owner)?;
+    let entries = traversal_entries(scope, owner, history, current_index);
+    let mut candidate = traversal_navigation_seed_candidate(entries, current_index, target_index)?;
+    super::session_history::capture_for_navigation(scope, owner, &mut candidate.seed);
+    Some((candidate.target_url, candidate.seed))
+}
+
+/// The outgoing popup remains active during the fetch. Capture its latest
+/// state and activation source, and reject a destination pruned in the meantime.
+pub(crate) fn popup_history_seed_for_traversal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    target_key: &NavigationHistoryEntryKey,
+    target_step: Option<SessionHistoryStepId>,
+) -> Option<NavigationHistoryEntrySeed> {
+    let history = window_history_for_holder(scope, owner)?;
+    let current_index = history_index(scope, history);
+    let entries = traversal_entries(scope, owner, history, current_index);
+    let target_index = entries
+        .iter()
+        .find(|entry| entry.key == *target_key)?
+        .history_index;
+    let mut seed = traversal_navigation_seed_candidate(entries, current_index, target_index)?.seed;
+    seed.session_history.target_step = target_step;
+    super::session_history::capture_for_navigation(scope, owner, &mut seed);
+    let joint = seed.session_history.traversable.as_deref()?;
+    if joint.entry(SessionHistoryContextId::ROOT)?.key != *target_key
+        || target_step.is_some_and(|step| joint.current_step() != step)
+    {
+        return None;
+    }
+    Some(seed)
+}
+
+fn traversal_entries<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    history: v8::Local<'s, v8::Object>,
+    current_index: u32,
+) -> Vec<NavigationHistorySerializedEntry> {
     let mut entries = serialize_history_entries(scope, history);
     apply_current_document_referrer_policy_to_entry_snapshots(
         scope,
@@ -83,8 +124,5 @@ pub(super) fn history_entry_seed_for_traversal<'s>(
         current_index,
         &mut entries,
     );
-    let mut candidate = traversal_navigation_seed_candidate(entries, current_index, target_index)?;
-
-    super::session_history::capture_for_navigation(scope, owner, &mut candidate.seed);
-    Some((candidate.target_url, candidate.seed))
+    entries
 }

@@ -190,7 +190,7 @@ impl RendererMainDocumentCommitSeed {
                 .as_ref()
                 .map(|initiator| initiator.document_referrer(final_url)),
             timestamp: self.timestamp,
-            session_history_position: None,
+            browser_history: None,
             browsing_context_group: self
                 .browsing_context_group
                 .as_ref()

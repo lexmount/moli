@@ -1412,7 +1412,7 @@ impl PageVm {
             .resolve_surface(request.document_settings.viewport_surface);
         request.validate_bootstrap_configuration()?;
         let navigation_bootstrap_entry = if let Some(commit) = &request.main_document_commit
-            && let Some(position) = commit.session_history_position
+            && let Some(history) = commit.browser_history
         {
             let unreachable = commit
                 .unreachable_url
@@ -1421,7 +1421,7 @@ impl PageVm {
                 .transpose()?;
             self.vm_mut().capture_history_for_browser_commit(
                 unreachable.as_ref().unwrap_or(&request.final_url),
-                position,
+                history,
             )?
         } else {
             None

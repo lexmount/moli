@@ -16,7 +16,10 @@ mod renderer_transport_memory;
 mod session_history;
 mod web_mcp;
 
-pub use session_history::{SessionHistoryCommit, SessionHistorySeed, SessionHistoryUpdate};
+pub use session_history::{
+    BrowserHistoryOperation, BrowserHistoryUpdate, SessionHistoryCommit, SessionHistorySeed,
+    SessionHistoryUpdate,
+};
 pub use web_mcp::{
     RendererWebMcpAnnotations, RendererWebMcpCommand, RendererWebMcpError, RendererWebMcpEvent,
     RendererWebMcpNavigation, RendererWebMcpObservation, RendererWebMcpResult, RendererWebMcpTool,

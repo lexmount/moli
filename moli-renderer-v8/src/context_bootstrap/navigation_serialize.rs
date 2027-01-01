@@ -150,29 +150,49 @@ pub(super) fn serialize_history_entries<'s>(
         return Vec::new();
     };
     let record = record.borrow();
-    let inherited_document = record.current_entry().and_then(|current| {
-        let current = current.borrow();
-        url::Url::parse(&current.url)
-            .ok()
-            .filter(super::navigation_projection::navigation_entry_url_inherits_origin)
-            .map(|_| current.document.clone())
-    });
-    let origin = inherited_document.as_ref().and_then(|_| {
-        let owner = runtime_window_owner(scope, history);
-        super::navigation_projection::current_document_origin(scope, owner)
-    });
-    record
+    let mut entries: Vec<_> = record
         .entries()
         .iter()
         .enumerate()
-        .map(|(index, entry)| {
-            let mut snapshot = snapshot_native_entry(&entry.borrow(), index as u32);
-            if inherited_document.as_ref() == Some(&snapshot.document_id) && origin.is_some() {
-                snapshot.inherited_origin = origin.clone();
-            }
-            snapshot
-        })
-        .collect()
+        .map(|(index, entry)| snapshot_native_entry(&entry.borrow(), index as u32))
+        .collect();
+    let current = record.current_index();
+    drop(record);
+    capture_inherited_origin(&mut entries, current, || {
+        let owner = runtime_window_owner(scope, history);
+        super::navigation_projection::current_document_origin(scope, owner)
+    });
+    entries
+}
+
+/// Preserve the creator origin when leaving about:blank, including when no
+/// script ever accessed the outgoing Document's history.
+pub(super) fn capture_inherited_origin(
+    entries: &mut [NavigationHistorySerializedEntry],
+    current_index: u32,
+    origin: impl FnOnce() -> Option<String>,
+) {
+    let Some(current) = entries
+        .iter()
+        .find(|entry| entry.history_index == current_index)
+    else {
+        return;
+    };
+    if !url::Url::parse(&current.url)
+        .is_ok_and(|url| super::navigation_projection::navigation_entry_url_inherits_origin(&url))
+    {
+        return;
+    }
+    let Some(origin) = origin() else {
+        return;
+    };
+    let document = current.document_id.clone();
+    for entry in entries
+        .iter_mut()
+        .filter(|entry| entry.document_id == document)
+    {
+        entry.inherited_origin = Some(origin.clone());
+    }
 }
 
 pub(super) fn apply_current_document_referrer_policy_to_entry_snapshots<'s>(

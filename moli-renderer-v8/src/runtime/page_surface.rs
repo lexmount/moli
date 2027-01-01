@@ -985,8 +985,8 @@ pub struct RendererMainDocumentCommit {
     /// Selected request referrer, including an explicitly suppressed empty value.
     pub document_referrer: Option<String>,
     pub timestamp: f64,
-    /// Browser-owned session-history cursor and length at this document's commit.
-    pub session_history_position: Option<moli_session_history::SessionHistoryPosition>,
+    /// Browser-selected operation and cursor for this document commit.
+    pub browser_history: Option<moli_page_types::BrowserHistoryUpdate>,
     /// Browser-selected related page group, including history restoration.
     pub browsing_context_group: Option<super::RendererBrowsingContextGroup>,
 }

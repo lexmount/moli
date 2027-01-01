@@ -2071,6 +2071,197 @@ fn popup_blank_commit_preserves_the_document_opened_by_currententrychange() {
     }
 }
 
+async fn take_popup_request(listener: &TcpListener, path: &str) -> tokio::net::TcpStream {
+    let (mut stream, _) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept())
+            .await
+            .unwrap_or_else(|_| panic!("popup never requested {path}"))
+            .unwrap();
+    let request = read_storage_bucket_partition_request_head(&mut stream)
+        .await
+        .unwrap();
+    assert_eq!(request.split_ascii_whitespace().nth(1), Some(path));
+    stream
+}
+
+async fn finish_popup_response(
+    vm: &mut crate::runtime::PageVmTaskExecutorTestHarness,
+    loader: &ResourceRequestClient,
+    mut stream: tokio::net::TcpStream,
+    body: Option<&str>,
+) {
+    let response = match body {
+        Some(html) => format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+            html.len()
+        ),
+        None => "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned(),
+    };
+    stream.write_all(response.as_bytes()).await.unwrap();
+    drop(stream);
+    wait_for_one_page_resource_completion_selected_task_executor_test_turn(
+        vm,
+        loader,
+        "popup navigation",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn popup_currententrychange_keeps_the_committed_document_when_next_response_is_ignored() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(&origin, &loader);
+    vm.eval("globalThis.popup = open('/a', 'report')").unwrap();
+    let a = take_popup_request(&listener, "/a").await;
+    finish_popup_response(&mut vm, &loader, a, Some("<p>A</p>")).await;
+    vm.eval(
+        r#"
+        globalThis.first = popup.document;
+        globalThis.bEvents = [];
+        popup.navigation.oncurrententrychange = () => {
+            popup.navigation.oncurrententrychange = null;
+            globalThis.second = popup.document;
+            popup.location.assign('/c');
+        };
+        open('/b', 'report');
+        "#,
+    )
+    .unwrap();
+    let b = take_popup_request(&listener, "/b").await;
+    let html = r#"<script>
+        opener.bEvents.push('script');
+        window.addEventListener('load', () => opener.bEvents.push('load'));
+    </script><p>B</p><iframe srcdoc="<script>parent.opener.bEvents.push('frame')</script>"></iframe>"#;
+    finish_popup_response(&mut vm, &loader, b, Some(html)).await;
+    let c = take_popup_request(&listener, "/c").await;
+    let state = r#"[
+        popup.document === second, second !== first, popup.document.body.textContent,
+        popup.location.pathname, new URL(popup.document.URL).pathname,
+        new URL(popup.navigation.currentEntry.url).pathname, popup.history.length
+    ].join('|')"#;
+    assert_eq!(vm.eval(state).unwrap(), "true|true|B|/b|/b|/b|2");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "bEvents.join('|')",
+        "script|frame|load",
+        "committed popup should finish loading while a later navigation is pending",
+    )
+    .await;
+    finish_popup_response(&mut vm, &loader, c, None).await;
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
+        .await
+        .unwrap();
+    assert_eq!(vm.eval(state).unwrap(), "true|true|B|/b|/b|/b|2");
+    assert_eq!(vm.eval("bEvents.join('|')").unwrap(), "script|frame|load");
+
+    // A synchronous replacement must still stop the retired document's scripts.
+    vm.eval(
+        r#"
+        globalThis.ranScript = false;
+        popup.navigation.oncurrententrychange = () => {
+            popup.navigation.oncurrententrychange = null;
+            popup.location.assign('about:blank?replacement');
+        };
+        popup.location.assign('/d');
+        "#,
+    )
+    .unwrap();
+    let d = take_popup_request(&listener, "/d").await;
+    finish_popup_response(
+        &mut vm,
+        &loader,
+        d,
+        Some("<script>opener.ranScript = true</script>"),
+    )
+    .await;
+    assert_eq!(
+        vm.eval("[popup.document.URL, ranScript].join('|')")
+            .unwrap(),
+        "about:blank?replacement|false"
+    );
+}
+
+#[tokio::test]
+async fn popup_pending_script_survives_an_ignored_navigation() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(&origin, &loader);
+    vm.eval("globalThis.events = []; globalThis.popup = open('/a')")
+        .unwrap();
+    let a = take_popup_request(&listener, "/a").await;
+    let html = r#"<script src="/slow.js"></script><script>
+        opener.events.push('inline');
+        window.addEventListener('load', () => opener.events.push('load'));
+    </script>"#;
+    finish_popup_response(&mut vm, &loader, a, Some(html)).await;
+    let mut script = take_popup_request(&listener, "/slow.js").await;
+    vm.eval("popup.location.assign('/ignored')").unwrap();
+    let ignored = take_popup_request(&listener, "/ignored").await;
+    finish_popup_response(&mut vm, &loader, ignored, None).await;
+    assert_eq!(vm.eval("events.length").unwrap(), "0");
+    script
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nConnection: close\r\n\r\nopener.events.push('external');")
+        .await
+        .unwrap();
+    drop(script);
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "events.join('|')",
+        "external|inline|load",
+        "ignored popup navigation should retain the parser script and its continuation",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn popup_pending_back_preserves_replace_state_in_the_forward_entry() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(&origin, &loader);
+    for (action, path) in [
+        ("globalThis.popup = open('/a', 'report')", "/a"),
+        ("popup.location.assign('/b')", "/b"),
+    ] {
+        vm.eval(action).unwrap();
+        let request = take_popup_request(&listener, path).await;
+        finish_popup_response(&mut vm, &loader, request, Some("<p>page</p>")).await;
+    }
+    vm.eval("popup.history.back()").unwrap();
+    let back = take_popup_request(&listener, "/a").await;
+    vm.eval(
+        r#"
+        popup.history.replaceState({ value: 42 }, '', '/edited');
+        globalThis.editedId = popup.navigation.currentEntry.id;
+        "#,
+    )
+    .unwrap();
+    finish_popup_response(&mut vm, &loader, back, Some("<p>A</p>")).await;
+    assert_eq!(
+        vm.eval(
+            r#"[
+                popup.location.pathname, popup.history.length, popup.navigation.canGoForward,
+                popup.navigation.entries()[1].id === editedId,
+                new URL(popup.navigation.entries()[1].url).pathname
+            ].join('|')"#
+        )
+        .unwrap(),
+        "/a|2|true|true|/edited"
+    );
+    vm.eval("popup.history.forward()").unwrap();
+    let forward = take_popup_request(&listener, "/edited").await;
+    finish_popup_response(&mut vm, &loader, forward, Some("<p>B</p>")).await;
+    assert_eq!(
+        vm.eval("[popup.location.pathname, popup.history.state.value, popup.navigation.currentEntry.id === editedId].join('|')").unwrap(),
+        "/edited|42|true"
+    );
+}
+
 #[tokio::test]
 async fn popup_history_keeps_the_forward_list_until_the_response_commits() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2095,8 +2286,7 @@ async fn popup_history_keeps_the_forward_list_until_the_response_commits() {
     let c = "/c|/c|3|true|false|2|/a,/b,/c";
     let back_at_a = "/a|/a|3|false|true|0|/a,/b,/c";
     let d = "/d|/d|2|true|false|1|/a,/d";
-    let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: 8\r\nConnection: close\r\n\r\n<p>1</p>";
-    let empty = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+    let page = Some("<p>1</p>");
     for (action, path, response, before, after) in [
         (
             "globalThis.popup = open('/a', 'report'); true",
@@ -2111,7 +2301,7 @@ async fn popup_history_keeps_the_forward_list_until_the_response_commits() {
         (
             "open('/204', 'report') === popup",
             "/204",
-            empty,
+            None,
             Some(back_at_a),
             back_at_a,
         ),
@@ -2126,24 +2316,11 @@ async fn popup_history_keeps_the_forward_list_until_the_response_commits() {
         assert_eq!(vm.eval(action).unwrap(), "true", "{action}");
         // Keep the response gated until the request and the outgoing
         // document's complete history projection have both been observed.
-        let (mut stream, _) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept())
-                .await
-                .unwrap_or_else(|_| panic!("popup never requested {path}"))
-                .unwrap();
-        let request = read_storage_bucket_partition_request_head(&mut stream)
-            .await
-            .unwrap();
-        assert_eq!(request.split_ascii_whitespace().nth(1), Some(path));
+        let stream = take_popup_request(&listener, path).await;
         if let Some(before) = before {
             assert_eq!(vm.eval("popupState()").unwrap(), before, "pending {action}");
         }
-        stream.write_all(response.as_bytes()).await.unwrap();
-        drop(stream);
-        wait_for_one_page_resource_completion_selected_task_executor_test_turn(
-            &mut vm, &loader, action,
-        )
-        .await;
+        finish_popup_response(&mut vm, &loader, stream, response).await;
         assert_eq!(
             vm.eval("popupState()").unwrap(),
             after,

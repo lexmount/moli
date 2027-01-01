@@ -4599,12 +4599,13 @@ impl PageVm {
                 ]);
             }
             if env.navigation_bootstrap_entry.is_none()
-                && let Some(position) = env
+                && let Some(history) = env
                     .main_document_commit
                     .as_ref()
-                    .and_then(|commit| commit.session_history_position)
+                    .and_then(|commit| commit.browser_history)
             {
-                self.vm_mut().install_session_history_position(position);
+                self.vm_mut()
+                    .install_session_history_position(history.position);
             }
         }
         Ok(())
