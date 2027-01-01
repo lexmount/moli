@@ -378,3 +378,53 @@ fn page_only_source_is_published_at_journal_admission_and_respects_revocation() 
     journal.append(queued);
     assert!(disabled.materialize_page_resource().is_err());
 }
+
+#[test]
+fn only_protocol_page_reports_release_uploads_after_staging() {
+    use crate::network::NetworkEventSubscription;
+    use crate::runtime::RendererDocumentLifecycleJournalHandle;
+    use moli_page_types::{
+        ScriptNetworkOutputItem, SubresourceNetworkRecord, SubresourceResourceType,
+    };
+
+    let source =
+        RendererDocumentLifecycleJournalHandle::new_initial(PageId::new_for_testing(1)).identity();
+    for enabled in [None, Some(false), Some(true)] {
+        let observers = NetworkEventSubscription::default();
+        if let Some(network) = enabled {
+            observers.set_inspector_capture_limits(0, 0);
+            observers.set_enabled(network);
+        }
+        let bytes = bytes::Bytes::from(vec![0, 255, 128]);
+        let failed = SubresourceNetworkRecord::failure(
+            None,
+            "about:blank".parse().unwrap(),
+            "https://test.test/upload".parse().unwrap(),
+            "POST".into(),
+            Default::default(),
+            Some(moli_fetch::RequestBody::buffered(bytes.clone(), true)),
+            SubresourceResourceType::Fetch,
+            "offline".into(),
+        );
+        let mut history = ScriptNetworkOutputItem::SubresourceNetworkRecord(Box::new(failed));
+        let record = PendingRendererOutputRecord::network(None, source, &mut history, &observers)
+            .resolve()
+            .unwrap();
+        let ScriptNetworkOutputItem::SubresourceNetworkRecord(report) = history else {
+            unreachable!()
+        };
+        assert_eq!(report.request_body().is_some(), enabled.is_none());
+        assert_eq!(report.method(), "POST");
+        let RendererOutputItem::Observation(RendererProtocolObservation::Network {
+            item: ScriptNetworkOutputItem::SubresourceNetworkRecord(event),
+            ..
+        }) = record.item()
+        else {
+            panic!("expected network record")
+        };
+        assert_eq!(event.request_body_bytes(), Some(&bytes));
+        assert!(event.request_body().unwrap().has_blob_upload());
+        drop(record);
+        assert_eq!(bytes.is_unique(), enabled.is_some());
+    }
+}
