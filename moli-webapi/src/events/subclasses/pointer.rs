@@ -120,6 +120,8 @@ pub(super) struct WheelEventInit<'s> {
     delta_y: f64,
     #[webidl(default = 0.0, converter = "double")]
     delta_z: f64,
+    #[webidl(default = false)]
+    momentum: bool,
     #[webidl(default = 0)]
     wheel_delta_x: i32,
     #[webidl(default = 0)]
@@ -150,11 +152,12 @@ impl<'s> WheelEventInit<'s> {
         } else {
             self.delta_y as i32
         };
-        WheelEventDeltaInitDeclaration::new(
+        WheelEventInitDeclaration::new(
             self.delta_x,
             self.delta_y,
             self.delta_z,
             self.delta_mode,
+            self.momentum,
             wheel_delta_x,
             wheel_delta_y,
             if wheel_delta_y != 0 {
@@ -306,11 +309,12 @@ struct MouseEventRelatedTargetDeclaration<'scope> {
 
 #[derive(WebApiObject)]
 #[webapi(plain, data_properties, enumerable)]
-struct WheelEventDeltaInitDeclaration {
+struct WheelEventInitDeclaration {
     delta_x: f64,
     delta_y: f64,
     delta_z: f64,
     delta_mode: u32,
+    momentum: bool,
     wheel_delta_x: i32,
     wheel_delta_y: i32,
     wheel_delta: i32,

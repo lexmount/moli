@@ -206,6 +206,7 @@ pub fn construct_native_wheel_event<'s>(
         delta_x,
         delta_y,
         delta_z: 0.0,
+        momentum: false,
         wheel_delta_x: 0,
         wheel_delta_y: 0,
     };

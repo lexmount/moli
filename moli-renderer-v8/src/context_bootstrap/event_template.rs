@@ -341,6 +341,8 @@ struct WheelEventTemplateConstantsDeclaration {
     delta_y: (),
     #[webapi(accessor_property = "deltaZ", getter = event_value_attribute_getter, data = crate::util::v8str(scope, "deltaZ"))]
     delta_z: (),
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "momentum"))]
+    momentum: (),
 
     #[webapi(accessor_property, getter = event_value_attribute_getter, data = crate::util::v8str(scope, "wheelDeltaX"))]
     wheel_delta_x: (),
