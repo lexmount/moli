@@ -258,13 +258,10 @@ impl PageScriptHost {
         &self,
         handle: DomHandle,
     ) -> Option<Url> {
-        let entry = self.child_browsing_contexts.get(&handle)?;
-        let committed_seed = entry.committed_navigation_entry_seed();
-        committed_seed
-            .entries
-            .iter()
-            .find(|entry_snapshot| entry_snapshot.history_index == committed_seed.current_index)
-            .and_then(|entry_snapshot| Url::parse(&entry_snapshot.url).ok())
+        self.child_browsing_contexts
+            .get(&handle)?
+            .committed_document_href()
+            .and_then(|url| Url::parse(url).ok())
             .or_else(|| self.child_browsing_context_current_url(handle))
     }
 

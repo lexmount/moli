@@ -173,12 +173,6 @@ impl ChildBrowsingContextEntry {
         self.set_live_bootstrap(ChildBrowsingContextBootstrap::Url(url));
     }
 
-    pub(super) fn rewrite_live_url_bootstrap_after_load(&mut self, final_url: &Url) {
-        if matches!(self.live_bootstrap, ChildBrowsingContextBootstrap::Url(_)) {
-            self.set_live_url_bootstrap(final_url.clone());
-        }
-    }
-
     pub(super) fn attribute_bootstrap(&self) -> &ChildBrowsingContextBootstrap {
         &self.attribute_bootstrap
     }
@@ -230,6 +224,17 @@ impl ChildBrowsingContextEntry {
         self.attribute_bootstrap = bootstrap;
     }
 
+    // Error documents keep the failed destination in history for a retry.
+    // Location, document access and the frame's origin use the internal URL.
+    pub(super) fn committed_document_href(&self) -> Option<&str> {
+        if let ChildBrowsingContextBootstrap::Url(url) = &self.live_bootstrap
+            && url.as_str() == moli_page_types::navigation::NETWORK_ERROR_PAGE_URL
+        {
+            return Some(url.as_str());
+        }
+        child_navigation_current_url(&self.committed_navigation_entry_seed)
+    }
+
     pub(super) fn current_document_url(&self) -> Option<Url> {
         if matches!(
             self.live_bootstrap,
@@ -240,8 +245,9 @@ impl ChildBrowsingContextEntry {
         if self.pending_attribute_bootstrap_commit || self.has_pending_window_state() {
             return child_document_url_for_bootstrap(&self.live_bootstrap);
         }
-        if let Some(url) =
-            child_navigation_current_url_as_url(&self.committed_navigation_entry_seed)
+        if let Some(url) = self
+            .committed_document_href()
+            .and_then(|url| Url::parse(url).ok())
         {
             return Some(url);
         }
@@ -361,6 +367,7 @@ impl ChildBrowsingContextEntry {
     pub(super) fn commit_pending_child_document_load(
         &mut self,
         final_url: &Url,
+        unreachable_url: Option<&Url>,
         policy_container: &ChildDocumentPolicyContainer,
         sandbox: DocumentSandboxPolicy,
         credentialless: bool,
@@ -368,7 +375,7 @@ impl ChildBrowsingContextEntry {
     ) {
         self.set_live_url_bootstrap(final_url.clone());
         self.clear_document_runtime_state();
-        self.rewrite_current_navigation_url_after_load(final_url);
+        self.rewrite_current_history_url_after_load(unreachable_url.unwrap_or(final_url));
         self.apply_loaded_referrer_policy_to_current_document(
             policy_container.referrer_policy.clone(),
         );
@@ -534,8 +541,8 @@ impl ChildBrowsingContextEntry {
         self.navigation_entry_seed = self.committed_navigation_entry_seed.clone();
     }
 
-    pub(super) fn rewrite_current_navigation_url_after_load(&mut self, final_url: &Url) {
-        let final_url_string = final_url.as_str().to_owned();
+    fn rewrite_current_history_url_after_load(&mut self, url: &Url) {
+        let final_url_string = url.as_str().to_owned();
         let current_index = self.navigation_entry_seed.current_index;
         if let Some(current_entry) = self
             .navigation_entry_seed
@@ -550,7 +557,6 @@ impl ChildBrowsingContextEntry {
         {
             activation.entry.url = final_url_string;
         }
-        self.rewrite_live_url_bootstrap_after_load(final_url);
     }
 
     pub(super) fn apply_loaded_referrer_policy_to_current_document(
@@ -763,14 +769,18 @@ impl ChildBrowsingContextEntry {
         } else {
             self.committed_navigation_entry_seed.clone()
         };
-        let href = child_navigation_current_url(&entry_seed)
-            .map(str::to_owned)
-            .or_else(|| {
-                self.cached_snapshot
-                    .as_ref()
-                    .map(|snapshot| snapshot.url.to_string())
-            })
-            .or_else(|| child_document_url_string_for_bootstrap(&self.live_bootstrap))?;
+        let href = if has_uncommitted_navigation {
+            child_navigation_current_url(&entry_seed)
+        } else {
+            self.committed_document_href()
+        }
+        .map(str::to_owned)
+        .or_else(|| {
+            self.cached_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.url.to_string())
+        })
+        .or_else(|| child_document_url_string_for_bootstrap(&self.live_bootstrap))?;
         Some(ChildBrowsingContextVisibleNavigationState {
             href,
             entry_seed,
@@ -1183,10 +1193,6 @@ fn child_navigation_current_entry(
     seed.entries
         .iter()
         .find(|entry| entry.history_index == seed.current_index)
-}
-
-fn child_navigation_current_url_as_url(seed: &NavigationHistoryEntrySeed) -> Option<Url> {
-    child_navigation_current_url(seed).and_then(|url| Url::parse(url).ok())
 }
 
 fn child_document_url_for_bootstrap(bootstrap: &ChildBrowsingContextBootstrap) -> Option<Url> {

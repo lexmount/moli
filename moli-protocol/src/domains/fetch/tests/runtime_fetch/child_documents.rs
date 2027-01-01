@@ -627,6 +627,8 @@ async fn ending_fetch_session_resumes_child_navigation_through_remaining_handler
 async fn child_frame_can_navigate_again_after_a_failed_attachment() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let bad_requests = attempts.clone();
     let router = Router::new()
         .route(
             "/page",
@@ -639,12 +641,23 @@ async fn child_frame_can_navigate_again_after_a_failed_attachment() {
         )
         .route(
             "/bad",
-            get(|| async {
-                (
-                    StatusCode::NOT_FOUND,
-                    [("content-disposition", "attachment; filename=report.html")],
-                    axum::response::Html("failed attachment"),
-                )
+            get(move || {
+                let first = bad_requests.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    if first {
+                        (
+                            StatusCode::NOT_FOUND,
+                            [("content-disposition", "attachment; filename=report.html")],
+                            axum::response::Html("failed attachment"),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            [("cache-control", "no-store")],
+                            axum::response::Html("recovered"),
+                        )
+                    }
+                }
             }),
         );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -653,19 +666,23 @@ async fn child_frame_can_navigate_again_after_a_failed_attachment() {
     let frame_id = child_frame_id_for_single_iframe_async(&mut ctx, 37_600).await;
     enable_runtime_async(&mut ctx, "SID-1", 37_601).await;
     let mut loaders = std::collections::HashSet::new();
-    for (path, expected_body) in [
-        ("normal", Some("normal")),
-        ("bad#target", None),
-        ("normal-again", Some("normal-again")),
+    let mut initial_length = None;
+    for (path, traversal, expected_body, added_entries) in [
+        ("normal", None, Some("normal"), 0),
+        ("bad#target", None, None, 1),
+        ("normal-again", None, Some("normal-again"), 2),
+        ("bad#target", Some("history.back()"), Some("recovered"), 2),
+        (
+            "normal-again",
+            Some("history.forward()"),
+            Some("normal-again"),
+            2,
+        ),
     ] {
         ctx.sent.clear();
         let url = format!("http://{addr}/{path}");
-        evaluate_script(
-            &mut ctx,
-            37_602,
-            &format!("document.querySelector('iframe').src = '{url}'"),
-        )
-        .await;
+        let assign = format!("document.querySelector('iframe').src = '{url}'");
+        evaluate_script(&mut ctx, 37_602, traversal.unwrap_or(&assign)).await;
         let child_commit = |event: &Value| {
             event["method"] == "Page.frameNavigated" && event["params"]["frame"]["id"] == frame_id
         };
@@ -720,18 +737,27 @@ async fn child_frame_can_navigate_again_after_a_failed_attachment() {
         ctx.process_async(json!({
             "id":37_604,"method":"Runtime.evaluate","sessionId":"SID-1",
             "params":{
-                "expression":"(() => { const doc = document.querySelector('iframe').contentDocument; return [doc === null, doc?.body.textContent ?? null]; })()",
+                "expression":"(() => { const doc = document.querySelector('iframe').contentDocument; return [doc === null, doc?.URL ?? null, doc?.body.textContent ?? null, history.length]; })()",
                 "returnByValue": true
             }
         })).await;
         let result = take_response_by_id(&mut ctx, 37_604);
+        assert!(result["result"].get("exceptionDetails").is_none());
+        let value = &result["result"]["result"]["value"];
+        let length = value[3].as_u64().unwrap();
+        let initial = *initial_length.get_or_insert(length);
         assert_eq!(
-            result["result"]["result"]["value"],
-            json!([expected_body.is_none(), expected_body]),
+            value,
+            &json!([
+                expected_body.is_none(),
+                expected_body.map(|_| &url),
+                expected_body,
+                initial + added_entries
+            ]),
             "{path} {result}"
         );
-        assert!(result["result"].get("exceptionDetails").is_none());
     }
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
     server.abort();
 }
 

@@ -651,6 +651,7 @@ impl PageScriptHost {
                 entry.set_document_permissions_policy(permissions_policy);
                 entry.commit_pending_child_document_load(
                     &final_url,
+                    loaded.unreachable_url.as_ref(),
                     &loaded.policy_container,
                     sandbox,
                     document_credentialless,
