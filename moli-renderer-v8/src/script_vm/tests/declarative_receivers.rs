@@ -1409,8 +1409,8 @@ fn window_event_getters_work_on_constructed_and_dispatched_wrappers() {
     finish_receiver_checks(&mut vm);
 }
 
-#[test]
-fn window_worker_handlers_are_own_accessors_with_native_receivers() {
+#[tokio::test]
+async fn window_worker_handlers_are_own_accessors_with_native_receivers() {
     let mut vm = receiver_test_vm();
     vm.eval(
         r#"(() => {
