@@ -268,6 +268,40 @@ fn object_template_lazy_property_materializes_once_per_instance() {
 }
 
 #[test]
+fn window_signatures_require_the_registered_interface_template() {
+    use moli_webapi_declare::__private::prototype_signature;
+
+    crate::ensure_v8_for_test();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let _assets = crate::context_bootstrap::ContextBootstrapAssets::build(scope).unwrap();
+    let registry = super::ExposedInterfaceTemplateRegistry::current(scope).unwrap();
+    let unrelated = v8::ObjectTemplate::new(scope);
+    // Test eligibility on the actual Window templates. Only declarations
+    // marked with `signature` request a signature for their members.
+    for spec in crate::context_bootstrap::specs::constructor_specs() {
+        let owner = spec.interface;
+        let name = owner.name();
+        let id = registry.id_by_name(name).unwrap();
+        if !registry.supports_interface(id) {
+            assert!(registry.get_or_build_template(scope, id).is_err(), "{name}");
+            continue;
+        }
+        let template = registry.get_or_build_template(scope, id).unwrap();
+        let prototype = template.prototype_template(scope);
+        assert!(
+            prototype_signature(scope, owner, prototype).is_some(),
+            "{name}"
+        );
+        assert!(
+            prototype_signature(scope, owner, unrelated).is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn entered_context_template_build_is_isolate_cached_and_realm_neutral() {
     crate::ensure_v8_for_test();
     let mut isolate = v8::Isolate::new(Default::default());
