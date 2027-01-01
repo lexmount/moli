@@ -2997,3 +2997,29 @@ fn select_value_chooses_only_the_first_of_duplicate_option_values() {
     ).unwrap();
     assert_eq!(result, "0|true|false|1|-1|0");
 }
+
+#[test]
+fn select_and_options_share_selected_index_and_live_selected_options() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms.test/",
+        "<!doctype html><body><select><option>a</option><option>b</option></select>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const select = document.querySelector('select');
+  const options = select.options;
+  const selected = select.selectedOptions;
+  options.selectedIndex = 1;
+  const states = [select.value, selected[0] === options[1]];
+  select.selectedIndex = -1;
+  states.push(options.selectedIndex, selected.length);
+  select.selectedIndex = 0;
+  return [...states, selected[0] === options[0], selected.length].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "b|true|-1|0|true|1");
+}
