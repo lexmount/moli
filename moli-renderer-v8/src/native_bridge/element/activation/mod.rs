@@ -29,7 +29,9 @@ pub(crate) use default_action::{
     perform_auxiliary_link_default_action, perform_drop_default_action, perform_number_input_step,
 };
 #[cfg(feature = "devtools")]
-pub(crate) use default_action::{activate_handle_after_touch_release, dispatch_click_event};
+pub(crate) use default_action::{
+    activate_handle_after_touch_release, disabled_control_blocks_click, dispatch_click_event,
+};
 pub(crate) use default_action::{
     activate_handle_via_synthetic_click, dispatched_click_activation_target,
     finish_legacy_activation_for_dispatched_click, is_hidden_until_found,

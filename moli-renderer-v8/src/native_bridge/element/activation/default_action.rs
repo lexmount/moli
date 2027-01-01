@@ -648,6 +648,13 @@ enum ClickFocusBehavior {
     Preserve,
 }
 
+// A disabled fieldset still receives clicks. It disables the controls it
+// groups, subject to the first-legend exception handled by the DOM.
+pub(crate) fn disabled_control_blocks_click(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    is_disabled_form_control(runtime, handle)
+        && !runtime.dom_host().is_html_element_named(handle, "fieldset")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn click_handle_internal(
     scope: &mut v8::PinScope<'_, '_>,
@@ -663,7 +670,7 @@ fn click_handle_internal(
 ) -> RendererInputDispatchOutcome {
     let user_initiated = source.is_trusted();
     let runtime = unsafe { &*runtime_ptr };
-    if is_disabled_form_control(runtime, handle)
+    if disabled_control_blocks_click(runtime, handle)
         || runtime
             .document_execution_context_for_node(handle)
             .is_none()
@@ -696,7 +703,7 @@ fn click_handle_internal(
     // Focus can run author code. Reborrow and revalidate before legacy
     // preactivation changes checkedness, dirty flags or indeterminate state.
     let runtime = unsafe { &*runtime_ptr };
-    if is_disabled_form_control(runtime, handle)
+    if disabled_control_blocks_click(runtime, handle)
         || runtime
             .document_execution_context_for_node(handle)
             .is_none()
@@ -896,7 +903,7 @@ impl ClickActivation {
 
         let path =
             std::iter::successors(Some(target), |node| runtime.dom_host().parent_node(*node))
-                .take_while(|&node| !is_disabled_form_control(runtime, node));
+                .take_while(|&node| !disabled_control_blocks_click(runtime, node));
         Self::capture(runtime, target, true, path, |_, element| {
             element.is_html_option()
         })
@@ -1129,9 +1136,6 @@ pub(crate) fn activate_handle_via_synthetic_click(
     buttons: i32,
 ) -> RendererInputDispatchOutcome {
     let runtime = unsafe { &mut *runtime_ptr };
-    if is_disabled_form_control(runtime, handle) {
-        return RendererInputDispatchOutcome::default();
-    }
     // Adoption can change the owning document while the native handle stays live.
     if !runtime.synthetic_clicks_in_progress.insert(handle) {
         return RendererInputDispatchOutcome::default();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_bridge::element::disabled_control_blocks_click;
 use std::time::{Duration, Instant};
 
 // Raw touch contacts arrive without the click count supplied by mouse input.
@@ -199,7 +200,7 @@ pub(super) fn dispatch_touch_tap_activation(
     let Some(mut hit) = initial else {
         return Ok((input_dispatch_outcome(true), None));
     };
-    if is_disabled_form_control(unsafe { &*runtime_ptr }, hit.handle) {
+    if disabled_control_blocks_click(unsafe { &*runtime_ptr }, hit.handle) {
         return Ok((input_dispatch_outcome(true), None));
     }
     let pressed;
@@ -233,7 +234,7 @@ pub(super) fn dispatch_touch_tap_activation(
         };
         hit = next;
         if !can_send_mouse(unsafe { &*runtime_ptr })
-            || is_disabled_form_control(unsafe { &*runtime_ptr }, hit.handle)
+            || disabled_control_blocks_click(unsafe { &*runtime_ptr }, hit.handle)
         {
             return Ok((input_dispatch_outcome(true), None));
         }
@@ -311,7 +312,7 @@ pub(super) fn dispatch_touch_tap_activation(
     let Some(event_coordinates) = coordinates(hit)? else {
         return clear_hover();
     };
-    if is_disabled_form_control(host, target) {
+    if disabled_control_blocks_click(host, target) {
         return Ok((input_dispatch_outcome(false), None));
     }
     let count = tap.click_count_for(target);
