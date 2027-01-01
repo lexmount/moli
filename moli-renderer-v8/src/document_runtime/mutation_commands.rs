@@ -2458,8 +2458,13 @@ fn style_state_impact_for_attribute_mutation(
         return StyloElementState::empty();
     }
     let name = style_engine::normalized_style_attribute_name(host, handle, name);
-    if name == "open" && host.is_html_element_named(handle, "dialog") {
-        return StyloElementState::MODAL;
+    if name == "open" {
+        if host.is_html_element_named(handle, "dialog") {
+            return StyloElementState::OPEN | StyloElementState::MODAL;
+        }
+        if host.is_html_element_named(handle, "details") {
+            return StyloElementState::OPEN;
+        }
     }
     if name == "defaultindeterminate" && host.is_html_element_named(handle, "input") {
         return StyloElementState::INDETERMINATE;
