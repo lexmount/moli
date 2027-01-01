@@ -633,3 +633,22 @@ fn xml_parsing_separates_document_and_element_namespaces() {
         .unwrap();
     assert_eq!(result, "application/xml|u|v|u|0");
 }
+
+#[test]
+fn xml_fatal_error_stops_later_siblings_without_poisoning_the_parser() {
+    let mut vm = new_parsed_test_vm("https://xml.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parser = new DOMParser();
+  const failed = parser.parseFromString('<r><x></r><later/>', 'application/xml');
+  const next = parser.parseFromString('<fresh/>', 'application/xml');
+  return [failed.getElementsByTagName('parsererror').length,
+          failed.getElementsByTagName('later').length, next.documentElement.nodeName].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "1|0|fresh");
+}
