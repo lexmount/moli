@@ -284,6 +284,11 @@ fn transformed_constrained_iframe_routes_hover_click_and_wheel_in_child_coordina
         assert_eq!(event["target"], "hover-target");
         assert!((event["clientX"].as_f64().unwrap() - 240.0).abs() < 0.1);
         assert!((event["clientY"].as_f64().unwrap() - 90.0).abs() < 0.1);
+        if event_type == "click" {
+            assert_eq!(event["screenX"], 287);
+            assert_eq!(event["screenY"], 190);
+            continue;
+        }
         assert!(
             (event["screenX"].as_f64().unwrap() - 287.2).abs() < 0.001,
             "{event}"
@@ -1143,6 +1148,11 @@ fn nested_transformed_iframe_input_composes_scroll_border_padding_and_exit_coord
             .unwrap_or_else(|| panic!("missing nested {event_type}: {events:?}"));
         assert!((event["clientX"].as_f64().unwrap() - 20.0).abs() < 0.1);
         assert!((event["clientY"].as_f64().unwrap() - 20.0).abs() < 0.1);
+        if event_type == "click" {
+            assert_eq!(event["screenX"], 136);
+            assert_eq!(event["screenY"], 109);
+            continue;
+        }
         assert!(
             (event["screenX"].as_f64().unwrap() - 136.875).abs() < 0.001,
             "{event}"

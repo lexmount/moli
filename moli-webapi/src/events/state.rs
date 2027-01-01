@@ -45,6 +45,13 @@ impl CachedPrivateSlot for ComposedPath {
     const NAME: &'static str = EVENT_COMPOSED_PATH_SLOT;
 }
 
+// Only platform activation events expose integral coordinates. Keep the
+// underlying point intact for frame transforms and target-relative offsets.
+struct ActivationCoordinates;
+impl CachedPrivateSlot for ActivationCoordinates {
+    const NAME: &'static str = "__moliActivationCoordinates";
+}
+
 struct MouseRelativePosition;
 impl CachedPrivateSlot for MouseRelativePosition {
     const NAME: &'static str = MOUSE_EVENT_RELATIVE_POSITION_SLOT;
@@ -132,6 +139,14 @@ impl<'s> EventState<'s> {
     /// Only private backing fields can be updated without invoking author accessors.
     pub fn has_private_backing(self) -> bool {
         self.event != self.backing
+    }
+
+    pub(super) fn set_activation_coordinates(self, scope: &mut v8::PinScope<'s, '_>, active: bool) {
+        ActivationCoordinates::set(scope, self.backing, v8::Boolean::new(scope, active).into());
+    }
+
+    pub fn has_activation_coordinates(self, scope: &mut v8::PinScope<'s, '_>) -> bool {
+        ActivationCoordinates::get(scope, self.backing).is_some_and(|value| value.is_true())
     }
 
     pub fn initialized(self, scope: &mut v8::PinScope<'s, '_>) -> Option<bool> {
@@ -658,6 +673,22 @@ pub fn set_event_private_value(
 pub fn event_value_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    read_event_value::<false>(scope, args, rv);
+}
+
+pub fn mouse_event_coordinate_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    read_event_value::<true>(scope, args, rv);
+}
+
+fn read_event_value<'s, const COORDINATE: bool>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(state) = EventState::for_accessor(scope, args.this()) else {
@@ -665,7 +696,15 @@ pub fn event_value_attribute_getter<'s>(
         return;
     };
     if let Some(value) = state.backing().get(scope, args.data()) {
-        rv.set(value);
+        if COORDINATE
+            && !value.is_int32()
+            && state.has_activation_coordinates(scope)
+            && let Some(number) = value.number_value(scope)
+        {
+            rv.set_double(number.floor());
+        } else {
+            rv.set(value);
+        }
     }
 }
 

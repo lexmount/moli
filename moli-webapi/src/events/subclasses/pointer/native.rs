@@ -264,12 +264,16 @@ pub fn construct_native_pointer_click<'s>(
     pointer_type: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let init = PointerEventInit::from_native_mouse(mouse, pointer_id, pointer_type);
-    construct_trusted_subclass(
+    let event = construct_trusted_subclass(
         scope,
         EventSubclassKind::PointerEvent,
         event_type,
         SubclassInit::Pointing(PointerEventInitPayload::Pointer(init)),
-    )
+    )?;
+    if !pointer_type.is_empty() {
+        crate::events::state::EventState::new(scope, event).set_activation_coordinates(scope, true);
+    }
+    Some(event)
 }
 
 pub fn construct_native_drag_event<'s>(
