@@ -43,6 +43,25 @@ fn json_string_between_rejects_output_over_limit() {
 }
 
 #[test]
+fn escaped_utf8_counts_bytes_across_buffer_growth() {
+    for n in [0, 1, 15, 16, 17, 23, 24, 25, 47, 48, 95, 96, 192, 512] {
+        let value = format!("{}\n\"中", "x".repeat(n));
+        let expected = serde_json::to_string(&value).unwrap();
+        assert_eq!(to_string_with_limit(&value, usize::MAX).unwrap(), expected);
+        assert_eq!(
+            to_string_with_limit(&value, expected.len()).unwrap(),
+            expected
+        );
+        for limit in [0, expected.len() - 1] {
+            assert!(matches!(
+                to_string_with_limit(&value, limit),
+                Err(BoundedJsonError::LimitExceeded { limit: actual }) if actual == limit
+            ));
+        }
+    }
+}
+
+#[test]
 fn oversized_output_stops_at_limit() {
     let value = json!({ "value": "too large" });
     let limit = 4;
