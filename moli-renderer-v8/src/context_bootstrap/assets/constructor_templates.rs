@@ -1325,7 +1325,23 @@ fn finalize_constructor_template<'s>(
 
     // Receiver signatures need the owner before any member is installed.
     // Keep @@toStringTag in its original position among prototype keys.
-    moli_webapi_declare::register_web_api_constructor(scope, spec.interface, template)?;
+    // Window node constructors return factory wrappers. Event targets commit
+    // their native state before exposing the receiver, including aliases and
+    // detached wrappers. Workers have an independent constructor graph.
+    if profile == TemplateBuildProfile::Window
+        && (spec
+            .interface
+            .is_or_inherits(web_api_interfaces::Node::DESCRIPTOR)
+            || spec.kind == ConstructorKind::EventTarget)
+    {
+        moli_webapi_declare::register_published_web_api_constructor(
+            scope,
+            spec.interface,
+            template,
+        )?;
+    } else {
+        moli_webapi_declare::register_web_api_constructor(scope, spec.interface, template)?;
+    }
     install_constructor_template_bindings(scope, template, spec, profile);
     install_interface_template_tag(scope, template, spec.interface);
     super::super::webgpu::install(scope, template, spec.interface.name());

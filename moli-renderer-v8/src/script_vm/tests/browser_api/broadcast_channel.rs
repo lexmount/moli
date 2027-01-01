@@ -290,6 +290,36 @@ async fn child_document_replacement_closes_old_broadcast_channels() {
 }
 
 #[test]
+fn channel_created_while_its_frame_detaches_is_a_complete_event_target() {
+    let mut vm = new_broadcast_channel_test_vm("https://example.com/broadcast");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    let result = vm
+        .eval(
+            r#"(() => {
+        const frame = document.querySelector('iframe');
+        const Channel = frame.contentWindow.BroadcastChannel;
+        const channel = new Channel({toString() {
+            frame.remove();
+            return 'detached';
+        }});
+        const name = Object.getOwnPropertyDescriptor(BroadcastChannel.prototype, 'name').get;
+        let calls = 0;
+        const listener = () => ++calls;
+        const {addEventListener, removeEventListener, dispatchEvent} = EventTarget.prototype;
+        addEventListener.call(channel, 'test', listener);
+        dispatchEvent.call(channel, new Event('test'));
+        removeEventListener.call(channel, 'test', listener);
+        dispatchEvent.call(channel, new Event('test'));
+        BroadcastChannel.prototype.close.call(channel);
+        return name.call(channel) === 'detached' && calls === 1;
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn borrowed_broadcast_channel_shares_handlers_and_closed_state() {
     let mut vm = new_broadcast_channel_test_vm("https://broadcast.test/");
     let result = vm.eval(r#"(() => {

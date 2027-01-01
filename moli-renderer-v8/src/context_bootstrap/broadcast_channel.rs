@@ -150,12 +150,13 @@ pub(in crate::context_bootstrap) fn broadcast_channel_constructor_callback<'s>(
         rv.set(args.this().into());
         return;
     };
-    let Some(registry) = current_broadcast_channel_registry(scope) else {
-        rv.set_undefined();
-        return;
-    };
-    let Some(storage_key) = current_broadcast_channel_storage_key(scope, &registration) else {
-        rv.set_undefined();
+    // A primitive return from a V8 constructor exposes the provisional
+    // receiver. A retired storage context still needs a complete target.
+    let Some((registry, storage_key)) = current_broadcast_channel_registry(scope)
+        .zip(current_broadcast_channel_storage_key(scope, &registration))
+    else {
+        initialize_detached_broadcast_channel_object(scope, args.this(), &parsed.name);
+        rv.set(args.this().into());
         return;
     };
     let channel_id =

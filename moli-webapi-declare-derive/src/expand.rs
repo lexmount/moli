@@ -37,8 +37,14 @@ impl CallbackMappings {
     ) -> proc_macro2::TokenStream {
         let checked = self.map(expand_callback(callback, attrs, setter));
         let signed = if can_sign_callback(attrs, setter) {
-            let mapping = self.map(expand_callback_adapter(callback, attrs, setter, true));
-            quote!(::std::option::Option::Some(#mapping))
+            let name = format_ident!("__webapi_callback_mapping_{}", self.helpers.len());
+            let body = signed_callback_mapping(callback, attrs, setter);
+            self.helpers.push(quote! {
+                fn #name(_published: bool) -> ::moli_webapi_declare::v8::FunctionCallback {
+                    #body
+                }
+            });
+            quote!(::std::option::Option::Some(Self::#name))
         } else {
             quote!(::std::option::Option::None)
         };
@@ -270,13 +276,9 @@ pub(crate) fn expand_webapi_function_template(
     });
     let prototype_signature = if attrs.signature {
         let interface = attrs.interface.as_ref().expect("validated signature owner");
-        quote!(::moli_webapi_declare::__private::prototype_signature(scope, #interface::DESCRIPTOR, prototype))
+        quote!(::moli_webapi_declare::__private::prototype_member_signature(scope, #interface::DESCRIPTOR, prototype))
     } else {
-        quote!(
-            ::std::option::Option::<
-                ::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::Signature>,
-            >::None
-        )
+        quote!(::std::option::Option::<::moli_webapi_declare::__private::MemberSignature<'s>>::None)
     };
     Ok(quote! {
         impl #impl_generics #struct_name #ty_generics #where_clause {
@@ -325,7 +327,7 @@ pub(crate) fn expand_webapi_function_template(
                 scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_, ()>,
                 prototype: ::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::ObjectTemplate>,
                 __webapi_signature: ::std::option::Option<
-                    ::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::Signature>,
+                    ::moli_webapi_declare::__private::MemberSignature<'s>,
                 >,
             ) {
                 #(#prototype_methods)*
@@ -1763,6 +1765,35 @@ fn expand_callback(
     expand_callback_adapter(callback, attrs, is_setter, false)
 }
 
+// Choose the adapter while installing the member. The direct entry still
+// crosses the native exception boundary and receives the original callback data.
+fn signed_callback_mapping(
+    callback: &MemberCallback,
+    attrs: &FieldAttrs,
+    setter: bool,
+) -> proc_macro2::TokenStream {
+    let guarded = expand_callback_adapter(callback, attrs, setter, true);
+    let guarded = quote!(::moli_webapi_declare::v8::MapFnTo::<
+        ::moli_webapi_declare::v8::FunctionCallback
+    >::map_fn_to(#guarded));
+    if callback.resolved || attrs.snapshot {
+        return guarded;
+    }
+    quote! {
+        if _published {
+            ::moli_webapi_declare::v8::MapFnTo::<
+                ::moli_webapi_declare::v8::FunctionCallback
+            >::map_fn_to(::moli_webapi_declare::__private::member_adapter(
+                |scope, args, rv| ::moli_webapi_declare::__private::invoke_member_callback(
+                    scope, args, rv, #callback,
+                )
+            ))
+        } else {
+            #guarded
+        }
+    }
+}
+
 fn expand_callback_adapter(
     callback: &MemberCallback,
     attrs: &FieldAttrs,
@@ -1908,10 +1939,11 @@ fn expand_function_builder(
         access.checks_getter()
     };
     let signed = if can_sign_callback(attrs, setter) {
-        let adapter = expand_callback_adapter(callback, attrs, setter, true);
-        quote!(__webapi_signature.map(|signature| (signature, ::moli_webapi_declare::v8::MapFnTo::<
-            ::moli_webapi_declare::v8::FunctionCallback
-        >::map_fn_to(#adapter))))
+        let mapping = signed_callback_mapping(callback, attrs, setter);
+        quote!(__webapi_signature.map(|signature| {
+            let _published = signature.published;
+            (signature.signature, #mapping)
+        }))
     } else {
         quote!(::std::option::Option::None)
     };

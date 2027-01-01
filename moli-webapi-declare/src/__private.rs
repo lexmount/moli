@@ -1,5 +1,6 @@
 pub use crate::brand::{
-    plain_instance, prototype_signature, signed_instance, signed_receiver_ready,
+    MemberSignature, plain_instance, prototype_member_signature, prototype_signature,
+    signed_instance, signed_receiver_ready,
 };
 pub use crate::callback::{
     invoke_checked_member_callback, invoke_member_callback, invoke_promise_callback,
@@ -27,7 +28,7 @@ where
 #[doc(hidden)]
 pub struct TemplateCallback {
     pub checked: fn() -> v8::FunctionCallback,
-    pub signed: Option<fn() -> v8::FunctionCallback>,
+    pub signed: Option<fn(bool) -> v8::FunctionCallback>,
 }
 
 #[derive(Clone, Copy)]
@@ -37,14 +38,11 @@ pub struct InstalledCallback<'s> {
 }
 
 impl TemplateCallback {
-    pub fn select<'s>(
-        &self,
-        signature: Option<v8::Local<'s, v8::Signature>>,
-    ) -> InstalledCallback<'s> {
+    pub fn select<'s>(&self, signature: Option<MemberSignature<'s>>) -> InstalledCallback<'s> {
         match signature.zip(self.signed) {
             Some((signature, signed)) => InstalledCallback {
-                callback: signed(),
-                signature: Some(signature),
+                callback: signed(signature.published),
+                signature: Some(signature.signature),
             },
             None => InstalledCallback {
                 callback: (self.checked)(),
@@ -148,9 +146,8 @@ pub fn instance_signature<'s>(
     scope: &v8::PinScope<'s, '_, ()>,
     interface: crate::WebApiInterfaceDescriptor,
     template: v8::Local<'s, v8::FunctionTemplate>,
-) -> Option<v8::Local<'s, v8::Signature>> {
-    let owner = crate::brand::signature_owner(scope, interface)?;
-    (owner == template).then(|| v8::Signature::new(scope, owner))
+) -> Option<MemberSignature<'s>> {
+    crate::brand::member_signature(scope, interface, |owner| owner == template)
 }
 
 /// Share one signature across the eligible members of an object declaration.
@@ -161,12 +158,10 @@ pub fn object_signature<'s>(
     scope: &v8::PinScope<'s, '_>,
     interface: crate::WebApiInterfaceDescriptor,
     instance: Option<v8::Local<'s, v8::Object>>,
-) -> Option<v8::Local<'s, v8::Signature>> {
-    let owner = crate::brand::signature_owner(scope, interface)?;
-    if instance.is_some_and(|object| !owner.has_instance(object.into())) {
-        return None;
-    }
-    Some(v8::Signature::new(scope, owner))
+) -> Option<MemberSignature<'s>> {
+    crate::brand::member_signature(scope, interface, |owner| {
+        instance.is_none_or(|object| owner.has_instance(object.into()))
+    })
 }
 
 /// Creates a declared object method or accessor without repeating V8 builder
@@ -229,7 +224,7 @@ pub struct FunctionTemplateMethod {
 pub fn install_function_template_methods<'s>(
     scope: &v8::PinScope<'s, '_, ()>,
     target: v8::Local<'s, v8::ObjectTemplate>,
-    signature: Option<v8::Local<'s, v8::Signature>>,
+    signature: Option<MemberSignature<'s>>,
     methods: &[FunctionTemplateMethod],
 ) {
     for method in methods {
@@ -283,7 +278,7 @@ pub struct FunctionTemplateAccessor {
 pub fn install_function_template_accessors<'s>(
     scope: &v8::PinScope<'s, '_, ()>,
     target: v8::Local<'s, v8::ObjectTemplate>,
-    signature: Option<v8::Local<'s, v8::Signature>>,
+    signature: Option<MemberSignature<'s>>,
     accessors: &[FunctionTemplateAccessor],
 ) {
     for accessor in accessors {

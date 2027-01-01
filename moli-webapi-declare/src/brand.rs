@@ -1,5 +1,5 @@
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     rc::Rc,
 };
@@ -164,6 +164,8 @@ const TYPE_ID: usize = 0;
 
 #[inline]
 fn read_id<'s>(scope: &v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> Option<usize> {
+    #[cfg(test)]
+    signature_tests::READ_IDS.update(|n| n + 1);
     // The Data -> Uint32 cast also calls IsNumber. Once we have a Value,
     // IsUint32 alone checks the exact type without coercing the field.
     let field = object.get_internal_field(scope, TYPE_ID)?;
@@ -176,10 +178,19 @@ fn type_id(value: v8::Local<'_, v8::Value>) -> Option<usize> {
     Some(v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize)
 }
 
-pub(super) fn signature_owner<'s>(
+// The choice of receiver adapter is fixed together with its V8 signature.
+// No isolate lookup or publication branch is needed on a call.
+#[derive(Clone, Copy)]
+pub struct MemberSignature<'s> {
+    pub signature: v8::Local<'s, v8::Signature>,
+    pub published: bool,
+}
+
+pub(super) fn member_signature<'s>(
     scope: &v8::PinScope<'s, '_, ()>,
     interface: WebApiInterfaceDescriptor,
-) -> Option<v8::Local<'s, v8::FunctionTemplate>> {
+    matches: impl FnOnce(v8::Local<'s, v8::FunctionTemplate>) -> bool,
+) -> Option<MemberSignature<'s>> {
     let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
     let allow = registry.signatures?;
     let catalog = registry.types.catalog?;
@@ -187,7 +198,8 @@ pub(super) fn signature_owner<'s>(
     if !allow(interface) {
         return None;
     }
-    let [registered] = registry.constructors.get(id)?.exact.as_slice() else {
+    let constructors = registry.constructors.get(id)?;
+    let [registered] = constructors.exact.as_slice() else {
         return None;
     };
     // A dynamic descendant may lack native template inheritance. New
@@ -201,7 +213,21 @@ pub(super) fn signature_owner<'s>(
     {
         return None;
     }
-    Some(v8::Local::new(scope, registered))
+    let owner = v8::Local::new(scope, registered);
+    if !matches(owner) {
+        return None;
+    }
+    let published = constructors.published;
+    let signature = v8::Signature::new(scope, owner);
+    if published {
+        // The direct adapter cannot be revoked after V8 installs it. Freeze
+        // only this static subtree, without affecting guarded owners.
+        constructors.sealed.set(true);
+    }
+    Some(MemberSignature {
+        signature,
+        published,
+    })
 }
 
 /// Permit audited declarations to use signatures in this isolate. Enable
@@ -232,8 +258,17 @@ pub fn prototype_signature<'s>(
     interface: WebApiInterfaceDescriptor,
     prototype: v8::Local<'s, v8::ObjectTemplate>,
 ) -> Option<v8::Local<'s, v8::Signature>> {
-    let owner = signature_owner(scope, interface)?;
-    (owner.prototype_template(scope) == prototype).then(|| v8::Signature::new(scope, owner))
+    prototype_member_signature(scope, interface, prototype).map(|member| member.signature)
+}
+
+pub fn prototype_member_signature<'s>(
+    scope: &v8::PinScope<'s, '_, ()>,
+    interface: WebApiInterfaceDescriptor,
+    prototype: v8::Local<'s, v8::ObjectTemplate>,
+) -> Option<MemberSignature<'s>> {
+    member_signature(scope, interface, |owner| {
+        owner.prototype_template(scope) == prototype
+    })
 }
 
 // A signature proves the declared interface even on a derived template. A
@@ -331,6 +366,8 @@ struct TypeRegistry {
 
 #[derive(Default)]
 struct ConstructorTemplates {
+    sealed: Cell<bool>,
+    published: bool,
     exact: Vec<v8::Global<v8::FunctionTemplate>>,
     // Index a derived constructor from its bases without retaining another
     // persistent V8 handle for every edge in the inheritance chain.
@@ -543,6 +580,21 @@ pub fn register_web_api_interfaces<C>(
     // so only new dynamic edges need cycle checks.
     let mut next = types.clone();
     for (name, parent) in std::iter::once(first).chain(changes) {
+        // A dynamic branch can join the static catalog at any depth, even
+        // through a class whose own template has not been materialized.
+        let mut base = parent.and_then(|p| types.lookup(p));
+        while let Some(id) = base.filter(|&id| id < types.static_len()) {
+            if registry
+                .constructors
+                .get(id)
+                .is_some_and(|owner| owner.sealed.get())
+            {
+                return Err(BindError::new(format!(
+                    "cannot add `{name}` below a published receiver signature"
+                )));
+            }
+            base = types.entry(id).and_then(|entry| entry.parent);
+        }
         next.register(name, parent)?;
     }
     let prefix = next.static_len();
@@ -600,6 +652,34 @@ pub fn register_web_api_constructor(
     interface: WebApiInterfaceDescriptor,
     template: v8::Local<'_, v8::FunctionTemplate>,
 ) -> Result<(), BindError> {
+    register_constructor(scope, interface, template, false)
+}
+
+/// Register an owner whose entire native hierarchy publishes only initialized
+/// receivers. This includes subsequently installed static descendants and objects
+/// returned or retained when construction fails. Never opt in a constructor
+/// that can expose its provisional receiver to script. Use
+/// [`register_web_api_constructor`] when the host cannot guarantee this.
+///
+/// Only plain signed callbacks use this guarantee. Raw callbacks, resolved
+/// receivers and members installed without a matching signature still check
+/// the object's native identity. Register dynamic subtypes before installing
+/// members so the installer can choose the checked adapter. A published
+/// signature closes the static subtree to new dynamic registrations.
+pub fn register_published_web_api_constructor(
+    scope: &mut v8::PinScope<'_, '_, ()>,
+    interface: WebApiInterfaceDescriptor,
+    template: v8::Local<'_, v8::FunctionTemplate>,
+) -> Result<(), BindError> {
+    register_constructor(scope, interface, template, true)
+}
+
+fn register_constructor(
+    scope: &mut v8::PinScope<'_, '_, ()>,
+    interface: WebApiInterfaceDescriptor,
+    template: v8::Local<'_, v8::FunctionTemplate>,
+    published: bool,
+) -> Result<(), BindError> {
     let instance = template.instance_template(scope);
     if instance.internal_field_count() == 0 {
         assert!(instance.set_internal_field_count(1));
@@ -612,9 +692,13 @@ pub fn register_web_api_constructor(
     registry
         .constructors
         .resize_with(size, ConstructorTemplates::default);
-    let exact = &mut registry.constructors[id].exact;
+    let owner = &mut registry.constructors[id];
+    let exact = &mut owner.exact;
     if exact.iter().any(|registered| *registered == template) {
         return Ok(());
+    }
+    if exact.is_empty() {
+        owner.published = published;
     }
     exact.push(v8::Global::new(scope, template));
     // Multiple realms can install different templates for the same interface.
