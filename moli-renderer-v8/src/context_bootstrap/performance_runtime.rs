@@ -331,16 +331,22 @@ impl ResourcePerformanceEntry {
         initiator_type: &'static str,
         start_monotonic_millis: Option<f64>,
         response_status: u16,
-        cache_state: moli_fetch::ResponseCacheState,
+        network: &crate::protocol_types::ChildFrameDocumentNetworkSnapshot,
     ) -> Self {
+        // Null-body responses still carry metadata when the response is visible.
+        let headers = if response_status == 0 {
+            &[][..]
+        } else {
+            network.response_headers.as_slice()
+        };
         Self::from_response_parts(
             name,
             initiator_type,
             start_monotonic_millis,
             response_status,
-            &[],
+            headers,
             0.0,
-            cache_state,
+            network.cache_state,
         )
     }
 

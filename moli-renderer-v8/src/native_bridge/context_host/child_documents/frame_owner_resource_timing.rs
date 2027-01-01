@@ -140,7 +140,7 @@ impl PageScriptHost {
             timing.initiator_type,
             Some(timing.start_monotonic_millis()),
             response_status,
-            network.cache_state,
+            network,
         );
         self.record_frame_owner_resource_timing(scope, timing, entry);
     }
