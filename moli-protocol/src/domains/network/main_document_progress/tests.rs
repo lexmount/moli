@@ -73,7 +73,6 @@ fn dispatched_get_request() -> std::sync::Arc<moli_fetch::DispatchedRequest> {
         method: "GET".to_owned(),
         headers: vec![("Accept".to_owned(), "text/html".to_owned())],
         body: None,
-        body_text: None,
     })
 }
 
@@ -131,6 +130,7 @@ fn live_progress_source() -> (
     let (sender, receiver) = unbounded_channel();
     (
         MainDocumentLiveNetworkProgressSource {
+            post_limits: Default::default(),
             certificate: Default::default(),
             announced_redirects: 0,
             sender: Some(sender),
@@ -175,7 +175,7 @@ fn redirect_progress_tracks_each_hop_without_reapplying_announced_redirects() {
             moli_fetch::Request::get_with_url(Url::parse("http://example.test/0").unwrap())
                 .with_redirect_headers(baseline);
         dispatched.method = "POST".to_owned();
-        dispatched.body = Some(bytes::Bytes::from_static(b"body"));
+        dispatched.body = Some("body".into());
         dispatched.request_headers = source.initial_request_headers.clone();
         let redirects =
             statuses
@@ -219,7 +219,7 @@ fn redirect_progress_tracks_each_hop_without_reapplying_announced_redirects() {
             };
             assert_eq!(actual_method, method);
             assert_eq!(
-                request_body.map(|body| body.text).as_deref(),
+                request_body.as_ref().map(|body| body.text()).as_deref(),
                 (method == "POST").then_some("body")
             );
             assert_eq!(
@@ -402,6 +402,7 @@ fn response_progress_batch_for_output_target() -> MainDocumentProgressEventBatch
     MainDocumentProgressEventBatch::from_events(vec![
         MainDocumentNavigationProgressEvent::ResponseReceived {
             target: MainDocumentProgressEventTarget {
+                post_limits: Default::default(),
                 session_ids: vec![None, Some("SID-2".to_owned())],
                 request_id: "REQ-2".to_owned(),
                 loader_id: "LOADER-2".to_owned(),
@@ -974,8 +975,11 @@ fn multipart_redirect_hides_original_file_but_reports_replacement_bytes() {
             )],
         )
         .unwrap()
-        .with_body_text(Some(std::sync::Arc::from(text)))
-        .with_blob_upload(true);
+        .with_body(Some(
+            moli_fetch::RequestBody::new(upload.clone(), moli_fetch::UploadSource::ContainsBlob)
+                .with_text(Some(text.into())),
+        ));
+        let original_body = request.body.clone();
         let original_metadata = request.load_metadata();
         if let Some(replacement) = replacement {
             request.set_body(
@@ -1006,7 +1010,13 @@ fn multipart_redirect_hides_original_file_but_reports_replacement_bytes() {
         request.follow_redirect(redirect.clone()).unwrap();
         redirect = request.redirect_chain()[0].clone();
         assert_eq!(
-            redirect.dispatched_request.as_ref().unwrap().body.as_ref(),
+            redirect
+                .dispatched_request
+                .as_ref()
+                .unwrap()
+                .body
+                .as_ref()
+                .map(moli_fetch::RequestBody::bytes),
             Some(&expected_bytes)
         );
         let (source, _receiver) = live_progress_source();
@@ -1021,13 +1031,12 @@ fn multipart_redirect_hides_original_file_but_reports_replacement_bytes() {
             panic!("expected the streaming redirect request");
         };
         let request_body = request_body.as_ref().expect("redirected upload");
-        assert_eq!(request_body.text, expected_text);
-        assert_eq!(request_body.bytes.as_ref(), Some(&expected_bytes));
+        assert_eq!(request_body.text(), expected_text);
+        assert_eq!(request_body.bytes(), &expected_bytes);
         let mut context = completed_progress_context();
         context.request_method = "POST".to_owned();
         context.load_metadata = Some(original_metadata);
-        context.request_body =
-            crate::automation::NetworkRequestBody::from_parts(Some(text), Some(&upload));
+        context.request_body = original_body;
         let mut events = completed_events();
         events.redirect_chain = vec![redirect];
         let batches = context.event_batches(&events, &request.url, 0);
@@ -1467,6 +1476,7 @@ fn live_ready_progress_emissions_reuse_streaming_output_queue() {
             MainDocumentProgressEventBatch::from_events(vec![
                 MainDocumentNavigationProgressEvent::LoadingFinished {
                     target: MainDocumentProgressEventTarget {
+                        post_limits: Default::default(),
                         session_ids: vec![Some("SID-2".to_owned())],
                         request_id: "REQ-2".to_owned(),
                         loader_id: "LOADER-2".to_owned(),
@@ -1507,6 +1517,7 @@ fn progress_output_queue_buffers_body_finished_until_response_received() {
             MainDocumentProgressEventBatch::from_events(vec![
                 MainDocumentNavigationProgressEvent::LoadingFinished {
                     target: MainDocumentProgressEventTarget {
+                        post_limits: Default::default(),
                         session_ids: vec![Some("SID-2".to_owned())],
                         request_id: "REQ-2".to_owned(),
                         loader_id: "LOADER-2".to_owned(),
@@ -1715,6 +1726,7 @@ fn progress_output_barrier_drains_source_generated_progress_before_cdp_output() 
 #[test]
 fn failed_navigation_progress_drain_prequeues_loading_failed() {
     let target = MainDocumentProgressEventTarget {
+        post_limits: Default::default(),
         session_ids: vec![Some("SID-1".to_owned())],
         request_id: "REQ-1".to_owned(),
         loader_id: "LOADER-1".to_owned(),
@@ -1763,6 +1775,7 @@ fn failed_navigation_progress_drain_prequeues_loading_failed() {
 #[test]
 fn error_page_progress_releases_failed_before_finished_at_separate_boundaries() {
     let target = MainDocumentProgressEventTarget {
+        post_limits: Default::default(),
         session_ids: vec![Some("SID-1".to_owned())],
         request_id: "REQ-1".to_owned(),
         loader_id: "LOADER-1".to_owned(),
@@ -1803,6 +1816,7 @@ fn error_page_progress_releases_failed_before_finished_at_separate_boundaries() 
 #[test]
 fn aborted_navigation_progress_marks_loading_failed_canceled() {
     let target = MainDocumentProgressEventTarget {
+        post_limits: Default::default(),
         session_ids: vec![Some("SID-1".to_owned())],
         request_id: "REQ-1".to_owned(),
         loader_id: "LOADER-1".to_owned(),
@@ -1871,7 +1885,6 @@ fn no_content_navigation_retains_response_metadata_with_live_progress() {
             requested_url: Url::parse("http://example.test/start").unwrap(),
             request_method: "GET".to_owned(),
             request_body: None,
-            request_body_bytes: None,
             request_headers: Vec::new().into(),
             request_load_policy: NavigationRequestLoadPolicy::BrowserInitiated,
             timestamp: 12.5,

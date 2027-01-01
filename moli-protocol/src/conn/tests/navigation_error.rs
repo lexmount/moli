@@ -577,7 +577,6 @@ pub(super) fn navigation_fixture() -> (
         requested_url: Url::parse("https://original.example/document").unwrap(),
         request_method: "GET".to_owned(),
         request_body: None,
-        request_body_bytes: None,
         request_headers: Vec::new().into(),
         request_load_policy: NavigationRequestLoadPolicy::BrowserInitiated,
         timestamp: 0.0,

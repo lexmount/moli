@@ -794,6 +794,10 @@ pub(crate) fn project_worker_target_event(
                 if runtime.is_current() {
                     side_effects.extend_background_events(service_worker_fetch_diagnostic_events(
                         runtime.session_id(),
+                        conn.runtime_session_owner_slot(Some(runtime.session_id()))
+                            .and_then(|slot| {
+                                slot.post_data_limits().get(Some(runtime.session_id()))
+                            }),
                         runtime.target_id(),
                         std::slice::from_ref(diagnostic.as_ref()),
                         index,

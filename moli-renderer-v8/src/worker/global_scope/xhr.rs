@@ -12,8 +12,7 @@ pub(in crate::worker) struct PreparedWorkerXhrSendRequest {
     resolved_url: Url,
     method: String,
     request_headers: moli_fetch::RequestHeaders,
-    send_body: Option<bytes::Bytes>,
-    has_blob_upload: bool,
+    send_body: Option<moli_fetch::RequestBody>,
     credentials_mode: RequestCredentialsMode,
 }
 
@@ -350,7 +349,6 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
                     prepared.method,
                     prepared.request_headers,
                     prepared.send_body,
-                    prepared.has_blob_upload,
                     SubresourceResourceType::Xhr,
                     error,
                 );
@@ -449,7 +447,7 @@ fn worker_xhr_request(
     let mut request = Request::new_bytes(
         &prepared.method,
         prepared.resolved_url.as_str(),
-        prepared.send_body.clone(),
+        None,
         prepared.request_headers.clone(),
     )
     .expect("worker XHR URL was already resolved")
@@ -467,12 +465,12 @@ fn worker_xhr_request(
             ..Default::default()
         });
     }
-    request.with_blob_upload(prepared.has_blob_upload)
+    request.with_body(prepared.send_body.clone())
 }
 
 fn worker_xhr_info(prepared: &PreparedWorkerXhrSendRequest) -> PendingSubresourceFetchInfo {
     PendingSubresourceFetchInfo {
-        load_metadata: crate::network_host::upload_metadata(prepared.has_blob_upload),
+        load_metadata: None,
         internal_id: crate::network::interception_control::next_subresource_request_id(),
         network_request_handle: Some(
             crate::network::interception_control::next_subresource_network_handle(),
@@ -483,8 +481,7 @@ fn worker_xhr_info(prepared: &PreparedWorkerXhrSendRequest) -> PendingSubresourc
         websocket_socket_id: None,
         method: prepared.method.clone(),
         request_headers: prepared.request_headers.clone(),
-        request_body: request_body_text(&prepared.send_body),
-        request_body_bytes: prepared.send_body.clone(),
+        request_body: prepared.send_body.clone(),
         resource_type: SubresourceResourceType::Xhr,
         request_cookie_report: None,
     }
@@ -631,7 +628,7 @@ pub(in crate::worker) fn drain_worker_xhr_completion(
             info.url.clone(),
             info.method.clone(),
             info.request_headers.clone(),
-            info.request_body_bytes.clone(),
+            info.request_body.clone(),
             info.load_metadata,
             info.resource_type,
             error.clone(),
@@ -687,7 +684,6 @@ pub(in crate::worker) fn prepare_worker_xhr_send_request<'s>(
         request_headers: moli_fetch::RequestHeaders::from_byte_strings(&request_headers)
             .expect("validated worker XHR headers are ByteStrings"),
         send_body: prepared_body.body,
-        has_blob_upload: prepared_body.has_blob_upload,
         credentials_mode,
     })
 }

@@ -685,7 +685,6 @@ async fn page_navigate_network_failure_commits_error_document() {
             requested_url: url::Url::parse("https://stale.example.test/old-body").unwrap(),
             request_method: "GET".to_owned(),
             request_body: None,
-            request_body_bytes: None,
             request_headers: Vec::new().into(),
             request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
             timestamp: 0.0,

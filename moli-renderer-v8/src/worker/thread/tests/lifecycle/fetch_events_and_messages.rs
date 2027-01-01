@@ -968,7 +968,6 @@ async fn service_worker_fetch_event_request_exposes_destination_metadata() {
         priority: None,
         is_reload: true,
         metadata: ServiceWorkerFetchRequestMetadata {
-            has_blob_upload: false,
             cache: "reload".to_owned(),
             referrer: "https://example.test/app/referrer.html".to_owned(),
             referrer_policy: "origin".to_owned(),
@@ -1386,7 +1385,7 @@ async fn service_worker_fetch_event_request_body_used_guards_inherited_body() {
         url: url::Url::parse("https://example.test/app/post").unwrap(),
         method: "POST".to_owned(),
         headers: vec![("content-type".to_owned(), "text/plain".to_owned())],
-        body: Some(bytes::Bytes::from_static(b"fetch-body")),
+        body: Some(bytes::Bytes::from_static(b"fetch-body").into()),
         destination: ServiceWorkerRequestDestination::Empty,
         request_mode: moli_fetch::RequestMode::Cors,
         credentials_mode: moli_fetch::RequestCredentialsMode::SameOrigin,

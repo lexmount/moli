@@ -369,17 +369,14 @@ fn update_navigation_request_for_response(
         let mut request = moli_fetch::Request::get_with_url(navigation.requested_url.clone())
             .with_redirect_headers(navigation.redirect_headers.take());
         request.method = navigation.request_method.clone();
-        request.body = navigation.clone_request_body_bytes();
+        request.body = navigation.request_body.clone();
         request.request_headers = navigation.request_headers.clone();
         for redirect in &redirects[navigation.redirect_chain.len()..] {
             request.apply_redirect_status(redirect.status);
         }
         navigation.request_method = request.method;
         navigation.request_headers = request.request_headers;
-        navigation.request_body_bytes = request.body;
-        if navigation.request_body_bytes.is_none() {
-            navigation.request_body = None;
-        }
+        navigation.request_body = request.body;
     }
     navigation.requested_url = final_url.clone();
     navigation.redirect_chain = redirects.to_vec();

@@ -1,5 +1,4 @@
 pub(crate) use async_fetch::next_redirect_url;
-pub(crate) use body::upload_metadata;
 
 mod async_fetch;
 mod beacon;

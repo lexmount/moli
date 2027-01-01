@@ -34,6 +34,7 @@ pub struct TargetNetworkAgentState {
     primary_enabled: bool,
     attached_event_session_ids: Vec<String>,
     primary_body_session_id: Option<String>,
+    pub(crate) post_data_limits: super::PostDataLimits,
     output_queue: TargetNetworkOutputQueue,
     active_renderer_subresource_requests:
         HashMap<SubresourceNetworkRequestHandle, RendererSubresourceTeardownDisposition>,
@@ -218,6 +219,8 @@ impl TargetNetworkAgentState {
     pub(crate) fn set_primary_events_enabled(&mut self, enabled: bool) {
         self.primary_enabled = enabled;
         if !enabled {
+            self.post_data_limits
+                .set(self.primary_body_session_id.as_deref(), None);
             self.artifacts
                 .body_artifacts
                 .remove_session_visibility(self.primary_body_session_id.take().as_deref());
@@ -353,6 +356,7 @@ impl TargetNetworkAgentState {
     }
 
     pub(crate) fn disable_attached_events(&mut self, session_id: &str) -> bool {
+        self.post_data_limits.set(Some(session_id), None);
         self.artifacts
             .body_artifacts
             .remove_session_visibility(Some(session_id));

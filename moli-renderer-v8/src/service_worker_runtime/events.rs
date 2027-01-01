@@ -463,7 +463,7 @@ pub(crate) struct ServiceWorkerFetchRequest {
     pub(crate) method: String,
     /// Isomorphically decoded wire bytes, ready for the worker's Fetch Headers.
     pub(crate) headers: Vec<(String, String)>,
-    pub(crate) body: Option<bytes::Bytes>,
+    pub(crate) body: Option<moli_fetch::RequestBody>,
     pub(crate) destination: ServiceWorkerRequestDestination,
     pub(crate) request_mode: moli_fetch::RequestMode,
     pub(crate) credentials_mode: moli_fetch::RequestCredentialsMode,
@@ -475,7 +475,6 @@ pub(crate) struct ServiceWorkerFetchRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ServiceWorkerFetchRequestMetadata {
-    pub(crate) has_blob_upload: bool,
     pub(crate) cache: String,
     pub(crate) referrer: String,
     pub(crate) referrer_policy: String,
@@ -487,7 +486,6 @@ pub(crate) struct ServiceWorkerFetchRequestMetadata {
 impl Default for ServiceWorkerFetchRequestMetadata {
     fn default() -> Self {
         Self {
-            has_blob_upload: false,
             cache: "default".to_owned(),
             referrer: "about:client".to_owned(),
             referrer_policy: String::new(),
@@ -503,7 +501,6 @@ pub(crate) fn service_worker_fetch_request_metadata(
 ) -> ServiceWorkerFetchRequestMetadata {
     let subresource_metadata = request.subresource_request_metadata();
     ServiceWorkerFetchRequestMetadata {
-        has_blob_upload: request.has_blob_upload(),
         // Native navigation already implements a soft reload through
         // BrowserNavigationRequestKind and Cache-Control: max-age=0. Its
         // Fetch Request representation exposes that policy as no-cache.
@@ -841,7 +838,6 @@ mod referrer_tests {
                 .with_cache_mode(RequestCacheMode::Validate)
                 .with_use_cors_preflight(true)
                 .with_subresource_request_metadata(moli_fetch::SubresourceRequestMetadata {
-                    has_blob_upload: false,
                     referrer_policy: policy.map(str::to_owned),
                     document_referrer_policy: document_policy.map(str::to_owned),
                     integrity: Some("sha384-test".to_owned()),

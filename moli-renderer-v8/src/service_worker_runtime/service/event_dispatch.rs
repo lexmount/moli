@@ -255,18 +255,18 @@ impl ServiceWorkerRuntimeService {
             moli_fetch::Request::new_browser(
                 &request.method,
                 request.url.clone(),
-                request.body.clone(),
+                None,
                 moli_fetch::RequestHeaders::from_byte_strings(&request.headers)
                     .expect("service worker request headers are ByteStrings"),
                 origin,
             )
+            .with_body(request.body.clone())
             .with_initiator_url(&dispatch.network_context.document_url)
             .with_request_mode(request.request_mode)
             .with_credentials_mode(request.credentials_mode)
             .with_redirect_mode(request.redirect_mode)
             .with_fetch_priority_hint(request.priority)
             .with_subresource_request_metadata(moli_fetch::SubresourceRequestMetadata {
-                has_blob_upload: request.metadata.has_blob_upload,
                 referrer_policy: (!request.metadata.referrer_policy.is_empty())
                     .then(|| request.metadata.referrer_policy.clone()),
                 ..Default::default()

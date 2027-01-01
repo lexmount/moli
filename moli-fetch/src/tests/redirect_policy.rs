@@ -274,13 +274,11 @@ fn redirect_dispatch_snapshots_preserve_the_source_and_share_uploads() -> Result
 fn redirect_body_text_tracks_replacements_without_exposing_multipart_files() -> Result<()> {
     let upload = bytes::Bytes::from_static(b"field=value&file=UNIQUE-FILE-PAYLOAD\xff");
     let text: std::sync::Arc<str> = "field=value&file=".into();
-    let mut request = Request::new_bytes(
-        "POST",
-        "https://example.test/start",
-        Some(upload.clone()),
-        Vec::new(),
-    )?
-    .with_body_text(Some(text.clone()));
+    let mut request = Request::new_bytes("POST", "https://example.test/start", None, Vec::new())?
+        .with_body(Some(
+            crate::RequestBody::new(upload.clone(), crate::UploadSource::ContainsBlob)
+                .with_text(Some(text.clone())),
+        ));
     let mut redirect = recorded_redirect(request.url.clone(), request.url.join("/first")?);
     redirect.status = 307;
     request.follow_redirect(redirect)?;
@@ -289,10 +287,8 @@ fn redirect_body_text_tracks_replacements_without_exposing_multipart_files() -> 
         .clone()
         .unwrap();
     assert_eq!(original.body.as_ref().unwrap().as_ptr(), upload.as_ptr());
-    assert!(std::sync::Arc::ptr_eq(
-        original.body_text.as_ref().unwrap(),
-        &text
-    ));
+    assert!(original.body.as_ref().unwrap().has_blob_upload());
+    assert_eq!(original.body_text().unwrap().as_ptr(), text.as_ptr());
     assert_eq!(original.body_text().as_deref(), Some(text.as_ref()));
     assert!(matches!(
         original.body_text(),
@@ -302,10 +298,8 @@ fn redirect_body_text_tracks_replacements_without_exposing_multipart_files() -> 
     // Header refinement must retain the serializer's view, not regenerate it
     // from the binary upload (which also contains invalid UTF-8).
     let refined = request.capture_dispatched_request(vec![("X-Wire".into(), "yes".into())]);
-    assert!(std::sync::Arc::ptr_eq(
-        refined.body_text.as_ref().unwrap(),
-        &text
-    ));
+    assert!(refined.body.as_ref().unwrap().has_blob_upload());
+    assert_eq!(refined.body_text().unwrap().as_ptr(), text.as_ptr());
 
     // A CDP body override replaces this view as well as the transmitted bytes.
     // Already published snapshots still refer to the previous upload/view.
@@ -317,6 +311,7 @@ fn redirect_body_text_tracks_replacements_without_exposing_multipart_files() -> 
         .dispatched_request
         .as_ref()
         .unwrap();
+    assert!(!replaced.body.as_ref().unwrap().has_blob_upload());
     assert_eq!(replaced.body_text().as_deref(), Some("replacement"));
     assert_eq!(original.body_text().as_deref(), Some(text.as_ref()));
 
@@ -329,7 +324,6 @@ fn redirect_body_text_tracks_replacements_without_exposing_multipart_files() -> 
         .unwrap();
     assert_eq!(get.method, "GET");
     assert!(get.body.is_none());
-    assert!(get.body_text.is_none());
     assert!(get.body_text().is_none());
     Ok(())
 }

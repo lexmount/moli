@@ -2489,7 +2489,11 @@ impl FetchResponseCollector {
 impl FetchTransferHandler {
     fn prepare_upload(&mut self, request: &Request) {
         let body = if request_sends_body(request) {
-            request.body.clone().unwrap_or_default()
+            request
+                .body
+                .as_ref()
+                .map(|body| body.bytes().clone())
+                .unwrap_or_default()
         } else {
             bytes::Bytes::new()
         };

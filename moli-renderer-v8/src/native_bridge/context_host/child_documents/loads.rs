@@ -902,12 +902,7 @@ impl PageScriptHost {
             websocket_socket_id: None,
             method: request.request().method.clone(),
             request_headers: request.request().request_headers.clone(),
-            request_body: request
-                .request()
-                .body
-                .as_ref()
-                .map(|body| String::from_utf8_lossy(body).into_owned()),
-            request_body_bytes: request.request().body.clone(),
+            request_body: request.request().body.clone(),
             resource_type: SubresourceResourceType::Document,
             request_cookie_report: None,
         };
@@ -1495,8 +1490,7 @@ impl ChildDocumentFetch {
             SubresourceResourceType::Document,
             error.to_owned(),
         )
-        .with_load_metadata(info.load_metadata)
-        .with_request_body_bytes(info.request_body_bytes.clone());
+        .with_load_metadata(info.load_metadata);
         Some(match info.network_request_handle {
             Some(handle) => record.with_request_handle(handle),
             None => record,
@@ -1600,9 +1594,7 @@ fn child_document_load_outcome_from_response(
         response_body: None,
         from_cache: head.from_cache,
         cache_state: head.cache_state,
-        request_body: initial_request
-            .and_then(|request| request.body_text().map(|text| text.into_owned())),
-        request_body_bytes: initial_request.and_then(|request| request.body.clone()),
+        request_body: initial_request.and_then(|request| request.body.clone()),
         request_load_metadata: initial_request.and_then(|request| request.load_metadata),
         redirect_chain: head.redirect_chain.clone(),
         network_response_extra_info: network_response_extra_info.map(Box::new),
@@ -1720,14 +1712,14 @@ fn child_document_load_request(
         ChildBrowsingContextBootstrap::Request(request) => moli_fetch::Request::new_bytes(
             &request.method,
             request.url.as_str(),
-            request.body,
+            None,
             request.request_headers,
         )
         .ok()
         .map(|native_request| {
             request
                 .initiator
-                .authorize_file_navigation(native_request)
+                .authorize_file_navigation(native_request.with_body(request.body))
                 .with_request_origin(request.initiator.origin())
                 .with_initiator_url(request.initiator.url())
                 .with_subresource_request_metadata(request.initiator.request_metadata())

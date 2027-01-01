@@ -370,7 +370,10 @@ async fn worker_xhr_request_stage_interception_can_fulfill_synthetic_response() 
         pending.info.url.as_str(),
         "http://example.test/intercepted-worker-xhr"
     );
-    assert_eq!(pending.info.request_body.as_deref(), Some("payload"));
+    assert_eq!(
+        pending.info.request_body.as_deref(),
+        Some(b"payload".as_slice())
+    );
     assert_eq!(
         pending.network_partition_key.as_deref(),
         Some("credentialless-worker-xhr")

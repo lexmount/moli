@@ -61,12 +61,8 @@ pub enum NetworkObservationMode {
 pub struct Request {
     pub url: Url,
     pub method: String,
-    /// Immutable upload bytes, shared when a request is cloned or redirected.
-    /// Use `set_body` when replacing an upload that has a separate text view.
-    pub body: Option<bytes::Bytes>,
-    /// Optional protocol view supplied by the body serializer (e.g. multipart
-    /// with file contents omitted). Never used as the transport upload.
-    body_text: Option<std::sync::Arc<str>>,
+    /// Includes the serializer's upload source and optional text projection.
+    pub body: Option<crate::RequestBody>,
     /// Wire bytes, with the source encoding resolved before header merging.
     pub request_headers: crate::RequestHeaders,
     redirect_headers: Option<crate::RequestHeaders>,
@@ -213,10 +209,7 @@ impl RequestOverrides {
             if body.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
                 request.removed_redirect_headers = Default::default();
             }
-            let text = body
-                .as_ref()
-                .map(|bytes| std::sync::Arc::from(String::from_utf8_lossy(bytes).as_ref()));
-            request.set_body(body, text);
+            request.set_body(body, None);
         }
         if let Some(headers) = self.headers {
             match headers {
@@ -436,8 +429,6 @@ impl ResourceLoadPriority {
 /// Loading metadata captured alongside the request sent to DevTools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestLoadMetadata {
-    /// A Blob or File was part of the upload before it was buffered for transport.
-    pub has_blob_upload: bool,
     pub initial_priority: ResourceLoadPriority,
     pub referrer_policy: &'static str,
 }
@@ -446,7 +437,6 @@ impl RequestLoadMetadata {
     pub fn new(initial_priority: ResourceLoadPriority, referrer_policy: &str) -> Self {
         Self {
             initial_priority,
-            has_blob_upload: false,
             referrer_policy: crate::referrer_policy::VALID_REFERRER_POLICIES
                 .iter()
                 .copied()
@@ -572,7 +562,6 @@ pub struct ScriptFetchRequestMetadata {
 /// have dedicated request fields instead of duplicating them here.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SubresourceRequestMetadata {
-    pub has_blob_upload: bool,
     pub referrer_policy: Option<String>,
     pub document_referrer_policy: Option<String>,
     pub integrity: Option<String>,
@@ -655,7 +644,6 @@ impl Request {
             url,
             method: "GET".to_owned(),
             body: None,
-            body_text: None,
             request_headers: crate::RequestHeaders::default(),
             redirect_headers: None,
             interception_authorization_url: None,
@@ -699,7 +687,6 @@ impl Request {
             url,
             method: "GET".to_owned(),
             body: None,
-            body_text: None,
             request_headers: crate::RequestHeaders::default(),
             redirect_headers: None,
             interception_authorization_url: None,
@@ -775,8 +762,7 @@ impl Request {
         Self {
             url,
             method: method.to_owned(),
-            body,
-            body_text: None,
+            body: body.map(Into::into),
             request_headers: request_headers.into(),
             redirect_headers: None,
             interception_authorization_url: None,
@@ -883,19 +869,8 @@ impl Request {
         self
     }
 
-    pub fn has_blob_upload(&self) -> bool {
-        self.body.is_some()
-            && self
-                .subresource_request_metadata()
-                .is_some_and(|info| info.has_blob_upload)
-    }
-
-    pub fn with_blob_upload(mut self, has_blob_upload: bool) -> Self {
-        if has_blob_upload || self.subresource_request_metadata.is_some() {
-            self.subresource_request_metadata
-                .get_or_insert_default()
-                .has_blob_upload = has_blob_upload;
-        }
+    pub fn with_body(mut self, body: Option<crate::RequestBody>) -> Self {
+        self.body = body;
         self
     }
 
@@ -1069,9 +1044,7 @@ impl Request {
         } else {
             crate::runtime::request_fetch_load_priority(self)
         };
-        let mut metadata = RequestLoadMetadata::new(priority, self.effective_referrer_policy());
-        metadata.has_blob_upload = self.has_blob_upload();
-        metadata
+        RequestLoadMetadata::new(priority, self.effective_referrer_policy())
     }
 
     /// Computes Referer from the selected source without consulting cookie state.
@@ -1383,7 +1356,7 @@ impl Request {
                 .any(|(name, _)| name.eq_ignore_ascii_case("content-length"))
             {
                 // Content-Length can be synthesized only at transport dispatch.
-                let length = self.body.as_ref().map_or(0, bytes::Bytes::len);
+                let length = self.body.as_deref().map_or(0, <[u8]>::len);
                 self.removed_redirect_headers
                     .push(("Content-Length".to_owned(), length.to_string().into_bytes()));
             }
@@ -1484,34 +1457,22 @@ impl Request {
             method: self.method.clone(),
             headers,
             body: self.body.clone(),
-            body_text: self.body_text.clone(),
         })
     }
 
     /// Attach the serializer's text view without decoding the upload bytes.
     pub fn with_body_text(mut self, text: Option<std::sync::Arc<str>>) -> Self {
-        self.body_text = text;
+        self.body = self.body.map(|body| body.with_text(text));
         self
     }
 
-    /// Replace an upload and its protocol view together during interception.
-    /// `None` uses the replacement bytes' ordinary UTF-8 lossy text view.
+    /// Replacing or dropping an upload also discards its previous source.
     pub fn set_body(&mut self, body: Option<bytes::Bytes>, text: Option<std::sync::Arc<str>>) {
-        self.body = body;
-        self.body_text = text;
-        // Redirect rewrites and explicit Fetch.continueRequest replacements
-        // discard the source along with the previous upload.
-        if let Some(metadata) = self.subresource_request_metadata.as_mut() {
-            metadata.has_blob_upload = false;
-        }
+        self.body = body.map(|bytes| crate::RequestBody::from(bytes).with_text(text));
     }
 
     pub fn body_text(&self) -> Option<std::borrow::Cow<'_, str>> {
-        self.body.as_deref().map(|body| {
-            self.body_text
-                .as_deref()
-                .map_or_else(|| String::from_utf8_lossy(body), std::borrow::Cow::Borrowed)
-        })
+        self.body.as_ref().map(crate::RequestBody::text)
     }
 
     pub fn redirect_chain(&self) -> &[RedirectInfo] {

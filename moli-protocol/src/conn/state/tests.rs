@@ -45,7 +45,6 @@ fn test_navigation_dispatch_state(fetch_request_id: &str) -> NavigationDispatchS
         requested_url: Url::parse("https://example.test/").unwrap(),
         request_method: "GET".to_owned(),
         request_body: None,
-        request_body_bytes: None,
         request_headers: Vec::new().into(),
         request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
         timestamp: 0.0,

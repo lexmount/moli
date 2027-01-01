@@ -521,7 +521,7 @@ pub struct NetworkFetchFailureContext {
 pub struct NetworkFetchFailureRequestContext {
     current_url: Url,
     request_method: String,
-    request_body: Option<bytes::Bytes>,
+    request_body: Option<crate::RequestBody>,
     request_headers: crate::RequestHeaders,
     redirect_chain: Vec<RedirectInfo>,
 }
@@ -530,7 +530,7 @@ impl NetworkFetchFailureRequestContext {
     pub(crate) fn new(
         current_url: Url,
         request_method: String,
-        request_body: Option<bytes::Bytes>,
+        request_body: Option<crate::RequestBody>,
         request_headers: crate::RequestHeaders,
         redirect_chain: Vec<RedirectInfo>,
     ) -> Self {
@@ -551,7 +551,7 @@ impl NetworkFetchFailureRequestContext {
         &self.request_method
     }
 
-    pub fn request_body(&self) -> Option<&bytes::Bytes> {
+    pub fn request_body(&self) -> Option<&crate::RequestBody> {
         self.request_body.as_ref()
     }
 
@@ -826,7 +826,7 @@ mod tests {
             request_context: Some(NetworkFetchFailureRequestContext::new(
                 Url::parse("https://example.test/").expect("test URL should parse"),
                 "POST".to_owned(),
-                Some(bytes::Bytes::from_static(b"secret request body")),
+                Some(bytes::Bytes::from_static(b"secret request body").into()),
                 vec![("Authorization".to_owned(), "secret token".to_owned())].into(),
                 Vec::new(),
             )),

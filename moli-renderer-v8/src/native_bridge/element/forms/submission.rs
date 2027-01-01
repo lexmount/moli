@@ -659,14 +659,7 @@ pub(in crate::native_bridge) fn submit_form_default_action(
             submitting_document,
         ),
         allows_local_files,
-    )
-    .with_blob_upload(matches!(
-        &request,
-        FormSubmissionMethod::Post {
-            has_blob_upload: true,
-            ..
-        }
-    ));
+    );
 
     let special_target = target_name
         .as_deref()
@@ -943,9 +936,8 @@ enum FormSubmissionMethod {
     },
     Post {
         resolved_url: Url,
-        body: bytes::Bytes,
+        body: moli_fetch::RequestBody,
         content_type: String,
-        has_blob_upload: bool,
         form_data_entries: Vec<(String, v8::Global<v8::Value>)>,
     },
 }
@@ -983,7 +975,6 @@ fn submit_form_to_popup_browsing_context(
             body,
             content_type,
             form_data_entries,
-            has_blob_upload,
         } => {
             let Some(form_data) =
                 form_data_object_from_entries_for_window(scope, window, &form_data_entries)
@@ -993,12 +984,12 @@ fn submit_form_to_popup_browsing_context(
             let Ok(request) = moli_fetch::Request::new_bytes(
                 "POST",
                 resolved_url.as_str(),
-                Some(body),
+                None,
                 vec![("Content-Type".to_owned(), content_type)],
             ) else {
                 return false;
             };
-            (request.with_blob_upload(has_blob_upload), Some(form_data))
+            (request.with_body(Some(body)), Some(form_data))
         }
     };
     let source_element = wrap_handle_object(scope, runtime_ptr, submitter.unwrap_or(form_handle));
@@ -1087,7 +1078,7 @@ fn submit_post_form_to_top_level_browsing_context(
     form_handle: DomHandle,
     submitter: Option<DomHandle>,
     resolved_url: Url,
-    body: bytes::Bytes,
+    body: moli_fetch::RequestBody,
     content_type: String,
     form_data_entries: &[(String, v8::Global<v8::Value>)],
     history: NavigationHistoryMutation,
@@ -1147,7 +1138,7 @@ fn submit_post_form_to_child_browsing_context(
     submitter: Option<DomHandle>,
     target_document: DomHandle,
     resolved_url: Url,
-    body: bytes::Bytes,
+    body: moli_fetch::RequestBody,
     content_type: String,
     form_data_entries: &[(String, v8::Global<v8::Value>)],
     initiator: RendererNavigationInitiator,
@@ -1246,9 +1237,8 @@ fn build_form_submission_request(
         let encoded = serialize_submission_body(scope, &entries, enctype?, submission_encoding)?;
         return Some(FormSubmissionMethod::Post {
             resolved_url,
-            body: encoded.body.into(),
+            body: moli_fetch::RequestBody::buffered(encoded.body.into(), encoded.has_blob_upload),
             content_type: encoded.content_type,
-            has_blob_upload: encoded.has_blob_upload,
             form_data_entries: entries,
         });
     }

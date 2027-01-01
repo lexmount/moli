@@ -1,7 +1,7 @@
 use crate::automation::{
     AutomationEvent, DevToolsFrameId, DevToolsLoaderId, DevToolsNetworkInterceptId,
     DevToolsNetworkResourceType, DevToolsRequestId, DevToolsTargetId, NetworkAuthChallengeEvent,
-    NetworkRequestBody, NetworkRequestEvent,
+    NetworkRequestEvent,
 };
 use crate::conn::{BackgroundProtocolEvent, CdpConnection, CommandOwnerScope, build_event};
 use crate::conn::{
@@ -240,7 +240,7 @@ fn navigation_auth_required_parts(
         document_url: Some(navigation.requested_url.as_str().to_owned()),
         method: Some(navigation.request_method.clone()),
         request_headers: navigation.request_headers.to_byte_strings(),
-        request_body: navigation.protocol_request_body(),
+        request_body: navigation.request_body.clone(),
         load_metadata: navigation.load_metadata,
         request_cookie_report: request_cookie_report.cloned(),
         timestamp: Some(navigation.timestamp),
@@ -315,7 +315,7 @@ pub(crate) fn navigation_response_stage_request_paused_event(
     let network_event = NetworkRequestEvent {
         method: Some(navigation.request_method.clone()),
         request_headers: navigation.request_headers.to_byte_strings(),
-        request_body: navigation.protocol_request_body(),
+        request_body: navigation.request_body.clone(),
         load_metadata: navigation.load_metadata,
         request_cookie_report: head.request_cookie_report.clone(),
         status: Some(head.status),
@@ -386,10 +386,7 @@ fn subresource_pause_network_request(
     NetworkRequestEvent {
         method: Some(request.method.clone()),
         request_headers: request.headers.to_byte_strings(),
-        request_body: NetworkRequestBody::from_parts(
-            request.body.as_deref(),
-            request.body_bytes.as_ref(),
-        ),
+        request_body: request.body.clone(),
         load_metadata: request.load_metadata,
         request_cookie_report: request.cookie_report.clone(),
         ..fetch_pause_network_request(
@@ -463,7 +460,7 @@ pub(crate) fn request_paused_background_event(
         document_url: Some(pending.navigation.requested_url.as_str().to_owned()),
         method: Some(pending.navigation.request_method.clone()),
         request_headers: pending.navigation.request_headers.to_byte_strings(),
-        request_body: pending.navigation.protocol_request_body(),
+        request_body: pending.navigation.request_body.clone(),
         load_metadata: pending.navigation.load_metadata,
         request_cookie_report: pending.request_cookie_report.clone(),
         timestamp: Some(pending.navigation.timestamp),

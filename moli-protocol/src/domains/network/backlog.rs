@@ -3,9 +3,7 @@ use moli_core::page::{
     SubresourceResponseBody,
 };
 
-use crate::automation::{
-    DevToolsNetworkInterceptId, DevToolsNetworkResourceType, NetworkRequestBody,
-};
+use crate::automation::{DevToolsNetworkInterceptId, DevToolsNetworkResourceType};
 use crate::conn::{
     BackgroundProtocolEvent, CdpConnection, CommandOwnerScope, FetchRequestStage,
     monotonic_timestamp_seconds,
@@ -85,6 +83,7 @@ impl<'a> NetworkBacklogProjectionContext<'a> {
 }
 
 fn emit_subresource_redirect_events(
+    limits: &super::PostDataLimits,
     out: &mut Vec<BackgroundProtocolEvent>,
     event_session_ids: &[Option<String>],
     request_id: &str,
@@ -101,12 +100,12 @@ fn emit_subresource_redirect_events(
         // An unissued hop has no dispatched request to report. ExtraInfo still
         // belongs to the preceding response, independently of its destination.
         let request = redirect.dispatched_request.as_deref();
-        let body = request.and_then(moli_fetch::DispatchedRequest::body_text);
         for event_session_id in event_session_ids {
             if let Some(request) = request {
                 emit_request_will_be_sent(
                     out,
                     event_session_id.as_deref(),
+                    limits.get(event_session_id.as_deref()),
                     request_id,
                     frame_id,
                     loader_id,
@@ -114,7 +113,7 @@ fn emit_subresource_redirect_events(
                     document_url,
                     &redirect.to_url,
                     &request.method,
-                    NetworkRequestBody::from_parts(body.as_deref(), request.body.as_ref()),
+                    request.body.clone(),
                     &request.headers,
                     resource_type,
                     request.load_metadata,
@@ -308,7 +307,7 @@ fn emit_complete_subresource_network_delivery_record(
         conn,
         owner,
         request_id,
-        request.body_bytes.as_ref(),
+        request.body.as_ref().map(moli_fetch::RequestBody::bytes),
         event_session_ids,
     );
     // A completed record has no earlier queue observation. Preserve the
@@ -321,10 +320,12 @@ fn emit_complete_subresource_network_delivery_record(
         .map_or(timestamp, |timing| event_time_seconds(timing.request_start));
     if !request_was_announced_by_fetch_pause {
         let request_headers = request.headers.to_byte_strings();
+        let limits = super::PostDataLimits::for_owner(conn, owner);
         for event_session_id in event_session_ids {
             emit_request_will_be_sent(
                 out,
                 event_session_id.as_deref(),
+                limits.get(event_session_id.as_deref()),
                 request_id,
                 record_frame_id,
                 loader_id,
@@ -332,10 +333,7 @@ fn emit_complete_subresource_network_delivery_record(
                 record_document_url,
                 &request.url,
                 &request.method,
-                NetworkRequestBody::from_parts(
-                    request.body.as_deref(),
-                    request.body_bytes.as_ref(),
-                ),
+                request.body.clone(),
                 &request_headers,
                 resource_type,
                 request.load_metadata,
@@ -375,6 +373,7 @@ fn emit_complete_subresource_network_delivery_record(
             response_body_len,
         } => {
             emit_subresource_redirect_events(
+                super::PostDataLimits::for_owner(conn, owner),
                 out,
                 event_session_ids,
                 request_id,
@@ -508,10 +507,12 @@ fn emit_staged_subresource_request_started(
     capture_staged_subresource_request(conn, delivery_output, event_session_ids, owner);
     if !request_was_announced_by_fetch_pause || request.redirect().is_some() {
         let request_headers = request.request_headers().to_byte_strings();
+        let limits = super::PostDataLimits::for_owner(conn, owner);
         for event_session_id in event_session_ids {
             emit_request_will_be_sent(
                 out,
                 event_session_id.as_deref(),
+                limits.get(event_session_id.as_deref()),
                 request_id,
                 record_frame_id,
                 loader_id,
@@ -519,10 +520,7 @@ fn emit_staged_subresource_request_started(
                 request.document_url(),
                 request.url(),
                 request.method(),
-                NetworkRequestBody::from_parts(
-                    request.request_body(),
-                    request.request_body_bytes(),
-                ),
+                request.request_body().cloned(),
                 &request_headers,
                 resource_type,
                 request.load_metadata(),
@@ -629,6 +627,7 @@ fn emit_unannounced_staged_subresource_redirects(
     }
     let snapshot = request.snapshot();
     emit_subresource_redirect_events(
+        super::PostDataLimits::for_owner(conn, owner),
         out,
         event_session_ids,
         request_id,
@@ -650,7 +649,8 @@ fn emit_unannounced_staged_subresource_redirects(
         request_id,
         redirects
             .last()
-            .and_then(|redirect| redirect.dispatched_request.as_ref()?.body.as_ref()),
+            .and_then(|redirect| redirect.dispatched_request.as_ref()?.body.as_ref())
+            .map(moli_fetch::RequestBody::bytes),
         event_session_ids,
     );
 }
@@ -1517,7 +1517,7 @@ mod tests {
                 request_url.clone(),
                 method.to_owned(),
                 headers.clone().into(),
-                body.clone(),
+                body.clone().map(Into::into),
                 SubresourceResourceType::Xhr,
                 None,
                 redirects.clone(),
@@ -1536,7 +1536,7 @@ mod tests {
                 request_url,
                 method.to_owned(),
                 headers.clone().into(),
-                body.clone(),
+                body.clone().map(Into::into),
                 SubresourceResourceType::Xhr,
                 SubresourceRequestInitiatorType::Script,
                 None,

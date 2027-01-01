@@ -1833,7 +1833,7 @@ impl PageScriptHost {
         url: Url,
         method: String,
         headers: impl Into<moli_fetch::RequestHeaders>,
-        body: Option<bytes::Bytes>,
+        body: Option<moli_fetch::RequestBody>,
         destination: ServiceWorkerRequestDestination,
         request_mode: moli_fetch::RequestMode,
         credentials_mode: moli_fetch::RequestCredentialsMode,

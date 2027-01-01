@@ -12,11 +12,12 @@ use serde::Deserialize;
 struct NetworkBufferParams {
     max_total_buffer_size: Option<usize>,
     max_resource_buffer_size: Option<usize>,
+    max_post_data_size: Option<i32>,
 }
 
-pub(super) fn response_body_limits(
+pub(super) fn network_limits(
     cmd: &Cmd<'_>,
-) -> Result<moli_bounded_buffer::ByteLimits, CommandOutputPlan> {
+) -> Result<(moli_bounded_buffer::ByteLimits, Option<usize>), CommandOutputPlan> {
     let params = cmd
         .get_params::<NetworkBufferParams>()
         .map_err(|_| CommandOutputPlan::error(-32602, "InvalidParams"))?
@@ -28,9 +29,13 @@ pub(super) fn response_body_limits(
     let entry = params
         .max_resource_buffer_size
         .unwrap_or(defaults.max_entry_bytes);
-    Ok(moli_bounded_buffer::ByteLimits::new(
-        total,
-        entry.min(total),
+    let post_data = params
+        .max_post_data_size
+        .filter(|n| *n > 0)
+        .map(|n| n as usize);
+    Ok((
+        moli_bounded_buffer::ByteLimits::new(total, entry.min(total)),
+        post_data,
     ))
 }
 

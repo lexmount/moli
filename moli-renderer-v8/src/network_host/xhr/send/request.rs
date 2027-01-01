@@ -27,8 +27,7 @@ pub(super) struct PreparedXhrSendRequest {
     pub(super) method: String,
     pub(super) request_headers: moli_fetch::RequestHeaders,
     pub(super) cors_preflight_request_headers: Vec<(String, String)>,
-    pub(super) send_body: Option<bytes::Bytes>,
-    pub(super) has_blob_upload: bool,
+    pub(super) send_body: Option<moli_fetch::RequestBody>,
     pub(super) credentials_mode: moli_fetch::RequestCredentialsMode,
     pub(super) use_cors_preflight: bool,
     pub(super) initiator_url: String,
@@ -41,15 +40,15 @@ impl PreparedXhrSendRequest {
         moli_fetch::Request::new_bytes(
             &self.method,
             self.resolved_url.as_str(),
-            self.send_body.clone(),
+            None,
             self.request_headers.clone(),
         )
         .expect("xhr request url was already resolved")
+        .with_body(self.send_body.clone())
         .with_fetch_referrer(self.referrer_source.as_ref().map_or("", url::Url::as_str))
         .expect("XHR referrer source is a captured Document URL")
         .with_initiator_url(&self.document_url)
         .with_subresource_request_metadata(moli_fetch::SubresourceRequestMetadata {
-            has_blob_upload: self.has_blob_upload,
             document_referrer_policy: self.document_referrer_policy.clone(),
             ..Default::default()
         })
@@ -140,7 +139,6 @@ pub(super) fn prepare_xhr_send_request<'s>(
         request_headers,
         cors_preflight_request_headers,
         send_body: prepared_body.body,
-        has_blob_upload: prepared_body.has_blob_upload,
         credentials_mode,
         use_cors_preflight: super::capture_xhr_upload_listener_flag(scope, xhr),
         initiator_url,
@@ -148,8 +146,7 @@ pub(super) fn prepare_xhr_send_request<'s>(
 }
 
 pub(crate) struct PreparedXhrSendBody {
-    pub(crate) has_blob_upload: bool,
-    pub(crate) body: Option<bytes::Bytes>,
+    pub(crate) body: Option<moli_fetch::RequestBody>,
     pub(crate) default_content_type: Option<String>,
     rewrite_content_type_charset: bool,
 }
@@ -195,18 +192,17 @@ impl<'s> ConvertedXhrSendBody<'s> {
                     moli_webapi::blob::blob_upload_from_instance(scope, instance)
                 {
                     return Ok(PreparedXhrSendBody {
-                        has_blob_upload: true,
-                        body: Some(crate::network_host::body::materialize_blob_for_upload(
-                            &data,
-                        )?),
+                        body: Some(moli_fetch::RequestBody::new(
+                            crate::network_host::body::materialize_blob_for_upload(&data)?,
+                            moli_fetch::UploadSource::ContainsBlob,
+                        )),
                         default_content_type: content_type,
                         rewrite_content_type_charset: false,
                     });
                 }
                 if let Some(body) = crate::network_host::body::object_body_init(scope, instance)? {
                     return Ok(PreparedXhrSendBody {
-                        has_blob_upload: body.source.has_blob_upload(),
-                        body: Some(body.source.into_buffered_bytes(scope)?),
+                        body: Some(body.source.into_request_body(scope)?),
                         default_content_type: body.content_type,
                         rewrite_content_type_charset: instance
                             .implements(scope, web_api_interfaces::URLSearchParams::DESCRIPTOR),
@@ -225,7 +221,6 @@ impl<'s> ConvertedXhrSendBody<'s> {
 impl PreparedXhrSendBody {
     pub(crate) fn empty() -> Self {
         Self {
-            has_blob_upload: false,
             body: None,
             default_content_type: None,
             rewrite_content_type_charset: false,
@@ -234,8 +229,7 @@ impl PreparedXhrSendBody {
 
     fn new(body: Vec<u8>, default_content_type: Option<String>) -> Self {
         Self {
-            has_blob_upload: false,
-            body: Some(body.into()),
+            body: Some(bytes::Bytes::from(body).into()),
             default_content_type,
             rewrite_content_type_charset: false,
         }
@@ -243,8 +237,7 @@ impl PreparedXhrSendBody {
 
     fn utf8_text(body: Vec<u8>, content_type: &str) -> Self {
         Self {
-            has_blob_upload: false,
-            body: Some(body.into()),
+            body: Some(bytes::Bytes::from(body).into()),
             default_content_type: Some(content_type.to_owned()),
             rewrite_content_type_charset: true,
         }

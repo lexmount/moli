@@ -557,13 +557,12 @@ async fn csp_report_fetch_pause_continue_preserves_service_worker_dispatch() {
         drain_service_worker_test_turn(&mut vm, &browser_context_runtime, &loader).await;
     };
     assert_eq!(paused_report.method, "POST");
-    assert_eq!(
-        paused_report.request_body,
-        paused_report
-            .request_body_bytes
-            .as_ref()
-            .map(|body| String::from_utf8_lossy(body).into_owned())
-    );
+    let body = paused_report
+        .request_body
+        .as_ref()
+        .expect("CSP report body");
+    assert!(!body.has_blob_upload());
+    assert!(body.text().contains("blocked-data"));
 
     let outcome = vm
         .continue_pending_subresource_fetch(

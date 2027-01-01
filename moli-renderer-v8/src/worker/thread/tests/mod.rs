@@ -952,7 +952,10 @@ fn pending_worker_fetch_continue(
         fetch_id,
         url: info.url.clone(),
         method: info.method.clone(),
-        body: info.request_body_bytes.clone(),
+        body: info
+            .request_body
+            .clone()
+            .map(moli_fetch::RequestBody::into_bytes),
         headers: info.request_headers.clone(),
         intercept_response,
         handle_auth_requests: false,
@@ -969,7 +972,10 @@ fn pending_worker_xhr_continue(
         xhr_id,
         url: info.url.clone(),
         method: info.method.clone(),
-        body: info.request_body_bytes.clone(),
+        body: info
+            .request_body
+            .clone()
+            .map(moli_fetch::RequestBody::into_bytes),
         headers: info.request_headers.clone(),
         intercept_response,
         handle_auth_requests: false,

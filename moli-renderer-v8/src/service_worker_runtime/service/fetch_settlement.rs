@@ -288,7 +288,6 @@ impl ServiceWorkerRuntimeService {
             job.request.url,
             job.request.method,
             job.request.request_headers.clone(),
-            request_body_text(&job.request.body),
         );
     }
 
@@ -414,7 +413,7 @@ impl ServiceWorkerRuntimeService {
                         request_url: job.request.url.clone(),
                         request_method: job.request.method.clone(),
                         request_headers: job.request.request_headers.clone(),
-                        request_body: request_body_text(&job.request.body),
+                        request_body: job.request.body.clone(),
                         body_source_id: started.body_source_id,
                         network_request_headers: None,
                         head: service_worker_fetch_stream_response_head(
@@ -683,7 +682,7 @@ impl ServiceWorkerRuntimeService {
                 request_url: job.request.url,
                 request_method: job.request.method,
                 request_headers: job.request.request_headers.clone(),
-                request_body: request_body_text(&job.request.body),
+                request_body: job.request.body.clone(),
                 response_status_text: Some(response.head.status_text),
                 skip_fetch_security_validation: true,
                 response_filter,
@@ -736,7 +735,7 @@ impl ServiceWorkerRuntimeService {
                 request_url: job.request.url,
                 request_method: job.request.method,
                 request_headers: job.request.request_headers.clone(),
-                request_body: request_body_text(&job.request.body),
+                request_body: job.request.body.clone(),
                 response_status_text: None,
                 skip_fetch_security_validation: false,
                 response_filter: None,
@@ -2171,7 +2170,6 @@ mod tests {
         assert_eq!(next_url, url("https://example.test/app/next"));
         assert_eq!(job.request.url, next_url);
         assert_eq!(job.request.method, "GET");
-        assert_eq!(request_body_text(&job.request.body), None);
         assert_eq!(job.request.body, None);
         assert_eq!(
             job.request.request_headers.clone(),

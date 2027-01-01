@@ -9,7 +9,7 @@ impl PendingSubresourceFetchState {
             &self.info.url,
             &self.info.method,
             self.info.request_headers.clone(),
-            self.info.request_body_bytes.clone(),
+            self.info.request_body.clone(),
         );
         overrides.apply(&mut request);
         self.update_request_snapshot(request);
@@ -62,7 +62,6 @@ impl ScriptVm {
         if let PendingSubresourceContinuation::CspReport { client_id } = pending.continuation
             && !self._context_host.borrow().network_offline()
         {
-            let request_body_bytes = pending.info.request_body_bytes.clone();
             let Some(continued) = self.continue_csp_report_via_service_worker(
                 pending,
                 client_id,
@@ -70,7 +69,6 @@ impl ScriptVm {
                 request_method.clone(),
                 request_headers.clone(),
                 request_body.clone(),
-                request_body_bytes,
             )?
             else {
                 return Ok(AsyncSubresourceCommandExecution::without_window_realm(
@@ -96,7 +94,7 @@ impl ScriptVm {
         request_url: Url,
         request_method: String,
         request_headers: moli_fetch::RequestHeaders,
-        request_body: Option<String>,
+        request_body: Option<moli_fetch::RequestBody>,
         intercept_response: bool,
         handle_auth_requests: bool,
     ) -> Result<AsyncSubresourceCommandExecution<PendingSubresourceContinueOutcome>> {
@@ -156,7 +154,7 @@ impl ScriptVm {
             &request_url,
             &request_method,
             request_headers.clone(),
-            pending.info.request_body_bytes.clone(),
+            pending.info.request_body.clone(),
         );
         let cancel_handle = moli_fetch::FetchCancelHandle::new();
         pending.load.attach_cancel_handle(cancel_handle.clone());
@@ -210,8 +208,7 @@ impl ScriptVm {
         request_url: Url,
         request_method: String,
         request_headers: moli_fetch::RequestHeaders,
-        request_body: Option<String>,
-        request_body_bytes: Option<bytes::Bytes>,
+        request_body: Option<moli_fetch::RequestBody>,
     ) -> Result<Option<PendingSubresourceFetchState>> {
         if self
             ._context_host
@@ -229,9 +226,10 @@ impl ScriptVm {
         let mut request = moli_fetch::Request::new_bytes(
             &request_method,
             request_url.as_str(),
-            request_body_bytes,
+            None,
             request_headers.clone(),
         )?
+        .with_body(request_body.clone())
         .with_initiator_url(&pending.info.document_url)
         .with_request_origin(pending.request_origin.clone())
         .with_resource_type(moli_fetch::RequestResourceType::CspReport)
@@ -394,9 +392,7 @@ impl ScriptVm {
             &request_url,
             &request_method,
             original_request_headers.clone(),
-            request_body
-                .as_ref()
-                .and_then(|_| pending_fetch.info.request_body_bytes.clone()),
+            request_body.clone(),
         );
         for redirect in &response.redirect_chain {
             request.apply_redirect_status(redirect.status);
@@ -511,7 +507,6 @@ impl ScriptVm {
                 method: request_method.clone(),
                 headers: request_headers.clone(),
                 body: request_body.clone(),
-                body_bytes: pending.info.request_body_bytes.clone(),
                 load_metadata: pending
                     .info
                     .load_metadata_after_redirects(&response.redirect_chain),

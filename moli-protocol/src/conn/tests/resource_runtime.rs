@@ -126,7 +126,6 @@ async fn buffered_navigation_for_inactive_session_retains_its_target_engine() {
         requested_url: requested_url.clone(),
         request_method: "GET".to_owned(),
         request_body: None,
-        request_body_bytes: None,
         request_headers: Vec::new().into(),
         request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
         timestamp: 0.0,

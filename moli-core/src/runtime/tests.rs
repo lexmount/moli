@@ -2290,8 +2290,10 @@ async fn navigation_engine_service_worker_multipart_redirect_preserves_protocol_
                     moli_fetch::LocalFileNavigationAccess::Denied,
                     "POST",
                     &format!("{base_url}{upload_path}"),
-                    Some(body.clone()),
-                    Some(body_text.clone()),
+                    Some(
+                        moli_fetch::RequestBody::from(body.clone())
+                            .with_text(Some(body_text.clone())),
+                    ),
                     vec![(
                         "Content-Type".to_owned(),
                         "multipart/form-data; boundary=upload".to_owned(),
@@ -2322,7 +2324,7 @@ async fn navigation_engine_service_worker_multipart_redirect_preserves_protocol_
                 .as_ref()
                 .context("Service Worker navigation must retain its redirected request")?;
             assert_eq!(dispatched.method, "POST");
-            assert_eq!(dispatched.body.as_ref(), Some(&body));
+            assert_eq!(dispatched.body.as_ref().unwrap().bytes(), &body);
             assert_eq!(dispatched.body_text().as_deref(), Some(body_text.as_ref()));
 
             let observed = requests.lock().await;

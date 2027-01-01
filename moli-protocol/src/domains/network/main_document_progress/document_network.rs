@@ -11,8 +11,6 @@ use moli_fetch::{
 };
 use url::Url;
 
-use crate::automation::NetworkRequestBody;
-
 use super::{
     MainDocumentNavigationProgressEvent, MainDocumentProgressEventTarget,
     MainDocumentRedirectResponse, request_extra_info_event,
@@ -265,10 +263,7 @@ pub(super) fn document_hop_progress_events(
                 target: target.clone(),
                 url: redirect.to_url.clone(),
                 method: request.method.clone(),
-                request_body: NetworkRequestBody::from_parts(
-                    request.body_text().as_deref(),
-                    request.body.as_ref(),
-                ),
+                request_body: request.body.clone(),
                 request_headers: request.headers.clone(),
                 load_metadata: request.load_metadata,
                 request_initiator_type: SubresourceRequestInitiatorType::Other,

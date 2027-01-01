@@ -435,7 +435,7 @@ fn network_request_event_cdp_params(event: &NetworkRequestEvent, method: &str) -
                 "hasUserGesture": false,
             });
             if let Some(request_body) = event.request_body.as_ref() {
-                params["request"]["postData"] = json!(request_body.text);
+                params["request"]["postData"] = Value::String(request_body.text().into_owned());
             }
             if let Some(redirect_response) = event.redirect_response.as_ref() {
                 params["redirectResponse"] = network_redirect_response_cdp_value(redirect_response);

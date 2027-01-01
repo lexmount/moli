@@ -157,9 +157,8 @@ pub(crate) struct RequestInputSnapshot {
     pub keepalive: bool,
     pub priority: Option<FetchPriorityHint>,
     pub duplex: String,
-    pub body: Option<bytes::Bytes>,
+    pub body: Option<moli_fetch::RequestBody>,
     pub body_unusable: bool,
-    pub has_blob_upload: bool,
     pub headers: Vec<(String, String)>,
     pub signal: Option<v8::Global<v8::Object>>,
 }
@@ -181,7 +180,6 @@ impl RequestInputSnapshot {
             duplex: "half".to_owned(),
             body: None,
             body_unusable: false,
-            has_blob_upload: false,
             headers: Vec::new(),
             signal: None,
         }
@@ -252,7 +250,7 @@ fn legacy_request_snapshot<'s>(
     }
     request.body = try_network_body_bytes_from_object(scope, object)
         .map_err(|_| webidl::WebIdlError::custom_message("Failed to materialize request body"))?
-        .map(bytes::Bytes::from);
+        .map(|bytes| moli_fetch::RequestBody::from(bytes::Bytes::from(bytes)));
     request.headers = webidl::property_result(
         scope,
         object,
@@ -326,7 +324,6 @@ fn request_input_snapshot_from_private_slots<'s>(
         // when it actually inherits the body.
         body: None,
         body_unusable,
-        has_blob_upload: false,
         headers,
         signal,
     })

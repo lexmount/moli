@@ -152,7 +152,6 @@ impl PreparedSubresourceFetch {
             method: "GET".to_owned(),
             request_headers: Default::default(),
             request_body: None,
-            request_body_bytes: None,
             resource_type: options.resource_type,
             request_cookie_report,
         };
@@ -260,10 +259,7 @@ impl SubresourceRequestDispatch {
         let request_url = request.url.clone();
         let request_method = request.method.clone();
         let request_headers = request.request_headers.clone();
-        let request_body = request
-            .body
-            .as_ref()
-            .map(|body| String::from_utf8_lossy(body).into_owned());
+        let request_body = request.body.clone();
         // Use the initiating client's identity and frozen loader, including its
         // bypass setting, rather than looking up the currently installed Page.
         let browser_context_runtime = host.browser_context_runtime();
@@ -327,7 +323,6 @@ impl SubresourceRequestDispatch {
             request_url,
             request_method,
             request_headers,
-            request_body,
         );
     }
 }

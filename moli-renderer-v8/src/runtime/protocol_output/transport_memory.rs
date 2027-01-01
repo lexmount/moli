@@ -492,7 +492,7 @@ fn service_worker_event_transport_charge_bytes(
                 diagnostic
                     .request_body
                     .as_ref()
-                    .map(bytes::Bytes::len)
+                    .map(moli_fetch::RequestBody::retained_bytes)
                     .unwrap_or(0),
             );
             match &diagnostic.result {

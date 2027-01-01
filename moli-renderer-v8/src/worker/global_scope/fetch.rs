@@ -50,8 +50,7 @@ pub(in crate::worker) fn record_worker_subresource_failure(
     url: Url,
     method: String,
     request_headers: moli_fetch::RequestHeaders,
-    request_body: Option<bytes::Bytes>,
-    has_blob_upload: bool,
+    request_body: Option<moli_fetch::RequestBody>,
     resource_type: SubresourceResourceType,
     error_text: String,
 ) {
@@ -63,7 +62,7 @@ pub(in crate::worker) fn record_worker_subresource_failure(
         method,
         request_headers,
         request_body,
-        crate::network_host::upload_metadata(has_blob_upload),
+        None,
         resource_type,
         error_text,
     );
@@ -76,7 +75,7 @@ pub(in crate::worker) fn record_worker_subresource_failure_with_handle(
     url: Url,
     method: String,
     request_headers: moli_fetch::RequestHeaders,
-    request_body_bytes: Option<bytes::Bytes>,
+    request_body: Option<moli_fetch::RequestBody>,
     load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     resource_type: SubresourceResourceType,
     error_text: String,
@@ -87,12 +86,11 @@ pub(in crate::worker) fn record_worker_subresource_failure_with_handle(
         url,
         method,
         request_headers,
-        request_body_text(&request_body_bytes),
+        request_body,
         resource_type,
         error_text,
     )
-    .with_load_metadata(load_metadata)
-    .with_request_body_bytes(request_body_bytes);
+    .with_load_metadata(load_metadata);
     if let Some(handle) = request_handle {
         record = record.with_request_handle(handle);
     }
@@ -543,11 +541,6 @@ fn worker_websocket_frame_opcode(opcode: moli_websocket::FrameOpcode) -> WebSock
     }
 }
 
-pub(in crate::worker) fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
-    body.as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
-}
-
 pub(in crate::worker) fn make_rejected_promise<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     message: &str,
@@ -579,7 +572,7 @@ pub(in crate::worker) fn make_rejected_promise_with_value<'s>(
 pub(in crate::worker) struct ResolvedWorkerFetchInput<'s> {
     resolved_url: Url,
     method: String,
-    body: Option<bytes::Bytes>,
+    body: Option<moli_fetch::RequestBody>,
     headers: Vec<(String, String)>,
     request_mode: moli_fetch::RequestMode,
     credentials_mode: RequestCredentialsMode,
@@ -628,7 +621,6 @@ pub(in crate::worker) fn resolve_worker_fetch_input<'s>(
         redirect_mode: request.redirect,
         priority: request.priority,
         metadata: ServiceWorkerFetchRequestMetadata {
-            has_blob_upload: request.has_blob_upload,
             cache,
             referrer: request.referrer,
             referrer_policy: request.referrer_policy,
@@ -720,7 +712,6 @@ pub(super) fn start_worker_resource_fetch<'s>(
         metadata: request_metadata,
         signal,
     } = input;
-    let has_blob_upload = request_metadata.has_blob_upload;
     let request_headers = combined_headers_entries(&request_headers);
     let headers = merge_worker_request_headers(
         &extra_http_headers,
@@ -763,7 +754,6 @@ pub(super) fn start_worker_resource_fetch<'s>(
             method,
             headers,
             body,
-            has_blob_upload,
             kind.resource_type(),
             message.clone(),
         );
@@ -779,7 +769,6 @@ pub(super) fn start_worker_resource_fetch<'s>(
             method,
             headers,
             body,
-            has_blob_upload,
             kind.resource_type(),
             message.clone(),
         );
@@ -795,7 +784,6 @@ pub(super) fn start_worker_resource_fetch<'s>(
             method,
             headers,
             body,
-            has_blob_upload,
             kind.resource_type(),
             message.clone(),
         );
@@ -818,7 +806,6 @@ pub(super) fn start_worker_resource_fetch<'s>(
             method,
             headers,
             body,
-            has_blob_upload,
             kind.resource_type(),
             message.clone(),
         );
@@ -839,7 +826,6 @@ pub(super) fn start_worker_resource_fetch<'s>(
             method,
             headers,
             body,
-            has_blob_upload,
             kind.resource_type(),
             message.clone(),
         );
@@ -863,7 +849,8 @@ pub(super) fn start_worker_resource_fetch<'s>(
     {
         let metadata =
             worker_fetch_script_metadata(state.borrow().referrer_policy.clone(), &request_metadata);
-        let request = Request::new_browser(&method, resolved_url, body, headers, request_origin)
+        let request = Request::new_browser(&method, resolved_url, None, headers, request_origin)
+            .with_body(body)
             .with_initiator_url(&document_url)
             .with_request_mode(request_mode)
             .with_credentials_mode(credentials_mode)
@@ -893,7 +880,7 @@ pub(super) fn start_worker_resource_fetch<'s>(
             scope,
             &state,
             native_load::NativeWorkerFetchRequest {
-                request: request.with_blob_upload(has_blob_upload),
+                request,
                 kind,
                 font_face,
             },

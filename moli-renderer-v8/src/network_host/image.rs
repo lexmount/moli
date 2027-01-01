@@ -280,7 +280,6 @@ pub(crate) fn start_image_element_resource_fetch(
         method: "GET".to_owned(),
         request_headers: request_headers.clone(),
         request_body: None,
-        request_body_bytes: None,
         resource_type: SubresourceResourceType::Image,
         request_cookie_report: request_cookie_report.clone(),
     };
@@ -440,7 +439,6 @@ pub(crate) fn start_image_element_resource_fetch(
         request_url,
         "GET".to_owned(),
         Default::default(),
-        None,
     );
     Ok(ImageElementResourceFetchStart::Pending)
 }

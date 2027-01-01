@@ -374,5 +374,4 @@ fn failure_record(
         error,
     )
     .with_request_handle(info.network_request_handle.expect("native Fetch identity"))
-    .with_request_body_bytes(info.request_body_bytes.clone())
 }

@@ -1399,6 +1399,14 @@ impl TargetRuntimeSlot {
         self.sync_network_subscription();
     }
 
+    pub(crate) fn post_data_limits(&self) -> &crate::domains::network::PostDataLimits {
+        &self.network_agent.post_data_limits
+    }
+
+    pub(crate) fn set_post_data_limit(&mut self, session: Option<&str>, limit: Option<usize>) {
+        self.network_agent.post_data_limits.set(session, limit);
+    }
+
     pub(crate) fn set_response_body_limits(
         &mut self,
         session_id: Option<&str>,
