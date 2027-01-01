@@ -3023,3 +3023,28 @@ fn select_and_options_share_selected_index_and_live_selected_options() {
         .unwrap();
     assert_eq!(result, "b|true|-1|0|true|1");
 }
+
+#[test]
+fn text_input_type_change_keeps_the_focused_range() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms.test/",
+        r#"<!doctype html><body><input value="abcde">"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.querySelector('input');
+  input.focus();
+  input.setSelectionRange(1, 4, 'backward');
+  input.type = 'search';
+  const states = [document.activeElement === input, input.selectionStart,
+                  input.selectionEnd, input.selectionDirection];
+  input.type = 'number';
+  return [...states, input.selectionStart === null].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|1|4|backward|true");
+}
