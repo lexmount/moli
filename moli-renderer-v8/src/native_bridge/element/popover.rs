@@ -20,8 +20,7 @@ use super::focus::is_disabled_form_control;
 use super::focus::{is_focusable, run_popover_focusing_steps, update_focus};
 #[cfg(feature = "devtools")]
 use super::forms::{
-    form_associated_form_owner, is_valid_submit_button, normalized_button_command,
-    popover_command_action,
+    form_associated_form_owner, is_valid_submit_button, normalized_command, popover_command_action,
 };
 use super::toggle_event::{
     construct_toggle_event_with_source, queue_element_toggle_event, toggle_event_source,
@@ -1016,26 +1015,29 @@ fn popover_light_dismiss_invoker_target(
 ) -> Option<DomHandle> {
     let element = runtime.dom_host().element(handle)?;
     let button = element.is_html_button();
+    let menu_item = element.is_html_element("menuitem")
+        && runtime.dom_host().dom().menu_item_owner(handle).is_some();
     let button_input = element.is_html_input()
         && matches!(
             element.input_type(),
             InputType::Button | InputType::Submit | InputType::Reset | InputType::Image
         );
-    if !(button || button_input) || is_disabled_form_control(runtime, handle) {
+    if !(button || button_input || menu_item) || is_disabled_form_control(runtime, handle) {
         return None;
     }
     let form_owner = form_associated_form_owner(runtime, handle);
-    if button
+    if (button || menu_item)
         && let Some(target) =
             resolved_reflected_element_attribute_handle(runtime, handle, "commandfor")
     {
         if form_owner.is_some() && element.button_type_state() != ButtonTypeState::Button {
             return None;
         }
-        let command = normalized_button_command(runtime, handle);
-        return popover_command_action(&command).map(|_| target);
+        let command = normalized_command(runtime, handle);
+        popover_command_action(&command, runtime.dom_host().element(target)?, menu_item)?;
+        return Some(target);
     }
-    if form_owner.is_some() && is_valid_submit_button(runtime, handle) {
+    if menu_item || (form_owner.is_some() && is_valid_submit_button(runtime, handle)) {
         return None;
     }
     resolved_reflected_element_attribute_handle(runtime, handle, "popovertarget")
@@ -1234,21 +1236,13 @@ pub(crate) fn perform_popover_invoker_default_action(
     true
 }
 
-pub(super) fn dismiss_menu_for_checked_item(
+pub(super) fn dismiss_menu_after_selection(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    item: DomHandle,
+    menu: DomHandle,
 ) {
     let runtime = unsafe { &*runtime_ptr };
-    let dom = runtime.dom_host();
-    let menu = std::iter::successors(dom.parent_node(item), |&parent| dom.parent_node(parent))
-        .find(|&parent| {
-            dom.is_html_element_named(parent, "menulist")
-                || dom.is_html_element_named(parent, "menubar")
-        });
-    if let Some(menu) = menu
-        && dom.is_html_element_named(menu, "menulist")
-        && popover_is_open(runtime, menu)
+    if runtime.dom_host().is_html_element_named(menu, "menulist") && popover_is_open(runtime, menu)
     {
         let _ = hide_popover(scope, runtime_ptr, menu, None, HidePopover::DIRECT);
     }

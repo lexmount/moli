@@ -33,8 +33,7 @@ use super::super::details_dialog::run_dialog_command_steps;
 use super::super::focus::{element_focus_target, focus_navigation_target};
 use super::super::forms::{
     apply_input_step, dispatch_form_reset_event, is_details_command, is_dialog_command,
-    normalized_button_command, number_step_direction, popover_command_action,
-    reset_form_default_action,
+    normalized_command, number_step_direction, popover_command_action, reset_form_default_action,
 };
 use super::super::media::MediaCommand;
 use super::super::url_attributes::parsed_hyperlink_url;
@@ -858,6 +857,8 @@ impl ClickActivation {
             } else if (element.is_html_input() && element.input_type() != InputType::Hidden)
                 || element.is_html_button()
                 || element.is_checkable_menu_item()
+                || (element.is_html_element("menuitem")
+                    && runtime.dom_host().dom().menu_item_owner(handle).is_some())
                 || element.is_html_element("summary")
                 || extra_element(handle, element)
             {
@@ -1535,10 +1536,12 @@ fn perform_element_click_default_action(
             crate::page_task_queue::RendererPageUserInteractionEventKind::MenuItemChecked,
             handle,
         );
-        super::super::popover::dismiss_menu_for_checked_item(scope, runtime_ptr, handle);
+        if let Some(menu) = runtime.dom_host().dom().menu_item_owner(handle) {
+            super::super::popover::dismiss_menu_after_selection(scope, runtime_ptr, menu);
+        }
         return true;
     }
-    if !perform_button_command_default_action(scope, runtime_ptr, handle)
+    if !perform_command_default_action(scope, runtime_ptr, handle)
         && (runtime.dom_host().is_html_element_named(handle, "button")
             || is_button_input(runtime, handle)
             || is_valid_submit_button(runtime, handle)
@@ -1638,7 +1641,7 @@ fn element_is_anchor_with_href(runtime: &PageScriptHost, handle: DomHandle) -> b
         .is_some()
 }
 
-fn perform_button_command_default_action(
+fn perform_command_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
@@ -1652,12 +1655,13 @@ fn perform_button_command_default_action(
         Popover(&'static str),
     }
 
-    let (command, target, action, event_source) = {
+    let (command, target, action, event_source, menu) = {
         let runtime = unsafe { &*runtime_ptr };
-        if !runtime.dom_host().is_html_element_named(handle, "button") {
+        let menu = runtime.dom_host().dom().menu_item_owner(handle);
+        if menu.is_none() && !runtime.dom_host().is_html_element_named(handle, "button") {
             return false;
         }
-        let command = normalized_button_command(runtime, handle);
+        let command = normalized_command(runtime, handle);
         if command.is_empty() {
             return false;
         }
@@ -1683,15 +1687,15 @@ fn perform_button_command_default_action(
             && let Some(direction) = number_step_direction(&command)
         {
             Action::NumberStep(direction)
-        } else if let Some(action) = popover_command_action(&command)
-            && target_element.namespace() == "http://www.w3.org/1999/xhtml"
+        } else if let Some(action) =
+            popover_command_action(&command, target_element, menu.is_some())
         {
             Action::Popover(action)
         } else {
             return false;
         };
         let event_source = runtime.dom_host().retarget(handle, Some(target));
-        (command, target, action, event_source)
+        (command, target, action, event_source, menu)
     };
     let Some(source) = node_wrapper_from_handle(scope, event_source) else {
         return false;
@@ -1702,6 +1706,11 @@ fn perform_button_command_default_action(
     let outcome = dispatch_public_event(scope, runtime_ptr, target, event);
     if !outcome.allows_default() {
         return true;
+    }
+    // Close the originating menu before showing a new popover. A command
+    // listener can move the item, and closing can disconnect the target.
+    if let Some(menu) = menu {
+        super::super::popover::dismiss_menu_after_selection(scope, runtime_ptr, menu);
     }
     let runtime = unsafe { &*runtime_ptr };
     if !runtime.dom_host().is_connected(target) {

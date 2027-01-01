@@ -1101,7 +1101,20 @@ pub(in crate::native_bridge) fn button_command_for_element_getter_function<'s>(
 
 pub(in crate::native_bridge::element) fn popover_command_action(
     command: &str,
+    target: &Element,
+    from_menu_item: bool,
 ) -> Option<&'static str> {
+    // A submenu invoker must keep its parent open. It does not follow the
+    // selection and dismissal steps for a leaf command.
+    if target.namespace() != "http://www.w3.org/1999/xhtml"
+        || (from_menu_item && target.is_html_element("menulist"))
+    {
+        return None;
+    }
+    popover_command_keyword(command)
+}
+
+fn popover_command_keyword(command: &str) -> Option<&'static str> {
     match command {
         "toggle-popover" | "toggle-menu" => Some("toggle"),
         "show-popover" | "show-menu" => Some("show"),
@@ -1128,7 +1141,7 @@ pub(in crate::native_bridge::element) fn number_step_direction(
     }
 }
 
-pub(in crate::native_bridge::element) fn normalized_button_command(
+pub(in crate::native_bridge::element) fn normalized_command(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> String {
@@ -1139,7 +1152,7 @@ pub(in crate::native_bridge::element) fn normalized_button_command(
         return value;
     }
     value.make_ascii_lowercase();
-    if popover_command_action(&value).is_some()
+    if popover_command_keyword(&value).is_some()
         || is_dialog_command(&value)
         || is_details_command(&value)
         || number_step_direction(&value).is_some()
@@ -1159,7 +1172,7 @@ pub(in crate::native_bridge) fn button_command_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let command = normalized_button_command(unsafe { &*runtime_ptr }, handle);
+    let command = normalized_command(unsafe { &*runtime_ptr }, handle);
     let Some(command) = v8_string(scope, &command) else {
         rv.set_empty_string();
         return;

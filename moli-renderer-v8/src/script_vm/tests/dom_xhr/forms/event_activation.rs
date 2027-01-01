@@ -881,6 +881,85 @@ fn dispatched_bubbling_child_click_uses_ancestor_button_activation_behavior() {
 }
 
 #[test]
+fn menu_item_commands_respect_disabled_state_and_cancellation() {
+    let mut vm = new_parsed_test_vm(
+        "https://menu-command.test/",
+        r#"<!doctype html><menulist id="list">
+          <fieldset id="group" disabled>
+            <menuitem id="item" command="SHOW-POPOVER" commandfor="panel">
+              <span id="label">Open</span>
+            </menuitem>
+          </fieldset>
+        </menulist><div id="panel" popover></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const seen = [];
+          panel.addEventListener('command', e => seen.push([e.command, e.source === item]));
+          list.showPopover();
+          item.click();
+          label.click();
+          group.disabled = false;
+          item.setAttribute('disabled', '');
+          item.click();
+          item.removeAttribute('disabled');
+          item.addEventListener('click', e => e.preventDefault(), {once:true});
+          item.click();
+          if (seen.length || !list.matches(':popover-open')) return 'blocked';
+          panel.addEventListener('command', e => e.preventDefault(), {once:true});
+          item.click();
+          if (panel.matches(':popover-open') || !list.matches(':popover-open')) return 'canceled';
+          label.click();
+          if (!panel.matches(':popover-open') || list.matches(':popover-open')) return 'selection';
+          return JSON.stringify(seen);
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"[["show-popover",true],["show-popover",true]]"#);
+}
+
+#[test]
+fn menu_item_commands_use_the_live_target_and_the_original_menu() {
+    let mut vm = new_parsed_test_vm(
+        "https://menu-command.test/",
+        r#"<!doctype html><menulist id="list">
+          <menuitem id="item" command="--unused" commandfor="other">Run</menuitem>
+        </menulist><menubar id="bar"></menubar><menu id="legacy"></menu>
+        <div id="other"></div><div id="receiver"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const seen = [];
+          for (const target of [other, receiver]) {
+            target.addEventListener('command', e => {
+              seen.push(target.id + '/' + e.command);
+              bar.append(item);
+            });
+          }
+          list.showPopover();
+          item.addEventListener('click', () => {
+            item.setAttribute('commandfor', 'receiver');
+            item.setAttribute('command', '--KeepCase');
+          }, {once:true});
+          item.click();
+          if (list.matches(':popover-open')) return 'old menu still open';
+          item.click();
+          legacy.append(item);
+          item.click();
+          return seen.join('|');
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "receiver/--KeepCase|receiver/--KeepCase");
+}
+
+#[test]
 fn menu_item_disabled_state_follows_its_owner_and_the_first_legend() {
     let mut vm = new_parsed_test_vm(
         "https://menu.test/",
