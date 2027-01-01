@@ -2976,3 +2976,24 @@ fn select_and_set_selection_range_keep_utf16_indices() {
         .unwrap();
     assert_eq!(result, "0,4|1,3,backward|4,4");
 }
+
+#[test]
+fn select_value_chooses_only_the_first_of_duplicate_option_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms.test/",
+        r#"<!doctype html><body><select multiple><option value="🍐">a</option><option value="🍐" selected>b</option></select>"#,
+    );
+    let result = vm.eval(
+        r#"
+(() => {
+  const select = document.querySelector('select');
+  const [first, second] = select.options;
+  select.value = '🍐';
+  const chosen = [select.selectedIndex, first.selected, second.selected, select.selectedOptions.length];
+  select.value = 'absent';
+  return [...chosen, select.selectedIndex, select.selectedOptions.length].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "0|true|false|1|-1|0");
+}
