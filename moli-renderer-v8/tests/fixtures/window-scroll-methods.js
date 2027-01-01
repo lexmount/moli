@@ -151,6 +151,22 @@ globalThis.windowScrollCase = (() => {
           equal(position(window), callerAfterRemoval, method + ' removed receiver does not scroll caller');
         }
       }
+      for (const method of ['scroll', 'scrollTo', 'scrollBy', 'scrollIntoView']) {
+        for (const [callee, owner] of [[window, child], [child, window]]) {
+          const fn = callee.Element.prototype[method];
+          const receiver = owner.document.createElement('div');
+          const promise = fn.call(receiver, {behavior: 'instant'});
+          equal(Object.getPrototypeOf(promise) === owner.Promise.prototype, true, method + ' element Promise realm');
+          const result = await promise;
+          equal(Object.getPrototypeOf(result) === owner.Object.prototype, true, method + ' element result realm');
+          equal(result, {interrupted: false}, method + ' borrowed element result');
+          let reads = 0;
+          const failure = fn.call({}, {get behavior() { ++reads; return 'auto'; }});
+          equal(Object.getPrototypeOf(failure) === callee.Promise.prototype, true, method + ' rejection realm');
+          equal((await caught(() => failure)) instanceof callee.TypeError && reads === 0, true,
+            method + ' rejects invalid receiver before conversion');
+        }
+      }
       return {checks, failures};
     },
     close() {
