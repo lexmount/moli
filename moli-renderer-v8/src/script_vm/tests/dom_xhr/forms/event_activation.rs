@@ -1095,3 +1095,31 @@ fn nested_auto_popovers_remain_open_until_an_unrelated_popover_shows() {
         .unwrap();
     assert_eq!(result, "true,true,false|false,false,true");
 }
+
+#[test]
+fn detaching_a_popover_in_beforetoggle_leaves_it_closed_on_reinsertion() {
+    let mut vm = new_parsed_test_vm(
+        "https://popover.test/",
+        "<!doctype html><body><div popover></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const popover = document.querySelector('div');
+  popover.showPopover();
+  let closing = 0;
+  popover.addEventListener('beforetoggle', e => {
+    if (e.newState === 'closed') { closing++; popover.remove(); }
+  }, {once: true});
+  popover.hidePopover();
+  document.body.append(popover);
+  const closed = popover.matches(':popover-open');
+  popover.showPopover();
+  return [closing, closed, popover.matches(':popover-open')].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "1|false|true");
+}
