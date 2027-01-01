@@ -1093,12 +1093,20 @@ fn spawn_nested_worker_from_loaded_script(
     } else {
         options
     };
-    let options =
+    let mut options =
         if let Some(client_id) = reserved_client.as_ref().and_then(|client| client.client_id) {
             options.with_reserved_service_worker_client_id(client_id)
         } else {
             options
         };
+    if options.script_kind == WorkerScriptKind::Module {
+        let creator = nested_context.wake_tx.clone();
+        options.outside_module_timing = Some(Box::new(move |entry| {
+            let _ = creator.send(crate::worker::WorkerMessage::NestedWorkerModuleTiming(
+                entry,
+            ));
+        }));
+    }
     let mut worker_handle = spawn_worker_with_options(options);
     if let Some(client) = reserved_client.as_mut() {
         client.client_id = None;

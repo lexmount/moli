@@ -251,6 +251,8 @@ pub(crate) enum WorkerMessage {
     },
     /// Finish a nested main-script fetch on its creator's event loop.
     NestedWorkerScriptLoaded(Box<crate::context_bootstrap::NestedWorkerScriptLoadCompletion>),
+    /// A static module dependency fetched using this worker's outside settings.
+    NestedWorkerModuleTiming(Box<crate::context_bootstrap::ResourcePerformanceEntry>),
     #[cfg(feature = "devtools")]
     /// Owner-thread dispatch or fallback for one queued Inspector task.
     RunInspectorTask(WorkerInspectorTaskMode),

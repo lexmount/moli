@@ -86,6 +86,7 @@ pub(super) struct WorkerModuleGraphFetchCompletion {
     key: WorkerModuleKey,
     fetch_id: WorkerModuleGraphFetchId,
     result: Result<WorkerModuleFetchedSource, module_tree::ModuleLoadError>,
+    pub(super) timing: Option<Box<crate::context_bootstrap::ResourcePerformanceEntry>>,
 }
 
 /// Module CSP reports are independent networking tasks and can arrive before a response.
@@ -100,9 +101,25 @@ impl WorkerModuleGraphFetchEvent {
         key: WorkerModuleKey,
         result: Result<WorkerModuleFetchedSource, String>,
     ) -> Self {
-        Self::Complete(Box::new(WorkerModuleGraphFetchCompletion::new(
-            fetch_id, key, result,
-        )))
+        Self::completed_with_timing(fetch_id, key, result, None)
+    }
+
+    pub(super) fn completed_with_timing(
+        fetch_id: WorkerModuleGraphFetchId,
+        key: WorkerModuleKey,
+        result: Result<WorkerModuleFetchedSource, String>,
+        timing: Option<Box<crate::context_bootstrap::ResourcePerformanceEntry>>,
+    ) -> Self {
+        let result = result.map_err(|message| {
+            module_tree::ModuleLoadError::new(module_tree::ModuleLoadStage::Fetch, message)
+                .with_key(tree::tree_key(&key))
+        });
+        Self::Complete(Box::new(WorkerModuleGraphFetchCompletion {
+            key,
+            fetch_id,
+            result,
+            timing,
+        }))
     }
 }
 
@@ -228,22 +245,6 @@ impl From<Box<WorkerBootstrapError>> for WorkerDynamicModuleImportError {
 }
 
 impl WorkerModuleGraphFetchCompletion {
-    pub(super) fn new(
-        fetch_id: WorkerModuleGraphFetchId,
-        key: WorkerModuleKey,
-        result: Result<WorkerModuleFetchedSource, String>,
-    ) -> Self {
-        let result = result.map_err(|message| {
-            module_tree::ModuleLoadError::new(module_tree::ModuleLoadStage::Fetch, message)
-                .with_key(tree::tree_key(&key))
-        });
-        Self {
-            key,
-            fetch_id,
-            result,
-        }
-    }
-
     pub(super) fn fetch_id(&self) -> WorkerModuleGraphFetchId {
         self.fetch_id
     }
@@ -920,6 +921,7 @@ pub(super) fn take_worker_module_graph_fetches(
 
 pub(super) struct WorkerModuleGraphFetchOutcome {
     pub(super) bootstrap_client: bool,
+    pub(super) uses_outside_settings: bool,
 }
 
 pub(super) fn complete_worker_module_graph_fetch(
@@ -953,7 +955,12 @@ pub(super) fn complete_worker_module_graph_fetch(
             result: result.clone(),
         });
     }
-    Some(WorkerModuleGraphFetchOutcome { bootstrap_client })
+    Some(WorkerModuleGraphFetchOutcome {
+        bootstrap_client,
+        // A later client joining this fetch does not change its timing owner.
+        uses_outside_settings: request.csp_source()
+            == WorkerModuleGraphFetchCspSource::StaticModuleGraph,
+    })
 }
 
 pub(super) fn resume_worker_module_trees(

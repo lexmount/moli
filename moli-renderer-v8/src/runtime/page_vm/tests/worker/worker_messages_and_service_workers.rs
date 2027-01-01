@@ -47,6 +47,133 @@ async fn worker_post_message_flows_through_page_client_event_source() {
 }
 
 #[tokio::test]
+async fn module_worker_imports_report_once_to_the_fetching_settings_object() {
+    run_page_vm_async_test(async move {
+        let worker = r#"
+            import './static.js';
+            await Promise.all([import('./dynamic.js'), import('./dynamic.js')]);
+            await import('./static.js');
+            await import('./missing.js').catch(() => {});
+            postMessage(performance.getEntriesByType('resource').map(e =>
+                [new URL(e.name).pathname, e.initiatorType, e.initiatorUrl, e.responseStatus]
+            ).sort());
+        "#;
+        let scripts = [
+            ("/worker.js", worker),
+            ("/static.js", "import './static-child.js';"),
+            ("/static-child.js", "export default 1;"),
+            ("/dynamic.js", "import './dynamic-child.js';"),
+            ("/dynamic-child.js", "export default 2;"),
+        ];
+        let mut responses = Vec::from(scripts.map(|(path, body)| {
+            (path, "HTTP/1.1 200 OK", body.to_owned(), Duration::ZERO)
+        }));
+        responses.push(("/missing.js", "HTTP/1.1 404 Not Found", String::new(), Duration::ZERO));
+        let (base, server) = spawn_path_response_http_server(responses).await;
+        let mut page_vm = test_page_vm_with_document_url(Url::parse(&format!("{base}/page.html")).unwrap());
+        let local_executor = page_vm.local_executor.clone();
+        local_executor.run(async move {
+            page_vm.vm_mut().eval(r#"
+                globalThis.worker = new Worker('/worker.js', {type: 'module'});
+                worker.onmessage = e => globalThis.inside = e.data;
+                worker.onerror = () => globalThis.inside = 'error';
+            "#)?;
+            drive_window_message_until(
+                &mut page_vm,
+                "String(!!globalThis.inside && performance.getEntriesByType('resource').length >= 3)",
+                "module worker and its static imports should finish",
+            ).await?;
+            let worker_url = format!("{base}/worker.js");
+            assert_eq!(
+                page_vm.vm_mut().eval("JSON.stringify(inside)")?,
+                serde_json::json!([
+                    ["/dynamic-child.js", "script", format!("{base}/dynamic.js"), 200],
+                    ["/dynamic.js", "script", worker_url, 200],
+                    ["/missing.js", "script", worker_url, 404],
+                ]).to_string(),
+            );
+            assert_eq!(
+                page_vm.vm_mut().eval(r#"
+                    JSON.stringify(performance.getEntriesByType('resource')
+                        .filter(e => !e.name.endsWith('/worker.js'))
+                        .map(e => [new URL(e.name).pathname, e.initiatorType, e.initiatorUrl])
+                        .sort())
+                "#)?,
+                serde_json::json!([
+                    ["/static-child.js", "script", format!("{base}/static.js")],
+                    ["/static.js", "script", worker_url],
+                ]).to_string(),
+            );
+            anyhow::Ok(())
+        }).await.expect("module worker timing");
+        server.await.unwrap();
+    }).await;
+}
+
+#[tokio::test]
+async fn nested_module_worker_reports_static_imports_to_its_parent_worker() {
+    run_page_vm_async_test(async move {
+        let parent = r#"
+            const child = new Worker('child.js', {type: 'module'});
+            child.onmessage = () => postMessage(performance.getEntriesByType('resource')
+                .map(e => [new URL(e.name).pathname, e.initiatorUrl]).sort());
+        "#;
+        let (base, server) = spawn_path_response_http_server(vec![
+            (
+                "/parent.js",
+                "HTTP/1.1 200 OK",
+                parent.to_owned(),
+                Duration::ZERO,
+            ),
+            (
+                "/child.js",
+                "HTTP/1.1 200 OK",
+                "import './dep.js'; postMessage('ready');".to_owned(),
+                Duration::ZERO,
+            ),
+            (
+                "/dep.js",
+                "HTTP/1.1 200 OK",
+                "export default 1;".to_owned(),
+                Duration::ZERO,
+            ),
+        ])
+        .await;
+        let mut page_vm =
+            test_page_vm_with_document_url(Url::parse(&format!("{base}/page.html")).unwrap());
+        let local_executor = page_vm.local_executor.clone();
+        local_executor
+            .run(async move {
+                page_vm.vm_mut().eval(
+                    r#"
+                globalThis.worker = new Worker('/parent.js');
+                worker.onmessage = e => globalThis.entries = e.data;
+            "#,
+                )?;
+                drive_window_message_until(
+                    &mut page_vm,
+                    "String(!!globalThis.entries)",
+                    "nested worker should post its parent's entries",
+                )
+                .await?;
+                assert_eq!(
+                    page_vm.vm_mut().eval("JSON.stringify(entries)")?,
+                    serde_json::json!([
+                        ["/child.js", format!("{base}/parent.js")],
+                        ["/dep.js", format!("{base}/child.js")],
+                    ])
+                    .to_string(),
+                );
+                anyhow::Ok(())
+            })
+            .await
+            .expect("nested module worker timing");
+        server.await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn dedicated_worker_main_scripts_publish_split_target_lifecycle_records() {
     run_page_vm_async_test(async move {
         let external_source = "postMessage('external-ready');";

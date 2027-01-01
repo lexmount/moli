@@ -88,6 +88,25 @@ impl PageScriptHost {
             .bind_worker(identity, worker_id)
     }
 
+    fn bind_worker_module_timing(
+        &self,
+        options: &mut WorkerSpawnOptions,
+        client: &RendererPageDedicatedWorkerClientEventProducer,
+    ) {
+        if options.script_kind != WorkerScriptKind::Module
+            || options.audio_worklet_fetch_context.is_some()
+        {
+            return;
+        }
+        let target = client.owner().execution_context();
+        let sender = self.resource_completion_sender();
+        options.outside_module_timing = Some(Box::new(move |entry| {
+            let _ = sender.send_async_subresource_event(
+                crate::types::AsyncSubresourceFetchEvent::ResourceTiming { target, entry },
+            );
+        }));
+    }
+
     fn dedicated_worker_message_event(
         message: crate::worker::WorkerToParentMessage,
     ) -> Result<RendererDedicatedWorkerMessageEvent, Box<crate::worker::WorkerToParentMessage>>
@@ -158,6 +177,7 @@ impl PageScriptHost {
         if options.audio_worklet_fetch_context.is_some() {
             options.audio_worklet_client_events = Some(client_event_producer.clone());
         }
+        self.bind_worker_module_timing(&mut options, &client_event_producer);
         self.publish_live_turn_output_prefix();
         let context = self.dedicated_worker_interception_context_for_instance(renderer_instance_id);
         let network_events = crate::network::NetworkEventSubscription::default();
@@ -662,11 +682,17 @@ impl PageScriptHost {
         if let Some(client_id) = reserved_service_worker_client_id {
             spawn_options = spawn_options.with_reserved_service_worker_client_id(client_id);
         }
-        let renderer_instance_id = self
+        let (renderer_instance_id, client_event_producer) = self
             .workers
             .get(&worker_id)
-            .map(|state| state.renderer_instance_id)
+            .map(|state| {
+                (
+                    state.renderer_instance_id,
+                    state.client_event_producer.clone(),
+                )
+            })
             .expect("loading DedicatedWorker must retain its renderer instance identity");
+        self.bind_worker_module_timing(&mut spawn_options, &client_event_producer);
         let mut worker_handle = spawn_worker_with_options(spawn_options.with_diagnostic_source(
             crate::DiagnosticSource::DedicatedWorker {
                 instance_id: renderer_instance_id,
@@ -681,11 +707,6 @@ impl PageScriptHost {
         for message in pending_messages {
             worker_handle.queue_task(message);
         }
-        let client_event_producer = self
-            .workers
-            .get(&worker_id)
-            .map(|state| state.client_event_producer.clone())
-            .expect("loading DedicatedWorker must retain its bound client-event producer");
         let worker_host_bridge_tx = self.page_worker_host_bridge_event_sender().clone();
         Self::start_worker_message_relay(
             worker_id,
