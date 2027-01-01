@@ -1356,6 +1356,7 @@ pub(crate) fn perform_keyboard_focus_default_action_for_dispatched_event(
     let Some(key) = event_string_property(scope, event, "key") else {
         return;
     };
+    let mut follow_menu = false;
     let target = if key == "Tab" {
         let runtime = unsafe { &*runtime_ptr };
         // Tab first accepts the highlight in the native picker. Moving focus
@@ -1384,11 +1385,35 @@ pub(crate) fn perform_keyboard_focus_default_action_for_dispatched_event(
                 enter_open_menu(scope, runtime_ptr, handle, list, reverse);
                 return;
             }
+            Some(group::Step::Leave { list, item, owner }) => {
+                super::popover::hide_menu_for_navigation(scope, runtime_ptr, list);
+                let runtime = unsafe { &*runtime_ptr };
+                let dom = runtime.dom_host();
+                // A beforetoggle listener may have moved focus or the next item.
+                if dom
+                    .active_element_handle()
+                    .is_some_and(|node| node != handle)
+                    || dom.dom().menu_item_owner(item) != Some(owner)
+                    || !is_focusable(runtime, item)
+                {
+                    return;
+                }
+                follow_menu = dom.is_html_element_named(owner, "menubar");
+                Some(FocusTarget::Element(item))
+            }
             None => None,
         }
     };
     if let Some(target) = target {
         move_keyboard_focus(scope, runtime_ptr, target);
+        if follow_menu {
+            let dom = unsafe { &*runtime_ptr }.dom_host();
+            if dom.active_focus_target() == Some(target)
+                && let Some(list) = dom.dom().submenu_for_invoker(target.anchor())
+            {
+                dispatch_popover_show_events(scope, runtime_ptr, list, target.anchor());
+            }
+        }
     }
 }
 

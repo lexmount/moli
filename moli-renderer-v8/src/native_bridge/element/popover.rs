@@ -1284,3 +1284,12 @@ pub(super) fn menu_invoker(runtime: &PageScriptHost, list: DomHandle) -> Option<
         .get(&list)
         .copied()
 }
+
+pub(super) fn hide_menu_for_navigation(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    list: DomHandle,
+) {
+    // Focus moves to the destination item instead of returning to the old trigger.
+    let _ = hide_popover(scope, runtime_ptr, list, None, HidePopover::DISMISS);
+}

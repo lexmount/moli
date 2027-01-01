@@ -168,7 +168,15 @@ fn visit_items(runtime: &PageScriptHost, owner: DomHandle, mut visit: impl FnMut
 
 pub(super) enum Step {
     Focus(FocusTarget),
-    Enter { list: DomHandle, reverse: bool },
+    Enter {
+        list: DomHandle,
+        reverse: bool,
+    },
+    Leave {
+        list: DomHandle,
+        item: DomHandle,
+        owner: DomHandle,
+    },
 }
 
 pub(super) fn target(runtime: &PageScriptHost, dispatched: DomHandle, key: Key) -> Option<Step> {
@@ -313,17 +321,62 @@ fn menu_arrow(
     {
         return Some(Step::Enter { list, reverse });
     }
-    if inline != is_bar {
-        return None;
+    let neighbor = |menu, anchor| {
+        find_item(
+            runtime,
+            menu,
+            FocusGroup::NativeMenu,
+            Start::After(FocusTarget::Element(anchor)),
+            reverse,
+        )
+    };
+    if !inline {
+        return neighbor(owner, item).map(Step::Focus);
     }
-    find_item(
-        runtime,
-        owner,
-        FocusGroup::NativeMenu,
-        Start::After(FocusTarget::Element(item)),
-        reverse,
-    )
-    .map(Step::Focus)
+    if is_bar {
+        let next = neighbor(owner, item)?;
+        if let Some(list) = child
+            && super::super::popover::menu_invoker(runtime, list) == Some(item)
+        {
+            return Some(Step::Leave {
+                list,
+                item: next.anchor(),
+                owner,
+            });
+        }
+        return Some(Step::Focus(next));
+    }
+
+    // Only a structural submenu links to its parent. An explicit popover
+    // command can point anywhere and must never become a navigation edge.
+    let mut list = owner;
+    loop {
+        let invoker = super::super::popover::menu_invoker(runtime, list)?;
+        if dom.dom().submenu_for_invoker(invoker) != Some(list) {
+            return None;
+        }
+        let (parent, FocusGroup::NativeMenu) =
+            dom.directional_focusgroup_owner(FocusTarget::Element(invoker))?
+        else {
+            return None;
+        };
+        if dom.is_html_element_named(parent, "menubar") {
+            let next = neighbor(parent, invoker)?;
+            return Some(Step::Leave {
+                list,
+                item: next.anchor(),
+                owner: parent,
+            });
+        }
+        if reverse {
+            return Some(Step::Leave {
+                list,
+                item: invoker,
+                owner: parent,
+            });
+        }
+        list = parent;
+    }
 }
 
 fn needs_tab_escape(runtime: &PageScriptHost, node: DomHandle, inline: bool, block: bool) -> bool {

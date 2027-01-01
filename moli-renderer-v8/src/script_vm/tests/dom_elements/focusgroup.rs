@@ -125,6 +125,59 @@ fn keyboard_menu_entry_uses_the_live_first_or_last_available_item() {
 }
 
 #[test]
+fn menu_keys_follow_open_branches_and_leave_plain_items_closed() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://menu-branches.test/",
+        r#"<!doctype html><menubar>
+          <submenu><menuitem id="a">A</menuitem>
+            <menulist id="one">
+              <submenu><menuitem id="more">More</menuitem>
+                <menulist id="inner"><menuitem id="leaf">Leaf</menuitem></menulist>
+              </submenu>
+            </menulist>
+          </submenu>
+          <menuitem disabled>Skip</menuitem>
+          <submenu><menuitem id="b">B</menuitem>
+            <menulist id="two"><menuitem id="second">Second</menuitem></menulist>
+          </submenu>
+          <menuitem id="plain">Plain</menuitem>
+        </menubar>"#,
+    );
+    let open = |vm: &mut ScriptVm| {
+        vm.eval("[...document.querySelectorAll(':popover-open')].map(node=>node.id).join(',')")
+            .unwrap()
+    };
+    vm.eval("a.focus()").unwrap();
+    press(&mut vm, "Enter", "more");
+    press(&mut vm, "ArrowRight", "leaf");
+    assert_eq!(open(&mut vm), "one,inner");
+    press(&mut vm, "ArrowLeft", "more");
+    assert_eq!(open(&mut vm), "one");
+    press(&mut vm, "ArrowRight", "leaf");
+    press(&mut vm, "ArrowRight", "b");
+    assert_eq!(open(&mut vm), "two");
+    press(&mut vm, "ArrowLeft", "a");
+    assert_eq!(open(&mut vm), "one");
+    press(&mut vm, "ArrowLeft", "plain");
+    assert_eq!(open(&mut vm), "");
+    press(&mut vm, "ArrowLeft", "b");
+    assert_eq!(open(&mut vm), "");
+    press(&mut vm, "ArrowDown", "second");
+    press(&mut vm, "Escape", "b");
+
+    vm.eval("document.querySelector('menubar').dir = 'rtl'; a.focus()")
+        .unwrap();
+    press(&mut vm, "ArrowDown", "more");
+    press(&mut vm, "ArrowLeft", "leaf");
+    press(&mut vm, "Escape", "more");
+    assert_eq!(open(&mut vm), "one");
+    vm.eval("one.addEventListener('beforetoggle', () => b.focus(), {once:true})")
+        .unwrap();
+    press(&mut vm, "ArrowRight", "b");
+    assert_eq!(open(&mut vm), "");
+}
+
+#[test]
 fn space_enters_invoked_menulists_on_keyup_but_only_submenus_link_to_the_bar() {
     let mut vm = new_streamed_parser_test_vm(
         "https://menu-space.test/",
