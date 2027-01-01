@@ -652,3 +652,24 @@ fn xml_fatal_error_stops_later_siblings_without_poisoning_the_parser() {
         .unwrap();
     assert_eq!(result, "1|0|fresh");
 }
+
+#[test]
+fn xml_serializer_preserves_prefixed_attributes_on_the_default_namespace() {
+    let mut vm = new_parsed_test_vm("https://xml.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.createElementNS('urn:root', 'root');
+  root.setAttributeNS('urn:attr', 'p:id', 'v');
+  root.setAttribute('id', 'plain');
+  const source = new XMLSerializer().serializeToString(root);
+  const copy = new DOMParser().parseFromString(source, 'application/xml').documentElement;
+  return [copy.namespaceURI, copy.lookupNamespaceURI('p'),
+          copy.getAttributeNS('urn:attr', 'id'), copy.getAttributeNS(null, 'id')].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "urn:root|urn:attr|v|plain");
+}
