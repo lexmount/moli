@@ -1065,6 +1065,43 @@ async fn media_dangling_markup_still_dispatches_report_only_csp() {
 }
 
 #[tokio::test]
+async fn media_mute_assignments_only_report_effective_changes() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://mute-events.test/", &loader);
+    vm.eval(
+        r#"
+        const changes = [];
+        for (const tag of ['audio', 'video']) {
+            for (const initial of [false, true]) {
+                const media = document.createElement(tag);
+                media.defaultMuted = initial;
+                media.onvolumechange = () => changes.push(tag + ':' + media.muted);
+                media.muted = initial;
+                media.defaultMuted = !initial;
+                if (media.muted !== initial) throw Error('lost explicit mute preference');
+                media.muted = !initial;
+                media.muted = !initial;
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    for _ in 0..4 {
+        run_next_page_media_element_event_for_test(&mut vm, &loader, "volumechange").await;
+    }
+    assert_eq!(
+        vm.eval("changes.join()").unwrap(),
+        "audio:true,audio:false,video:true,video:false"
+    );
+    assert!(
+        !vm.run_one_media_element_event_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn media_volume_events_ignore_signed_zero_and_duplicate_endpoints() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm =

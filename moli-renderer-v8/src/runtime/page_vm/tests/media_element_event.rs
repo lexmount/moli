@@ -722,10 +722,14 @@ async fn volume_changes_use_ordered_media_tasks_only_when_state_changes() {
                 __volumeTrace.push(`event:${media.volume}:${media.muted}`);
                 Promise.resolve().then(() => __volumeTrace.push('microtask'));
             });
-            // Volume already equals its initial value. Explicitly setting muted
-            // leaves its distinct initial default state and queues one event.
             media.volume = 1;
             media.muted = false;
+        "#)?;
+        assert!(
+            page_vm.claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::MediaElementEvent).is_none(),
+            "writing the initial volume and mute values must not queue volumechange"
+        );
+        page_vm.vm_mut().eval(r#"
             media.volume = 0.5;
             media.volume = 0.5;
             media.muted = true;
@@ -734,7 +738,7 @@ async fn volume_changes_use_ordered_media_tasks_only_when_state_changes() {
             __volumeTrace.push('synchronous');
         "#)?;
         assert_eq!(page_vm.vm_mut().eval("__volumeTrace.join('|')")?, "synchronous");
-        for _ in 0..4 {
+        for _ in 0..3 {
             let task = page_vm.claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::MediaElementEvent)
                 .expect("each changed state queues one media event");
             assert_eq!(task.media_element_event_kind(), Some(RendererPageMediaElementEventTaskKind::VolumeChange));
@@ -742,7 +746,7 @@ async fn volume_changes_use_ordered_media_tasks_only_when_state_changes() {
         }
         assert!(page_vm.claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::MediaElementEvent).is_none());
         assert_eq!(page_vm.vm_mut().eval("__volumeTrace.join('|')")?,
-            "synchronous|event:1:true|microtask|event:1:true|microtask|event:1:true|microtask|event:1:true|microtask");
+            "synchronous|event:1:true|microtask|event:1:true|microtask|event:1:true|microtask");
         Ok::<_, anyhow::Error>(())
     }).await.expect("volumechange uses the media task source");
 }
