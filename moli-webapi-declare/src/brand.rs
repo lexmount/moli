@@ -292,6 +292,13 @@ fn owns_signed_subtype(
         .constructors
         .get(base)
         .is_some_and(|set| set.descendants == [id])
+        // The signature proves the base, not which sibling owns the ID.
+        // Try the rooted constructor without allocating a local handle.
+        // Other constructors, refinement and private wrappers still use
+        // the complete ownership rules on a miss.
+        || registry
+            .signature_base(id)
+            .is_some_and(|template| template.has_object_instance(scope, target))
         || registry.owns_field(scope, target, id)
 }
 
