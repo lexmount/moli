@@ -157,3 +157,6 @@ mod native_input_realms;
 mod attr_node_native_dispatch;
 
 mod page_reveal;
+
+#[cfg(feature = "devtools")]
+mod move_button;
