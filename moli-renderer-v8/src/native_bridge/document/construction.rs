@@ -48,7 +48,7 @@ struct DocumentCreateProcessingInstructionArgs {
     data: String,
 }
 
-pub(super) fn validate_processing_instruction(
+pub(crate) fn validate_processing_instruction(
     scope: &mut v8::PinScope<'_, '_>,
     target: &[u16],
     data: &str,

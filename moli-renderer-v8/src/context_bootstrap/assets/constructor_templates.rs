@@ -1214,6 +1214,11 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::Comment => v8::FunctionTemplate::builder(comment_constructor_callback)
             .length(0)
             .build(scope),
+        ConstructorKind::ProcessingInstruction => {
+            v8::FunctionTemplate::builder(processing_instruction_constructor_callback)
+                .length(1)
+                .build(scope)
+        }
         ConstructorKind::Touch => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::Touch,

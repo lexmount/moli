@@ -2017,6 +2017,7 @@ const fn constructor_kind_for_bridge_descriptor(name: &str) -> ConstructorKind {
         b"DocumentFragment" => ConstructorKind::DocumentFragment,
         b"Text" => ConstructorKind::Text,
         b"Comment" => ConstructorKind::Comment,
+        b"ProcessingInstruction" => ConstructorKind::ProcessingInstruction,
         bytes
             if matches!(bytes.first_chunk(), Some(b"HTML"))
                 && matches!(bytes.last_chunk(), Some(b"Element")) =>
