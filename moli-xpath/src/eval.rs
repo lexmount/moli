@@ -404,8 +404,7 @@ impl FilterExpression {
 impl Literal {
     fn evaluate<D: Dom>(&self) -> Value<D::Node> {
         match self {
-            Literal::Integer(integer) => Value::Number(*integer as f64),
-            Literal::Decimal(decimal) => Value::Number(*decimal),
+            Literal::Number(number) => Value::Number(*number),
             Literal::String(s) => Value::String(s.into()),
         }
     }

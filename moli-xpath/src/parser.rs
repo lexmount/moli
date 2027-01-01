@@ -588,8 +588,7 @@ fn create_binary_expression(
 impl<'a> From<LiteralToken<'a>> for Literal {
     fn from(value: LiteralToken<'a>) -> Self {
         match value {
-            LiteralToken::Integer(integer) => Self::Integer(integer),
-            LiteralToken::Decimal(float) => Self::Decimal(float),
+            LiteralToken::Number(number) => Self::Number(number),
             LiteralToken::String(string) => Self::String(string.to_owned()),
         }
     }
@@ -621,7 +620,7 @@ mod tests {
                     axis: Axis::Child,
                     node_test: NodeTest::Kind(KindTest::PI(Some("test".to_string()))),
                     predicate_list: PredicateListExpression {
-                        predicates: vec![Expression::Literal(Literal::Integer(2))],
+                        predicates: vec![Expression::Literal(Literal::Number(2.0))],
                     },
                 }),
             ),
@@ -690,7 +689,7 @@ mod tests {
                                 predicates: vec![Expression::Binary(
                                     Box::new(Expression::Function(CoreFunction::Position)),
                                     BinaryOperator::GreaterThan,
-                                    Box::new(Expression::Literal(Literal::Integer(1))),
+                                    Box::new(Expression::Literal(Literal::Number(1.0))),
                                 )],
                             },
                         }),
@@ -832,7 +831,7 @@ mod tests {
 
     #[test]
     fn parse_single_unary_minus() {
-        let expected = Expression::Negate(Box::new(Expression::Literal(Literal::Decimal(1.5))));
+        let expected = Expression::Negate(Box::new(Expression::Literal(Literal::Number(1.5))));
         match parse("-1.5", Some(DummyNamespaceResolver), true) {
             Ok(result) => {
                 assert_eq!(result, expected, "{:?} was parsed incorrectly", "-1.5");
