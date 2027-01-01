@@ -29,6 +29,7 @@ fn static_table_matches_the_ordered_constructor_sources() {
                 "DocumentFragment" => ConstructorKind::DocumentFragment,
                 "Text" => ConstructorKind::Text,
                 "Comment" => ConstructorKind::Comment,
+                "ProcessingInstruction" => ConstructorKind::ProcessingInstruction,
                 name if name.starts_with("HTML") && name.ends_with("Element") => {
                     ConstructorKind::HtmlElement
                 }

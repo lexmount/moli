@@ -28,7 +28,8 @@ pub(super) use custom_elements_registry::{
 };
 pub(super) use document_nodes::{
     comment_constructor_callback, document_constructor_callback,
-    document_fragment_constructor_callback, text_constructor_callback,
+    document_fragment_constructor_callback, processing_instruction_constructor_callback,
+    text_constructor_callback,
 };
 pub(crate) use dom_exception::{
     WebTransportErrorClonePayload, WebTransportErrorSource, build_dom_exception_object,

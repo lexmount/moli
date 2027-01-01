@@ -18,6 +18,15 @@ struct CommentConstructorArgs {
     data: webidl::DomString16,
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "ProcessingInstruction")]
+struct ProcessingInstructionConstructorArgs {
+    #[webidl(required, converter = "raw")]
+    target: webidl::DomString16,
+    #[webidl(default = "")]
+    data: String,
+}
+
 // V8 returns the provisional receiver when a constructor returns a primitive.
 // Never hand that receiver to author code. Return an initialized factory
 // object with the prototype V8 selected from new.target, or throw.
@@ -129,6 +138,24 @@ pub(in crate::context_bootstrap) fn comment_constructor_callback<'s>(
         let parsed = webidl::parse_args::<CommentConstructorArgs>(scope, args)?;
         create_node(scope, |host, document| {
             host.create_comment_with_utf16(document, parsed.data.0)
+        })
+    });
+}
+
+pub(in crate::context_bootstrap) fn processing_instruction_constructor_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s>,
+) {
+    construct_node(scope, args, rv, "ProcessingInstruction", |scope, args| {
+        let parsed = webidl::parse_args::<ProcessingInstructionConstructorArgs>(scope, args)?;
+        let target = crate::native_bridge::document::validate_processing_instruction(
+            scope,
+            &parsed.target.0,
+            &parsed.data,
+        )?;
+        create_node(scope, |host, document| {
+            host.create_processing_instruction_for_document(document, &target, &parsed.data)
         })
     });
 }

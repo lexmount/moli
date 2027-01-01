@@ -2193,3 +2193,58 @@ fn window_supplementary_members_use_their_existing_owner_templates() {
     .unwrap();
     finish_receiver_checks(&mut vm);
 }
+
+#[test]
+fn processing_instruction_constructor_uses_the_callee_document_and_native_node() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://processing-instruction.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const child = frame.contentWindow;
+  for (const win of [window, child]) {
+    const PI = win.ProcessingInstruction;
+    if (PI.length !== 1 || new PI('x').data !== '' || new PI('x', undefined).data !== '' ||
+        new PI('x', null).data !== 'null') return 'arguments';
+    for (const op of [() => PI('target'), () => new PI(), () => new PI(Symbol())]) {
+      try { op(); return 'missing TypeError'; }
+      catch (e) { if (!(e instanceof win.TypeError)) return 'wrong TypeError'; }
+    }
+    for (const args of [[''], ['a b'], ['\ud800'], ['x', 'a?>b']]) {
+      try { new PI(...args); return 'accepted invalid input'; }
+      catch (e) {
+        if (!(e instanceof win.DOMException) || e.name !== 'InvalidCharacterError')
+          return 'wrong DOMException';
+      }
+    }
+    const calls = [];
+    const sentinel = {};
+    try {
+      new PI({toString() { calls.push(1); return 'bad name'; }},
+             {toString() { calls.push(2); throw sentinel; }});
+      return 'missed conversion exception';
+    } catch (e) {
+      if (e !== sentinel || calls.join() !== '1,2') return 'conversion order';
+    }
+    class Derived extends PI {}
+    const doc = win.document;
+    const data = 'a="x&amp;y"';
+    const expected = doc.createProcessingInstruction('p:q', data);
+    doc.createProcessingInstruction = () => { throw sentinel; };
+    const node = new Derived('p:q', data);
+    if (!(node instanceof Derived) || !(node instanceof win.CharacterData) ||
+        node.ownerDocument !== doc || node.nodeType !== 7 || node.target !== 'p:q' ||
+        node.data !== data || !node.isEqualNode(expected))
+      return 'native processing instruction';
+    const fragment = doc.createDocumentFragment();
+    fragment.append(node);
+    if (fragment.firstChild !== node || !node.cloneNode().isEqualNode(node)) return 'identity';
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("constructing a processing instruction in either Window should evaluate");
+    assert_eq!(result, "ok");
+}

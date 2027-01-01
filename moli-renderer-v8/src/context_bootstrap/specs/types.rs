@@ -229,6 +229,7 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     AudioBuffer,
     Text,
     Comment,
+    ProcessingInstruction,
     Touch,
     IdleDeadline,
     AbstractRange,
