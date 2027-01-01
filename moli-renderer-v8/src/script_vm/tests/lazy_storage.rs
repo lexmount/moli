@@ -1319,3 +1319,30 @@ fn insecure_context_exposure_filter_does_not_invoke_lazy_constructors() {
     assert!(!storage_buckets_materialized);
     assert!(!vm._context_host.borrow().has_storage_task_state());
 }
+
+#[test]
+fn window_storage_keeps_instance_interceptors_and_its_backing_area() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const proto = realm.Storage.prototype;
+        const length = Object.getOwnPropertyDescriptor(proto, "length").get;
+        const entries = [other.localStorage, other.sessionStorage];
+        const key = 'benchTestKey';
+        for (const storage of entries) {
+            check(realm, storage, length);
+            check(realm, storage, proto.getItem);
+            check(realm, storage, proto.setItem);
+            const old = length.call(storage);
+            Object.setPrototypeOf(storage, null);
+            proto.setItem.call(storage, key, "first");
+            storage[45] = "second";
+            assert(length.call(storage) === old + 2 && storage[key] === "first", "named");
+            assert(proto.getItem.call(storage, "45") === "second", "indexed");
+            assert(proto.getItem.call(entries[storage === entries[0] ? 1 : 0], key) === null, "separate");
+            delete storage[key];
+            proto.removeItem.call(storage, "45");
+            assert(length.call(storage) === old, "removal");
+        }
+        "#,
+    );
+}

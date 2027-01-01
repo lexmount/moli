@@ -4,7 +4,7 @@ use crate::{web_api_interfaces, webidl};
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGSVGElement, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGSVGElement, enumerable, signature)]
 struct RedrawMethodsDeclaration {
     #[webapi(method = "suspendRedraw", length = 1, callback = suspend_redraw)]
     suspend_redraw: (),

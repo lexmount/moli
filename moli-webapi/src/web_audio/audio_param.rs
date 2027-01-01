@@ -31,7 +31,7 @@ struct AudioParamObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AudioParam, enumerable)]
+#[webapi(interface = web_api_interfaces::AudioParam, enumerable, signature)]
 struct AudioParamPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = value_getter, resolved_setter = value_setter)]
     value: (),

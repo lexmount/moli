@@ -15,7 +15,7 @@ struct TimeRangesObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TimeRanges, enumerable)]
+#[webapi(interface = web_api_interfaces::TimeRanges, enumerable, signature)]
 struct TimeRangesPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = length_getter)]
     length: (),

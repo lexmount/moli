@@ -10,7 +10,7 @@ struct GainNodeObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::GainNode, enumerable)]
+#[webapi(interface = web_api_interfaces::GainNode, enumerable, signature)]
 struct GainNodePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = gain)]
     gain: (),
