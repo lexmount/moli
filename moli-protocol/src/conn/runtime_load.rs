@@ -1347,6 +1347,10 @@ async fn load_local_navigation(
     )
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("failed to read the first byte of the HTTP error response")]
+pub(crate) struct HttpErrorBodyCheck;
+
 async fn build_navigation_from_streaming_raw_response_with_engine_async(
     engine: &mut NavigationEngine,
     page_reservation: RendererDocumentPreparationTarget,
@@ -1410,7 +1414,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     let action = plan
         .streaming(&mut response)
         .await
-        .context("failed to read page body from stream")?
+        .context(HttpErrorBodyCheck)?
         .prepare(&head.final_url)
         .map_document(|input| (page_reservation, input));
     NavigationPreparation {
@@ -3168,34 +3172,65 @@ mod tests {
         }
     }
 
+    fn failed_streaming_response(
+        status: u16,
+        prefix: &[u8],
+        error: anyhow::Error,
+    ) -> moli_fetch::StreamingRawResponse {
+        let (chunks_tx, chunks_rx) = tokio::sync::mpsc::channel(1);
+        if !prefix.is_empty() {
+            chunks_tx.try_send(prefix.to_vec()).unwrap();
+        }
+        drop(chunks_tx);
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+        finish_tx
+            .send(Err(error.context("transport completion failed")))
+            .unwrap();
+        moli_fetch::StreamingRawResponse::new(
+            url::Url::parse("https://example.test/document").unwrap(),
+            status,
+            vec![("Content-Type".to_owned(), b"text/html".to_vec())],
+            None,
+            Vec::new(),
+            false,
+            Vec::new(),
+            chunks_rx,
+            moli_fetch::FetchCancelHandle::new(),
+            finish_rx,
+        )
+    }
+
+    #[tokio::test]
+    async fn http_error_body_check_distinguishes_transport_failure_from_cancellation() {
+        let mut failed = failed_streaming_response(500, b"", anyhow::anyhow!("read failure"));
+        let plan = super::NavigationPlan::for_main(&mut failed.head());
+        assert_eq!(
+            plan.streaming(&mut failed).await.unwrap(),
+            super::NavigationOutcome::ErrorPage(super::NavigationError::Network(
+                "net::ERR_FAILED".to_owned()
+            ))
+        );
+
+        let mut cancelled =
+            failed_streaming_response(500, b"", anyhow::Error::new(moli_fetch::FetchCancelled));
+        let plan = super::NavigationPlan::for_main(&mut cancelled.head());
+        let error = plan.streaming(&mut cancelled).await.unwrap_err();
+        assert!(moli_fetch::is_fetch_cancelled(&error));
+    }
+
     #[tokio::test]
     async fn streaming_body_failure_preserves_source_for_renderer_and_navigation() {
         for error_kind in [
             std::io::ErrorKind::ConnectionReset,
             std::io::ErrorKind::UnexpectedEof,
         ] {
-            let (chunks_tx, chunks_rx) = tokio::sync::mpsc::channel(1);
-            chunks_tx.try_send(b"partial body".to_vec()).unwrap();
-            drop(chunks_tx);
-            let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
-            finish_tx
-                .send(Err(anyhow::Error::new(std::io::Error::new(
+            let response = failed_streaming_response(
+                200,
+                b"partial body",
+                anyhow::Error::new(std::io::Error::new(
                     error_kind,
                     "typed body transport failure",
-                ))
-                .context("transport completion failed")))
-                .unwrap();
-            let response = moli_fetch::StreamingRawResponse::new(
-                url::Url::parse("https://example.test/document").unwrap(),
-                200,
-                Vec::new(),
-                None,
-                Vec::new(),
-                false,
-                Vec::new(),
-                chunks_rx,
-                moli_fetch::FetchCancelHandle::new(),
-                finish_rx,
+                )),
             );
             let (body_tx, mut body_rx) = tokio::sync::mpsc::channel(1);
             let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();

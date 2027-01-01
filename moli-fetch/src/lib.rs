@@ -58,7 +58,7 @@ pub use cross_origin_resource_policy::CrossOriginResourcePolicy;
 pub use error::{
     FetchCacheMiss, FetchCancelled, NET_ERR_ABORTED_ERROR_TEXT,
     NET_ERR_INVALID_RESPONSE_ERROR_TEXT, ensure_http_status_success, is_fetch_cancelled,
-    response_body_error_text, tls_certificate_error_url,
+    is_response_body_truncated, response_body_error_text, tls_certificate_error_url,
 };
 pub use fetch_url_list::FetchUrlList;
 pub use headers::{

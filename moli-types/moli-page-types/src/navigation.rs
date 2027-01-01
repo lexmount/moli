@@ -128,9 +128,18 @@ impl NavigationPlan {
         self,
         response: &mut StreamingRawResponse,
     ) -> anyhow::Result<NavigationOutcome> {
-        match self {
-            Self::Ready(outcome) => Ok(outcome),
-            Self::CheckHttpBody { .. } => Ok(self.resolve(response.has_body_or_finish().await?)),
+        if let Self::Ready(outcome) = self {
+            return Ok(outcome);
+        }
+        match response.has_body_or_finish().await {
+            Ok(has_body) => Ok(self.resolve(has_body)),
+            // A truncated HTTP error with no bytes uses the empty HTTP error
+            // document. Cancellation still leaves the incumbent in place.
+            Err(error) if moli_fetch::is_response_body_truncated(&error) => Ok(self.resolve(false)),
+            Err(error) if moli_fetch::is_fetch_cancelled(&error) => Err(error),
+            Err(error) => Ok(NavigationOutcome::ErrorPage(NavigationError::Network(
+                moli_fetch::response_body_error_text(&error, &response.headers).to_owned(),
+            ))),
         }
     }
 }

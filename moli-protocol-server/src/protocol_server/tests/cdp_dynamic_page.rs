@@ -7,6 +7,7 @@ mod auxiliary_page_identity;
 mod auxiliary_page_retirement;
 mod blank_navigation_inheritance;
 mod browser_close;
+mod http_error_before_body;
 mod noopener_blank_inheritance;
 mod popup_media_queries;
 mod popup_navigation_referrer;

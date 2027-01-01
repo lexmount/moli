@@ -485,9 +485,22 @@ impl PreparedRendererNavigationResult {
         response: Result<NavigationLoadOutcome>,
         context: &mut CommandWorkflowContext,
         output_mode: super::NavigationCommandOutput,
-        prefix: Vec<crate::conn::BackgroundProtocolEvent>,
+        mut prefix: Vec<crate::conn::BackgroundProtocolEvent>,
     ) -> Self {
         if !conn.accepts_pending_document_navigation(&state.target_owner, &token) {
+            // stopLoading revokes the navigation token before the first read
+            // wakes. The response was announced, and no Fetch pause owns it.
+            if let Err(error) = &response
+                && error.is::<crate::conn::HttpErrorBodyCheck>()
+                && moli_fetch::is_fetch_cancelled(error)
+            {
+                super::navigation::append_failed_document_events(
+                    conn,
+                    &mut prefix,
+                    &state,
+                    moli_fetch::NET_ERR_ABORTED_ERROR_TEXT,
+                );
+            }
             return Self::superseded(conn, token, state, context, output_mode, prefix);
         }
         let navigation = network::materialize_navigation_load_result(conn, &state, response);

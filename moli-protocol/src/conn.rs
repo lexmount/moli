@@ -716,7 +716,7 @@ pub(crate) use runtime_load::decode_data_url_response;
 pub(crate) use runtime_load::{
     BackgroundNavigationBodyCompletionSink, BackgroundNavigationEarlyResult,
     BackgroundNavigationLoadJob, CapturedPageReplacement, CommittedNavigationPage,
-    CompletedInitialDocumentPageBuild, FailedInitialDocumentPageBuild,
+    CompletedInitialDocumentPageBuild, FailedInitialDocumentPageBuild, HttpErrorBodyCheck,
     InitialDocumentPageInstallResult, InitialDocumentPageOwner, PendingInitialDocumentPageBuild,
     PreparedCapturedNavigationResponse, PreparedNavigationLoadError,
     PreparedStreamingNavigationResponse, ResponseCommitReady, StablePageNavigationCommitTarget,

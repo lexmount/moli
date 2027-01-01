@@ -579,16 +579,7 @@ impl BackgroundMainDocumentBodyCompletion {
                 );
                 // The Document already owns the frame. Only terminate its network request.
                 let error_text = crate::conn::main_document_body_error_text(&error);
-                let mut progress =
-                    network::failed_navigation_progress_gate(conn, &self.state, error_text);
-                network::MainDocumentProgressBackgroundEventBarrier::drain_until_body_finished_visible(
-                    &mut events, &mut progress,
-                );
-                network::record_failed_main_document_response_body(
-                    conn,
-                    &self.state,
-                    error_text.to_owned(),
-                );
+                append_failed_document_events(conn, &mut events, &self.state, error_text);
             }
         }
         events
@@ -1104,22 +1095,26 @@ pub(crate) fn push_superseded_navigation_result(
     }
 }
 
+pub(super) fn append_failed_document_events(
+    conn: &mut CdpConnection,
+    events: &mut Vec<BackgroundProtocolEvent>,
+    state: &NavigationDispatchState,
+    error_text: &str,
+) {
+    let mut progress = network::failed_navigation_progress_gate(conn, state, error_text);
+    network::MainDocumentProgressBackgroundEventBarrier::drain_until_body_finished_visible(
+        events,
+        &mut progress,
+    );
+    network::record_failed_main_document_response_body(conn, state, error_text.to_owned());
+}
+
 pub(crate) fn superseded_intercepted_navigation_events(
     conn: &mut CdpConnection,
     state: &NavigationDispatchState,
 ) -> Vec<BackgroundProtocolEvent> {
     let mut events = Vec::new();
-    let mut progress =
-        network::failed_navigation_progress_gate(conn, state, NET_ERR_ABORTED_ERROR_TEXT);
-    network::MainDocumentProgressBackgroundEventBarrier::drain_until_body_finished_visible(
-        &mut events,
-        &mut progress,
-    );
-    network::record_failed_main_document_response_body(
-        conn,
-        state,
-        NET_ERR_ABORTED_ERROR_TEXT.to_owned(),
-    );
+    append_failed_document_events(conn, &mut events, state, NET_ERR_ABORTED_ERROR_TEXT);
     let mut output = CommandOutputBuffer::default();
     push_superseded_navigation_result(&mut output, state);
     events.extend(
