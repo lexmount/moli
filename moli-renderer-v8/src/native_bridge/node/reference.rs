@@ -82,9 +82,9 @@ impl<'s> NativeNodeReference<'s> {
         object: v8::Local<'s, v8::Object>,
         method: &str,
     ) -> Option<Self> {
-        // An Attr uses the standard one-field template. Tree reflectors
-        // carry an additional handle. Only the private state proves Attr.
-        if object.internal_field_count() == 1
+        // Attr has no reflector field. Check the private attribute state
+        // before treating a fieldless Node as an attribute.
+        if object.internal_field_count() == 0
             && let Some(attr) = AttrReference::from_node_target(scope, object)
         {
             return Some(Self::Attr(attr));

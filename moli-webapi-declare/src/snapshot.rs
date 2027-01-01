@@ -39,6 +39,19 @@ pub fn return_snapshot<'s>(
     snapshot.read(scope, object, rv);
 }
 
+/// V8 already verified a receiver from a published native hierarchy.
+#[inline(always)]
+pub fn return_published_snapshot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    rv: v8::ReturnValue<'s>,
+    snapshot: WebApiSnapshot,
+) {
+    if !js::is_stopping(scope) {
+        snapshot.read(scope, object, rv);
+    }
+}
+
 impl WebApiSnapshot {
     #[inline(always)]
     fn read<'s>(

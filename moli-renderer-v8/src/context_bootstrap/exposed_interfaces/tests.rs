@@ -578,6 +578,40 @@ fn ecmascript_intrinsic_capture_rejects_partial_registration_on_retry() {
 }
 
 #[test]
+fn window_fieldless_factories_preserve_their_concrete_interface() {
+    crate::ensure_v8_for_test();
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    let _assets = crate::context_bootstrap::ContextBootstrapAssets::build(scope).unwrap();
+    let registry = super::ExposedInterfaceTemplateRegistry::current(scope).unwrap();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    for spec in crate::context_bootstrap::specs::constructor_specs() {
+        let interface = spec.interface;
+        let id = registry.id_by_name(interface.name()).unwrap();
+        if !registry.supports_interface(id) {
+            continue;
+        }
+        v8::scope!(let scope, scope);
+        let template = registry.get_or_build_template(scope, id).unwrap();
+        let instance = template.instance_template(scope);
+        if instance.internal_field_count() != 0 {
+            continue;
+        }
+        assert!(
+            spec.kind == ConstructorKind::Illegal,
+            "{}",
+            interface.name()
+        );
+        let obj = instance.new_instance(scope).unwrap();
+        let instance = moli_webapi_declare::WebApiInstance::from_object(scope, obj)
+            .unwrap_or_else(|| panic!("missing native identity for {}", interface.name()));
+        assert_eq!(instance.ty().name(), interface.name());
+        assert!(interface.is_instance(scope, obj), "{}", interface.name());
+    }
+}
+
+#[test]
 fn ecmascript_intrinsic_capture_rejects_prototype_without_constructor() {
     crate::ensure_v8_for_test();
     let mut isolate = v8::Isolate::new(Default::default());

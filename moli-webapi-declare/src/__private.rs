@@ -1,12 +1,12 @@
 pub use crate::brand::{
-    MemberSignature, plain_instance, prototype_member_signature, prototype_signature,
-    signed_instance, signed_receiver_ready,
+    MemberSignature, invoke_factory_callback, plain_instance, prototype_member_signature,
+    prototype_signature, signed_instance, signed_receiver_ready,
 };
 pub use crate::callback::{
     invoke_checked_member_callback, invoke_member_callback, invoke_promise_callback,
     invoke_web_api_constructor, throw_illegal_invocation,
 };
-pub use crate::snapshot::return_snapshot;
+pub use crate::snapshot::{return_published_snapshot, return_snapshot};
 pub use moli_v8_util::{global_constructor_prototype, v8_string, v8str};
 
 /// Give the generated closure the V8 callback lifetimes while keeping
@@ -28,7 +28,7 @@ where
 #[doc(hidden)]
 pub struct TemplateCallback {
     pub checked: fn() -> v8::FunctionCallback,
-    pub signed: Option<fn(bool) -> v8::FunctionCallback>,
+    pub signed: Option<fn(MemberSignature<'_>) -> v8::FunctionCallback>,
 }
 
 #[derive(Clone, Copy)]
@@ -41,7 +41,7 @@ impl TemplateCallback {
     pub fn select<'s>(&self, signature: Option<MemberSignature<'s>>) -> InstalledCallback<'s> {
         match signature.zip(self.signed) {
             Some((signature, signed)) => InstalledCallback {
-                callback: signed(signature.published),
+                callback: signed(signature),
                 signature: Some(signature.signature),
             },
             None => InstalledCallback {
