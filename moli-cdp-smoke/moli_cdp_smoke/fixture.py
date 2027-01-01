@@ -77,17 +77,17 @@ self.onmessage = async event => {
   const data = event.data;
   try {
     if (data && data.kind === 'fetch') {
-      const response = await fetch(data.url);
+      const response = await fetch(data.url, data.bytes ? {method: 'POST', body: new Uint8Array(data.bytes)} : {});
       self.postMessage({ ok: response.ok, status: response.status, text: await response.text() });
       return;
     }
     if (data && data.kind === 'xhr') {
       const result = await new Promise(resolve => {
         const xhr = new XMLHttpRequest();
-        xhr.open('GET', data.url, true);
+        xhr.open(data.bytes ? 'POST' : 'GET', data.url, true);
         xhr.onload = () => resolve({ ok: true, status: xhr.status, text: xhr.responseText });
         xhr.onerror = () => resolve({ ok: false, status: xhr.status, error: 'xhr error' });
-        xhr.send();
+        xhr.send(data.bytes ? new Uint8Array(data.bytes) : null);
       });
       self.postMessage(result);
       return;
@@ -770,6 +770,10 @@ class FixtureServer:
                       self.addEventListener('activate', event => event.waitUntil(clients.claim()));
                       self.addEventListener('fetch', event => {
                         const url = new URL(event.request.url);
+                        if (url.pathname === '/api-upload') {
+                          event.respondWith(fetch(event.request));
+                          return;
+                        }
                         if (url.pathname === '/fetch-dispatch/redirect-sw/start') {
                           event.respondWith(Response.redirect(
                             new URL('/navigation-hop/middle' + url.search, url.origin).href, 307));
@@ -1702,6 +1706,14 @@ class FixtureServer:
                     self._send_json(payload)
                 elif route == "/api-abort":
                     self._send_text("api abort fallback")
+                elif route == "/api-upload":
+                    # Check the actual wire bytes without echoing large or non-UTF-8 bodies.
+                    outer._increment_request_count(self.path)
+                    self._send_json({
+                        "method": self.command,
+                        "size": len(_body),
+                        "sha256": hashlib.sha256(_body).hexdigest(),
+                    })
                 elif route == "/api-echo":
                     self._send_json(
                         {

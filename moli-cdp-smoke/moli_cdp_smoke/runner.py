@@ -76,6 +76,7 @@ from .groups.protocol_regressions import (
 from .groups.proxy_auth import run_proxy_auth_group
 from .groups.puppeteer import run_puppeteer_group
 from .groups.protocol_schema import run_protocol_schema_group
+from .groups.request_uploads import run_request_uploads_group
 from .groups.stagehand import run_stagehand_group
 from .groups.svg_rect import run_svg_rect_group
 from .groups.text_input import run_text_input_group
@@ -298,6 +299,12 @@ PAGE_GROUPS: tuple[SmokeGroup, ...] = (
         "Document/fetch/XHR routing, Network events, parser resources, and response bodies.",
         "page",
         run_page_network_group,
+    ),
+    SmokeGroup(
+        "request-uploads",
+        "Playwright POST data, Network and Fetch upload bytes, session limits, and redirects.",
+        "page",
+        run_request_uploads_group,
     ),
     SmokeGroup(
         "proxy-auth",
