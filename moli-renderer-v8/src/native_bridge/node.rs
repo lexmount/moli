@@ -48,9 +48,8 @@ pub(crate) use self::mutation::validate_pre_insert_handles;
 pub(super) use self::mutation::*;
 pub(super) use self::tree::*;
 
-// Document and named form properties can route these getters through
-// V8's interceptor path. A Node signature there adds a template walk on
-// top of the concrete brand check needed to distinguish Attr from tree nodes.
+// A named interceptor can shadow these properties on documents and forms.
+// A miss must continue to the prototype with the original receiver.
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Node, enumerable)]
 struct NodePrototypeReflectionDeclaration {

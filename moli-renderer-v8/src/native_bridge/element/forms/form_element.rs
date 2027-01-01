@@ -597,7 +597,7 @@ fn form_named_property_value<'s>(
         runtime.remember_form_past_named_item(handle, key, match_handle);
         match_handle
     } else {
-        runtime.form_past_named_item(handle, &key)?
+        runtime.form_past_named_item(handle, key)?
     };
     wrapped_handle_value_for_receiver(scope, runtime_ptr, receiver, match_handle)
 }
@@ -653,7 +653,7 @@ pub(in crate::native_bridge) fn form_named_deleter<'s>(
     if is_array_index_property_name(&key) {
         return v8::Intercepted::kNo;
     }
-    if !form_has_named_item_or_past_name(unsafe { &*runtime_ptr }, handle, &key) {
+    if !form_has_named_item_or_past_name(unsafe { &*runtime_ptr }, handle, key) {
         return v8::Intercepted::kNo;
     }
     rv.set_bool(false);
@@ -679,7 +679,7 @@ pub(in crate::native_bridge) fn form_named_definer<'s>(
     if is_array_index_property_name(&key) {
         return v8::Intercepted::kNo;
     }
-    if !form_has_named_item_or_past_name(unsafe { &*runtime_ptr }, handle, &key) {
+    if !form_has_named_item_or_past_name(unsafe { &*runtime_ptr }, handle, key) {
         return v8::Intercepted::kNo;
     }
     // LegacyOverrideBuiltIns rejects defining any supported name, even when
@@ -703,15 +703,15 @@ fn object_has_expando_named_property(
 fn form_has_named_item_or_past_name(
     runtime: &PageScriptHost,
     form_handle: DomHandle,
-    key: &str,
+    key: String,
 ) -> bool {
     let Some(scope) = FormControlScope::new(runtime, form_handle) else {
         return false;
     };
     runtime
         .dom_host()
-        .visit_element_candidates_by_id_or_name(key, |candidate| {
-            if form_named_candidate_source(runtime, scope, candidate, key).is_some() {
+        .visit_element_candidates_by_id_or_name(&key, |candidate| {
+            if form_named_candidate_source(runtime, scope, candidate, &key).is_some() {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
@@ -883,7 +883,7 @@ pub(in crate::native_bridge) fn form_named_query<'s>(
     if is_array_index_property_name(&key) {
         return v8::Intercepted::kNo;
     }
-    if !form_has_named_item_or_past_name(unsafe { &*runtime_ptr }, handle, &key) {
+    if !form_has_named_item_or_past_name(unsafe { &*runtime_ptr }, handle, key) {
         return v8::Intercepted::kNo;
     }
     rv.set_int32(
@@ -897,14 +897,19 @@ fn form_named_item_matches(
     form_handle: DomHandle,
     key: &str,
 ) -> (LiveCollectionQueryKind, Vec<DomHandle>) {
-    let Some(scope) = FormControlScope::new(runtime, form_handle) else {
-        return (LiveCollectionQueryKind::FormControlsByName, Vec::new());
-    };
+    // Ordinary property reads like form.id reach the named interceptor first.
+    // A name absent from both DOM indices needs no owner or tree walk.
+    let mut scope = None;
     let mut query_kind = LiveCollectionQueryKind::FormImagesByName;
     let mut matches = Vec::new();
     let _ = runtime
         .dom_host()
         .visit_element_candidates_by_id_or_name(key, |candidate| {
+            let Some(scope) =
+                *scope.get_or_insert_with(|| FormControlScope::new(runtime, form_handle))
+            else {
+                return ControlFlow::Break(());
+            };
             if let Some(source) = form_named_candidate_source(runtime, scope, candidate, key) {
                 if source == LiveCollectionQueryKind::FormControlsByName && source != query_kind {
                     query_kind = source;
