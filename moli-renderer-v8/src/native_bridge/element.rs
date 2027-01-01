@@ -200,8 +200,8 @@ pub(crate) use activation::{
 #[cfg(feature = "devtools")]
 pub(crate) use activation::{activate_handle_after_touch_release, activate_handle_via_keyboard};
 pub(crate) use activation::{
-    activate_handle_via_synthetic_click, dispatched_click_activation_target,
-    finish_legacy_activation_for_dispatched_click,
+    activate_handle_via_synthetic_click, disabled_control_blocks_click,
+    dispatched_click_activation_target, finish_legacy_activation_for_dispatched_click,
     perform_click_default_action_for_dispatched_event,
     prepare_legacy_activation_for_dispatched_click, replace_contenteditable_selection,
     replace_contenteditable_selection_after_beforeinput, scroll_to_url_fragment_or_top,

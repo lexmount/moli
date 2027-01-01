@@ -119,7 +119,7 @@ pub(super) fn dispatch_touch_tap_activation(
     let Some(mut hit) = hover else {
         return Ok(input_dispatch_outcome(true));
     };
-    if is_disabled_form_control(unsafe { &*runtime_ptr }, hit) {
+    if disabled_control_blocks_click(unsafe { &*runtime_ptr }, hit) {
         return Ok(input_dispatch_outcome(true));
     }
     let pressed;
@@ -152,7 +152,7 @@ pub(super) fn dispatch_touch_tap_activation(
         };
         hit = next;
         if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap)
-            || is_disabled_form_control(unsafe { &*runtime_ptr }, hit)
+            || disabled_control_blocks_click(unsafe { &*runtime_ptr }, hit)
         {
             return Ok(input_dispatch_outcome(true));
         }
@@ -232,7 +232,7 @@ pub(super) fn dispatch_touch_tap_activation(
     let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
         return clear_hover();
     };
-    if is_disabled_form_control(host, target) {
+    if disabled_control_blocks_click(host, target) {
         return Ok(input_dispatch_outcome(true));
     }
     let count = tap.click_count_for(target);
