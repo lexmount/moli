@@ -60,6 +60,7 @@ async fn picture_source_type_hints_match_real_codec_capabilities() {
             (Some("image/gif"), true),
             (Some(" IMAGE/PNG; charset=ignored "), true),
             (Some("image/jpeg"), true),
+            (Some("image/jpg"), true),
             (Some("image/pjpeg"), true),
             (Some("image/x-png"), true),
             (Some("image/apng"), true),

@@ -814,6 +814,7 @@ mod tests {
             "text/vtt",
             "image/png",
             "image/jpeg",
+            "image/jpg",
             "image/gif",
             "image/webp",
             "audio/mpeg",
