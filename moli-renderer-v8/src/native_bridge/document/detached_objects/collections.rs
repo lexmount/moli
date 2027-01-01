@@ -1,33 +1,15 @@
 use crate::native_bridge::collections::{
-    STATIC_COLLECTION_LENGTH_SLOT, initialize_collection_identity, store_collection_snapshot,
+    detached_node_list, set_snapshot_length, store_collection_snapshot,
 };
 use crate::native_bridge::document::DETACHED_NATIVE_NODE_LIST_HANDLES_SLOT;
-use crate::native_bridge::identity::CollectionKind;
 use crate::util::{
     context_host_ptr_from_global_bridge, get_private_value, serialize_v8_iter_array,
     set_private_value,
 };
 use crate::web_api_interfaces;
-use moli_webapi_declare::{ObjectLiteralDeclaration, WebApiObject};
+use moli_webapi_declare::ObjectLiteralDeclaration;
 
 use super::*;
-
-/// Declares the detached `NodeList` wrapper surface.
-///
-/// All fixed members come from the shared `NodeList` prototype. The wrapper
-/// only carries its indexed values and private collection brand/length state.
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::NodeList, require_prototype)]
-struct DetachedNodeListDeclaration {}
-
-/// Declares the detached `HTMLCollection` wrapper surface.
-///
-/// Fixed `length`, `item`, `namedItem`, and iterator members come from the
-/// reusable interface template. Only indexed/named snapshot entries remain
-/// own properties.
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::HTMLCollection, require_prototype)]
-struct DetachedHtmlCollectionDeclaration {}
 
 fn detached_native_node_list_handles<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -220,8 +202,10 @@ pub(in crate::native_bridge::document) fn build_detached_node_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: &[v8::Local<'s, v8::Object>],
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let wrapper = DetachedNodeListDeclaration::new().bind(scope).ok()?;
-    install_detached_collection_state(scope, wrapper, CollectionKind::NodeList, values.len());
+    let wrapper = web_api_interfaces::NodeList::DESCRIPTOR
+        .new_instance(scope)
+        .ok()?;
+    set_snapshot_length(scope, wrapper, values.len());
     install_detached_collection_members(scope, wrapper, values, None)?;
     Some(wrapper)
 }
@@ -230,14 +214,15 @@ pub(in crate::native_bridge::document) fn build_detached_native_node_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     handles: &[DomHandle],
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object_template = moli_webapi_declare::web_api_object_template(scope, 1);
-    object_template.set_indexed_property_handler(
-        v8::IndexedPropertyHandlerConfiguration::new()
-            .getter(detached_native_node_list_indexed_getter)
-            .query(detached_native_node_list_indexed_query)
-            .enumerator(detached_native_node_list_indexed_enumerator),
-    );
-    let wrapper = object_template.new_instance(scope)?;
+    let wrapper = detached_node_list(scope, |object_template| {
+        assert!(object_template.set_internal_field_count(4));
+        object_template.set_indexed_property_handler(
+            v8::IndexedPropertyHandlerConfiguration::new()
+                .getter(detached_native_node_list_indexed_getter)
+                .query(detached_native_node_list_indexed_query)
+                .enumerator(detached_native_node_list_indexed_enumerator),
+        );
+    });
     let length = handles.len();
     let handle_values = handles
         .iter()
@@ -252,26 +237,8 @@ pub(in crate::native_bridge::document) fn build_detached_native_node_list<'s>(
         DETACHED_NATIVE_NODE_LIST_HANDLES_SLOT,
         handles_array.into(),
     );
-    DetachedNodeListDeclaration::new()
-        .bind_into(scope, wrapper)
-        .ok()?;
-    install_detached_collection_state(scope, wrapper, CollectionKind::NodeList, length);
+    set_snapshot_length(scope, wrapper, length);
     Some(wrapper)
-}
-
-fn install_detached_collection_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    wrapper: v8::Local<'s, v8::Object>,
-    kind: CollectionKind,
-    length: usize,
-) {
-    initialize_collection_identity(scope, wrapper, kind);
-    set_private_value(
-        scope,
-        wrapper,
-        STATIC_COLLECTION_LENGTH_SLOT,
-        v8::Number::new(scope, length as f64).into(),
-    );
 }
 
 pub(in crate::native_bridge::document) fn build_detached_html_collection<'s>(
@@ -279,8 +246,10 @@ pub(in crate::native_bridge::document) fn build_detached_html_collection<'s>(
     values: &[v8::Local<'s, v8::Object>],
 ) -> Option<v8::Local<'s, v8::Object>> {
     let named = detached_collection_named_lookup(scope, values);
-    let wrapper = DetachedHtmlCollectionDeclaration::new().bind(scope).ok()?;
-    install_detached_collection_state(scope, wrapper, CollectionKind::HtmlCollection, values.len());
+    let wrapper = web_api_interfaces::HTMLCollection::DESCRIPTOR
+        .new_instance(scope)
+        .ok()?;
+    set_snapshot_length(scope, wrapper, values.len());
     install_detached_collection_members(scope, wrapper, values, Some(named))?;
     Some(wrapper)
 }

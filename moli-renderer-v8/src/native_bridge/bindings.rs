@@ -6,7 +6,7 @@ use moli_webapi_declare::WebApiObjectTemplate;
 use super::super::context_bootstrap::bridge_descriptor::{
     BridgeDescriptor, WrapperKind, node_bridge_descriptors,
 };
-use super::{BridgeHandle, PageScriptHost, ReflectorId, collections, element, window};
+use super::{BridgeHandle, PageScriptHost, ReflectorId, element, window};
 
 mod native_template;
 mod node_template;
@@ -212,9 +212,6 @@ pub(crate) struct NativeBridgeTemplates {
     window_global_template: v8::Global<v8::ObjectTemplate>,
     cross_origin_window_global_template: v8::Global<v8::ObjectTemplate>,
     node_wrapper_templates: Rc<NodeWrapperTemplates>,
-    collection_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    static_handle_node_list_wrapper_template: v8::Global<v8::ObjectTemplate>,
-    live_collection_wrapper_template: v8::Global<v8::ObjectTemplate>,
     dom_string_map_wrapper_template: v8::Global<v8::ObjectTemplate>,
 }
 
@@ -291,11 +288,6 @@ impl NativeBridgeTemplates {
         cross_origin_window_global_template: v8::Local<'_, v8::ObjectTemplate>,
     ) -> Self {
         let node_wrapper_templates = NodeWrapperTemplates::for_isolate(scope);
-        let collection_wrapper_template = collections::build_collection_wrapper_template(scope);
-        let static_handle_node_list_wrapper_template =
-            collections::build_static_handle_node_list_wrapper_template(scope);
-        let live_collection_wrapper_template =
-            collections::build_live_collection_wrapper_template(scope);
         let dom_string_map_wrapper_template = element::build_dom_string_map_wrapper_template(scope);
 
         Self {
@@ -306,15 +298,6 @@ impl NativeBridgeTemplates {
                 cross_origin_window_global_template,
             ),
             node_wrapper_templates,
-            collection_wrapper_template: v8::Global::new(scope, collection_wrapper_template),
-            static_handle_node_list_wrapper_template: v8::Global::new(
-                scope,
-                static_handle_node_list_wrapper_template,
-            ),
-            live_collection_wrapper_template: v8::Global::new(
-                scope,
-                live_collection_wrapper_template,
-            ),
             dom_string_map_wrapper_template: v8::Global::new(
                 scope,
                 dom_string_map_wrapper_template,
@@ -476,24 +459,6 @@ impl NativeBridgeTemplates {
             .global(scope)
             .strict_equals(window_proxy.into())
             .then_some(context)
-    }
-
-    pub(super) fn collection_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(&mut self.isolate_ptr, &self.collection_wrapper_template)
-    }
-
-    pub(super) fn static_handle_node_list_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(
-            &mut self.isolate_ptr,
-            &self.static_handle_node_list_wrapper_template,
-        )
-    }
-
-    pub(super) fn live_collection_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(
-            &mut self.isolate_ptr,
-            &self.live_collection_wrapper_template,
-        )
     }
 
     fn dom_string_map_wrapper_template(&mut self) -> &v8::ObjectTemplate {

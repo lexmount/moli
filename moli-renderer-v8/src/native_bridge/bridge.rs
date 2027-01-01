@@ -5,7 +5,6 @@ mod callbacks;
 mod dom_exception;
 mod lifecycle;
 mod live_collections;
-mod templates;
 mod traversal_state;
 mod validation;
 mod wrappers;
