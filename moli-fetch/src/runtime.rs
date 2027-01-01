@@ -1291,19 +1291,8 @@ impl RuntimeOwner {
                     Box::new(CompletedBufferedResponse::Raw(response)),
                 ));
             }
-            let used_http2 = easy.as_ref().is_some_and(transfer_used_http2);
-            if should_retry_http2_failure_over_http1(
-                &job.request,
-                job.http_version,
-                used_http2,
-                &error,
-            ) {
-                tracing::debug!(
-                    url = %job.current_url,
-                    error = %error,
-                    "retrying safe request over HTTP/1.1 after HTTP/2 protocol error"
-                );
-                job.http_version = RequestHttpVersion::Http1Only;
+            if let Some(retry) = http_retry(&job.request, job.http_version, easy.as_ref(), &error) {
+                job.http_version = retry;
                 return Ok(JobOutcome::Retry(Box::new(job)));
             }
             let error = network_fetch_failure_for_request(&job.request, &job.current_url, error);
@@ -1554,22 +1543,11 @@ impl RuntimeOwner {
                 );
                 return;
             }
-            let used_http2 = transfer_used_http2(&easy);
             if !response_started
                 && !job.cancel_handle.is_cancelled()
-                && should_retry_http2_failure_over_http1(
-                    &job.request,
-                    job.http_version,
-                    used_http2,
-                    &error,
-                )
+                && let Some(retry) = http_retry(&job.request, job.http_version, Some(&easy), &error)
             {
-                tracing::debug!(
-                    url = %job.current_url,
-                    error = %error,
-                    "retrying safe streaming request over HTTP/1.1 after HTTP/2 protocol error"
-                );
-                job.http_version = RequestHttpVersion::Http1Only;
+                job.http_version = retry;
                 job.easy = Some(easy);
                 self.start_streaming_job_or_reply(job);
                 return;
@@ -1838,22 +1816,11 @@ impl RuntimeOwner {
                 );
                 return;
             }
-            let used_http2 = transfer_used_http2(&easy);
             if !response_started
                 && !job.cancel_handle.is_cancelled()
-                && should_retry_http2_failure_over_http1(
-                    &job.request,
-                    job.http_version,
-                    used_http2,
-                    &error,
-                )
+                && let Some(retry) = http_retry(&job.request, job.http_version, Some(&easy), &error)
             {
-                tracing::debug!(
-                    url = %job.current_url,
-                    error = %error,
-                    "retrying safe raw streaming request over HTTP/1.1 after HTTP/2 protocol error"
-                );
-                job.http_version = RequestHttpVersion::Http1Only;
+                job.http_version = retry;
                 job.easy = Some(easy);
                 self.start_raw_streaming_job_or_reply(job);
                 return;
@@ -3239,16 +3206,51 @@ fn script_fetch_scheduler_priority_rank(
     }
 }
 
+fn can_retry_http_request(request: &Request, http_version: RequestHttpVersion) -> bool {
+    http_version == RequestHttpVersion::PreferHttp2
+        && (request.method.eq_ignore_ascii_case("GET")
+            || request.method.eq_ignore_ascii_case("HEAD"))
+}
+
+// All three collectors call this before publishing a response. A non-default
+// transport choice also marks this hop as having consumed its one retry.
+fn http_retry(
+    request: &Request,
+    http_version: RequestHttpVersion,
+    easy: Option<&Easy2<FetchTransferHandler>>,
+    error: &anyhow::Error,
+) -> Option<RequestHttpVersion> {
+    let used_http2 = easy.is_some_and(transfer_used_http2);
+    let retry = if should_retry_http2_failure_over_http1(request, http_version, used_http2, error) {
+        RequestHttpVersion::Http1Only
+    } else {
+        // A server can send more than Content-Length after curl has returned
+        // the HTTP/1 socket to the pool. Late bytes then look like an invalid
+        // status line on reuse. Never replay an upload or a partial response.
+        let easy = easy?;
+        if !can_retry_http_request(request, http_version)
+            || used_http2
+            || request.body.is_some()
+            // curl-sys exposes CURLE_WEIRD_SERVER_REPLY under its old FTP name.
+            || error.downcast_ref::<curl::Error>()?.code() != curl_sys::CURLE_FTP_WEIRD_SERVER_REPLY
+            || easy.num_connects().ok()? != 0
+            || easy.response_code().ok()? != 0
+        {
+            return None;
+        }
+        RequestHttpVersion::PreferHttp2Fresh
+    };
+    tracing::debug!(url = %request.url, %error, ?retry, "retrying safe HTTP request");
+    Some(retry)
+}
+
 fn should_retry_http2_failure_over_http1(
     request: &Request,
     http_version: RequestHttpVersion,
     used_http2: bool,
     error: &anyhow::Error,
 ) -> bool {
-    if http_version != RequestHttpVersion::PreferHttp2
-        || !(request.method.eq_ignore_ascii_case("GET")
-            || request.method.eq_ignore_ascii_case("HEAD"))
-    {
+    if !can_retry_http_request(request, http_version) {
         return false;
     }
 

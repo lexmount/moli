@@ -33,6 +33,12 @@ fn is_interim_response_status(status: u16) -> bool {
     (100..200).contains(&status) && status != 101
 }
 
+// A stray line break can reach the header callback before curl reports a
+// malformed status line. It cannot complete a header block or start a body.
+fn has_final_status(status: u16) -> bool {
+    status != 0 && !is_interim_response_status(status)
+}
+
 fn response_body_ends_at_headers(status: u16) -> bool {
     // These statuses do not expose a Fetch body. 101 switches the connection
     // out of ordinary HTTP response-body framing, while 204/205 terminate the
@@ -469,7 +475,7 @@ impl StreamingResponseCollector {
             return Ok(());
         }
         anyhow::ensure!(
-            self.status != 0 && !is_interim_response_status(self.status),
+            has_final_status(self.status),
             "response ended without final HTTP headers"
         );
         // Curl may accept EOF after complete header lines without delivering
@@ -487,7 +493,7 @@ impl StreamingResponseCollector {
             return false;
         }
 
-        if is_interim_response_status(self.status) {
+        if !has_final_status(self.status) {
             return true;
         }
 
@@ -870,7 +876,7 @@ impl RawStreamingResponseCollector {
             return Ok(());
         }
         anyhow::ensure!(
-            self.status != 0 && !is_interim_response_status(self.status),
+            has_final_status(self.status),
             "response ended without final HTTP headers"
         );
         // A deferred redirect or 304 has not started either, so track header
@@ -887,7 +893,7 @@ impl RawStreamingResponseCollector {
             return false;
         }
 
-        if is_interim_response_status(self.status) {
+        if !has_final_status(self.status) {
             return true;
         }
 
@@ -1539,6 +1545,8 @@ mod tests {
             handle.begin_response_progress(),
         );
         assert!(handle.response_timing().response_started_at().is_none());
+        assert!(collector.header(b"\n"));
+        assert!(!collector.started());
         assert!(collector.header(b"HTTP/1.1 103 Early Hints\r\n"));
         assert!(collector.header(b"\r\n"));
         assert!(handle.response_timing().response_started_at().is_none());

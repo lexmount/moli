@@ -608,3 +608,83 @@ async fn redirect_location_bytes_reach_the_wire_without_unicode_reencoding() -> 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn stale_http1_status_only_retries_safe_requests_before_headers() -> Result<()> {
+    for mode in ["buffered", "html", "raw"] {
+        for (method, reply, retry) in [
+            ("GET", "late bytes\r\n", true),
+            ("GET", "\nbut FAIL if this is in the body.", true),
+            (
+                "GET",
+                "HTTP/1.1 103 Early Hints\r\n\r\nlate bytes\r\n",
+                false,
+            ),
+            ("POST", "\nlate bytes", false),
+            ("HEAD", "late bytes\r\n", true),
+            ("POST", "late bytes\r\n", false),
+            ("GET", "HTTP/1.1 200 OK\r\nInvalid header\r\n\r\n", false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let url = format!("http://{}", listener.local_addr()?);
+            let client =
+                FetchClient::new(&FetchConfig::default(), new_shared_browser_cookie_store());
+            let server = async {
+                let (mut conn, _) = listener.accept().await?;
+                assert!(
+                    read_http_request_head(&mut conn)
+                        .await?
+                        .starts_with("GET /first ")
+                );
+                conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none")
+                    .await?;
+                // Hold the excess bytes until reuse so the first read cannot consume them.
+                let next = read_http_request_head(&mut conn).await?;
+                assert!(
+                    next.starts_with(&format!("{method} /next ")),
+                    "{mode}: {next}"
+                );
+                conn.write_all(reply.as_bytes()).await?;
+                drop(conn);
+                if retry {
+                    let (mut fresh, _) = listener.accept().await?;
+                    assert!(
+                        read_http_request_head(&mut fresh)
+                            .await?
+                            .starts_with(&format!("{method} /next "))
+                    );
+                    fresh
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n")
+                        .await?;
+                    if method != "HEAD" {
+                        fresh.write_all(b"two").await?;
+                    }
+                }
+                Ok::<_, anyhow::Error>(listener.into_std()?)
+            };
+            let fetch = async {
+                let (_, body) =
+                    fetch_in_mode(&client, Request::get(&format!("{url}/first"))?, mode).await?;
+                assert_eq!(body, b"one");
+                let request = Request::new(method, &format!("{url}/next"), None, vec![])?;
+                let result = fetch_in_mode(&client, request, mode).await;
+                if retry {
+                    let expected: &[u8] = if method == "HEAD" { b"" } else { b"two" };
+                    assert_eq!(result?.1, expected);
+                } else {
+                    assert!(result.is_err(), "{mode} {method} {reply:?}");
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            let (socket, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::try_join!(server, fetch)
+            })
+            .await??;
+            assert_eq!(
+                socket.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+    }
+    Ok(())
+}
