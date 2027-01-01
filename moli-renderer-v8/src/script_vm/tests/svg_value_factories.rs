@@ -97,3 +97,26 @@ fn svg_filter_primitive_results_track_attribute_changes() {
         .unwrap();
     assert_eq!(result, "true|first|second|first|second");
 }
+
+#[test]
+fn borrowed_svg_image_aspect_ratio_getter_keeps_its_original_wrapper() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg.test/",
+        "<!doctype html><body><svg><image/></svg>",
+    );
+    let result = vm.eval(
+        r#"
+(() => {
+  const image = document.querySelector('image');
+  const get = Object.getOwnPropertyDescriptor(SVGImageElement.prototype, 'preserveAspectRatio').get;
+  const saved = get.call(image);
+  image.setAttribute('preserveAspectRatio', 'none');
+  const same = get.call(image) === saved;
+  const none = saved.baseVal.align === SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_NONE;
+  image.removeAttribute('preserveAspectRatio');
+  return [same, none, saved.baseVal.align === SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "true|true|true");
+}
