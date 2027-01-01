@@ -1,8 +1,5 @@
 use axum::{
-    extract::{
-        Path, State,
-        ws::{WebSocket, WebSocketUpgrade},
-    },
+    extract::{Path, State},
     http::{StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
@@ -13,7 +10,7 @@ use serde_json::json;
 use super::{
     AppState, DEFAULT_TARGET_URL, SharedAppState,
     cdp_owner::SharedCdpOwnerRegistry,
-    cdp_socket::{CdpFrontendSocketKind, run_cdp_frontend_socket},
+    cdp_socket::{CdpFrontendSocketKind, WebSocket, WebSocketUpgrade, run_cdp_frontend_socket},
 };
 
 pub(super) async fn json_version(State(state): State<SharedAppState>) -> impl IntoResponse {
@@ -234,8 +231,8 @@ fn requests_tab_targets(uri: &Uri) -> bool {
 }
 
 pub(super) async fn ws_browser_upgrade_handler(
-    ws: WebSocketUpgrade,
     State(state): State<SharedAppState>,
+    ws: WebSocketUpgrade,
 ) -> Response {
     let owner_registry = state.cdp_owner_registry.clone();
     let control = state.control.clone();
@@ -251,8 +248,8 @@ pub(super) async fn ws_browser_upgrade_handler(
 
 pub(super) async fn ws_target_upgrade_handler(
     Path(target_id): Path<String>,
-    ws: WebSocketUpgrade,
     State(state): State<SharedAppState>,
+    ws: WebSocketUpgrade,
 ) -> Response {
     let Some(route) = state.cdp_agent_host_directory.lookup_target(&target_id) else {
         return StatusCode::NOT_FOUND.into_response();

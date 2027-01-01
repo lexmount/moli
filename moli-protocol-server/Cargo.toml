@@ -15,6 +15,8 @@ axum = { version = "0.8.6", features = ["ws"] }
 moli-base64 = { path = "../moli-base64" }
 flate2 = "1.1.9"
 futures-util = "0.3.31"
+hyper = "1.8.1"
+hyper-util = { version = "0.1.20", features = ["tokio"] }
 moli-bounded-json = { path = "../moli-bounded-json" }
 moli-cookie-jar = { path = "../moli-cookie-jar" }
 moli-core = { path = "../moli-core" }
@@ -34,6 +36,7 @@ serde_json = "1.0.145"
 socket2 = { version = "0.6.3", features = ["all"] }
 thiserror = "2.0.17"
 tokio = { version = "1.53.3", features = ["io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync"] }
+tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
 tracing = "0.1.41"
 tower = { version = "0.5.2", default-features = false, features = ["util"] }
 url = "2.5.7"
