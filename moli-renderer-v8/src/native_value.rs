@@ -1,15 +1,13 @@
 //! Immutable native data owned by a JS wrapper. Use a single Rust type
 //! and tag even on builds where V8 does not check pointer tags.
-use crate::web_api_interfaces as api;
+use crate::{context_bootstrap::IntrinsicInterface, web_api_interfaces as api};
 use moli_webapi_declare::{WebApiInstance, WebApiInterfaceDescriptor};
 use moli_xpath::Expression;
-use std::sync;
+use std::{rc::Rc, sync};
 use style::moli_declaration_block::{OpaqueValue, TypedColor};
 use style::servo_arc::Arc;
 use style::typed_om::ImageValue;
 use v8::cppgc;
-
-const NATIVE_VALUE_TAG: u16 = 1;
 
 pub(crate) enum StyleSnapshot {
     Opaque {
@@ -90,24 +88,47 @@ pub(crate) fn materialize_parsed_color<'s, R>(
     if !complete {
         return Some(result);
     }
-    // SAFETY: parsed_color verified this exact wrapper and ended its cppgc
-    // borrow. Clear the same tag with an empty pointer through V8's write
-    // barrier so the source can be collected while the wrapper stays live.
-    unsafe {
-        v8::Object::wrap::<NATIVE_VALUE_TAG, NativeValue>(
-            scope,
-            instance.target(),
-            &cppgc::Member::<NativeValue>::empty(),
-        );
-    }
+    instance.clear_native_payload::<NativeValue>(scope)?;
     Some(result)
+}
+
+// Keep the allocation proof with the isolate's template. Every realm
+// still installs its own prototype before an expression is created.
+struct ExpressionFactory {
+    interface: IntrinsicInterface,
+    objects: moli_webapi_declare::WebApiObjectTemplate,
+}
+
+impl ExpressionFactory {
+    fn current(scope: &mut v8::PinScope<'_, '_>) -> Option<Rc<Self>> {
+        if let Some(factory) = scope.get_slot::<Rc<Self>>() {
+            return Some(factory.clone());
+        }
+        let descriptor = api::XPathExpression::DESCRIPTOR;
+        let (template, interface) = IntrinsicInterface::template(scope, descriptor.name()).ok()?;
+        let factory = Rc::new(Self {
+            interface,
+            objects: moli_webapi_declare::WebApiObjectTemplate::new(
+                v8::Global::new(scope, template),
+                descriptor,
+            ),
+        });
+        scope.set_slot(factory.clone());
+        Some(factory)
+    }
 }
 
 pub(crate) fn new_xpath_expression<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     expression: Expression,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    NativeValue::XPath(sync::Arc::new(expression)).bind(scope)
+    let value = NativeValue::XPath(sync::Arc::new(expression));
+    let Some(factory) = ExpressionFactory::current(scope) else {
+        // Standalone embedders may only provide an intrinsic resolver.
+        return value.bind(scope);
+    };
+    factory.interface.ensure_ready(scope).ok()?;
+    factory.objects.new_instance_with_payload(scope, value).ok()
 }
 
 // Evaluation can reenter JS. Keep the AST alive independently of the
@@ -150,15 +171,7 @@ impl NativeValue {
     }
 
     fn bind<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
-        let object = self.interface().new_instance(scope).ok()?;
-        assert!(object.is_api_wrapper());
-        // SAFETY: Attach to a fresh wrapper in this isolate before the pointer
-        // leaves the stack. Only NativeValue uses this tag.
-        unsafe {
-            let value = cppgc::make_garbage_collected(scope.get_cpp_heap().unwrap(), self);
-            v8::Object::wrap::<NATIVE_VALUE_TAG, Self>(scope, object, &value);
-        }
-        Some(object)
+        self.interface().new_instance_with_payload(scope, self).ok()
     }
 
     /// Read only native data here. Finish the borrow before reentering JS.
@@ -167,19 +180,11 @@ impl NativeValue {
         instance: WebApiInstance<'s>,
         read: impl FnOnce(&Self) -> Option<R>,
     ) -> Option<R> {
-        let object = instance.target();
-        let name = instance.ty().name();
-        if !object.is_api_wrapper() {
-            return None;
-        }
-        // SAFETY: Callers check the native interface before reading the wrapper.
-        // Its Local roots it throughout the call. Neither pointer nor borrow escapes.
-        let value = unsafe { v8::Object::unwrap::<NATIVE_VALUE_TAG, Self>(scope, object)? };
-        let value = unsafe { value.as_ref() };
-        if value.interface().name() != name {
-            return None;
-        }
-        read(value)
+        instance.with_native_payload(scope, |value: &Self| {
+            (value.interface().name() == instance.ty().name())
+                .then(|| read(value))
+                .flatten()
+        })?
     }
 }
 

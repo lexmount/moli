@@ -475,7 +475,11 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
         );
         OWNERSHIP_CHECKS.set(0);
         assert!(eval(scope, "late.kind === 'Sibling'"));
-        assert_eq!(OWNERSHIP_CHECKS.take(), 1);
+        assert_eq!(OWNERSHIP_CHECKS.take(), usize::from(!enabled));
+        assert!(eval(
+            scope,
+            "Object.setPrototypeOf(late, null); desc('kind').get.call(late) === 'Sibling'"
+        ));
         assert!(late.set_internal_field(0, sample_id));
         assert!(eval(
             scope,
@@ -629,5 +633,130 @@ fn dynamic_subtypes_preserve_their_identity_regardless_of_install_order() {
         assert!(obj.set_internal_field(0, wrong.get_internal_field(scope, 0).unwrap()));
         assert!(!base.is_instance(scope, obj));
         assert!(eval(scope, "rejects()"));
+    }
+}
+
+#[test]
+fn copied_fields_cannot_commit_or_refine_signed_receivers() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    let first = v8::Context::new(scope, Default::default());
+    let second = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, first);
+    let base = interfaces::Base::DESCRIPTOR;
+    let child = interfaces::Sample::DESCRIPTOR;
+    base.register(scope).unwrap();
+    crate::enable_web_api_signatures(scope);
+    let owner = Batch::build(scope);
+    let derived = child.illegal_constructor_template(scope);
+    derived.inherit(owner);
+    register_web_api_constructor(scope, child, derived).unwrap();
+    let layout = derived.instance_template(scope);
+    let factory = crate::WebApiObjectTemplate::new(v8::Global::new(scope, layout), child);
+    let real = factory.new_instance(scope).unwrap();
+    let copied = real.get_internal_field(scope, 0).unwrap();
+    let fresh = layout.new_instance(scope).unwrap();
+    assert!(fresh.set_internal_field(0, copied));
+    assert!(child.initialize(scope, fresh).is_err());
+    assert!(!child.is_instance(scope, fresh));
+    let global = first.global(scope);
+    assert!(
+        global
+            .set(scope, v8str(scope, "fresh").into(), fresh.into())
+            .unwrap()
+    );
+    assert!(
+        global
+            .set(scope, v8str(scope, "real").into(), real.into())
+            .unwrap()
+    );
+    let other = {
+        let scope = &mut v8::ContextScope::new(scope, second);
+        let other = factory.new_instance(scope).unwrap();
+        base.initialize(scope, other).unwrap();
+        assert!(other.set_prototype(scope, v8::null(scope).into()).unwrap());
+        other
+    };
+    assert!(
+        global
+            .set(scope, v8str(scope, "other").into(), other.into())
+            .unwrap()
+    );
+    scope.low_memory_notification();
+    SIGNED.set(0);
+    OWNERSHIP_CHECKS.set(0);
+    assert!(eval(
+        scope,
+        r#"
+        const identify = real.identify;
+        function rejects(target) {
+            try { identify.call(target); return false; }
+            catch (e) { return e instanceof TypeError; }
+        }
+        rejects(fresh) && identify.call(other) === 'Sample' && real.identify() === 'Sample'
+    "#
+    ));
+    assert_eq!(SIGNED.take(), 3);
+    assert_eq!(OWNERSHIP_CHECKS.take(), 0);
+
+    let parent = owner.instance_template(scope).new_instance(scope).unwrap();
+    base.initialize(scope, parent).unwrap();
+    let parent_id = parent.get_internal_field(scope, 0).unwrap();
+    assert!(real.set_internal_field(0, parent_id));
+    assert!(eval(scope, "rejects(real)"));
+    assert!(base.initialize(scope, real).is_err());
+    assert!(real.set_internal_field(0, copied));
+    assert!(eval(scope, "real.identify() === 'Sample'"));
+    child.initialize(scope, parent).unwrap();
+    assert!(
+        global
+            .set(scope, v8str(scope, "refined").into(), parent.into())
+            .unwrap()
+    );
+    assert!(eval(scope, "identify.call(refined) === 'Sample'"));
+}
+#[test]
+fn signed_child_waits_for_native_refinement() {
+    ensure_v8();
+    for enabled in [false, true] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let base = interfaces::Base::DESCRIPTOR;
+        let child = interfaces::Sample::DESCRIPTOR;
+        child.register(scope).unwrap();
+        if enabled {
+            crate::enable_web_api_signatures(scope);
+        }
+        let parent = Batch::build(scope);
+        let derived = Properties::build(scope);
+        derived.inherit(parent);
+        let obj = derived
+            .instance_template(scope)
+            .new_instance(scope)
+            .unwrap();
+        base.initialize(scope, obj).unwrap();
+        let global = context.global(scope);
+        assert!(
+            global
+                .set(scope, v8str(scope, "obj").into(), obj.into())
+                .unwrap()
+        );
+        assert!(eval(scope, "obj.identify() === 'Base'"));
+        assert!(
+            eval(
+                scope,
+                "(() => { try { void obj.value; return false } catch(e) { return e instanceof TypeError } })()"
+            ),
+            "enabled={enabled}"
+        );
+        child.initialize(scope, obj).unwrap();
+        assert!(eval(
+            scope,
+            "obj.value === obj && obj.identify() === 'Sample'"
+        ));
     }
 }
