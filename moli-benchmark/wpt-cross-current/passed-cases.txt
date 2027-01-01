@@ -5654,6 +5654,9 @@ dom/nodes/Node-removeChild.html
 dom/nodes/Node-replaceChild.html
 dom/nodes/Node-textContent.html
 dom/nodes/NodeList-Iterable.html
+dom/nodes/NodeList-static-length-getter-tampered-1.html
+dom/nodes/NodeList-static-length-getter-tampered-2.html
+dom/nodes/NodeList-static-length-getter-tampered-3.html
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-1.html
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-2.html
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-3.html
@@ -5831,6 +5834,11 @@ dom/xpath-result-single-node-value-nullable.html
 domparsing/DOMParser-parseFromString-encoding.html
 domparsing/DOMParser-parseFromString-html.html
 domparsing/DOMParser-parseFromString-stylesheets.html
+domparsing/DOMParser-parseFromString-url-base-pushstate.html
+domparsing/DOMParser-parseFromString-url-base.html
+domparsing/DOMParser-parseFromString-url-moretests.html
+domparsing/DOMParser-parseFromString-url-pushstate.html
+domparsing/DOMParser-parseFromString-url.html
 domparsing/DOMParser-parseFromString-xml-doctype.html
 domparsing/DOMParser-parseFromString-xml-parsererror.html
 domparsing/createContextualFragment-in-detached-xml-document-crash.html
@@ -7352,7 +7360,6 @@ html/browsers/browsing-the-web/history-traversal/event-order/after-load-hash.htm
 html/browsers/browsing-the-web/history-traversal/event-order/after-load-pushState.html
 html/browsers/browsing-the-web/history-traversal/event-order/after-load-replaceState.html
 html/browsers/browsing-the-web/history-traversal/event-order/before-load-hash-twice.html
-html/browsers/browsing-the-web/history-traversal/event-order/before-load-hash.html
 html/browsers/browsing-the-web/history-traversal/event-order/before-load-pushState.html
 html/browsers/browsing-the-web/history-traversal/event-order/before-load-replaceState.html
 html/browsers/browsing-the-web/history-traversal/event-order/pushState-inside-popstate.html
@@ -8033,12 +8040,14 @@ html/semantics/embedded-content/the-iframe-element/move-node-local-root.html
 html/semantics/embedded-content/the-iframe-element/multiple-iframes-with-allow-scripts-crash.html
 html/semantics/embedded-content/the-iframe-element/same-origin-contextual-fragment.html
 html/semantics/embedded-content/the-iframe-element/same_origin_parentage.html
+html/semantics/embedded-content/the-iframe-element/sandbox-ascii-case-insensitive.html
 html/semantics/embedded-content/the-iframe-element/sandbox-inherit-to-blank-document-unsandboxed-frame.html
 html/semantics/embedded-content/the-iframe-element/sandbox-toggle-in-inactive-document-crash.html
 html/semantics/embedded-content/the-iframe-element/sandbox_001.htm
 html/semantics/embedded-content/the-iframe-element/sandbox_002.htm
 html/semantics/embedded-content/the-iframe-element/sandbox_004.htm
 html/semantics/embedded-content/the-iframe-element/sandbox_005.htm
+html/semantics/embedded-content/the-iframe-element/sandbox_011.htm
 html/semantics/embedded-content/the-iframe-element/sandbox_012.htm
 html/semantics/embedded-content/the-iframe-element/sandbox_013.htm
 html/semantics/embedded-content/the-iframe-element/sandbox_014.htm
@@ -9582,6 +9591,7 @@ navigation-api/navigate-event/intercept-after-dispatch.html
 navigation-api/navigate-event/intercept-and-navigate.html
 navigation-api/navigate-event/intercept-canceled-event.html
 navigation-api/navigate-event/intercept-cross-document-same-origin.html
+navigation-api/navigate-event/intercept-cross-origin.html
 navigation-api/navigate-event/intercept-detach.html
 navigation-api/navigate-event/intercept-handler-null-or-undefined.html
 navigation-api/navigate-event/intercept-handler-returns-non-promise.html
@@ -10245,7 +10255,6 @@ service-workers/service-worker/claim-shared-worker-fetch.https.html
 service-workers/service-worker/claim-worker-fetch.https.html
 service-workers/service-worker/client-id.https.html
 service-workers/service-worker/client-url-of-blob-url-worker.https.html
-service-workers/service-worker/clients-get-cross-origin.https.html
 service-workers/service-worker/clients-get-resultingClientId.https.html
 service-workers/service-worker/clients-matchall-blob-url-worker.https.html
 service-workers/service-worker/controller-on-disconnect.https.html
@@ -10943,9 +10952,8 @@ trusted-types/should-sink-type-mismatch-violation-be-blocked-by-csp-003.html
 trusted-types/trusted-types-duplicate-names-list-report-only.html
 trusted-types/trusted-types-eval-reporting-no-unsafe-eval.html
 trusted-types/trusted-types-eval-reporting-report-only.html
-trusted-types/trusted-types-navigation.html?01-05
-trusted-types/trusted-types-navigation.html?06-10
 trusted-types/trusted-types-navigation.html?16-20
+trusted-types/trusted-types-navigation.html?21-25
 trusted-types/trusted-types-reporting-for-DOMParser-parseFromString.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-DedicatedWorker-constructor.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-eval.html
