@@ -9,7 +9,6 @@ use std::rc::Rc;
 use style::moli_declaration_block::SpecifiedInput;
 use style::servo_arc::Arc;
 use style::typed_om::TypedValue;
-use style_traits::ToCss;
 
 pub(super) use moli_webapi::css_values::{
     css_unit_value_number, css_unit_value_unit, new_keyword_value as keyword_value,
@@ -179,9 +178,11 @@ fn css_style_value_to_string_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(text) = serialize(scope, instance)
-        && let Some(text) = v8_string(scope, &text)
-    {
+    let text = StyleSnapshot::with_text(scope, instance, |text| {
+        text.and_then(|text| v8_string(scope, text))
+    })
+    .unwrap_or_else(|| serialize_dynamic(scope, instance).and_then(|text| v8_string(scope, &text)));
+    if let Some(text) = text {
         rv.set(text.into());
     }
 }
@@ -190,12 +191,14 @@ pub(super) fn serialize<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
 ) -> Option<String> {
-    if let Some(text) = StyleSnapshot::with(scope, instance, |snapshot| match snapshot {
-        StyleSnapshot::Opaque { value, .. } => value.css_text(),
-        StyleSnapshot::Image(image) => Some(image.to_css_string()),
-    }) {
-        return text;
-    }
+    StyleSnapshot::with_text(scope, instance, |text| text.map(str::to_owned))
+        .unwrap_or_else(|| serialize_dynamic(scope, instance))
+}
+
+fn serialize_dynamic<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<String> {
     let object = instance.target();
     if instance.implements(scope, web_api_interfaces::CSSMathValue::DESCRIPTOR) {
         return math::serialize(scope, object);

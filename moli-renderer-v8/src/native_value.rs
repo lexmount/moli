@@ -1,5 +1,4 @@
-//! Immutable native data owned by a JS wrapper. Use a single Rust type
-//! and tag even on builds where V8 does not check pointer tags.
+//! Native payloads owned and traced through the Web API wrapper binding.
 use crate::{context_bootstrap::IntrinsicInterface, web_api_interfaces as api};
 use moli_webapi_declare::{WebApiInstance, WebApiInterfaceDescriptor};
 use moli_xpath::Expression;
@@ -7,6 +6,7 @@ use std::{rc::Rc, sync};
 use style::moli_declaration_block::{OpaqueValue, TypedColor};
 use style::servo_arc::Arc;
 use style::typed_om::ImageValue;
+use style_traits::ToCss;
 use v8::cppgc;
 
 pub(crate) enum StyleSnapshot {
@@ -18,9 +18,28 @@ pub(crate) enum StyleSnapshot {
 }
 
 enum NativeValue {
-    Style(StyleSnapshot),
     Color(&'static WebApiInterfaceDescriptor, Arc<TypedColor>),
     XPath(sync::Arc<Expression>),
+}
+
+// A CSS snapshot stays immutable for the lifetime of its wrapper.
+// Keep any serialized text on their private binding, outside the allocation
+// used for mutable colors, XPath expressions and shared DOM identities.
+struct BoundStyle {
+    snapshot: StyleSnapshot,
+    text: sync::OnceLock<Option<String>>,
+}
+
+// SAFETY: Both the immutable snapshot and its text contain only native data.
+unsafe impl cppgc::GarbageCollected for BoundStyle {
+    fn trace(&self, _: &mut cppgc::Visitor) {}
+
+    fn get_name(&self) -> &'static std::ffi::CStr {
+        match self.snapshot {
+            StyleSnapshot::Opaque { .. } => c"CSSStyleValue",
+            StyleSnapshot::Image(_) => c"CSSImageValue",
+        }
+    }
 }
 
 impl StyleSnapshot {
@@ -28,13 +47,25 @@ impl StyleSnapshot {
         self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        NativeValue::Style(self).bind(scope)
+        let interface = match self {
+            Self::Opaque { .. } => api::CSSStyleValue::DESCRIPTOR,
+            Self::Image(_) => api::CSSImageValue::DESCRIPTOR,
+        };
+        interface
+            .new_instance_with_payload(
+                scope,
+                BoundStyle {
+                    snapshot: self,
+                    text: sync::OnceLock::new(),
+                },
+            )
+            .ok()
     }
 
-    pub(crate) fn with<'s, R>(
-        scope: &mut v8::PinScope<'s, '_>,
+    fn with_binding<'s, R>(
+        scope: &v8::PinScope<'s, '_>,
         instance: WebApiInstance<'s>,
-        read: impl FnOnce(&Self) -> R,
+        read: impl FnOnce(&BoundStyle) -> R,
     ) -> Option<R> {
         let name = instance.ty().name();
         if name != api::CSSStyleValue::DESCRIPTOR.name()
@@ -42,9 +73,28 @@ impl StyleSnapshot {
         {
             return None;
         }
-        NativeValue::with(scope, instance, |value| match value {
-            NativeValue::Style(style) => Some(read(style)),
-            _ => None,
+        instance.with_native_payload(scope, read)
+    }
+
+    pub(crate) fn with<'s, R>(
+        scope: &v8::PinScope<'s, '_>,
+        instance: WebApiInstance<'s>,
+        read: impl FnOnce(&Self) -> R,
+    ) -> Option<R> {
+        Self::with_binding(scope, instance, |binding| read(&binding.snapshot))
+    }
+
+    pub(crate) fn with_text<'s, R>(
+        scope: &v8::PinScope<'s, '_>,
+        instance: WebApiInstance<'s>,
+        read: impl FnOnce(Option<&str>) -> R,
+    ) -> Option<R> {
+        Self::with_binding(scope, instance, |binding| {
+            let text = binding.text.get_or_init(|| match &binding.snapshot {
+                Self::Opaque { value, .. } => value.css_text(),
+                Self::Image(image) => Some(image.to_css_string()),
+            });
+            read(text.as_deref())
         })
     }
 }
@@ -152,8 +202,6 @@ unsafe impl cppgc::GarbageCollected for NativeValue {
 
     fn get_name(&self) -> &'static std::ffi::CStr {
         match self {
-            Self::Style(StyleSnapshot::Opaque { .. }) => c"CSSStyleValue",
-            Self::Style(StyleSnapshot::Image(_)) => c"CSSImageValue",
             Self::Color(..) => c"CSSColorValue",
             Self::XPath(_) => c"XPathExpression",
         }
@@ -163,8 +211,6 @@ unsafe impl cppgc::GarbageCollected for NativeValue {
 impl NativeValue {
     fn interface(&self) -> WebApiInterfaceDescriptor {
         match self {
-            Self::Style(StyleSnapshot::Opaque { .. }) => api::CSSStyleValue::DESCRIPTOR,
-            Self::Style(StyleSnapshot::Image(_)) => api::CSSImageValue::DESCRIPTOR,
             Self::Color(interface, _) => **interface,
             Self::XPath(_) => api::XPathExpression::DESCRIPTOR,
         }
