@@ -128,8 +128,7 @@ pub(crate) enum KindTest {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Literal {
-    Integer(i64),
-    Decimal(f64),
+    Number(f64),
     String(String),
 }
 

@@ -722,10 +722,31 @@ mod tests {
             ("substring('abc', 0 - (1 div 0))", "abc"),
             ("substring('abc', 0 - (1 div 0), 1 div 0)", ""),
             ("substring('abc', -42, 1 div 0)", "abc"),
+            (
+                "substring('abc', -100000000000000000000, 200000000000000000000)",
+                "abc",
+            ),
         ] {
             let result = evaluate_snapshot_xpath(&snapshot, expression, document, true).unwrap();
             let SnapshotValue::String(value) = result else {
                 panic!("expected a string for {expression}");
+            };
+            assert_eq!(value, expected, "{expression}");
+        }
+    }
+
+    #[test]
+    fn large_numeric_literals_keep_their_magnitude_with_or_without_a_decimal_point() {
+        let (snapshot, document) = sample_snapshot();
+        for (expression, expected) in [
+            ("100000000000000000000", 1e20),
+            ("100000000000000000000.", 1e20),
+            ("100000000000000000000.0", 1e20),
+            ("round(-100000000000000000000)", -1e20),
+        ] {
+            let result = evaluate_snapshot_xpath(&snapshot, expression, document, true).unwrap();
+            let SnapshotValue::Number(value) = result else {
+                panic!("expected a number for {expression}");
             };
             assert_eq!(value, expected, "{expression}");
         }

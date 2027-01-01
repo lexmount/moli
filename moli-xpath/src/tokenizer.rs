@@ -39,8 +39,7 @@ pub(crate) enum OperatorToken {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum LiteralToken<'a> {
-    Integer(i64),
-    Decimal(f64),
+    Number(f64),
     String(&'a str),
 }
 
@@ -302,44 +301,23 @@ impl<'a> Tokenizer<'a> {
             has_period |= c == '.';
         }
 
-        let (mut number, remaining) = self.remaining.split_at(end);
+        let (number, remaining) = self.remaining.split_at(end);
         debug_assert!(
             !(number.is_empty() || number == "."),
             "Why did we even try to parse this as a literal",
         );
         self.remaining = remaining;
 
-        // Treat the literal as a float iff it has a period character
-        // that is not at the very end.
-        let mut is_integer_literal = !has_period;
-        if let Some(integer_literal) = number.strip_suffix('.') {
-            number = integer_literal;
-            is_integer_literal = true;
-        };
-
-        // FIXME: When the literal is negated, use a negative number in case
-        // of a parsing error.
-        if is_integer_literal {
-            let value = number
-                .parse()
-                .inspect_err(|error| {
-                    log::warn!(
-                        "Failed to parse numeric literal ({number:?}) that looked valid: {error:?}"
-                    )
-                })
-                .unwrap_or(i64::MAX);
-            LiteralToken::Integer(value)
-        } else {
-            let value = number
-                .parse()
-                .inspect_err(|error| {
-                    log::warn!(
-                        "Failed to parse numeric literal ({number:?}) that looked valid: {error:?}"
-                    )
-                })
-                .unwrap_or(f64::NAN);
-            LiteralToken::Decimal(value)
-        }
+        // XPath numbers use double precision even when the literal has no decimal point.
+        let value = number
+            .parse()
+            .inspect_err(|error| {
+                log::warn!(
+                    "Failed to parse numeric literal ({number:?}) that looked valid: {error:?}"
+                )
+            })
+            .unwrap_or(f64::NAN);
+        LiteralToken::Number(value)
     }
 
     fn skip_whitespace(&mut self) {
@@ -509,7 +487,7 @@ mod tests {
         let mut tokenizer = Tokenizer { remaining: "13.5" };
         assert_eq!(
             tokenizer.consume_numeric_literal(),
-            LiteralToken::Decimal(13.5)
+            LiteralToken::Number(13.5)
         );
         assert!(tokenizer.remaining.is_empty());
     }
@@ -519,17 +497,17 @@ mod tests {
         let mut tokenizer = Tokenizer { remaining: ".42" };
         assert_eq!(
             tokenizer.consume_numeric_literal(),
-            LiteralToken::Decimal(0.42)
+            LiteralToken::Number(0.42)
         );
         assert!(tokenizer.remaining.is_empty());
     }
 
     #[test]
-    fn parse_floating_point_literal_that_can_be_optimized_to_integer_literal() {
+    fn parse_numeric_literal_with_trailing_point() {
         let mut tokenizer = Tokenizer { remaining: "42." };
         assert_eq!(
             tokenizer.consume_numeric_literal(),
-            LiteralToken::Integer(42)
+            LiteralToken::Number(42.0)
         );
         assert!(tokenizer.remaining.is_empty());
     }
@@ -539,7 +517,7 @@ mod tests {
         let mut tokenizer = Tokenizer { remaining: "12" };
         assert_eq!(
             tokenizer.consume_numeric_literal(),
-            LiteralToken::Integer(12)
+            LiteralToken::Number(12.0)
         );
         assert!(tokenizer.remaining.is_empty());
     }
