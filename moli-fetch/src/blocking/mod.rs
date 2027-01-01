@@ -56,6 +56,7 @@ const DEFAULT_BROWSER_SUBRESOURCE_CONNECT_TIMEOUT: Duration = Duration::from_sec
 pub(crate) enum RequestHttpVersion {
     #[default]
     PreferHttp2,
+    PreferHttp2Fresh,
     Http1Only,
 }
 
@@ -560,6 +561,11 @@ pub(crate) fn configure_easy<H: Handler>(
 
     let curl_http_version = match http_version {
         RequestHttpVersion::PreferHttp2 => HttpVersion::V2TLS,
+        RequestHttpVersion::PreferHttp2Fresh => {
+            easy.fresh_connect(true)
+                .context("failed to require a fresh connection")?;
+            HttpVersion::V2TLS
+        }
         RequestHttpVersion::Http1Only => HttpVersion::V11,
     };
     if let Err(error) = easy.http_version(curl_http_version) {
