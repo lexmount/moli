@@ -40,7 +40,7 @@ struct ScheduledSourcePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AudioBufferSourceNode, enumerable)]
+#[webapi(interface = web_api_interfaces::AudioBufferSourceNode, enumerable, signature)]
 struct BufferSourcePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = buffer_setter, data = v8str(scope, BUFFER))]
     buffer: (),
@@ -59,7 +59,7 @@ struct BufferSourcePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ConstantSourceNode, enumerable)]
+#[webapi(interface = web_api_interfaces::ConstantSourceNode, enumerable, signature)]
 struct ConstantSourcePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, OFFSET))]
     offset: (),

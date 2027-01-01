@@ -19,7 +19,7 @@ struct MediaDevicesObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaDevices, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaDevices, enumerable, signature)]
 struct MediaDevicesPrototypeDeclaration {
     #[webapi(returns_promise, method, length = 0, callback = enumerate_devices_callback)]
     enumerate_devices: (),

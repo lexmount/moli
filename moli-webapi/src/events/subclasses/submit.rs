@@ -3,7 +3,7 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 use moli_webidl as webidl;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SubmitEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::SubmitEvent, enumerable, signature)]
 struct SubmitEventMethodsDeclaration {
     #[webapi(accessor_property = "agentInvoked", resolved_getter = submit_event_agent_invoked_getter_function)]
     agent_invoked: (),

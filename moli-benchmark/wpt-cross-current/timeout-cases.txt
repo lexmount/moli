@@ -1,3 +1,4 @@
+IndexedDB/idb-partitioned-coverage.sub.html
 clear-site-data/storage.https.html
 content-security-policy/form-action/form-action-self-allowed-target-blank.html
 content-security-policy/frame-src/frame-src-redirect.html
@@ -19,10 +20,12 @@ content-security-policy/xslt/document-function-blocked.html
 content-security-policy/xslt/xsltprocessor-include-blocked.html
 cookiestore/serviceworker_cookieStore_cross_origin.https.sub.html
 css/css-cascade/all-prop-initial-xml.html
-css/cssom-view/smooth-scrollIntoView-with-smooth-fragment-scroll.html
 document-policy/reporting/sync-xhr-report-only.html
 dom/events/EventListener-invoke-legacy.html
 dom/events/scrolling/scrollend-fires-to-text-input.html
+dom/nodes/NodeList-static-length-getter-tampered-1.html
+dom/nodes/NodeList-static-length-getter-tampered-2.html
+dom/nodes/NodeList-static-length-getter-tampered-3.html
 editing/crashtests/designMode-caret-change.html
 editing/crashtests/inserthorizontalrule-in-textarea-in-editor-and-undo-on-error-events.html
 editing/crashtests/insertimage-with-replacing-selection-in-picture-element.html
@@ -120,7 +123,6 @@ service-workers/service-worker/ServiceWorkerGlobalScope/registration-attribute.h
 service-workers/service-worker/ServiceWorkerGlobalScope/unregister.https.html
 service-workers/service-worker/client-url-creation-url.https.html
 service-workers/service-worker/clients-get-client-types.https.html
-service-workers/service-worker/clients-get-cross-origin.https.html
 service-workers/service-worker/clients-get.https.html
 service-workers/service-worker/clients-matchall-frozen.https.html
 service-workers/service-worker/clients-matchall-on-evaluation.https.html
@@ -137,7 +139,8 @@ svg/linking/scripted/href-animate-element.html
 svg/linking/scripted/href-mpath-element.html
 svg/linking/scripted/href-script-element.html
 trusted-types/DOMParser-parseFromString-regression.html
-trusted-types/trusted-types-navigation.html?16-20
+trusted-types/trusted-types-navigation.html?11-15
+trusted-types/trusted-types-navigation.html?21-25
 trusted-types/trusted-types-navigation.html?26-30
 trusted-types/trusted-types-navigation.html?31-35
 trusted-types/trusted-types-navigation.html?36-last

@@ -9,7 +9,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiValue};
 use moli_webidl as webidl;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMRectList, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMRectList, enumerable, signature)]
 struct DomRectListPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = dom_rect_list_length_getter)]
     length: (),
@@ -50,19 +50,17 @@ pub fn build_dom_rect_list_object<'s>(
         .to_v8_value(scope)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
         .unwrap_or_else(|| v8::Array::new(scope, 0));
-    let template = moli_webapi_declare::web_api_object_template(scope, 1);
+    web_api_interfaces::DOMRectList::DESCRIPTOR
+        .bind_indexed(scope, DomRectListObjectDeclaration::new(values), configure)
+        .expect("DOMRectList declaration should bind")
+}
+
+fn configure(template: v8::Local<'_, v8::ObjectTemplate>) {
     template.set_indexed_property_handler(
         readonly_index_handler()
             .query(dom_rect_list_indexed_query)
             .definer(dom_rect_list_indexed_definer),
     );
-    let object = template
-        .new_instance(scope)
-        .expect("DOMRectList object template should instantiate");
-    DomRectListObjectDeclaration::new(values)
-        .bind_into(scope, object)
-        .expect("DOMRectList declaration should bind");
-    object
 }
 
 pub fn install_dom_rect_list_template_bindings<'s>(
@@ -71,6 +69,7 @@ pub fn install_dom_rect_list_template_bindings<'s>(
     interface_name: &str,
 ) {
     if interface_name == "DOMRectList" {
+        configure(template.instance_template(scope));
         DomRectListPrototypeDeclaration::initialize_prototype_template(
             scope,
             template.prototype_template(scope),

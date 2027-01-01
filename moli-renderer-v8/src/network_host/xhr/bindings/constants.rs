@@ -56,7 +56,7 @@ struct XmlHttpRequestPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::XMLHttpRequest, enumerable)]
+#[webapi(interface = web_api_interfaces::XMLHttpRequest, enumerable, signature)]
 struct XmlHttpRequestResponseXmlAccessorDeclaration {
     #[webapi(accessor_property = "responseXML", resolved_getter = xhr_response_xml_getter, data = callback_data_index_value(scope, 7))]
     response_xml: (),

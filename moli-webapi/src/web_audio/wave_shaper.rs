@@ -8,7 +8,7 @@ const CURVE_SET: &str = "__moliWaveShaperCurveSet";
 const OVERSAMPLE: &str = "__moliWaveShaperOversample";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::WaveShaperNode, enumerable)]
+#[webapi(interface = web_api_interfaces::WaveShaperNode, enumerable, signature)]
 struct PrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = curve_getter, resolved_setter = curve_setter)]
     curve: (),

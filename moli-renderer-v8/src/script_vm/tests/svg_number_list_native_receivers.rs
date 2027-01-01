@@ -110,3 +110,50 @@ fn removed_svg_text_rotation_numbers_stay_detached_after_regrowth() {
         .expect("detach old rotation numbers after removing and restoring the SVG text attribute");
     assert_eq!(result, "true|50|30|30 40");
 }
+
+#[test]
+fn svg_lists_share_indexed_handlers_with_their_realm_templates() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg-list-templates.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const ns = 'http://www.w3.org/2000/svg';
+  const child = document.querySelector('iframe').contentWindow;
+  for (const [realm, doc] of [[child, child.document],
+                             [window, document.implementation.createDocument(ns, 'svg')]]) {
+    const text = doc.createElementNS(ns, 'text');
+    text.setAttribute('x', '2 3');
+    text.setAttribute('rotate', '12 34');
+    text.setAttribute('systemLanguage', 'en,fr');
+    text.setAttribute('transform', 'translate(10,0) rotate(15)');
+    const poly = doc.createElementNS(ns, 'polyline');
+    poly.setAttribute('points', '1,2 3,4');
+    const lists = {
+      SVGLengthList: text.x.baseVal, SVGNumberList: text.rotate.baseVal,
+      SVGStringList: text.systemLanguage, SVGTransformList: text.transform.baseVal,
+      SVGPointList: poly.points
+    };
+    for (const [name, list] of Object.entries(lists)) {
+      if (Object.getPrototypeOf(list) !== realm[name].prototype) return name + ' realm';
+      if (Object.keys(list).join() !== '0,1' || list[2] !== undefined ||
+          Reflect.deleteProperty(list, '0')) return name + ' indices';
+      const proto = window[name].prototype;
+      const length = Object.getOwnPropertyDescriptor(proto, 'length').get;
+      Object.setPrototypeOf(list, null);
+      if (length.call(list) !== 2 || proto.getItem.call(list, 0) !== list[0]) return name + ' receiver';
+      let converted = false;
+      try {
+        proto.getItem.call(new Proxy(list, {}), {valueOf() { converted = true; return 0; }});
+        return name + ' proxy';
+      } catch (e) {
+        if (!(e instanceof TypeError) || converted) return name + ' conversion';
+      }
+    }
+  }
+  return 'ok';
+})()
+"#).expect("indexed SVG list template receivers");
+    assert_eq!(result, "ok");
+}
