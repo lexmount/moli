@@ -474,3 +474,19 @@ fn fractional_page_coordinates_survive_mouse_event_dispatch() {
         .unwrap();
     assert_eq!(result, "1.25,-2.75|1.25,-2.75|1.25,-2.75");
 }
+
+#[test]
+fn child_body_handlers_target_the_child_window_and_use_its_global() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm.eval(
+        r#"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  child.document.body.setAttribute('onresize', 'window.observed = [this === window, event.target === window]');
+  child.dispatchEvent(new child.Event('resize'));
+  return [...child.observed, window.observed === undefined].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "true|true|true");
+}
