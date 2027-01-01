@@ -2,7 +2,6 @@ use super::super::delivery::queue_xhr_response_delivery;
 use super::super::*;
 use super::request::PreparedXhrSendRequest;
 use crate::network_host::controlled_resource::ControlledXhrContext;
-use crate::network_host::upload_metadata;
 use crate::service_worker_runtime::{ServiceWorkerFetchDispatch, ServiceWorkerRequestDestination};
 use moli_fetch::{FetchCancelHandle, RequestRedirectMode};
 
@@ -31,7 +30,7 @@ pub(super) fn record_compatibility_intercepted_xhr(
         prepared.network_partition_key,
         prepared.policy_context,
         PendingSubresourceFetchInfo {
-            load_metadata: upload_metadata(prepared.has_blob_upload),
+            load_metadata: None,
             internal_id: 0,
             network_request_handle: None,
             frame_id: prepared.frame_id,
@@ -40,8 +39,7 @@ pub(super) fn record_compatibility_intercepted_xhr(
             websocket_socket_id: None,
             method: prepared.method,
             request_headers: prepared.request_headers,
-            request_body: request_body_text(&prepared.send_body),
-            request_body_bytes: prepared.send_body.clone(),
+            request_body: prepared.send_body.clone(),
             resource_type: SubresourceResourceType::Xhr,
             request_cookie_report,
         },
@@ -81,7 +79,7 @@ pub(super) fn dispatch_service_worker_xhr(
         resource_type: SubresourceResourceType::Xhr,
         policy_context: prepared.policy_context,
     };
-    let request_body_text = request_body_text(&prepared.send_body);
+    let request_body = prepared.send_body.clone();
     let internal_id = host.record_async_subresource_xhr(
         prepared.execution_context.duplicate(scope),
         v8::Global::new(scope, xhr),
@@ -101,8 +99,7 @@ pub(super) fn dispatch_service_worker_xhr(
             websocket_socket_id: None,
             method: prepared.method.clone(),
             request_headers: prepared.request_headers.clone(),
-            request_body: request_body_text.clone(),
-            request_body_bytes: prepared.send_body.clone(),
+            request_body: request_body.clone(),
             resource_type: SubresourceResourceType::Xhr,
             request_cookie_report: request_cookie_report.clone(),
         },
@@ -144,7 +141,7 @@ pub(super) fn dispatch_service_worker_xhr(
                 request_url: prepared.resolved_url.clone(),
                 request_method: prepared.method.clone(),
                 request_headers: prepared.request_headers.clone(),
-                request_body: request_body_text,
+                request_body,
                 response_status_text: None,
                 skip_fetch_security_validation: false,
                 response_filter: None,
@@ -177,7 +174,7 @@ pub(super) fn record_xhr_response_success(
             prepared.resolved_url.clone(),
             prepared.method.clone(),
             prepared.request_headers.clone(),
-            request_body_text(&prepared.send_body),
+            prepared.send_body.clone(),
             SubresourceResourceType::Xhr,
             response.request_cookie_report.clone(),
             response.redirect_chain.clone(),
@@ -187,8 +184,6 @@ pub(super) fn record_xhr_response_success(
             crate::protocol_types::SubresourceResponseBody::from_fetch_response(response),
             response.cookie_set_reports.clone(),
         )
-        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
-        .with_request_body_bytes(prepared.send_body.clone())
         .with_from_cache(response.from_cache)
         .with_network_metadata(response.network_metadata.clone()),
     );
@@ -242,8 +237,7 @@ pub(super) fn spawn_network_xhr_fetch(
             websocket_socket_id: None,
             method: prepared.method.clone(),
             request_headers: prepared.request_headers.clone(),
-            request_body: request_body_text(&prepared.send_body),
-            request_body_bytes: prepared.send_body.clone(),
+            request_body: prepared.send_body.clone(),
             resource_type: SubresourceResourceType::Xhr,
             request_cookie_report,
         },
@@ -302,12 +296,6 @@ pub(super) fn spawn_network_xhr_fetch(
         prepared.resolved_url,
         prepared.method,
         prepared.request_headers,
-        request_body_text(&prepared.send_body),
     );
     internal_id
-}
-
-pub(super) fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
-    body.as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
 }

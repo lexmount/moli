@@ -706,7 +706,6 @@ mod tests {
             requested_url: Url::parse("https://example.test/start").unwrap(),
             request_method: "GET".to_owned(),
             request_body: None,
-            request_body_bytes: None,
             request_headers: vec![("Accept".to_owned(), "text/html".to_owned())].into(),
             request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
             timestamp: 12.5,

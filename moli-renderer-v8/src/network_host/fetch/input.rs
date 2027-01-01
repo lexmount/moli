@@ -27,13 +27,13 @@ impl<'s> FetchInput<'s> {
         if let Some(owner) = body_owner
             && !request.body_unusable
         {
-            request.has_blob_upload =
+            let has_blob_upload =
                 crate::network_host::body_source::network_body_has_blob_upload(scope, owner);
             request.body = try_network_body_bytes_from_object(scope, owner)
                 .map_err(|_| {
                     webidl::WebIdlError::custom_message("Failed to materialize request body")
                 })?
-                .map(bytes::Bytes::from);
+                .map(|bytes| moli_fetch::RequestBody::buffered(bytes.into(), has_blob_upload));
         }
         let body = init
             .body
@@ -92,13 +92,12 @@ impl<'s> FetchInput<'s> {
         )?;
         if let Some(body) = body {
             append_default_body_content_type(&mut request.headers, body.content_type.as_deref());
-            request.has_blob_upload = body.source.has_blob_upload();
             request.body = Some(match body.source {
                 PreparedBodySource::Stream(_) => {
                     request.validate_stream_body(duplex_present)?;
-                    bytes::Bytes::new()
+                    bytes::Bytes::new().into()
                 }
-                source => source.into_buffered_bytes(scope)?,
+                source => source.into_request_body(scope)?,
             });
         } else if body_owner.is_some() {
             if request.body.is_none() {

@@ -8,8 +8,7 @@ use super::helpers::{
     fetch_pause_network_request, pending_subresource_response_stage_request_paused_event,
 };
 use crate::automation::{
-    AutomationEvent, DevToolsNetworkInterceptId, DevToolsNetworkResourceType, NetworkRequestBody,
-    NetworkRequestEvent,
+    AutomationEvent, DevToolsNetworkInterceptId, DevToolsNetworkResourceType, NetworkRequestEvent,
 };
 use crate::conn::{
     BackgroundProtocolEvent, CdpConnection, CommandOwnerScope, DEFAULT_LOADER_ID,
@@ -39,7 +38,7 @@ fn subresource_request_paused_payload(
             request.url.as_str(),
             &request.method,
             &request.headers.to_byte_strings(),
-            request.body.as_deref(),
+            request.body.as_ref(),
             request.cookie_report.as_ref(),
             pending.resource_type.into(),
             request.load_metadata,
@@ -483,15 +482,22 @@ pub(crate) fn emit_subresource_fetch_pause_outputs(
                 conn,
                 owner,
                 &network_request_id,
-                output.network_output().request().body_bytes.as_ref(),
+                output
+                    .network_output()
+                    .request()
+                    .body
+                    .as_ref()
+                    .map(moli_fetch::RequestBody::bytes),
                 network_session_ids,
             );
         }
+        let limits = network::PostDataLimits::for_owner(conn, owner);
         let network_events = network_session_ids
             .iter()
             .flat_map(|session_id| {
                 network::fetch_subresource_initial_request_network_events(
                     session_id.as_deref(),
+                    limits.get(session_id.as_deref()),
                     output.network_output(),
                 )
             })
@@ -572,9 +578,7 @@ fn subresource_request_paused_event(
         request_headers: request_headers_from_fetch_payload(&event_payload),
         // The wire text field can be absent even for a real upload, e.g.
         // an empty Blob. Both views come from the same intercepted request.
-        request_body: request.and_then(|request| {
-            NetworkRequestBody::from_parts(request.body.as_deref(), request.body_bytes.as_ref())
-        }),
+        request_body: request.and_then(|request| request.body.clone()),
         load_metadata: request.and_then(|request| request.load_metadata),
         blocked_intercepts,
         ..fetch_pause_network_request(
@@ -944,7 +948,6 @@ mod tests {
             method: "GET".to_owned(),
             request_headers: Vec::new().into(),
             request_body: None,
-            request_body_bytes: None,
             resource_type: SubresourceResourceType::Fetch,
             request_cookie_report: None,
         }

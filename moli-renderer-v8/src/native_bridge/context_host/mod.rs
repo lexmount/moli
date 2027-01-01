@@ -1348,7 +1348,7 @@ pub(crate) struct ChildBrowsingContextNavigationRequest {
     pub(crate) initiator: crate::runtime::RendererNavigationInitiator,
     pub(crate) url: Url,
     pub(crate) method: String,
-    pub(crate) body: Option<bytes::Bytes>,
+    pub(crate) body: Option<moli_fetch::RequestBody>,
     pub(crate) request_headers: Vec<(String, String)>,
 }
 

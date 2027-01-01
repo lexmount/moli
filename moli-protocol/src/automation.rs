@@ -2656,30 +2656,11 @@ mod network_resource_type_tests {
     }
 }
 
-/// The protocol connection closes when more than 64 MiB wait to be written. In
-/// JSON, a byte takes at most 6 in `postData` and 4/3 in the entries. The bodies
-/// in the Network and the Fetch event of an upload of this size then take less
-/// than 59 MiB together. Larger uploads are only sent as text.
+/// Bound the extra base64 allocation per event. The socket writer separately
+/// admits optional upload fields against the connection's current byte budget.
 pub(crate) const MAX_POST_DATA_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 
-/// A request body as protocol events show it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NetworkRequestBody {
-    pub text: String,
-    /// Original upload bytes, unless they are unknown or too large for events.
-    pub bytes: Option<bytes::Bytes>,
-}
-
-impl NetworkRequestBody {
-    pub(crate) fn from_parts(text: Option<&str>, bytes: Option<&bytes::Bytes>) -> Option<Self> {
-        text.map(|text| Self {
-            text: text.to_owned(),
-            bytes: bytes
-                .filter(|bytes| bytes.len() <= MAX_POST_DATA_ENTRY_BYTES)
-                .cloned(),
-        })
-    }
-}
+pub use moli_fetch::RequestBody as NetworkRequestBody;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NetworkRequestEvent {

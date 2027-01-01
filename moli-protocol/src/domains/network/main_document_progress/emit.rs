@@ -145,6 +145,7 @@ impl CdpNetworkAutomationEventSink for MainDocumentProgressOutputTarget<'_> {
 pub(super) fn emit_main_document_request_will_be_sent(
     output: &mut impl CdpNetworkAutomationEventSink,
     session_ids: &[Option<String>],
+    post_limits: &super::super::PostDataLimits,
     request_id: &str,
     frame_id: &str,
     loader_id: &str,
@@ -244,6 +245,7 @@ pub(super) fn emit_main_document_request_will_be_sent(
             output,
             event.clone(),
             session_id,
+            post_limits.get(session_id),
             include_observed_metadata,
         );
     }

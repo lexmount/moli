@@ -107,7 +107,7 @@ async fn load_followed_location_navigation(
     source: FollowedNavigationSource,
     url: Url,
     request_method: String,
-    request_body: Option<bytes::Bytes>,
+    request_body: Option<moli_fetch::RequestBody>,
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: BrowserNavigationRequestKind,
     stream_downloads: bool,
@@ -639,11 +639,12 @@ fn build_followed_location_navigation_request(
     source: &FollowedNavigationSource,
     url: &Url,
     request_method: &str,
-    request_body: Option<bytes::Bytes>,
+    request_body: Option<moli_fetch::RequestBody>,
     request_headers: Vec<(String, String)>,
     browser_navigation_kind: BrowserNavigationRequestKind,
 ) -> Result<Request> {
-    Request::new_bytes(request_method, url.as_str(), request_body, request_headers).map(|request| {
+    Request::new_bytes(request_method, url.as_str(), None, request_headers).map(|request| {
+        let request = request.with_body(request_body);
         let request = request
             .into_top_level_navigation()
             .with_browser_navigation_kind(browser_navigation_kind);
@@ -2085,7 +2086,7 @@ mod tests {
             &FollowedNavigationSource::Document(initiator_url),
             &target_url,
             "POST",
-            Some(body.clone()),
+            Some(body.clone().into()),
             vec![(
                 "Content-Type".to_owned(),
                 "application/x-www-form-urlencoded".to_owned(),
@@ -2095,7 +2096,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(request.method, "POST");
-        assert_eq!(request.body, Some(body));
+        assert_eq!(request.body.as_deref(), Some(body.as_ref()));
         assert_eq!(
             request.request_headers.to_byte_strings(),
             vec![(
@@ -2138,7 +2139,7 @@ mod tests {
             FollowedNavigationSource::Document(initiator),
             Url::parse("data:text/html,<p>payload</p>").unwrap(),
             "POST".to_owned(),
-            Some(bytes::Bytes::from_static(b"upload")),
+            Some(bytes::Bytes::from_static(b"upload").into()),
             Vec::new(),
             BrowserNavigationRequestKind::Navigate,
             false,

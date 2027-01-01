@@ -18,7 +18,7 @@ use crate::service_worker_runtime::service_worker_fetch_request_metadata;
 use crate::types::SubresourceResourceType;
 use moli_fetch::{BrowserRequestMetadata, Request};
 
-use super::{WorkerGlobalState, get_worker_state, request_body_text};
+use super::{WorkerGlobalState, get_worker_state};
 
 pub(super) fn dispatch_worker_content_security_policy_violation_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -200,8 +200,7 @@ fn send_worker_content_security_policy_report_for_state(
         websocket_socket_id: None,
         method: request.method.clone(),
         request_headers: request.interception_request_headers(),
-        request_body: request_body_text(&request.body),
-        request_body_bytes: request.body.clone(),
+        request_body: request.body.clone(),
         resource_type: SubresourceResourceType::CspReport,
         request_cookie_report: None,
     };

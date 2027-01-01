@@ -332,7 +332,7 @@ fn cloned_requests_and_preserving_redirects_share_upload_storage() -> Result<()>
         redirected.apply_redirect_status(status);
         let retained = redirected.body.as_ref().unwrap();
         assert_eq!(retained.as_ptr(), original_storage);
-        assert_eq!(retained, &body);
+        assert_eq!(retained.bytes(), &body);
         assert_eq!(redirected.method, "POST");
     }
 
@@ -341,7 +341,7 @@ fn cloned_requests_and_preserving_redirects_share_upload_storage() -> Result<()>
     assert_eq!(rewritten.method, "GET");
     assert!(rewritten.body.is_none());
     assert_eq!(request.body.as_ref().unwrap().as_ptr(), original_storage);
-    assert_eq!(request.body.as_ref().unwrap(), &body);
+    assert_eq!(request.body.as_ref().unwrap().bytes(), &body);
     Ok(())
 }
 
@@ -696,7 +696,6 @@ fn request_lowers_script_fetch_metadata_into_owned_request_fields() -> Result<()
     assert_eq!(
         request.subresource_request_metadata(),
         Some(&SubresourceRequestMetadata {
-            has_blob_upload: false,
             referrer_policy: Some("no-referrer".to_owned()),
             document_referrer_policy: Some("strict-origin".to_owned()),
             integrity: Some("sha256-test".to_owned()),

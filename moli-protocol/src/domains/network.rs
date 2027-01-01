@@ -14,6 +14,33 @@ use super::storage::{
     cookie_set_report_to_json,
 };
 
+/// Only positive limits set by Network.enable are stored. Navigation can
+/// publish after leaving the connection owner, so it snapshots these together
+/// with the receiving session IDs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PostDataLimits(Vec<(Option<String>, usize)>);
+
+impl PostDataLimits {
+    pub(crate) fn for_owner<'a>(conn: &'a CdpConnection, owner: &CommandOwnerScope) -> &'a Self {
+        static EMPTY: PostDataLimits = PostDataLimits(Vec::new());
+        conn.runtime_session_owner_slot_for_owner(owner)
+            .map_or(&EMPTY, |slot| slot.post_data_limits())
+    }
+
+    pub(crate) fn get(&self, session: Option<&str>) -> Option<usize> {
+        self.0
+            .iter()
+            .find_map(|(id, limit)| (id.as_deref() == session).then_some(*limit))
+    }
+
+    pub(crate) fn set(&mut self, session: Option<&str>, limit: Option<usize>) {
+        self.0.retain(|(id, _)| id.as_deref() != session);
+        if let Some(limit) = limit {
+            self.0.push((session.map(str::to_owned), limit));
+        }
+    }
+}
+
 pub fn http_status_text(status: u16) -> &'static str {
     if status == 203 {
         return "Non-Authoritative Information";
@@ -536,13 +563,14 @@ fn start_set_network_domain_enabled_command(
     enabled: bool,
 ) -> NetworkCommandTaskStep {
     let updated = if enabled {
-        let limits = match settings::response_body_limits(cmd) {
+        let (limits, post_data) = match settings::network_limits(cmd) {
             Ok(limits) => limits,
             Err(error) => return NetworkCommandTaskStep::Complete(error),
         };
         let updated = conn.enable_network_listener_for_session_owner(cmd.session_id);
         if updated && let Some(slot) = conn.runtime_session_owner_slot_mut(cmd.session_id) {
             slot.set_response_body_limits(cmd.session_id, limits);
+            slot.set_post_data_limit(cmd.session_id, post_data);
         }
         updated
     } else {

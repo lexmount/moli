@@ -929,7 +929,6 @@ async fn clear_browser_cache_keeps_pending_response_navigation_transfer() {
             requested_url: url.clone(),
             request_method: "GET".to_owned(),
             request_body: None,
-            request_body_bytes: None,
             request_headers: Vec::new().into(),
             request_load_policy: crate::conn::NavigationRequestLoadPolicy::DocumentInitiated,
             timestamp: 0.0,

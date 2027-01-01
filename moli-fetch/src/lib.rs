@@ -28,6 +28,7 @@ mod proxy;
 mod proxy_connect;
 mod referrer_policy;
 mod request;
+mod request_body;
 mod request_policy;
 mod response;
 mod response_effects;
@@ -99,6 +100,7 @@ pub use request::{
     RequestRedirectMode, RequestRedirectPolicy, RequestResourceType, ResourceLoadPriority,
     ScriptFetchRequestMetadata, ScriptFetchSchedulerPriority, SubresourceRequestMetadata,
 };
+pub use request_body::{RequestBody, UploadSource};
 pub use request_policy::{is_bad_port, should_request_be_blocked_due_to_bad_port};
 pub use response::{
     DispatchedRequest, InternalRedirectKind, MaterializedResponseBody, NegotiatedHttpVersion,

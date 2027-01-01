@@ -37,7 +37,7 @@ fn assert_no_upload_headers(request: &Request) {
         .map(|(name, _)| name.to_ascii_lowercase())
         .collect::<Vec<_>>();
     assert_eq!(names, ["x-keep"], "stale upload fields must stay removed");
-    assert!(request.body.as_ref().is_none_or(bytes::Bytes::is_empty));
+    assert!(request.body.as_deref().is_none_or(<[u8]>::is_empty));
 }
 
 #[test]

@@ -387,11 +387,7 @@ pub struct NavigationDispatchState {
     pub(crate) announced_redirects: usize,
     pub requested_url: Url,
     pub request_method: String,
-    /// Text projection used by CDP request events and Fetch interception.
-    pub request_body: Option<String>,
-    /// Authoritative bytes used for transport. This differs from the text
-    /// projection for multipart form data containing binary file payloads.
-    pub request_body_bytes: Option<bytes::Bytes>,
+    pub request_body: Option<moli_fetch::RequestBody>,
     pub request_headers: moli_fetch::RequestHeaders,
     pub(crate) load_metadata: Option<moli_fetch::RequestLoadMetadata>,
     pub request_load_policy: NavigationRequestLoadPolicy,
@@ -416,31 +412,9 @@ impl NavigationDispatchState {
         self.requested_url.clone_from(&request.url);
         self.request_method.clone_from(&request.method);
         self.request_headers.clone_from(&request.request_headers);
-        self.request_body_bytes = request.body.clone();
-        self.request_body = request.body_text().map(|text| text.into_owned());
+        self.request_body = request.body.clone();
         self.load_metadata = Some(request.load_metadata());
         self.redirect_headers = request.redirect_headers().cloned();
-    }
-
-    pub(crate) fn clone_request_body_bytes(&self) -> Option<bytes::Bytes> {
-        self.request_body_bytes
-            .clone()
-            .or_else(|| self.request_body.clone().map(bytes::Bytes::from))
-    }
-
-    pub(crate) fn protocol_request_body(&self) -> Option<crate::automation::NetworkRequestBody> {
-        crate::automation::NetworkRequestBody::from_parts(
-            self.request_body.as_deref(),
-            self.request_body_bytes.as_ref(),
-        )
-    }
-
-    pub(crate) fn set_request_body_bytes(&mut self, body: bytes::Bytes) {
-        self.request_body = Some(String::from_utf8_lossy(&body).into_owned());
-        self.request_body_bytes = Some(body);
-        if let Some(metadata) = self.load_metadata.as_mut() {
-            metadata.has_blob_upload = false;
-        }
     }
 }
 

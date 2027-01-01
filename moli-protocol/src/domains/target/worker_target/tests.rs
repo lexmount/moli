@@ -3242,8 +3242,13 @@ fn service_worker_fetch_diagnostics_emit_network_event_shape() {
             },
         },
     ];
-    let events =
-        service_worker_fetch_diagnostic_events("SID-worker", "TID-service-worker", &diagnostics, 4);
+    let events = service_worker_fetch_diagnostic_events(
+        "SID-worker",
+        None,
+        "TID-service-worker",
+        &diagnostics,
+        4,
+    );
     let mut out = Vec::new();
     let mut sidecars = Vec::new();
     for event in events {
@@ -3367,8 +3372,13 @@ fn service_worker_fetch_diagnostic_aborted_failure_sets_loading_failed_canceled(
             message: "net::ERR_ABORTED".to_owned(),
         },
     }];
-    let events =
-        service_worker_fetch_diagnostic_events("SID-worker", "TID-service-worker", &diagnostics, 0);
+    let events = service_worker_fetch_diagnostic_events(
+        "SID-worker",
+        None,
+        "TID-service-worker",
+        &diagnostics,
+        0,
+    );
     let mut out = Vec::new();
     let mut sidecars = Vec::new();
     for event in events {

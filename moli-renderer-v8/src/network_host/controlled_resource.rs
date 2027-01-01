@@ -306,13 +306,8 @@ impl ControlledResourceLoad {
         self.info.request_headers = self.request.interception_request_headers_with_web_security(
             self.load.request_client().web_security_disabled(),
         );
-        self.info.request_body_bytes = self.request.body.clone();
+        self.info.request_body = self.request.body.clone();
         self.info.load_metadata = Some(self.request.load_metadata());
-        self.info.request_body = self
-            .request
-            .body
-            .as_ref()
-            .map(|body| String::from_utf8_lossy(body).into_owned());
     }
 
     fn apply_request_overrides(&mut self, overrides: moli_fetch::RequestOverrides) {
@@ -368,7 +363,6 @@ impl ControlledResourceLoad {
             method: self.request.method.clone(),
             headers: self.request.request_headers.clone(),
             body: self.info.request_body.clone(),
-            body_bytes: self.info.request_body_bytes.clone(),
             load_metadata: Some(self.request.load_metadata()),
             cookie_report: head.request_cookie_report.clone(),
         }

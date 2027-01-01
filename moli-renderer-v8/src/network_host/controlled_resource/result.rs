@@ -83,7 +83,6 @@ impl ResourceLoadResult {
                 },
             ),
         }
-        .with_request_body_bytes(info.request_body_bytes.clone())
         .with_load_metadata(info.load_metadata);
         let network_record = match info.network_request_handle {
             Some(handle) => record.with_request_handle(handle),
@@ -201,7 +200,6 @@ mod tests {
                 method: "GET".into(),
                 request_headers: Default::default(),
                 request_body: None,
-                request_body_bytes: None,
                 resource_type: SubresourceResourceType::Xhr,
                 request_cookie_report: None,
             };

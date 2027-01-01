@@ -277,7 +277,6 @@ pub(crate) fn start_event_source_request<'s>(
         prepared.resolved_url,
         "GET".to_owned(),
         prepared.request_headers,
-        None,
     );
 }
 
@@ -487,7 +486,6 @@ fn register_event_source_request<'s>(
             method: "GET".to_owned(),
             request_headers: prepared.request_headers.clone(),
             request_body: None,
-            request_body_bytes: None,
             resource_type: SubresourceResourceType::EventSource,
             request_cookie_report: prepared.request_cookie_report.clone(),
         },

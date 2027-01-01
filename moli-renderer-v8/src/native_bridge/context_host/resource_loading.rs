@@ -1773,19 +1773,16 @@ impl PageScriptHost {
                 SubresourceBodyFinished::failed_with_partial_body(handle, error_text, partial_body),
             );
         } else {
-            self.record_subresource_network(
-                SubresourceNetworkRecord::failure(
-                    streaming.pending.info.frame_id.clone(),
-                    streaming.pending.info.document_url.clone(),
-                    streaming.request_url,
-                    streaming.request_method,
-                    streaming.request_headers,
-                    streaming.request_body,
-                    streaming.pending.info.resource_type,
-                    error_text,
-                )
-                .with_request_body_bytes(streaming.pending.info.request_body_bytes.clone()),
-            );
+            self.record_subresource_network(SubresourceNetworkRecord::failure(
+                streaming.pending.info.frame_id.clone(),
+                streaming.pending.info.document_url.clone(),
+                streaming.request_url,
+                streaming.request_method,
+                streaming.request_headers,
+                streaming.request_body,
+                streaming.pending.info.resource_type,
+                error_text,
+            ));
         }
     }
 
@@ -1835,8 +1832,7 @@ impl PageScriptHost {
                 pending.info.request_body.clone(),
                 pending.info.resource_type,
                 error_text,
-            )
-            .with_request_body_bytes(pending.info.request_body_bytes.clone());
+            );
             if let Some(handle) = pending.info.network_request_handle {
                 record = record.with_request_handle(handle);
             }
@@ -1896,8 +1892,7 @@ impl PageScriptHost {
                 pending.request_body.clone(),
                 pending.pending.info.resource_type,
                 error_text,
-            )
-            .with_request_body_bytes(pending.pending.info.request_body_bytes.clone());
+            );
             if let Some(handle) = pending.pending.info.network_request_handle {
                 record = record.with_request_handle(handle);
             }
@@ -1923,19 +1918,16 @@ impl PageScriptHost {
                 ),
             );
         } else {
-            self.record_subresource_network(
-                SubresourceNetworkRecord::failure(
-                    streaming.pending.info.frame_id.clone(),
-                    streaming.pending.info.document_url.clone(),
-                    streaming.request_url,
-                    streaming.request_method,
-                    streaming.request_headers,
-                    streaming.request_body,
-                    streaming.pending.info.resource_type,
-                    error_text,
-                )
-                .with_request_body_bytes(streaming.pending.info.request_body_bytes.clone()),
-            );
+            self.record_subresource_network(SubresourceNetworkRecord::failure(
+                streaming.pending.info.frame_id.clone(),
+                streaming.pending.info.document_url.clone(),
+                streaming.request_url,
+                streaming.request_method,
+                streaming.request_headers,
+                streaming.request_body,
+                streaming.pending.info.resource_type,
+                error_text,
+            ));
         }
     }
 

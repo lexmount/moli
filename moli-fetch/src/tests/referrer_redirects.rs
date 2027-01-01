@@ -304,7 +304,6 @@ fn redirect_referrer_updates_preserve_request_identity_and_metadata() -> Result<
         .with_browser_request_metadata(BrowserRequestMetadata::Fetch)
         .with_network_partition_key(Some("original-partition".to_owned()))
         .with_subresource_request_metadata(SubresourceRequestMetadata {
-            has_blob_upload: false,
             referrer_policy: Some(policy.to_owned()),
             document_referrer_policy: Some("strict-origin".to_owned()),
             integrity: Some("original-integrity".to_owned()),

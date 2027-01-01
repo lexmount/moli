@@ -46,7 +46,7 @@ pub(super) fn start<'s>(
         request_headers: request.interception_request_headers_with_web_security(
             load.request_client().web_security_disabled(),
         ),
-        request_body: request_body_text(&request.body),
+        request_body: request.body.clone(),
 
         frame_id: None,
         document_url,
@@ -54,7 +54,6 @@ pub(super) fn start<'s>(
         websocket_socket_id: None,
         method: request.method.clone(),
 
-        request_body_bytes: request.body.clone(),
         resource_type: kind.resource_type(),
         request_cookie_report: None,
     };

@@ -1,6 +1,5 @@
 use super::super::*;
 use super::request::PreparedWindowFetchRequest;
-use crate::network_host::upload_metadata;
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, ScriptFetchRequestMetadata,
     should_request_be_blocked_due_to_bad_port,
@@ -40,7 +39,7 @@ pub(super) fn record_intercepted_fetch(
         prepared.network_partition_key,
         prepared.policy_context,
         PendingSubresourceFetchInfo {
-            load_metadata: upload_metadata(prepared.has_blob_upload),
+            load_metadata: None,
             internal_id: 0,
             network_request_handle: None,
             frame_id: prepared.frame_id,
@@ -49,8 +48,7 @@ pub(super) fn record_intercepted_fetch(
             websocket_socket_id: None,
             method: prepared.method,
             request_headers: prepared.request_headers,
-            request_body: request_body_text(&prepared.body),
-            request_body_bytes: prepared.body.clone(),
+            request_body: prepared.body,
             resource_type: SubresourceResourceType::Fetch,
             request_cookie_report,
         },
@@ -61,71 +59,37 @@ pub(super) fn reject_offline_fetch(
     host: &mut PageScriptHost,
     prepared: PreparedWindowFetchRequest,
 ) -> String {
-    let message = "Network emulation offline".to_owned();
-    host.record_subresource_network(
-        SubresourceNetworkRecord::failure(
-            prepared.frame_id,
-            prepared.document_url,
-            prepared.resolved_url,
-            prepared.method,
-            prepared.request_headers,
-            request_body_text(&prepared.body),
-            SubresourceResourceType::Fetch,
-            message.clone(),
-        )
-        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
-        .with_request_body_bytes(prepared.body),
-    );
-    message
+    reject_fetch(host, prepared, "Network emulation offline".to_owned())
 }
 
 pub(super) fn reject_blocked_fetch(
     host: &mut PageScriptHost,
     prepared: PreparedWindowFetchRequest,
 ) -> String {
-    let message = BLOCKED_BY_CLIENT_ERROR_TEXT.to_owned();
-    host.record_subresource_network(
-        SubresourceNetworkRecord::failure(
-            prepared.frame_id,
-            prepared.document_url,
-            prepared.resolved_url,
-            prepared.method,
-            prepared.request_headers,
-            request_body_text(&prepared.body),
-            SubresourceResourceType::Fetch,
-            message.clone(),
-        )
-        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
-        .with_request_body_bytes(prepared.body),
-    );
-    message
+    reject_fetch(host, prepared, BLOCKED_BY_CLIENT_ERROR_TEXT.to_owned())
 }
 
-pub(super) fn reject_policy_blocked_fetch(
+pub(super) fn reject_fetch(
     host: &mut PageScriptHost,
     prepared: PreparedWindowFetchRequest,
     message: String,
 ) -> String {
-    host.record_subresource_network(
-        SubresourceNetworkRecord::failure(
-            prepared.frame_id,
-            prepared.document_url,
-            prepared.resolved_url,
-            prepared.method,
-            prepared.request_headers,
-            request_body_text(&prepared.body),
-            SubresourceResourceType::Fetch,
-            message.clone(),
-        )
-        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
-        .with_request_body_bytes(prepared.body),
-    );
+    host.record_subresource_network(SubresourceNetworkRecord::failure(
+        prepared.frame_id,
+        prepared.document_url,
+        prepared.resolved_url,
+        prepared.method,
+        prepared.request_headers,
+        prepared.body,
+        SubresourceResourceType::Fetch,
+        message.clone(),
+    ));
     message
 }
 
-pub(super) use self::reject_policy_blocked_fetch as reject_csp_fetch;
+pub(super) use self::reject_fetch as reject_csp_fetch;
 
-pub(super) use self::reject_policy_blocked_fetch as reject_url_policy_fetch;
+pub(super) use self::reject_fetch as reject_url_policy_fetch;
 
 pub(super) fn reject_bad_port_fetch(
     host: &mut PageScriptHost,
@@ -135,21 +99,7 @@ pub(super) fn reject_bad_port_fetch(
         &prepared.resolved_url
     ));
     let message = format!("fetch: blocked bad port for `{}`", prepared.resolved_url);
-    host.record_subresource_network(
-        SubresourceNetworkRecord::failure(
-            prepared.frame_id,
-            prepared.document_url,
-            prepared.resolved_url,
-            prepared.method,
-            prepared.request_headers,
-            request_body_text(&prepared.body),
-            SubresourceResourceType::Fetch,
-            message.clone(),
-        )
-        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
-        .with_request_body_bytes(prepared.body),
-    );
-    message
+    reject_fetch(host, prepared, message)
 }
 
 pub(super) fn local_fetch_error_text(error: &LocalUrlError) -> String {
@@ -171,20 +121,16 @@ pub(super) fn resolve_local_fetch(
         return Ok(None);
     };
     let response = result.inspect_err(|error| {
-        host.record_subresource_network(
-            SubresourceNetworkRecord::failure(
-                prepared.frame_id.clone(),
-                prepared.document_url.clone(),
-                prepared.resolved_url.clone(),
-                prepared.method.clone(),
-                prepared.request_headers.clone(),
-                request_body_text(&prepared.body),
-                SubresourceResourceType::Fetch,
-                local_fetch_error_text(error),
-            )
-            .with_load_metadata(upload_metadata(prepared.has_blob_upload))
-            .with_request_body_bytes(prepared.body.clone()),
-        );
+        host.record_subresource_network(SubresourceNetworkRecord::failure(
+            prepared.frame_id.clone(),
+            prepared.document_url.clone(),
+            prepared.resolved_url.clone(),
+            prepared.method.clone(),
+            prepared.request_headers.clone(),
+            prepared.body.clone(),
+            SubresourceResourceType::Fetch,
+            local_fetch_error_text(error),
+        ));
     })?;
     host.record_subresource_network(
         SubresourceNetworkRecord::success_with_body(
@@ -193,7 +139,7 @@ pub(super) fn resolve_local_fetch(
             prepared.resolved_url.clone(),
             prepared.method.clone(),
             prepared.request_headers.clone(),
-            request_body_text(&prepared.body),
+            prepared.body.clone(),
             SubresourceResourceType::Fetch,
             response.request_cookie_report.clone(),
             response.redirect_chain.clone(),
@@ -203,8 +149,6 @@ pub(super) fn resolve_local_fetch(
             crate::protocol_types::SubresourceResponseBody::from_fetch_response(&response),
             response.cookie_set_reports.clone(),
         )
-        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
-        .with_request_body_bytes(prepared.body.clone())
         .with_from_cache(response.from_cache)
         .with_network_metadata(response.network_metadata.clone()),
     );
@@ -262,8 +206,7 @@ pub(super) fn spawn_network_fetch(
             websocket_socket_id: None,
             method: prepared.method.clone(),
             request_headers: prepared.request_headers.clone(),
-            request_body: request_body_text(&prepared.body),
-            request_body_bytes: prepared.body.clone(),
+            request_body: prepared.body,
             resource_type: SubresourceResourceType::Fetch,
             request_cookie_report,
         },
@@ -281,7 +224,6 @@ pub(super) fn spawn_network_fetch(
         prepared.resolved_url,
         prepared.method,
         prepared.request_headers,
-        request_body_text(&prepared.body),
     );
     Ok(internal_id)
 }
@@ -292,7 +234,7 @@ pub(super) fn native_window_fetch_request(
     let mut request = Request::new_browser(
         &prepared.method,
         prepared.resolved_url.clone(),
-        prepared.body.clone(),
+        None,
         prepared.request_headers.clone(),
         prepared.request_origin.clone(),
     )
@@ -309,7 +251,7 @@ pub(super) fn native_window_fetch_request(
         request = request.with_script_fetch_metadata(metadata);
     }
     request = request
-        .with_blob_upload(prepared.has_blob_upload)
+        .with_body(prepared.body.clone())
         .with_browser_request_metadata(BrowserRequestMetadata::Fetch)
         .with_subframe_context(prepared.frame_id.is_some());
     Ok(request)
@@ -333,9 +275,4 @@ fn window_fetch_script_metadata(
         integrity,
         ..ScriptFetchRequestMetadata::default()
     })
-}
-
-fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
-    body.as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
 }

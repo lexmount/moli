@@ -66,24 +66,22 @@ impl ScriptVm {
                     let mut challenged_request = moli_fetch::Request::new_browser(
                         &request_method,
                         request_url.clone(),
-                        pending.info.request_body_bytes.clone(),
+                        None,
                         request_headers.clone(),
                         pending.request_origin.clone(),
                     )
+                    .with_body(request_body.clone())
                     .with_redirect_headers(pending.redirect_headers.clone());
                     for redirect in &response.redirect_chain {
                         challenged_request.apply_redirect_status(redirect.status);
                     }
-                    let challenged_body =
-                        challenged_request.body.as_ref().and(request_body.clone());
                     let info = PendingSubresourceAuthInfo {
                         internal_id,
                         request: moli_page_types::SubresourceRequestData {
                             url: response.final_url.clone(),
                             method: challenged_request.method,
                             headers: challenged_request.request_headers,
-                            body: challenged_body,
-                            body_bytes: challenged_request.body,
+                            body: challenged_request.body,
                             load_metadata,
                             cookie_report: response.request_cookie_report.clone(),
                         },
@@ -155,7 +153,6 @@ impl ScriptVm {
                             method: request_method.clone(),
                             headers: request_headers.clone(),
                             body: request_body.clone(),
-                            body_bytes: pending.info.request_body_bytes.clone(),
                             load_metadata,
                             cookie_report: response.request_cookie_report.clone(),
                         },
@@ -509,7 +506,6 @@ impl ScriptVm {
                 error_text,
             )
             .with_request_initiator_type(SubresourceRequestInitiatorType::Script)
-            .with_request_body_bytes(pending.info.request_body_bytes.clone())
             .with_load_metadata(pending.info.load_metadata);
             if let Some(handle) = pending.info.network_request_handle {
                 network_record = network_record.with_request_handle(handle);
@@ -731,7 +727,6 @@ impl ScriptVm {
                     pending.info.resource_type,
                     network_error_text,
                 )
-                .with_request_body_bytes(pending.info.request_body_bytes.clone())
                 .with_load_metadata(pending.info.load_metadata);
                 if let Some(handle) = pending.info.network_request_handle {
                     network_record = network_record.with_request_handle(handle);
@@ -1451,7 +1446,6 @@ impl ScriptVm {
                 .with_network_metadata(streaming.head.network_metadata.clone())
                 .with_network_request_headers(streaming.network_request_headers)
                 .with_request_initiator_type(SubresourceRequestInitiatorType::Script)
-                .with_request_body_bytes(streaming.pending.info.request_body_bytes.clone())
                 .with_load_metadata(streaming.pending.info.load_metadata);
                 if let Some(handle) = streaming.pending.info.network_request_handle {
                     network_record = network_record.with_request_handle(handle);
@@ -1512,7 +1506,6 @@ impl ScriptVm {
                             network_error_text,
                         )
                         .with_request_initiator_type(SubresourceRequestInitiatorType::Script)
-                        .with_request_body_bytes(streaming.pending.info.request_body_bytes.clone())
                         .with_load_metadata(streaming.pending.info.load_metadata),
                     );
                 }
@@ -1759,9 +1752,6 @@ impl ScriptVm {
                                             streaming.pending.info.resource_type,
                                             error_text,
                                         )
-                                        .with_request_body_bytes(
-                                            streaming.pending.info.request_body_bytes.clone(),
-                                        )
                                         .with_load_metadata(streaming.pending.info.load_metadata);
                                     if let Some(handle) = request_handle {
                                         network_record = network_record.with_request_handle(handle);
@@ -1850,9 +1840,6 @@ impl ScriptVm {
                                 )
                                 .with_network_request_headers(
                                     streaming.network_request_headers.clone(),
-                                )
-                                .with_request_body_bytes(
-                                    streaming.pending.info.request_body_bytes.clone(),
                                 )
                                 .with_load_metadata(streaming.pending.info.load_metadata);
                             if let Some(handle) = request_handle {
@@ -2000,9 +1987,6 @@ impl ScriptVm {
                                     streaming.request_body,
                                     streaming.pending.info.resource_type,
                                     network_error_text,
-                                )
-                                .with_request_body_bytes(
-                                    streaming.pending.info.request_body_bytes.clone(),
                                 )
                                 .with_load_metadata(streaming.pending.info.load_metadata),
                             );

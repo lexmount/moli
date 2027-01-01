@@ -545,7 +545,7 @@ async fn child_csp_report_keeps_exact_violation_document_without_v8_after_naviga
             "application/csp-report".to_owned(),
         )]
         .into(),
-        request_body: Some("report".to_owned()),
+        request_body: Some("report".to_owned().into()),
         body_source_id,
         network_request_headers: None,
         head: moli_fetch::ResponseHead {

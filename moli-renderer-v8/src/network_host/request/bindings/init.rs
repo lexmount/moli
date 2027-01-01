@@ -89,10 +89,12 @@ pub(super) fn construct_request<'s>(
         }
     } else {
         request.validate_body_method(request.body.is_some())?;
-        request
-            .body
-            .take()
-            .map(|bytes| RequestBody::Extracted(PreparedBodySource::Bytes(bytes)))
+        request.body.take().map(|bytes| {
+            RequestBody::Extracted(PreparedBodySource::buffered(
+                bytes.bytes().clone(),
+                bytes.has_blob_upload(),
+            ))
+        })
     };
     Ok(ConstructedRequest { url, request, body })
 }

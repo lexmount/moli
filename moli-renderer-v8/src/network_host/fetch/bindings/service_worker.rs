@@ -40,7 +40,7 @@ pub(super) fn dispatch_service_worker_fetch(
         policy_context: prepared.policy_context,
     };
     let requires_preflight = prepared.requires_initial_preflight();
-    let request_body_text = request_body_text(&prepared.body);
+    let request_body = prepared.body.clone();
     let internal_id = host.record_async_subresource_fetch(
         prepared.fetch_context.duplicate(scope),
         v8::Global::new(scope, resolver),
@@ -65,8 +65,7 @@ pub(super) fn dispatch_service_worker_fetch(
             websocket_socket_id: None,
             method: prepared.method.clone(),
             request_headers: prepared.request_headers.clone(),
-            request_body: request_body_text.clone(),
-            request_body_bytes: prepared.body.clone(),
+            request_body: request_body.clone(),
             resource_type: SubresourceResourceType::Fetch,
             request_cookie_report: request_cookie_report.clone(),
         },
@@ -111,7 +110,7 @@ pub(super) fn dispatch_service_worker_fetch(
                 request_url: prepared.resolved_url.clone(),
                 request_method: prepared.method.clone(),
                 request_headers: prepared.request_headers.clone(),
-                request_body: request_body_text,
+                request_body,
                 response_status_text: None,
                 skip_fetch_security_validation: false,
                 response_filter: None,
@@ -119,9 +118,4 @@ pub(super) fn dispatch_service_worker_fetch(
                 result: Err("service worker fetch dispatch failed".to_owned()).into(),
             });
     Some(internal_id)
-}
-
-fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
-    body.as_ref()
-        .map(|body| String::from_utf8_lossy(body).into_owned())
 }

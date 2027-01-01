@@ -27,7 +27,7 @@ pub(crate) struct PendingLocationNavigation {
     /// form POST callers retain raw bytes and their generated Content-Type.
     pub(crate) url: Url,
     pub(crate) request_method: String,
-    pub(crate) request_body: Option<bytes::Bytes>,
+    pub(crate) request_body: Option<moli_fetch::RequestBody>,
     pub(crate) request_headers: Vec<(String, String)>,
     pub(crate) browser_navigation_kind: BrowserNavigationRequestKind,
     pub(crate) from_browser_ui: bool,
@@ -166,7 +166,7 @@ impl PageScriptHost {
         &mut self,
         url: Url,
         request_method: String,
-        request_body: Option<bytes::Bytes>,
+        request_body: Option<moli_fetch::RequestBody>,
         request_headers: Vec<(String, String)>,
         entry_seed: Option<NavigationHistoryEntrySeed>,
         browser_navigation_kind: BrowserNavigationRequestKind,

@@ -3,7 +3,7 @@ mod request;
 
 use self::paths::{
     dispatch_service_worker_xhr, queue_local_xhr_response, record_compatibility_intercepted_xhr,
-    record_xhr_response_success, request_body_text, spawn_network_xhr_fetch,
+    record_xhr_response_success, spawn_network_xhr_fetch,
 };
 #[cfg(test)]
 pub(crate) use self::request::prepare_xhr_send_body;
@@ -26,7 +26,6 @@ use crate::network::synchronous_load::{SynchronousLoadOutcome, wait_for_synchron
 use crate::network_host::controlled_resource::{
     ControlledXhrContext, XhrInterceptionRoute, start_buffered_xhr,
 };
-use crate::network_host::upload_metadata;
 use crate::runtime::RendererPageContextCancelReason;
 use moli_fetch::{FetchCancelHandle, RequestMode};
 use std::time::Duration;
@@ -331,7 +330,7 @@ fn send_synchronous_network_xhr(
     let request_url = prepared.resolved_url.clone();
     let request_method = prepared.method.clone();
     let request_headers = prepared.request_headers.clone();
-    let request_body = request_body_text(&prepared.send_body);
+    let request_body = prepared.send_body.clone();
     let preflight_headers = prepared.cors_preflight_request_headers.clone();
     let cancel_handle = FetchCancelHandle::new();
     let xhr_timeout = synchronous_xhr_timeout(scope, xhr);
@@ -342,20 +341,16 @@ fn send_synchronous_network_xhr(
             RendererPageContextCancelReason::PageClosed => "page was closed",
             RendererPageContextCancelReason::ContextDropped => "context was dropped",
         };
-        host.record_subresource_network(
-            SubresourceNetworkRecord::failure(
-                prepared.frame_id,
-                prepared.document_url,
-                request_url,
-                request_method,
-                request_headers,
-                request_body,
-                SubresourceResourceType::Xhr,
-                format!("Synchronous XMLHttpRequest aborted because {reason_text}"),
-            )
-            .with_load_metadata(upload_metadata(prepared.has_blob_upload))
-            .with_request_body_bytes(prepared.send_body),
-        );
+        host.record_subresource_network(SubresourceNetworkRecord::failure(
+            prepared.frame_id,
+            prepared.document_url,
+            request_url,
+            request_method,
+            request_headers,
+            request_body,
+            SubresourceResourceType::Xhr,
+            format!("Synchronous XMLHttpRequest aborted because {reason_text}"),
+        ));
         apply_xhr_abort(scope, xhr);
         return;
     }
@@ -386,7 +381,6 @@ fn send_synchronous_network_xhr(
         method: prepared.method.clone(),
         request_headers: prepared.request_headers.clone(),
         request_body: request_body.clone(),
-        request_body_bytes: prepared.send_body.clone(),
         resource_type: SubresourceResourceType::Xhr,
         request_cookie_report: request_cookie_report.clone(),
     };
@@ -422,9 +416,7 @@ fn send_synchronous_network_xhr(
                     "Synchronous XMLHttpRequest timed out after {} ms",
                     xhr_timeout.unwrap().as_millis()
                 ),
-            )
-            .with_load_metadata(upload_metadata(prepared.has_blob_upload))
-            .with_request_body_bytes(prepared.send_body);
+            );
             if let Some(handle) = native_handle {
                 record = record.with_request_handle(handle);
             }
@@ -451,9 +443,7 @@ fn send_synchronous_network_xhr(
                 request_body,
                 SubresourceResourceType::Xhr,
                 format!("Synchronous XMLHttpRequest aborted because {reason_text}"),
-            )
-            .with_load_metadata(upload_metadata(prepared.has_blob_upload))
-            .with_request_body_bytes(prepared.send_body);
+            );
             if let Some(handle) = native_handle {
                 record = record.with_request_handle(handle);
             }
@@ -534,20 +524,16 @@ fn record_xhr_failure(
     error_text: String,
 ) {
     let request_url = (!async_request).then(|| prepared.resolved_url.to_string());
-    host.record_subresource_network(
-        SubresourceNetworkRecord::failure(
-            prepared.frame_id,
-            prepared.document_url,
-            prepared.resolved_url,
-            prepared.method,
-            prepared.request_headers,
-            request_body_text(&prepared.send_body),
-            SubresourceResourceType::Xhr,
-            error_text,
-        )
-        .with_load_metadata(upload_metadata(prepared.has_blob_upload))
-        .with_request_body_bytes(prepared.send_body),
-    );
+    host.record_subresource_network(SubresourceNetworkRecord::failure(
+        prepared.frame_id,
+        prepared.document_url,
+        prepared.resolved_url,
+        prepared.method,
+        prepared.request_headers,
+        prepared.send_body.clone(),
+        SubresourceResourceType::Xhr,
+        error_text,
+    ));
     if let Some(request_url) = request_url {
         throw_synchronous_xhr_failure(scope, xhr, &request_url, "NetworkError");
     } else {

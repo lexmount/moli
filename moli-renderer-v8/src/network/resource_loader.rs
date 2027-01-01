@@ -227,11 +227,7 @@ impl ResourceRequestClient {
                 websocket_socket_id: None,
                 method: request.method.clone(),
                 request_headers,
-                request_body: request
-                    .body
-                    .as_ref()
-                    .map(|body| String::from_utf8_lossy(body).into_owned()),
-                request_body_bytes: request.body.clone(),
+                request_body: request.body.clone(),
                 resource_type,
                 request_cookie_report,
             };

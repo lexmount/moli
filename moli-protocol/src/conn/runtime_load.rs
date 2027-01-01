@@ -999,8 +999,7 @@ pub(crate) struct BackgroundNavigationLoadJob {
     load_inputs: TargetNavigationLoadInputs,
     method: String,
     raw_url: String,
-    body: Option<bytes::Bytes>,
-    body_text: Option<Arc<str>>,
+    body: Option<moli_fetch::RequestBody>,
     request_headers: moli_fetch::RequestHeaders,
     body_progress_source: MainDocumentBodyProgressSource,
     /// Browser-context transport/cache state shared with the resident engine.
@@ -1222,7 +1221,6 @@ impl BackgroundNavigationLoadJob {
                     &self.method,
                     &self.raw_url,
                     self.body,
-                    self.body_text,
                     self.request_headers.clone(),
                     None,
                     self.cancellation.clone(),
@@ -1952,11 +1950,7 @@ impl CdpConnection {
         inputs.auxiliary_document_response = navigation.auxiliary_document_response.clone();
         if let Some(initiator) = navigation.navigation_initiator.as_ref() {
             inputs.navigation_initiator_url = Some(initiator.url().clone());
-            let mut metadata = initiator.request_metadata();
-            metadata.has_blob_upload = navigation
-                .load_metadata
-                .is_some_and(|load| load.has_blob_upload);
-            inputs.navigation_request_metadata = Some(metadata);
+            inputs.navigation_request_metadata = Some(initiator.request_metadata());
             inputs.navigation_request_origin = Some(initiator.origin());
         }
         inputs.redirect_headers = navigation.redirect_headers.clone();
@@ -2374,7 +2368,6 @@ impl CdpConnection {
             method: "GET".to_owned(),
             raw_url: raw_url.to_owned(),
             body: None,
-            body_text: None,
             body_progress_source: MainDocumentBodyProgressSource::default(),
             shared_resource_runtime,
         }
@@ -2662,8 +2655,7 @@ impl CdpConnection {
             load_inputs,
             method: navigation.request_method.clone(),
             raw_url: navigation.requested_url.as_str().to_owned(),
-            body: navigation.clone_request_body_bytes(),
-            body_text: navigation.request_body.as_deref().map(Arc::from),
+            body: navigation.request_body.clone(),
             request_headers: navigation.request_headers.clone(),
             body_progress_source,
             shared_resource_runtime,
@@ -3216,10 +3208,10 @@ impl CdpConnection {
             &load_inputs,
             &navigation.request_method,
             navigation.requested_url.clone(),
-            navigation.clone_request_body_bytes(),
+            None,
             navigation.request_headers.clone(),
         )
-        .with_body_text(navigation.request_body.as_deref().map(Arc::from));
+        .with_body(navigation.request_body.clone());
         request.set_auth(auth.map(Into::into));
         let client = self
             .ensure_resource_request_client_for_navigation_load_inputs(&load_inputs)?

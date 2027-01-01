@@ -261,6 +261,7 @@ pub(crate) fn emit_request_will_be_sent_extra_info(
 pub(crate) fn emit_request_will_be_sent(
     out: &mut impl CdpNetworkAutomationEventSink,
     session_id: Option<&str>,
+    max_post_data_size: Option<usize>,
     request_id: &str,
     frame_id: &str,
     loader_id: &str,
@@ -351,6 +352,7 @@ pub(crate) fn emit_request_will_be_sent(
             auth_challenge: None,
         },
         session_id,
+        max_post_data_size,
         emit_request_extra_info,
     );
     if emit_request_extra_info && let Some(cookie_access_report) = cookie_access_report {
@@ -367,6 +369,7 @@ pub(crate) fn emit_request_will_be_sent(
 
 pub(crate) fn fetch_subresource_initial_request_network_events(
     session_id: Option<&str>,
+    max_post_data_size: Option<usize>,
     output: &TargetSubresourceFetchPauseNetworkOutput,
 ) -> Vec<BackgroundProtocolEvent> {
     let resource_type = output.resource_type().into();
@@ -385,10 +388,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
         document_url: Some(output.document_url().as_str().to_owned()),
         method: Some(request.method.clone()),
         request_headers: request.headers.to_byte_strings(),
-        request_body: NetworkRequestBody::from_parts(
-            request.body.as_deref(),
-            request.body_bytes.as_ref(),
-        ),
+        request_body: request.body.clone(),
         request_initiator_type: Some(
             output
                 .request_initiator_type()
@@ -453,7 +453,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
     // Chromium's pause-side requestWillBeSent omits the transport Cookie
     // header and does not synthesize requestWillBeSentExtraInfo from the cookie
     // lookup. The network stack owns the single ExtraInfo event for this hop.
-    emit_network_before_request_sent(&mut events, event, session_id, false);
+    emit_network_before_request_sent(&mut events, event, session_id, max_post_data_size, false);
     if let Some(redirect) = redirect_with_extra_info {
         emit_redirect_response_received_extra_info(
             &mut events,
@@ -911,7 +911,7 @@ pub(crate) fn emit_cdp_network_automation_event(
 ) {
     match event {
         AutomationEvent::NetworkBeforeRequestSent(network_event) => {
-            emit_network_before_request_sent(out, network_event, session_id, true);
+            emit_network_before_request_sent(out, network_event, session_id, None, true);
         }
         AutomationEvent::NetworkResponseStarted(network_event) => {
             let params = {
@@ -1038,6 +1038,7 @@ pub(super) fn emit_network_before_request_sent(
     out: &mut impl CdpNetworkAutomationEventSink,
     network_event: NetworkRequestEvent,
     session_id: Option<&str>,
+    max_post_data_size: Option<usize>,
     include_cookie_header_from_access_report: bool,
 ) {
     let cookie_header_report = include_cookie_header_from_access_report
@@ -1065,28 +1066,24 @@ pub(super) fn emit_network_before_request_sent(
     });
     // Network only advertises the presence of Blob/File uploads. Fetch
     // interception still needs the original bytes, including multipart data.
-    let has_blob_upload = network_event
-        .load_metadata
-        .is_some_and(|metadata| metadata.has_blob_upload);
-    let body = network_event
-        .request_body
-        .as_ref()
-        .filter(|_| !has_blob_upload);
+    let body = network_event.request_body.as_ref().filter(|body| {
+        !body.has_blob_upload() && max_post_data_size.is_none_or(|max| body.len() <= max)
+    });
     params["request"] = cdp_request_payload(
         &network_event.url,
         network_event.method.as_deref().unwrap_or_default(),
         &network_event.request_headers,
-        body.map(|body| body.text.as_str()),
+        body,
         cookie_header_report,
         resource_type,
         network_event.load_metadata,
     );
-    if has_blob_upload && network_event.request_body.is_some() {
+    if body.is_none() && network_event.request_body.is_some() {
         params["request"]["hasPostData"] = Value::Bool(true);
     }
     // Chromium reports an empty subresource upload as one empty entry.
     if let Some(body) = body
-        && (!body.text.is_empty() || resource_type != DevToolsNetworkResourceType::Document)
+        && (!body.is_empty() || resource_type != DevToolsNetworkResourceType::Document)
     {
         insert_post_data_entries(&mut params["request"], body);
     }
@@ -1174,10 +1171,7 @@ fn fetch_request_payload(network_event: &NetworkRequestEvent) -> Value {
         &network_event.url,
         network_event.method.as_deref().unwrap_or_default(),
         &network_event.request_headers,
-        network_event
-            .request_body
-            .as_ref()
-            .map(|body| body.text.as_str()),
+        network_event.request_body.as_ref(),
         network_event.request_cookie_report.as_ref(),
         network_event
             .resource_type
@@ -1186,10 +1180,7 @@ fn fetch_request_payload(network_event: &NetworkRequestEvent) -> Value {
     );
     // An empty Blob still reaches Fetch as a body element, unlike empty text.
     if let Some(body) = network_event.request_body.as_ref()
-        && (!body.text.is_empty()
-            || network_event
-                .load_metadata
-                .is_some_and(|metadata| metadata.has_blob_upload))
+        && (!body.is_empty() || body.has_blob_upload())
     {
         insert_post_data_entries(&mut request, body);
     }
@@ -1198,13 +1189,13 @@ fn fetch_request_payload(network_event: &NetworkRequestEvent) -> Value {
 }
 
 fn insert_post_data_entries(request: &mut Value, body: &NetworkRequestBody) {
-    let Some(bytes) = &body.bytes else {
+    if body.len() > crate::automation::MAX_POST_DATA_ENTRY_BYTES {
         return;
-    };
+    }
 
     let entry = [(
         "bytes".to_owned(),
-        Value::String(moli_base64::encode(bytes)),
+        Value::String(moli_base64::encode(body.bytes())),
     )];
     request["postDataEntries"] = Value::Array(vec![Value::Object(entry.into_iter().collect())]);
 }
@@ -1213,7 +1204,7 @@ pub(crate) fn cdp_request_payload(
     url: &str,
     method: &str,
     headers: &[(String, String)],
-    body: Option<&str>,
+    body: Option<&NetworkRequestBody>,
     cookie_report: Option<&moli_cookie_jar::StoredCookieQueryReport>,
     resource_type: DevToolsNetworkResourceType,
     load_metadata: Option<RequestLoadMetadata>,
@@ -1242,9 +1233,9 @@ pub(crate) fn cdp_request_payload(
     // Keep the existing header map, as for responseReceived.
     request["headers"] = Value::Object(request_headers_as_json_object(headers, cookie_report));
     if let Some(body) = body
-        && !(load_metadata.has_blob_upload && body.is_empty())
+        && !(body.has_blob_upload() && body.is_empty())
     {
-        request["postData"] = json!(body);
+        request["postData"] = Value::String(body.text().into_owned());
     }
     request
 }
@@ -1625,7 +1616,8 @@ mod tests {
         assert_eq!(no_body["hasPostData"], false);
         assert!(no_body.get("postData").is_none());
 
-        let empty_body = request(&[("X-Token".into(), "123".into())], Some(""));
+        let empty = NetworkRequestBody::from(bytes::Bytes::new());
+        let empty_body = request(&[("X-Token".into(), "123".into())], Some(&empty));
         assert_eq!(empty_body["headers"], json!({ "X-Token": "123" }));
         assert_eq!(empty_body["hasPostData"], true);
         assert_eq!(empty_body["postData"], "");
@@ -1639,12 +1631,11 @@ mod tests {
         ] {
             let bytes = bytes::Bytes::from(vec![b'0'; length]);
             let text = std::str::from_utf8(&bytes).unwrap();
-            let body = NetworkRequestBody::from_parts(Some(text), Some(&bytes)).unwrap();
+            let body = NetworkRequestBody::from(bytes.clone());
             let mut request = json!({ "postData": text });
 
             super::insert_post_data_entries(&mut request, &body);
 
-            assert_eq!(body.bytes.is_some(), has_entries);
             assert_eq!(request.get("postDataEntries").is_some(), has_entries);
             assert_eq!(request["postData"].as_str().map(str::len), Some(length));
         }
@@ -1678,6 +1669,7 @@ mod tests {
             emit_request_will_be_sent(
                 &mut events,
                 Some("SID-1"),
+                None,
                 "REQ-1",
                 "FRAME-1",
                 "LOADER-1",
@@ -1685,7 +1677,7 @@ mod tests {
                 &url,
                 &url,
                 "POST",
-                NetworkRequestBody::from_parts(text, bytes.as_ref()),
+                bytes.map(NetworkRequestBody::from),
                 &[],
                 DevToolsNetworkResourceType::Fetch,
                 None,
@@ -1700,6 +1692,7 @@ mod tests {
             let Some(AutomationEvent::NetworkBeforeRequestSent(event)) = sidecar else {
                 panic!("{name}: expected the request event");
             };
+            assert_eq!(message["params"]["request"]["postData"].as_str(), text);
             assert_eq!(
                 message["params"]["request"].get("postDataEntries"),
                 network.as_ref(),
@@ -1743,6 +1736,7 @@ mod tests {
             emit_request_will_be_sent(
                 &mut events,
                 Some("SID-1"),
+                None,
                 "REQ-1",
                 "FRAME-1",
                 "LOADER-1",
@@ -1829,8 +1823,7 @@ mod tests {
             websocket_socket_id: None,
             method: "POST".to_owned(),
             request_headers: vec![("x-test".to_owned(), "1".to_owned())].into(),
-            request_body: Some("body".to_owned()),
-            request_body_bytes: Some(bytes::Bytes::from_static(b"body")),
+            request_body: Some(bytes::Bytes::from_static(b"body").into()),
             resource_type: SubresourceResourceType::Fetch,
             request_cookie_report: None,
         };
@@ -1843,7 +1836,7 @@ mod tests {
             &info,
         );
 
-        let events = fetch_subresource_initial_request_network_events(Some("SID-1"), &output);
+        let events = fetch_subresource_initial_request_network_events(Some("SID-1"), None, &output);
         assert_eq!(events.len(), 1);
         let (message, sidecar) = events.into_iter().next().unwrap().into_parts();
         let out = [message];
@@ -1875,7 +1868,7 @@ mod tests {
             Some(AutomationEvent::NetworkBeforeRequestSent(event))
                 if event.request_id.as_str() == "REQ-42"
                     && event.method.as_deref() == Some("POST")
-                    && event.request_body.as_ref().is_some_and(|body| body.text == "body")
+                    && event.request_body.as_ref().is_some_and(|body| body.text() == "body")
                     && event.resource_type == Some(DevToolsNetworkResourceType::Fetch)
                     && event.fetch_request_id.is_none()
         ));
@@ -1999,6 +1992,7 @@ mod tests {
         emit_request_will_be_sent(
             &mut events,
             Some("SID-1"),
+            None,
             "REQ-42",
             "FRAME-1",
             "LOADER-1",

@@ -663,7 +663,7 @@ async fn child_navigation_keeps_accepted_beacon_network_only_and_rejects_stale_s
         request_url: request_url.clone(),
         request_method: "POST".to_owned(),
         request_headers: Vec::new().into(),
-        request_body: Some("payload".to_owned()),
+        request_body: Some("payload".to_owned().into()),
         body_source_id,
         network_request_headers: None,
         head: moli_fetch::ResponseHead {

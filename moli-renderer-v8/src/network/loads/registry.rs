@@ -563,15 +563,11 @@ impl ResourceLoadLease {
                 request.url.clone(),
                 request.method.clone(),
                 headers,
-                request
-                    .body
-                    .as_ref()
-                    .map(|body| String::from_utf8_lossy(body).into_owned()),
+                request.body.clone(),
                 resource_type,
                 initiator,
                 cookie_report,
             )
-            .with_request_body_bytes(request.body.clone())
             .with_load_metadata(Some(request.load_metadata()))
         })
     }

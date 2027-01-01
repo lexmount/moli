@@ -1309,8 +1309,7 @@ impl NavigationEngine {
         local_file_access: moli_fetch::LocalFileNavigationAccess,
         method: &str,
         raw_url: &str,
-        body: Option<bytes::Bytes>,
-        body_text: Option<std::sync::Arc<str>>,
+        body: Option<moli_fetch::RequestBody>,
         request_headers: moli_fetch::RequestHeaders,
         auth: Option<SubresourceAuthCredentials>,
         cancel_handle: FetchCancelHandle,
@@ -1318,12 +1317,12 @@ impl NavigationEngine {
         let mut request = Request::new_navigation(
             method,
             Url::parse(raw_url).context("failed to build request")?,
-            body,
+            None,
             request_headers,
             initiator_url,
             request_origin,
         )
-        .with_body_text(body_text)
+        .with_body(body)
         .with_browser_navigation_kind(browser_navigation_kind);
         if !infer_referrer_from_initiator {
             request = request.without_inferred_referrer();
@@ -1376,8 +1375,7 @@ impl NavigationEngine {
             moli_fetch::LocalFileNavigationAccess::Denied,
             method,
             raw_url,
-            body.map(bytes::Bytes::from),
-            None,
+            body.map(moli_fetch::RequestBody::from),
             request_headers,
             auth,
             FetchCancelHandle::new(),
@@ -1397,8 +1395,7 @@ impl NavigationEngine {
         local_file_access: moli_fetch::LocalFileNavigationAccess,
         method: &str,
         raw_url: &str,
-        body: Option<bytes::Bytes>,
-        body_text: Option<std::sync::Arc<str>>,
+        body: Option<moli_fetch::RequestBody>,
         request_headers: moli_fetch::RequestHeaders,
         auth: Option<SubresourceAuthCredentials>,
         cancel_handle: FetchCancelHandle,
@@ -1415,7 +1412,6 @@ impl NavigationEngine {
             method,
             raw_url,
             body,
-            body_text,
             request_headers,
             auth,
             cancel_handle,

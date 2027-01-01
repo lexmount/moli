@@ -34,12 +34,8 @@ pub(super) fn request_for_pending_subresource(
     request_url: &Url,
     request_method: &str,
     request_headers: moli_fetch::RequestHeaders,
-    request_body_bytes: Option<bytes::Bytes>,
+    request_body: Option<moli_fetch::RequestBody>,
 ) -> moli_fetch::Request {
-    let has_blob_upload = pending
-        .info
-        .load_metadata
-        .is_some_and(|info| info.has_blob_upload);
     if let Some(request) = pending.captured_request() {
         let mut request = request.clone();
         request.url = request_url.clone();
@@ -48,35 +44,19 @@ pub(super) fn request_for_pending_subresource(
         request.cookie_context = request
             .cookie_context
             .recompute_site_context_for_request(request_url);
-        request.set_body(
-            request_body_bytes,
-            pending
-                .info
-                .request_body
-                .as_deref()
-                .map(std::sync::Arc::from),
-        );
+        request.body = request_body;
         request.request_headers = request_headers;
-        return request
-            .with_blob_upload(has_blob_upload)
-            .with_redirect_headers(pending.redirect_headers.clone());
+        return request.with_redirect_headers(pending.redirect_headers.clone());
     }
 
     let request = moli_fetch::Request::new_browser(
         request_method,
         request_url.clone(),
-        request_body_bytes,
+        None,
         request_headers,
         pending.request_origin.clone(),
     )
-    .with_body_text(
-        pending
-            .info
-            .request_body
-            .as_deref()
-            .map(std::sync::Arc::from),
-    )
-    .with_blob_upload(has_blob_upload)
+    .with_body(request_body)
     .with_redirect_headers(pending.redirect_headers.clone())
     .with_initiator_url(&pending.info.document_url)
     .with_request_mode(pending.request_mode)
@@ -146,7 +126,7 @@ pub(super) fn apply_pending_response_effects(
                     &pending.info.url,
                     &pending.info.method,
                     pending.info.request_headers.clone(),
-                    pending.info.request_body_bytes.clone(),
+                    pending.info.request_body.clone(),
                 )
                 .with_response_redirect_chain(redirect_chain.iter().cloned())
             },
@@ -178,8 +158,7 @@ impl PendingSubresourceFetchState {
         self.info.url = request.url.clone();
         self.info.method = request.method.clone();
         self.info.request_headers = request.request_headers.clone();
-        self.info.request_body_bytes = request.body.clone();
-        self.info.request_body = request.body_text().map(|text| text.into_owned());
+        self.info.request_body = request.body.clone();
         self.info.load_metadata = Some(request.load_metadata());
         self.redirect_headers = request.redirect_headers().cloned();
         match &mut self.continuation {

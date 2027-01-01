@@ -53,6 +53,15 @@ impl PreparedBodySource {
         matches!(self, Self::Blob(_) | Self::BytesWithBlob(_))
     }
 
+    pub(in crate::network_host) fn into_request_body<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Result<moli_fetch::RequestBody, webidl::WebIdlError> {
+        let has_blob = self.has_blob_upload();
+        self.into_buffered_bytes(scope)
+            .map(|bytes| moli_fetch::RequestBody::buffered(bytes, has_blob))
+    }
+
     pub(in crate::network_host) fn into_buffered_bytes(
         self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -101,16 +110,6 @@ impl PreparedBodyInit {
             content_type,
         }
     }
-}
-
-/// A blocked or locally completed upload can produce events before a native
-/// Request exists. Use the ordinary subresource defaults for that case.
-pub(crate) fn upload_metadata(has_blob_upload: bool) -> Option<moli_fetch::RequestLoadMetadata> {
-    has_blob_upload.then(|| moli_fetch::RequestLoadMetadata {
-        has_blob_upload: true,
-        initial_priority: moli_fetch::RequestResourceType::Raw.default_load_priority(),
-        referrer_policy: moli_fetch::DEFAULT_REFERRER_POLICY,
-    })
 }
 
 pub(in crate::network_host) fn materialize_blob_for_upload(
