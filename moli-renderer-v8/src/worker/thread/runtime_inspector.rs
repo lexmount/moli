@@ -1936,6 +1936,31 @@ mod tests {
     }
 
     #[test]
+    fn worker_inspector_survives_values_too_deep_to_return() {
+        crate::ensure_v8_for_test();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let inspector = WorkerRuntimeInspector::new_for_test(&mut isolate);
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        inspector.attach_context(
+            context,
+            v8::Global::new(scope, context),
+            "https://worker-deep-values.test/worker.js",
+        );
+        let scope = &mut v8::ContextScope::new(scope, context);
+        inspector.attach_session(Some("SID"));
+        crate::inspector_session::tests::assert_too_deep_values_fail_alone(|request| {
+            inspector
+                .dispatch_protocol_message(scope, Some("SID"), request)
+                .expect("Worker native Inspector dispatch")
+                .into_iter()
+                .map(RendererRuntimeInspectorMessage::into_v8_inspector_message)
+                .collect()
+        });
+    }
+
+    #[test]
     fn worker_inspector_session_churn_reclaims_retired_runner_entries() {
         crate::ensure_v8_for_test();
         let mut isolate = v8::Isolate::new(Default::default());
