@@ -635,3 +635,22 @@ fn live_html_create_element_uses_html_unknown_element_for_observed_unknown_tags(
         "applet:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|bgsound:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|blink:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|content:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|decorator:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|element:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|image:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|isindex:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|menuitem:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|shadow:HTMLUnknownElement:[object HTMLUnknownElement]:true:true|spacer:HTMLUnknownElement:[object HTMLUnknownElement]:true:true"
     );
 }
+
+#[test]
+fn create_element_respects_html_and_xml_document_kinds() {
+    let mut vm = new_parsed_test_vm("https://dom.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const xml = document.implementation.createDocument(null, 'root');
+  const html = document.implementation.createHTMLDocument('');
+  const a = xml.createElement('MiXeD');
+  const b = html.createElement('MiXeD');
+  return [a.localName, a.namespaceURI, b.localName, b.namespaceURI].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "MiXeD||mixed|http://www.w3.org/1999/xhtml");
+}
