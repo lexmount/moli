@@ -753,8 +753,6 @@ struct CrossOriginLocationProxyHandlerDeclaration {
     set: (),
     #[webapi(method, length = 2, callback = cross_origin_location_proxy_descriptor_callback)]
     get_own_property_descriptor: (),
-    #[webapi(method, length = 1, callback = cross_origin_location_proxy_own_keys_callback)]
-    own_keys: (),
     #[webapi(method, length = 2, callback = cross_origin_location_proxy_has_callback)]
     has: (),
     #[webapi(method, length = 2, callback = cross_origin_window_denied_callback)]
@@ -1947,6 +1945,11 @@ fn cross_origin_proxy_handler<'s>(
         return Some(handler);
     }
     let handler = create(scope)?;
+    // Unhandled operations must reach the target even if script changes
+    // Object.prototype after the shared handler was created.
+    handler
+        .set_prototype(scope, v8::null(scope).into())
+        .filter(|updated| *updated)?;
     set_private_value(scope, global, slot, handler.into());
     Some(handler)
 }
@@ -2079,6 +2082,9 @@ fn initialize_cross_origin_location_proxy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    // The complete string and symbol key list lives on the target in
+    // WebIDL order. Private slots are invisible and the traps reject both
+    // definition and deletion, so V8 can enumerate the target directly.
     install_cross_origin_location_keys(scope, target)?;
     let location = wrap_cross_origin_location_proxy(scope, target)?;
     location::set_slot(
@@ -2335,17 +2341,6 @@ fn cross_origin_location_proxy_descriptor_callback<'s>(
     } else {
         throw_cross_origin_location_security_error(scope);
     }
-}
-
-fn cross_origin_location_proxy_own_keys_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let context = cross_origin_accessing_context(scope);
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let keys = cross_origin_location_keys(scope);
-    rv.set(v8::Array::new_with_elements(scope, &keys).into());
 }
 
 fn cross_origin_location_proxy_has_callback<'s>(
