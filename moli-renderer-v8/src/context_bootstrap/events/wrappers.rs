@@ -302,6 +302,14 @@ fn event_attribute_getter<'s, const PROJECTION: u8>(
     }
 }
 
+pub(in crate::context_bootstrap) fn event_target_attribute_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    event_attribute_getter::<1>(scope, args, rv);
+}
+
 pub(in crate::context_bootstrap) fn event_platform_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

@@ -165,7 +165,6 @@ struct GetModifierStateArgs {
 
 pub fn event_get_modifier_state_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -178,7 +177,7 @@ pub fn event_get_modifier_state_callback<'s>(
         "Accel" => "Control",
         key => key,
     };
-    let receiver = instance.target();
+    let receiver = args.this();
     let bits = event_private_value(scope, receiver, EVENT_MODIFIERS_SLOT)
         .and_then(|value| value.uint32_value(scope))
         .unwrap_or_default();

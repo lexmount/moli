@@ -46,8 +46,8 @@ struct XmlHttpRequestPrototypeAccessorsDeclaration {
     with_credentials: (),
     #[webapi(
         accessor_property,
-        resolved_getter = xhr_value_getter,
-        resolved_setter = xhr_value_setter,
+        getter = xhr_value_getter,
+        setter = xhr_value_setter,
         data = callback_data_index_value(scope, 10)
     )]
     onreadystatechange: (),
@@ -65,19 +65,19 @@ struct XmlHttpRequestResponseXmlAccessorDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::XMLHttpRequestEventTarget, enumerable, signature)]
 struct XmlHttpRequestEventTargetPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, resolved_getter = xhr_value_getter, resolved_setter = xhr_value_setter, data = callback_data_index_value(scope, 12))]
+    #[webapi(accessor_property, getter = xhr_value_getter, setter = xhr_value_setter, data = callback_data_index_value(scope, 12))]
     onload: (),
-    #[webapi(accessor_property, resolved_getter = xhr_value_getter, resolved_setter = xhr_value_setter, data = callback_data_index_value(scope, 13))]
+    #[webapi(accessor_property, getter = xhr_value_getter, setter = xhr_value_setter, data = callback_data_index_value(scope, 13))]
     onerror: (),
-    #[webapi(accessor_property, resolved_getter = xhr_value_getter, resolved_setter = xhr_value_setter, data = callback_data_index_value(scope, 14))]
+    #[webapi(accessor_property, getter = xhr_value_getter, setter = xhr_value_setter, data = callback_data_index_value(scope, 14))]
     onprogress: (),
-    #[webapi(accessor_property, resolved_getter = xhr_value_getter, resolved_setter = xhr_value_setter, data = callback_data_index_value(scope, 15))]
+    #[webapi(accessor_property, getter = xhr_value_getter, setter = xhr_value_setter, data = callback_data_index_value(scope, 15))]
     onabort: (),
-    #[webapi(accessor_property, resolved_getter = xhr_value_getter, resolved_setter = xhr_value_setter, data = callback_data_index_value(scope, 16))]
+    #[webapi(accessor_property, getter = xhr_value_getter, setter = xhr_value_setter, data = callback_data_index_value(scope, 16))]
     ontimeout: (),
-    #[webapi(accessor_property, resolved_getter = xhr_value_getter, resolved_setter = xhr_value_setter, data = callback_data_index_value(scope, 17))]
+    #[webapi(accessor_property, getter = xhr_value_getter, setter = xhr_value_setter, data = callback_data_index_value(scope, 17))]
     onloadstart: (),
-    #[webapi(accessor_property, resolved_getter = xhr_value_getter, resolved_setter = xhr_value_setter, data = callback_data_index_value(scope, 18))]
+    #[webapi(accessor_property, getter = xhr_value_getter, setter = xhr_value_setter, data = callback_data_index_value(scope, 18))]
     onloadend: (),
 }
 
@@ -209,7 +209,7 @@ fn xhr_response_text_getter<'s>(
         );
         return;
     }
-    xhr_value_getter(scope, instance, args, rv);
+    xhr_value_getter(scope, args, rv);
 }
 
 fn xhr_response_getter<'s>(
@@ -231,7 +231,7 @@ fn xhr_response_getter<'s>(
         rv.set_null();
         return;
     }
-    xhr_value_getter(scope, instance, args, rv);
+    xhr_value_getter(scope, args, rv);
 }
 
 fn xhr_response_xml_getter<'s>(
@@ -255,7 +255,7 @@ fn xhr_response_xml_getter<'s>(
         );
         return;
     }
-    xhr_value_getter(scope, instance, args, rv);
+    xhr_value_getter(scope, args, rv);
 }
 
 fn xhr_bool_getter<'s>(
@@ -280,11 +280,10 @@ fn xhr_bool_getter<'s>(
 
 fn xhr_value_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = instance.target();
+    let xhr = args.this();
     let Some(key) = callback_data_item(
         scope,
         &args,
@@ -402,11 +401,10 @@ fn xhr_with_credentials_setter<'s>(
 
 fn xhr_value_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let xhr = instance.target();
+    let xhr = args.this();
     let Some(key) = callback_data_item(
         scope,
         &args,

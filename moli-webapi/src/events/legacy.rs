@@ -193,11 +193,10 @@ fn legacy_text_event_view_or_null<'s>(
 
 pub fn event_init_event_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = event_backing(scope, instance.target());
+    let event = event_backing(scope, args.this());
     let Some(parsed) = webidl::parse_args::<InitEventArgs>(scope, &args) else {
         return;
     };
@@ -212,11 +211,10 @@ pub fn event_init_event_callback<'s>(
 
 pub fn ui_event_init_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = event_backing(scope, instance.target());
+    let event = event_backing(scope, args.this());
     let Some(parsed) = webidl::parse_args::<InitUiEventArgs>(scope, &args) else {
         return;
     };
@@ -262,11 +260,10 @@ pub fn initialize_legacy_text_event<'s>(
 
 pub fn mouse_event_init_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let event = event_backing(scope, instance.target());
+    let event = event_backing(scope, args.this());
     let Some(parsed) = webidl::parse_args::<InitMouseEventArgs>(scope, &args) else {
         return;
     };

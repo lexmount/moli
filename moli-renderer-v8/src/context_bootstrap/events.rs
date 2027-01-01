@@ -260,23 +260,16 @@ pub(super) fn ui_event_pseudo_target_getter_function<'s>(
 
 pub(super) fn event_related_target_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let state = moli_webapi::events::state::EventState::new(scope, instance.target());
+    let state = moli_webapi::events::state::EventState::new(scope, args.this());
     let value = wrappers::event_attribute_in_wrapper(scope, state, "relatedTarget")
         .unwrap_or_else(|| v8::null(scope).into());
     rv.set(value);
 }
 
-pub(super) use base::{
-    event_bubbles_getter_function, event_cancelable_getter_function,
-    event_composed_getter_function, event_constructor_callback,
-    event_current_target_getter_function, event_default_prevented_getter_function,
-    event_event_phase_getter_function, event_src_element_getter_function,
-    event_target_getter_function, event_type_getter_function, set_event_initialized,
-};
+pub(super) use base::{event_constructor_callback, set_event_initialized};
 pub(in crate::context_bootstrap) use init::{EventInit, parse_event_dictionary};
 pub(super) use kind::EventSubclassKind;
 pub(crate) use methods::set_event_default_prevented;
@@ -370,7 +363,7 @@ pub(crate) use wrappers::{
 #[cfg(any(feature = "devtools", test))]
 pub(crate) use subclasses::construct_native_touch_event;
 pub(in crate::context_bootstrap) use wrappers::{
-    event_platform_attribute_getter, event_value_attribute_getter,
+    event_platform_attribute_getter, event_target_attribute_getter, event_value_attribute_getter,
 };
 
 pub(in crate::context_bootstrap) use modifiers::event_get_modifier_state_callback;
