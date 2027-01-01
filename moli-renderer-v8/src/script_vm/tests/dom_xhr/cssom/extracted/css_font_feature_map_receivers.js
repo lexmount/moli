@@ -10,6 +10,15 @@
     const rule = sheet.cssRules[0];
     return { realm, sheet, rule, map: rule.styleset };
   });
+  for (const { realm, rule } of records) {
+    const proto = realm.CSSFontFeatureValuesMap.prototype;
+    for (const name of ['styleset', 'stylistic', 'characterVariant', 'swash', 'ornaments', 'annotation']) {
+      const map = rule[name];
+      equal(Object.getPrototypeOf(map), proto, name + ' realm');
+      equal(rule[name], map, name + ' identity');
+      equal(typeof Object.getOwnPropertyDescriptor(proto, 'size').get.call(map), 'number', name + ' brand');
+    }
+  }
   const prototypes = records.map(record => Object.getPrototypeOf(record.map));
   const prototypeFor = realm => prototypes[realms.indexOf(realm)];
   let conversions = 0, traps = 0, callbacks = 0;

@@ -45,7 +45,7 @@ struct ClipboardItemObjectDeclaration<'scope> {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ClipboardItem, enumerable)]
+#[webapi(interface = web_api_interfaces::ClipboardItem, enumerable, signature)]
 struct ClipboardItemPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = clipboard_item_presentation_style_getter)]
     presentation_style: (),

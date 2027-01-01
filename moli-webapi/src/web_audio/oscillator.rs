@@ -34,7 +34,7 @@ impl Kind {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::OscillatorNode, enumerable)]
+#[webapi(interface = web_api_interfaces::OscillatorNode, enumerable, signature)]
 struct PrototypeDeclaration {
     #[webapi(accessor_property = "type", resolved_getter = slot_getter, resolved_setter = type_setter, data = v8str(scope, TYPE))]
     kind: (),

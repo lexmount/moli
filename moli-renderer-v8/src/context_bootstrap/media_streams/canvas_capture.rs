@@ -46,7 +46,7 @@ struct CaptureArgs {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CanvasCaptureMediaStreamTrack, enumerable)]
+#[webapi(interface = web_api_interfaces::CanvasCaptureMediaStreamTrack, enumerable, signature)]
 pub(super) struct CanvasTrackPrototype {
     #[webapi(accessor_property, getter = canvas_getter)]
     canvas: (),

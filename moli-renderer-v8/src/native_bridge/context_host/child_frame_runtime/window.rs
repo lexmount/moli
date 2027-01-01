@@ -12,9 +12,10 @@ use crate::{
         child_window_surface::bind_materialized_child_window_indexed_db_factory,
     },
     util::{
-        context_host_ptr_from_context_slot, context_host_ptr_from_global_bridge, get_private_value,
-        new_null_prototype_object, serialize_v8_array, serialize_v8_iter_array, set_null_prototype,
-        set_private_value, throw_type_error, v8_string, v8str,
+        context_host_ptr_from_context_slot, context_host_ptr_from_global_bridge,
+        get_private_object, get_private_value, new_null_prototype_object, serialize_v8_array,
+        serialize_v8_iter_array, set_null_prototype, set_private_value, throw_type_error,
+        v8_string, v8str,
     },
     webidl, window_host,
 };
@@ -743,7 +744,7 @@ struct CrossOriginPropertyDescriptorDeclaration<'scope> {
     configurable: bool,
 }
 
-#[derive(WebApiObject)]
+#[derive(Default, WebApiObject)]
 #[webapi(plain)]
 struct CrossOriginLocationProxyHandlerDeclaration {
     #[webapi(method, length = 3, callback = cross_origin_location_proxy_get_callback)]
@@ -752,8 +753,6 @@ struct CrossOriginLocationProxyHandlerDeclaration {
     set: (),
     #[webapi(method, length = 2, callback = cross_origin_location_proxy_descriptor_callback)]
     get_own_property_descriptor: (),
-    #[webapi(method, length = 1, callback = cross_origin_location_proxy_own_keys_callback)]
-    own_keys: (),
     #[webapi(method, length = 2, callback = cross_origin_location_proxy_has_callback)]
     has: (),
     #[webapi(method, length = 2, callback = cross_origin_window_denied_callback)]
@@ -762,7 +761,7 @@ struct CrossOriginLocationProxyHandlerDeclaration {
     define_property: (),
 }
 
-#[derive(WebApiObject)]
+#[derive(Default, WebApiObject)]
 #[webapi(plain)]
 struct CrossOriginWindowProxyHandlerDeclaration {
     #[webapi(method, length = 2, callback = cross_origin_window_proxy_has_callback)]
@@ -1934,17 +1933,37 @@ fn set_cross_origin_window_self_identity_slots(
     set_cross_origin_object_slot(scope, window, "frames", identity.into());
 }
 
+// The traps only use their arguments. Keep the functions in the realm
+// where they were created and all per-window state on the proxy target.
+fn cross_origin_proxy_handler<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    slot: &'static str,
+    create: impl FnOnce(&mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let global = scope.get_current_context().global(scope);
+    if let Some(handler) = get_private_object(scope, global, slot) {
+        return Some(handler);
+    }
+    let handler = create(scope)?;
+    // Unhandled operations must reach the target even if script changes
+    // Object.prototype after the shared handler was created.
+    handler
+        .set_prototype(scope, v8::null(scope).into())
+        .filter(|updated| *updated)?;
+    set_private_value(scope, global, slot, handler.into());
+    Some(handler)
+}
+
 fn wrap_cross_origin_window_with_has_trap<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let handler = CrossOriginWindowProxyHandlerDeclaration {
-        has: (),
-        delete_property: (),
-        define_property: (),
-    }
-    .bind(scope)
-    .ok()?;
+    let handler =
+        cross_origin_proxy_handler(scope, "__moliCrossOriginWindowProxyHandler", |scope| {
+            CrossOriginWindowProxyHandlerDeclaration::default()
+                .bind(scope)
+                .ok()
+        })?;
     let proxy = v8::Proxy::new(scope, target, handler)?;
     let proxy: v8::Local<'s, v8::Value> = proxy.into();
     v8::Local::<v8::Object>::try_from(proxy).ok()
@@ -2063,6 +2082,9 @@ fn initialize_cross_origin_location_proxy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    // The complete string and symbol key list lives on the target in
+    // WebIDL order. Private slots are invisible and the traps reject both
+    // definition and deletion, so V8 can enumerate the target directly.
     install_cross_origin_location_keys(scope, target)?;
     let location = wrap_cross_origin_location_proxy(scope, target)?;
     location::set_slot(
@@ -2094,17 +2116,12 @@ fn wrap_cross_origin_location_proxy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let handler = CrossOriginLocationProxyHandlerDeclaration {
-        get: (),
-        set: (),
-        get_own_property_descriptor: (),
-        own_keys: (),
-        has: (),
-        delete_property: (),
-        define_property: (),
-    }
-    .bind(scope)
-    .ok()?;
+    let handler =
+        cross_origin_proxy_handler(scope, "__moliCrossOriginLocationProxyHandler", |scope| {
+            CrossOriginLocationProxyHandlerDeclaration::default()
+                .bind(scope)
+                .ok()
+        })?;
     let proxy = v8::Proxy::new(scope, target, handler)?;
     let proxy: v8::Local<'s, v8::Value> = proxy.into();
     v8::Local::<v8::Object>::try_from(proxy).ok()
@@ -2324,17 +2341,6 @@ fn cross_origin_location_proxy_descriptor_callback<'s>(
     } else {
         throw_cross_origin_location_security_error(scope);
     }
-}
-
-fn cross_origin_location_proxy_own_keys_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let context = cross_origin_accessing_context(scope);
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let keys = cross_origin_location_keys(scope);
-    rv.set(v8::Array::new_with_elements(scope, &keys).into());
 }
 
 fn cross_origin_location_proxy_has_callback<'s>(
@@ -2631,4 +2637,50 @@ fn cross_origin_index_property_attributes() -> v8::PropertyAttribute {
 
 fn cross_origin_named_property_attributes() -> v8::PropertyAttribute {
     v8::PropertyAttribute::DONT_ENUM | v8::PropertyAttribute::READ_ONLY
+}
+
+#[cfg(test)]
+mod proxy_handler_tests {
+    use super::*;
+    use std::pin::pin;
+
+    fn handler<'s>(
+        scope: &v8::PinScope<'s, '_>,
+        proxy: v8::Local<'s, v8::Object>,
+    ) -> v8::Local<'s, v8::Value> {
+        let value: v8::Local<v8::Value> = proxy.into();
+        v8::Local::<v8::Proxy>::try_from(value)
+            .unwrap()
+            .get_handler(scope)
+    }
+
+    #[test]
+    fn cross_origin_handlers_are_shared_only_within_a_realm_and_proxy_kind() {
+        crate::ensure_v8_for_test();
+        let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let first = build_cross_origin_popup_window_proxy(scope, 1).unwrap();
+        let second = build_cross_origin_popup_window_proxy(scope, 2).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(cross_origin_lightweight_popup_id(scope, first), Some(1));
+        assert_eq!(cross_origin_lightweight_popup_id(scope, second), Some(2));
+        let window_handler = handler(scope, first);
+        assert_eq!(window_handler, handler(scope, second));
+        let a = build_detached_cross_origin_location_proxy(scope).unwrap();
+        let b = build_detached_cross_origin_location_proxy(scope).unwrap();
+        assert_ne!(a, b);
+        let location_handler = handler(scope, a);
+        assert_eq!(location_handler, handler(scope, b));
+        assert_ne!(window_handler, location_handler);
+
+        let other = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, other);
+        let foreign = build_cross_origin_popup_window_proxy(scope, 3).unwrap();
+        let location = build_detached_cross_origin_location_proxy(scope).unwrap();
+        assert_ne!(window_handler, handler(scope, foreign));
+        assert_ne!(location_handler, handler(scope, location));
+    }
 }

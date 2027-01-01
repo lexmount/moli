@@ -8,7 +8,7 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 use super::*;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CharacterData, enumerable)]
+#[webapi(interface = web_api_interfaces::CharacterData, enumerable, signature)]
 struct CharacterDataPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -31,7 +31,7 @@ struct CharacterDataPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Text, enumerable)]
+#[webapi(interface = web_api_interfaces::Text, enumerable, signature)]
 struct TextPrototypeDeclaration {
     #[webapi(accessor_property, getter = text_whole_text_getter_callback)]
     whole_text: (),

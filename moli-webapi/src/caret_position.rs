@@ -29,7 +29,7 @@ struct CaretPositionDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CaretPosition, enumerable)]
+#[webapi(interface = web_api_interfaces::CaretPosition, enumerable, signature)]
 struct CaretPositionPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = caret_position_offset_node_getter)]
     offset_node: (),
