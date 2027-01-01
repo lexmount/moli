@@ -120,10 +120,13 @@ def attach_cdp_event_collector(client: Any, methods: list[str]) -> CdpEvents:
 @asynccontextmanager
 async def observe_worker_network(
     state: SmokeState, events: list[dict[str, Any]] | None = None,
-) -> AsyncIterator[None]:
-    # Both browsers publish Network on the Worker target. Enable its agent
-    # before releasing startup; the Page only owns Fetch interception.
+    *, target_type: str = "worker",
+) -> AsyncIterator[asyncio.Queue[str]]:
+    # Dedicated workers can issue requests at startup. The forwarding test
+    # controls when it sends the first upload to the service worker.
+    pause_startup = target_type == "worker"
     observed = state.subresource_events if events is None else events
+    ready: asyncio.Queue[str] = asyncio.Queue()
     pending: dict[tuple[str, int], asyncio.Future[Any]] = {}
     tasks: list[asyncio.Task[Any]] = []
 
@@ -137,7 +140,10 @@ async def observe_worker_network(
 
     async def enable(event: dict[str, Any]) -> None:
         session = event["sessionId"]
-        for identifier, method in enumerate(["Network.enable", "Runtime.runIfWaitingForDebugger"], 1):
+        commands = ["Network.enable"]
+        if pause_startup:
+            commands.append("Runtime.runIfWaitingForDebugger")
+        for identifier, method in enumerate(commands, 1):
             result = asyncio.get_running_loop().create_future()
             pending[session, identifier] = result
             await state.cdp.send("Target.sendMessageToTarget", {
@@ -146,19 +152,20 @@ async def observe_worker_network(
             response = await asyncio.wait_for(result, timeout=5)
             if "error" in response:
                 raise SmokeError(f"worker {method} failed: {response}")
+        ready.put_nowait(session)
 
     def attached(event: dict[str, Any]) -> None:
-        if event["targetInfo"]["type"] == "worker":
+        if event["targetInfo"]["type"] == target_type:
             tasks.append(asyncio.create_task(enable(event)))
 
     state.cdp.on("Target.attachedToTarget", attached)
     state.cdp.on("Target.receivedMessageFromTarget", received)
     try:
         await state.cdp.send("Target.setAutoAttach", {
-            "autoAttach": True, "waitForDebuggerOnStart": True, "flatten": False,
-            "filter": [{"type": "worker", "exclude": False}, {"exclude": True}],
+            "autoAttach": True, "waitForDebuggerOnStart": pause_startup, "flatten": False,
+            "filter": [{"type": target_type, "exclude": False}, {"exclude": True}],
         })
-        yield
+        yield ready
     finally:
         await state.cdp.send("Target.setAutoAttach", {
             "autoAttach": False, "waitForDebuggerOnStart": False, "flatten": False,
