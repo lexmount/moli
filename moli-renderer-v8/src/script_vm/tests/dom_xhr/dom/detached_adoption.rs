@@ -328,3 +328,26 @@ fn adoption_keeps_wrapped_descendants_and_attributes_alive() {
         .unwrap();
     assert_eq!(result, "true|true|true|true|true");
 }
+
+#[test]
+fn adopted_custom_elements_keep_their_original_definition() {
+    let mut vm = new_parsed_test_vm("https://custom-elements.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const calls = [];
+  class Local extends HTMLElement {
+    adoptedCallback(from, to) { calls.push(from === document && to === child.document); }
+  }
+  customElements.define('x-moving', Local);
+  const source = document.createElement('x-moving');
+  const moved = child.document.adoptNode(source);
+  return [moved === source, moved instanceof Local, calls[0], calls.length].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true|1");
+}
