@@ -559,6 +559,13 @@ pub(super) fn install_event_template_bindings<'s>(
     spec: ConstructorSpec,
 ) {
     let interface = spec.interface.name();
+    if std::iter::successors(Some(spec.interface), |owner| {
+        owner.parent_name().and_then(web_api_interfaces::descriptor)
+    })
+    .any(|owner| owner.name() == web_api_interfaces::Event::NAME)
+    {
+        moli_webapi::events::state::install_is_trusted_accessor(scope, template);
+    }
     if interface == "SubmitEvent" {
         moli_webapi::events::subclasses::submit::install_template_bindings(scope, template);
     }
