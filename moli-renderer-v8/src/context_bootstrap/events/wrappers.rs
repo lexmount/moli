@@ -87,22 +87,7 @@ pub(crate) fn initialize_event_wrapper<'s>(
     interface: &'static str,
 ) -> Option<()> {
     moli_webapi::events::state::attach_event_backing(scope, wrapper, state)?;
-    // Keep the cache on the existing intrinsic, in V8's heap. It contains only
-    // field getters, never an instance/backing or a native persistent root.
-    let constructor =
-        exposed_interfaces::ensure_intrinsic_interface_constructor(scope, "Event").ok()?;
-    let getters =
-        crate::util::get_private_object(scope, constructor.into(), EVENT_ATTRIBUTE_GETTERS_SLOT)
-            .unwrap_or_else(|| {
-                let getters = crate::util::new_null_prototype_object(scope);
-                set_private_value(
-                    scope,
-                    constructor.into(),
-                    EVENT_ATTRIBUTE_GETTERS_SLOT,
-                    getters.into(),
-                );
-                getters
-            });
+    let mut cached_getters = None;
     let trusted_key = v8str(scope, "isTrusted");
     // Some native events and optional dictionary members have different own
     // fields. Preserve the actual state shape and descriptor order.
@@ -122,6 +107,10 @@ pub(crate) fn initialize_event_wrapper<'s>(
             &property.to_rust_string_lossy(scope),
         ) {
             let attributes = state.get_property_attributes(scope, property)?;
+            let getters = match cached_getters {
+                Some(getters) => getters,
+                None => *cached_getters.insert(attribute_getters(scope)?),
+            };
             bind_attribute(scope, getters, wrapper, property, attributes)?;
         }
     }
@@ -206,6 +195,26 @@ fn event_in_realm<'s>(
         new_event_wrapper(scope, backing)?
     };
     Some(wrapper)
+}
+
+fn attribute_getters<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
+    // Keep the cache on the existing intrinsic, in V8's heap. It contains only
+    // field getters, never an instance/backing or a native persistent root.
+    let constructor =
+        exposed_interfaces::ensure_intrinsic_interface_constructor(scope, "Event").ok()?;
+    let getters =
+        crate::util::get_private_object(scope, constructor.into(), EVENT_ATTRIBUTE_GETTERS_SLOT)
+            .unwrap_or_else(|| {
+                let getters = crate::util::new_null_prototype_object(scope);
+                set_private_value(
+                    scope,
+                    constructor.into(),
+                    EVENT_ATTRIBUTE_GETTERS_SLOT,
+                    getters.into(),
+                );
+                getters
+            });
+    Some(getters)
 }
 
 fn bind_attribute<'s>(
