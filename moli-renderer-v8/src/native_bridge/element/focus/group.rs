@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use style::logical_geometry::PhysicalSide;
 
 use super::super::styles::StyleObservation;
@@ -428,6 +428,54 @@ fn needs_tab_escape(runtime: &PageScriptHost, node: DomHandle, inline: bool, blo
         (horizontal, vertical)
     };
     (inline && inline_scroll) || (block && block_scroll)
+}
+
+fn native_menu_root(dom: &DomHost, item: DomHandle) -> Option<DomHandle> {
+    let owner = dom.dom().menu_item_owner(item)?;
+    // An explicit focus group or opt-out keeps its own Tab behavior.
+    if dom.directional_focusgroup_owner(FocusTarget::Element(item))
+        != Some((owner, FocusGroup::NativeMenu))
+    {
+        return None;
+    }
+    dom.outermost_menu(owner)
+}
+
+pub(super) fn retain_menu_tab_stops(
+    runtime: &PageScriptHost,
+    active: Option<DomHandle>,
+    candidates: &mut Vec<FocusTarget>,
+) {
+    let dom = runtime.dom_host();
+    let active_root = active.and_then(|item| native_menu_root(dom, item));
+    let mut stops = HashMap::new();
+    // Pick the same first eligible item for Tab and Shift+Tab. Once inside,
+    // keep the current item as the starting point and skip all its peers.
+    candidates.retain(|target| {
+        let item = target.anchor();
+        let Some(root) = native_menu_root(dom, item) else {
+            return true;
+        };
+        let stop = stops.entry(root).or_insert_with(|| {
+            dom.menu_has_valid_content(root)
+                .then(|| active.filter(|_| active_root == Some(root)).unwrap_or(item))
+        });
+        // Invalid menus expose all of their controls to sequential navigation.
+        stop.is_none_or(|entry| entry == item)
+    });
+}
+
+pub(super) fn menu_to_leave_on_tab(runtime: &PageScriptHost, item: DomHandle) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    let root = native_menu_root(dom, item)?;
+    // A menubar can still hold focus after pointer activation. From a
+    // nested item, close the outer list and let its stack close the rest.
+    let list = std::iter::successors(dom.parent_node(item), |&id| dom.parent_node(id))
+        .filter(|&id| dom.is_html_element_named(id, "menulist"))
+        .last()
+        .or_else(|| dom.dom().submenu_for_invoker(item))?;
+    (super::super::popover::popover_is_open(runtime, list) && dom.menu_has_valid_content(root))
+        .then_some(list)
 }
 
 // Select the entry from the same side in both directions. While inside

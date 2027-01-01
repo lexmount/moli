@@ -86,6 +86,91 @@ fn native_menu_keys_skip_disabled_items_and_follow_live_fieldsets() {
 }
 
 #[test]
+fn menu_tab_uses_one_entry_and_leaves_the_open_branch_in_either_direction() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://menu-tab.test/",
+        r#"<!doctype html><button id="before">Before</button>
+        <menubar>
+          <menuitem disabled>Skip</menuitem>
+          <menuitem tabindex="-1">Skip</menuitem>
+          <menuitem id="first">First</menuitem>
+          <submenu><menuitem id="openList">More</menuitem>
+            <menulist id="list">
+              <submenu><menuitem id="more">More</menuitem>
+                <menulist id="inner"><menuitem id="leaf">Leaf</menuitem></menulist>
+              </submenu>
+              <menuitem>Another</menuitem>
+            </menulist>
+          </submenu>
+          <menuitem>Last</menuitem>
+        </menubar>
+        <button id="after">After</button>"#,
+    );
+    vm.eval("before.focus()").unwrap();
+    press(&mut vm, "Tab", "first");
+    press(&mut vm, "Tab", "after");
+    press(&mut vm, "Shift+Tab", "first");
+    press(&mut vm, "ArrowRight", "openList");
+    press(&mut vm, "Enter", "more");
+    press(&mut vm, "ArrowRight", "leaf");
+    vm.eval("let restored = false; openList.onfocus = more.onfocus = () => restored = true")
+        .unwrap();
+    press(&mut vm, "Tab", "after");
+    assert_eq!(
+        vm.eval("!restored && !document.querySelector(':popover-open')")
+            .unwrap(),
+        "true"
+    );
+
+    vm.eval("openList.focus(); openList.click()").unwrap();
+    press(&mut vm, "Shift+Tab", "before");
+    assert_eq!(vm.eval("list.matches(':popover-open')").unwrap(), "false");
+    vm.eval("openList.focus()").unwrap();
+    press(&mut vm, "ArrowDown", "more");
+    press(&mut vm, "Shift+Tab", "before");
+    assert_eq!(vm.eval("list.matches(':popover-open')").unwrap(), "false");
+}
+
+#[test]
+fn menu_tab_rechecks_sibling_content_and_respects_close_listeners() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://menu-tab-state.test/",
+        r#"<!doctype html><button id="before">Before</button>
+          <menubar id="bar">
+            <submenu><menuitem id="a">A</menuitem>
+              <menulist id="list"><menuitem id="one">One</menuitem><menuitem id="two">Two</menuitem></menulist>
+            </submenu>
+            <submenu><menuitem id="b">B</menuitem>
+              <menulist><button id="invalid">Button</button></menulist>
+            </submenu>
+          </menubar>
+          <button id="after">After</button>"#,
+    );
+    vm.eval("a.focus()").unwrap();
+    press(&mut vm, "Tab", "b");
+    vm.eval("a.focus()").unwrap();
+    press(&mut vm, "Enter", "one");
+    press(&mut vm, "Tab", "two");
+    assert_eq!(vm.eval("list.matches(':popover-open')").unwrap(), "true");
+    vm.eval(
+        "invalid.remove(); list.addEventListener('keydown', e => e.preventDefault(), {once:true})",
+    )
+    .unwrap();
+    press(&mut vm, "Tab", "two");
+    assert_eq!(vm.eval("list.matches(':popover-open')").unwrap(), "true");
+    vm.eval("list.addEventListener('beforetoggle', () => before.focus(), {once:true})")
+        .unwrap();
+    press(&mut vm, "Tab", "before");
+    assert_eq!(vm.eval("list.matches(':popover-open')").unwrap(), "false");
+    press(&mut vm, "Tab", "a");
+    press(&mut vm, "Tab", "after");
+
+    vm.eval("bar.setAttribute('focusgroup', 'none'); a.focus()")
+        .unwrap();
+    press(&mut vm, "Tab", "b");
+}
+
+#[test]
 fn menu_type_ahead_cycles_and_extends_within_the_current_menu() {
     let mut vm = new_streamed_parser_test_vm(
         "https://menu-type-ahead.test/",

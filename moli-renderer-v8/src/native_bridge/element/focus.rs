@@ -1365,7 +1365,7 @@ pub(crate) fn perform_keyboard_focus_default_action_for_dispatched_event(
             return;
         }
         let reverse = event_boolean_property(scope, event, "shiftKey");
-        sequential_focus_target(runtime, reverse)
+        sequential_focus_target(scope, runtime_ptr, reverse)
     } else {
         let (Some(key), EventTargetHandle::Node(handle)) =
             (group::Key::from_key(&key), dispatch_target)
@@ -1456,8 +1456,31 @@ fn move_keyboard_focus(
     );
 }
 
-fn sequential_focus_target(runtime: &PageScriptHost, reverse: bool) -> Option<FocusTarget> {
+fn sequential_focus_target(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    reverse: bool,
+) -> Option<FocusTarget> {
+    let runtime = unsafe { &*runtime_ptr };
     let (mut document, mut active) = runtime.focused_document_and_element();
+    if let Some(item) = active
+        && let Some(list) = group::menu_to_leave_on_tab(runtime, item)
+    {
+        let trigger = super::popover::menu_invoker(runtime, list);
+        super::popover::hide_menu_for_navigation(scope, runtime_ptr, list);
+        let runtime = unsafe { &*runtime_ptr };
+        let (current_document, focused) = runtime.focused_document_and_element();
+        if current_document != document || focused.is_some_and(|node| node != item) {
+            return None;
+        }
+        // Resume at the invoker's position, without focusing it along the way.
+        if let Some(trigger) = trigger
+            && runtime.dom_host().dom().submenu_for_invoker(trigger) == Some(list)
+        {
+            active = Some(trigger);
+        }
+    }
+    let runtime = unsafe { &*runtime_ptr };
     let mut starting_point = runtime.sequential_focus_starting_point(document);
     loop {
         let order = sequential_focus_order(runtime, document, active);
@@ -1602,8 +1625,12 @@ fn sequential_focus_order_for_children(
     let mut traversal = navigation::FocusTraversal::new(runtime, first, active);
     let order = focus_scope_order(runtime, children, &mut traversal);
     let groups = std::mem::take(&mut traversal.groups);
+    let has_menus = traversal.has_menus;
     let mut candidates = traversal.flatten(order);
     navigation::retain_radio_tab_stops(runtime, &mut candidates);
+    if has_menus {
+        group::retain_menu_tab_stops(runtime, active, &mut candidates);
+    }
     group::retain_tab_stops(runtime, &groups, active, &mut candidates);
     candidates
 }
@@ -1666,6 +1693,9 @@ fn collect_focus_subtree(
     };
     if element.has_attribute("focusgroup") {
         traversal.groups.push(handle);
+    }
+    if element.is_html_element("menubar") || element.is_html_element("menulist") {
+        traversal.has_menus = true;
     }
 
     if element.is_html_select() && runtime.is_base_select_listbox(handle) {

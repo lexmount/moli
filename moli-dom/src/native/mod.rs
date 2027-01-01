@@ -7,6 +7,7 @@ mod html_serialization;
 pub mod inline_style;
 mod interaction;
 mod markdown;
+mod menu;
 mod node;
 mod node_storage;
 mod parser_attributes;
