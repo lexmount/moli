@@ -16,12 +16,12 @@ pub(in crate::native_bridge) fn node_import_node_callback<'a>(
     let Some(parsed) = webidl::parse_args::<RequiredNodeArgs>(scope, &args) else {
         return;
     };
-    if detached_document_receiver_kind(scope, &args).is_some() {
-        detached_import_node_method_callback(scope, args, rv);
-        return;
-    }
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args(scope, &args) else {
-        rv.set_null();
+        if detached_kind_after_live_miss(scope, &args).is_some() {
+            detached_import_node_method_callback(scope, args, rv);
+        } else {
+            rv.set_null();
+        }
         return;
     };
     if !node_is_document(unsafe { &*runtime_ptr }, handle) {

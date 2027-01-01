@@ -5,12 +5,12 @@ pub(in crate::native_bridge) fn node_create_attribute_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if detached_document_receiver_kind(scope, &args).is_some() {
-        detached_create_attribute_method_callback(scope, args, rv);
-        return;
-    }
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args(scope, &args) else {
-        rv.set_null();
+        if detached_kind_after_live_miss(scope, &args).is_some() {
+            detached_create_attribute_method_callback(scope, args, rv);
+        } else {
+            rv.set_null();
+        }
         return;
     };
     if !node_is_document(unsafe { &*runtime_ptr }, handle) {
@@ -46,12 +46,12 @@ pub(in crate::native_bridge) fn node_create_attribute_ns_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if detached_document_receiver_kind(scope, &args).is_some() {
-        detached_create_attribute_ns_method_callback(scope, args, rv);
-        return;
-    }
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args(scope, &args) else {
-        rv.set_null();
+        if detached_kind_after_live_miss(scope, &args).is_some() {
+            detached_create_attribute_ns_method_callback(scope, args, rv);
+        } else {
+            rv.set_null();
+        }
         return;
     };
     if !node_is_document(unsafe { &*runtime_ptr }, handle) {
