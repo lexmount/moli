@@ -70,3 +70,30 @@ fn svg_length_list_items_remain_live_until_removed() {
         .unwrap();
     assert_eq!(result, "true|9|true|1|7");
 }
+
+#[test]
+fn svg_filter_primitive_results_track_attribute_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg.test/",
+        "<!doctype html><body><svg><filter><feOffset/><feBlend/></filter></svg>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [offset, blend] = document.querySelectorAll('feOffset, feBlend');
+  const refs = [offset.result, blend.result];
+  const out = [refs[0] !== refs[1]];
+  for (const [i, node] of [offset, blend].entries()) {
+    node.setAttribute('result', 'first');
+    out.push(refs[i].baseVal);
+    refs[i].baseVal = 'second';
+    out.push(node.getAttribute('result'));
+  }
+  return out.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|first|second|first|second");
+}
