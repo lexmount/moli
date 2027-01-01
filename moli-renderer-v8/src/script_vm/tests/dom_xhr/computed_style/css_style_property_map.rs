@@ -706,3 +706,25 @@ fn css_style_property_maps_preserve_angle_operands_until_computation() {
         "true"
     );
 }
+
+#[test]
+fn typed_scroll_margin_pairs_distinguish_identical_from_mixed_values() {
+    let mut vm = new_parsed_test_vm("https://typed-om.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const out = [];
+  for (const axis of ['inline', 'block']) {
+    const property = 'scroll-margin-' + axis;
+    const same = CSSStyleValue.parse(property, '3px 3px');
+    const mixed = CSSStyleValue.parse(property, '3px 5px');
+    out.push(same.toString(), mixed.toString());
+  }
+  return out.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "3px|3px 5px|3px|3px 5px");
+}
