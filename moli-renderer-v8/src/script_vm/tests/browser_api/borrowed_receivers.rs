@@ -146,6 +146,84 @@ fn attr_arguments_share_their_native_state_when_attached_and_removed() {
 }
 
 #[test]
+fn node_type_keeps_attribute_identity_during_mutation_and_adoption() {
+    let mut vm = borrowed_receiver_vm(
+        r#"
+          const detached = document.implementation.createHTMLDocument('');
+          const owner = detached.createElement('div');
+          const attr = detached.createAttributeNS('urn:sample', 'p:item');
+          globalThis.receivers = [attr, owner, document.createTextNode('x'), document];
+        "#,
+    );
+    vm.eval(
+        r#"
+          const nodeType = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType').get;
+          const [attr, owner] = receivers;
+          for (const [i, expected] of [2, 1, 3, 9].entries()) {
+            check(nodeType.call(receivers[i]) === expected, 'node kind ' + expected);
+            reject(() => nodeType.call(wrappers[i]));
+          }
+          owner.setAttributeNodeNS(attr);
+          check(nodeType.call(attr) === 2 && attr.ownerElement === owner, 'attached');
+          owner.removeAttributeNode(attr);
+          check(nodeType.call(attr) === 2 && attr.ownerElement === null, 'removed');
+          const adopted = document.adoptNode(owner);
+          check(nodeType.call(adopted) === 1, 'adopted node');
+          Object.setPrototypeOf(attr, null);
+          check(nodeType.call(attr) === 2, 'modified prototype');
+          let failure;
+          try { adopted.appendChild(attr); } catch (e) { failure = e; }
+          check(failure?.name === 'HierarchyRequestError', 'Attr cannot be a child');
+          check(traps === 0, 'invoked a receiver proxy');
+        "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn borrowed_attribute_reads_follow_the_current_native_handle() {
+    let mut vm = borrowed_receiver_vm(
+        r#"
+        const live = document.createElement('div');
+        live.setAttribute('data-role', 'live');
+        const get = Element.prototype.getAttribute;
+        if (get.call(live, 'data-role') !== 'live') throw Error('initial live lookup');
+        const detached = document.implementation.createHTMLDocument('');
+        const local = detached.createElement('div');
+        local.setAttribute('data-role', 'detached');
+        const parsed = new DOMParser().parseFromString(
+          '<body><div data-role="parsed"></div>', 'text/html');
+        globalThis.receivers = [live, local, parsed.body.firstChild];
+    "#,
+    );
+    vm.eval(
+        r#"
+        const get = Element.prototype.getAttribute;
+        const has = Element.prototype.hasAttribute;
+        for (const [i, role] of ['live', 'detached', 'parsed'].entries()) {
+          const node = receivers[i];
+          check(get.call(node, 'data-role') === role, 'read ' + role);
+          reject(() => get.call(wrappers[i], 'data-role'));
+          node.removeAttribute('data-role');
+          check(!has.call(node, 'data-role'), 'remove ' + role);
+          node.setAttribute('data-role', role);
+        }
+        for (const node of receivers.slice(1)) {
+          const old = get.call(node, 'data-role');
+          const adopted = document.adoptNode(node);
+          check(get.call(adopted, 'data-role') === old, 'adopt ' + old);
+          adopted.setAttribute('data-role', 'adopted');
+          check(get.call(adopted, 'data-role') === 'adopted', 'update ' + old);
+        }
+        check(get.call(receivers[0], 'data-role') === 'live', 'live after adoption');
+        check(traps === 0, 'lookup ran traps');
+    "#,
+    )
+    .unwrap();
+    assert_proxies_have_no_node_state(&mut vm);
+}
+
+#[test]
 fn native_node_factories_keep_private_state_only_on_backing_objects() {
     let mut vm = borrowed_receiver_vm(
         r#"
