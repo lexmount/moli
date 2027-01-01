@@ -297,6 +297,8 @@
     exceptionName: stable(() => new DOMException('message', 'DataError'), v => v.name),
     requestMethod: stable(() => new Request('https://example.test/'), v => v.method),
     responseStatus: stable(() => new Response(), v => v.status),
+    rectListCount: stable(() => document.body.getClientRects(), v => v.length),
+    rectListItem: stable(() => document.body.getClientRects(), v => v.item(0)),
     headersGet: stable(() => new Headers({a: 'b'}), v => v.get('a'), 'calls'),
     pointerId: stable(() => new PointerEvent('pointermove', {pointerId: 1}), v => v.pointerId),
     mouseClientX: stable(() => new MouseEvent('mousemove', {clientX: 8}), v => v.clientX),

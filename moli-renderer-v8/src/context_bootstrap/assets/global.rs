@@ -359,6 +359,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DOMTokenList::NAME
             | api::DOMQuad::NAME
             | api::DOMRect::NAME
+            | api::DOMRectList::NAME
             | api::DOMRectReadOnly::NAME
             | api::Document::NAME
             | api::ShadowRoot::NAME
