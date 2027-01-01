@@ -190,10 +190,11 @@ impl PageScriptHost {
         self.pending_child_document_navigations.insert(
             load_id,
             PendingChildDocumentNavigation {
-                admitted_history_entry: self
+                session_history: self
                     .child_browsing_contexts
                     .get(&handle)
-                    .and_then(|entry| entry.navigation_entry_seed().session_history.admitted_entry),
+                    .map(|entry| entry.session_history_seed().clone())
+                    .unwrap_or_default(),
                 target,
                 target_url: target_url.clone(),
                 resource_loader: resource_loader.clone(),
@@ -445,7 +446,8 @@ impl PageScriptHost {
             target.load_id(),
         );
         if pending
-            .admitted_history_entry
+            .session_history
+            .admitted_entry
             .as_ref()
             .is_some_and(|entry| {
                 !self
@@ -457,8 +459,8 @@ impl PageScriptHost {
             // this participant. It cannot restore an old view or joint cursor.
             self.clear_child_browsing_context_pending_navigation(handle);
             if let Some(entry) = self.child_browsing_contexts.get_mut(&handle)
-                && entry.navigation_entry_seed().session_history.admitted_entry
-                    == pending.admitted_history_entry
+                && entry.session_history_seed().admitted_entry
+                    == pending.session_history.admitted_entry
             {
                 entry.restore_navigation_entry_seed_from_committed();
             }
@@ -521,8 +523,6 @@ impl PageScriptHost {
             }
             result => result,
         };
-        let document_credentialless = pending.document_credentialless;
-        let credentialless_storage_nonce = pending.credentialless_storage_nonce;
         let replaces_existing_document = self
             .child_browsing_context_document_handle(handle)
             .is_some()
@@ -650,12 +650,11 @@ impl PageScriptHost {
                 };
                 entry.set_document_permissions_policy(permissions_policy);
                 entry.commit_pending_child_document_load(
+                    &pending,
                     &final_url,
                     loaded.unreachable_url.as_ref(),
                     &loaded.policy_container,
                     sandbox,
-                    document_credentialless,
-                    credentialless_storage_nonce,
                 );
                 let resource_was_cached = loaded
                     .document_network

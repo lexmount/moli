@@ -226,6 +226,7 @@ impl PageTargetHost {
                 user_typed_url: initial_url.clone(),
                 title: String::new(),
                 transition_type: "auto_toplevel".to_owned(),
+                shared_root: None,
                 document_sequence_number: None,
                 browsing_context_group: None,
             };

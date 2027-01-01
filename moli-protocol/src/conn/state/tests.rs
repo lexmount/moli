@@ -1230,6 +1230,7 @@ fn navigation_history_seed_entry_preserves_pending_update() {
         user_typed_url: "https://example.test/seed".to_owned(),
         title: "seed".to_owned(),
         transition_type: "typed".to_owned(),
+        shared_root: None,
         document_sequence_number: None,
         browsing_context_group: None,
     });
@@ -1242,6 +1243,7 @@ fn navigation_history_seed_entry_preserves_pending_update() {
             user_typed_url: "https://example.test/reloaded".to_owned(),
             title: "reloaded".to_owned(),
             transition_type: "typed".to_owned(),
+            shared_root: None,
             document_sequence_number: None,
             browsing_context_group: None,
         },
@@ -1302,6 +1304,7 @@ fn navigation_history_prune_rejects_only_pending_existing_entry_traversal() {
         user_typed_url: "https://example.test/initial".to_owned(),
         title: "initial".to_owned(),
         transition_type: "typed".to_owned(),
+        shared_root: None,
         document_sequence_number: None,
         browsing_context_group: None,
     });
@@ -1341,6 +1344,7 @@ fn navigation_history_traversal_reuses_same_document_entries() {
         user_typed_url: "https://example.test/page".to_owned(),
         title: "page".to_owned(),
         transition_type: "typed".to_owned(),
+        shared_root: None,
         document_sequence_number: None,
         browsing_context_group: None,
     });

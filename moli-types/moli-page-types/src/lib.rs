@@ -17,7 +17,7 @@ mod session_history;
 mod web_mcp;
 
 pub use session_history::{
-    BrowserHistoryOperation, BrowserHistoryUpdate, ReloadSequence, SessionHistoryCommit,
+    BrowserHistoryOperation, BrowserHistoryUpdate, DocumentSequence, SessionHistoryCommit,
     SessionHistorySeed, SessionHistoryUpdate,
 };
 pub use web_mcp::{

@@ -22,21 +22,31 @@ pub enum BrowserHistoryOperation {
     Traverse,
 }
 
-/// A reload replaces the live Document, but its pushState entries still
-/// belong together unless the final URL changed beyond the fragment.
-/// A generated error page has no successful destination, even when its
-/// history entry keeps the original URL for a retry.
+/// Whether a new Document still belongs to the target entry's group of
+/// same-document history items. An error page has no successful destination,
+/// even though the entry keeps the failed URL for a retry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReloadSequence {
+pub enum DocumentSequence {
     Preserve,
     Replace,
 }
 
-impl ReloadSequence {
-    pub fn for_destination(previous: &str, destination: Option<&url::Url>) -> Self {
+impl DocumentSequence {
+    /// Reload can keep a group across a fragment-only URL change.
+    pub fn for_reload(previous: &str, destination: Option<&url::Url>) -> Self {
         if destination.is_some_and(|url| {
             previous.split('#').next() == Some(&url[..url::Position::AfterQuery])
         }) {
+            Self::Preserve
+        } else {
+            Self::Replace
+        }
+    }
+
+    /// A traversal restores a specific history item, including its fragment.
+    /// A changed destination discards the saved page state.
+    pub fn for_traversal(previous: &str, destination: Option<&url::Url>) -> Self {
+        if destination.is_some_and(|url| url.as_str() == previous) {
             Self::Preserve
         } else {
             Self::Replace
@@ -50,8 +60,8 @@ pub enum SessionHistoryCommit {
     Attach,
     Push,
     Replace,
-    Reload(ReloadSequence),
-    Traverse,
+    Reload(DocumentSequence),
+    Traverse(DocumentSequence),
 }
 
 /// The history effect of a document commit, carried separately from the

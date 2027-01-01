@@ -7,7 +7,7 @@ use super::navigation_window::window_history_for_holder;
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
 use crate::native_bridge::NavigationHistoryEntrySeed;
 use moli_page_types::{
-    BrowserHistoryOperation, BrowserHistoryUpdate, ReloadSequence, SessionHistoryCommit,
+    BrowserHistoryOperation, BrowserHistoryUpdate, DocumentSequence, SessionHistoryCommit,
 };
 use moli_session_history::{JointSessionHistory, SessionHistoryContextId, SessionHistoryPosition};
 use url::Url;
@@ -30,7 +30,8 @@ impl<'a> HistoryDestination<'a> {
         }
     }
 
-    /// Preserve entry identity and the activation source across redirects.
+    /// Finalize the selected entry after the response arrives. The activation
+    /// source is a snapshot of the departing entry and must not change.
     pub(crate) fn apply_to(self, seed: &mut NavigationHistoryEntrySeed) {
         let Some(entry) = seed
             .entries
@@ -44,31 +45,52 @@ impl<'a> HistoryDestination<'a> {
             Self::Document(url) => Some(url),
             Self::ErrorPage(_) => None,
         };
-        if let SessionHistoryCommit::Reload(sequence) = &mut seed.session_history.commit {
-            *sequence = ReloadSequence::for_destination(&entry.url, destination);
-            if *sequence == ReloadSequence::Replace {
-                entry.document_id = moli_session_history::NavigationHistoryDocumentId::allocate();
-                entry.scroll_offset = None;
+        let same_origin = Url::parse(&entry.url)
+            .is_ok_and(|previous| moli_url::same_origin(&previous, self.url()));
+        let replace_identity = match &mut seed.session_history.commit {
+            SessionHistoryCommit::Reload(sequence) => {
+                *sequence = DocumentSequence::for_reload(&entry.url, destination);
+                entry.history_state = None;
+                !same_origin
             }
-            entry.history_state = None;
+            SessionHistoryCommit::Traverse(sequence) => {
+                *sequence = DocumentSequence::for_traversal(&entry.url, destination);
+                // Redirects discard the target's saved page state even within
+                // one origin. An error at the same URL keeps its retry slot.
+                self.url().as_str() != entry.url
+            }
+            SessionHistoryCommit::Attach
+            | SessionHistoryCommit::Push
+            | SessionHistoryCommit::Replace => false,
+        };
+        if replace_identity {
+            entry.key = moli_session_history::NavigationHistoryEntryKey::allocate();
+            entry.id = moli_page_types::NavigationHistoryEntryId::allocate();
         }
-        if !destination.is_some_and(|url| {
-            Url::parse(&entry.url).is_ok_and(|previous| moli_url::same_origin(&previous, url))
-        }) {
+        if replace_identity || !same_origin || destination.is_none() {
             entry.inherited_origin = None;
             entry.history_state = None;
             entry.navigation_state = None;
         }
+        if matches!(
+            seed.session_history.commit,
+            SessionHistoryCommit::Reload(DocumentSequence::Replace)
+                | SessionHistoryCommit::Traverse(DocumentSequence::Replace)
+        ) {
+            entry.document_id = moli_session_history::NavigationHistoryDocumentId::allocate();
+            entry.scroll_offset = None;
+            // The snapshot already points at the selected step. Replacing
+            // that entry must not move the cursor or truncate Forward.
+            if let Some(history) = seed.session_history.traversable.as_mut() {
+                history.replace(
+                    SessionHistoryContextId::ROOT,
+                    super::session_history::snapshot_entry_reference(entry),
+                );
+            }
+        }
         entry.url = self.url().to_string();
         if let Some(activation) = &mut seed.activation {
             activation.entry = entry.clone();
-        }
-        // A renderer-initiated reload can already have a snapshot from before
-        // the redirect. Keep its root in the same group as the updated entry.
-        if seed.session_history.commit == SessionHistoryCommit::Reload(ReloadSequence::Replace)
-            && let Some(history) = seed.session_history.traversable.take()
-        {
-            super::session_history::capture_root_for_navigation(*history, seed);
         }
     }
 }
@@ -180,8 +202,9 @@ impl BrowserHistoryCommit<'_> {
                 seed
             }
         };
-        self.destination.apply_to(&mut seed);
+        // Select by the original key before a redirect can replace it.
         super::session_history::capture_root_for_navigation(history, &mut seed);
+        self.destination.apply_to(&mut seed);
         Some(seed)
     }
 }
@@ -258,7 +281,9 @@ pub(crate) fn install_navigation_entry_view_for_holder<'s>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context_bootstrap::session_history::capture_root_for_navigation;
+    use crate::context_bootstrap::session_history::{
+        capture_root_for_navigation, snapshot_entry_reference,
+    };
     use moli_history::SerializedScriptValue;
     use moli_page_types::{initial_navigation_history_seed, reload_navigation_seed};
 
@@ -266,25 +291,35 @@ mod tests {
     fn reload_updates_the_entry_and_joint_history_together() {
         let original = Url::parse("https://example.test/b").unwrap();
         let fragment = original.join("#changed").unwrap();
+        let same_origin = original.join("/redirected").unwrap();
         let cross_site = Url::parse("https://other.test/b").unwrap();
         let mut entries = initial_navigation_history_seed(false, original.as_str()).entries;
         entries[0].history_state = Some(SerializedScriptValue::new(vec![1], ()));
         entries[0].navigation_state = Some(SerializedScriptValue::new(vec![2], ()));
         let before = &entries[0];
-        for (target, sequence, keep_navigation_state) in [
+        for (target, sequence, keep_identity, keep_navigation_state) in [
             (
                 HistoryDestination::Document(&fragment),
-                ReloadSequence::Preserve,
+                DocumentSequence::Preserve,
+                true,
+                true,
+            ),
+            (
+                HistoryDestination::Document(&same_origin),
+                DocumentSequence::Replace,
+                true,
                 true,
             ),
             (
                 HistoryDestination::Document(&cross_site),
-                ReloadSequence::Replace,
+                DocumentSequence::Replace,
+                false,
                 false,
             ),
             (
                 HistoryDestination::ErrorPage(&original),
-                ReloadSequence::Replace,
+                DocumentSequence::Replace,
+                true,
                 false,
             ),
         ] {
@@ -297,11 +332,11 @@ mod tests {
                 SessionHistoryCommit::Reload(sequence)
             );
             assert_eq!(current.url, target.url().as_str());
-            assert_eq!(current.key, before.key);
-            assert_eq!(current.id, before.id);
+            assert_eq!(current.key == before.key, keep_identity);
+            assert_eq!(current.id == before.id, keep_identity);
             assert_eq!(
                 current.document_id == before.document_id,
-                sequence == ReloadSequence::Preserve
+                sequence == DocumentSequence::Preserve
             );
             assert!(current.history_state.is_none());
             assert_eq!(current.navigation_state.is_some(), keep_navigation_state);
@@ -310,7 +345,7 @@ mod tests {
             assert_eq!(&activation.entry, current);
             let history = seed.session_history.traversable.unwrap();
             let root = history.entry(SessionHistoryContextId::ROOT).unwrap();
-            assert_eq!(root.document, current.document_id);
+            assert_eq!(root, &snapshot_entry_reference(current));
         }
     }
 }

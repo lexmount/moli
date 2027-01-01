@@ -1,12 +1,15 @@
 use moli_core::page::SessionHistoryUpdateKind;
 use moli_page_types::{
-    BrowserHistoryOperation, BrowserHistoryUpdate, NavigationHistoryMutation, ReloadSequence,
+    BrowserHistoryOperation, BrowserHistoryUpdate, DocumentSequence, NavigationHistoryMutation,
 };
 use moli_session_history::SessionHistoryPosition;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageNavigationHistoryEntry {
     pub id: i32,
+    /// Child navigations create distinct CDP steps for the same root entry.
+    /// Group only steps explicitly linked by the renderer, never equal URLs.
+    pub(super) shared_root: Option<i32>,
     pub url: String,
     pub user_typed_url: String,
     pub title: String,
@@ -46,10 +49,13 @@ pub enum PendingNavigationHistoryUpdate {
     ReloadCurrent {
         transition_type: Option<&'static str>,
         /// A renderer-driven viewport commit already resolved its destination.
-        sequence: Option<ReloadSequence>,
+        sequence: Option<DocumentSequence>,
     },
     ReplaceInitialEmptyDocument(&'static str),
-    TraverseToEntry(i32),
+    TraverseToEntry {
+        entry_id: i32,
+        sequence: Option<DocumentSequence>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +99,7 @@ impl TargetNavigationHistoryState {
             url,
             title,
             transition_type: "typed".to_owned(),
+            shared_root: None,
             document_sequence_number: None,
             browsing_context_group: None,
         }
@@ -124,7 +131,8 @@ impl TargetNavigationHistoryState {
         current_url: Option<&url::Url>,
         browser_initiated: bool,
     ) -> NavigationBrowsingContextGroup {
-        if let Some(PendingNavigationHistoryUpdate::TraverseToEntry(id)) = self.pending_update
+        if let Some(PendingNavigationHistoryUpdate::TraverseToEntry { entry_id: id, .. }) =
+            self.pending_update
             && let Some(group) = self
                 .entries
                 .iter()
@@ -176,13 +184,13 @@ impl TargetNavigationHistoryState {
             Some(Pending::ReloadCurrent { .. }) => (Reload, current, length),
             Some(Pending::ReplaceInitialEmptyDocument(_)) => (ReplaceInitial, current, length),
             Some(Pending::ReplaceCurrent(_)) => (Navigate(Replace), current, length),
-            Some(Pending::TraverseToEntry(id))
+            Some(Pending::TraverseToEntry { entry_id: id, .. })
                 if let Some(index) = self.entries.iter().position(|entry| entry.id == id) =>
             {
                 (Traverse, index, length)
             }
             // As in record_loaded_entry, a missing traversal target appends.
-            Some(Pending::TraverseToEntry(_) | Pending::Append(_)) | None => {
+            Some(Pending::TraverseToEntry { .. } | Pending::Append(_)) | None => {
                 let index = self.current_index.map_or(0, |index| index + 1);
                 (Navigate(Push), index, index + 1)
             }
@@ -234,28 +242,50 @@ impl TargetNavigationHistoryState {
 
     fn replace_current_entry(&mut self, mut entry: PageNavigationHistoryEntry) {
         if let Some(current_index) = self.current_index
-            && let Some(current_entry) = self.entries.get_mut(current_index)
+            && let Some(current_entry) = self.entries.get(current_index)
         {
             entry.id = current_entry.id;
-            *current_entry = entry;
+            entry.shared_root = current_entry.shared_root;
+            if let Some(root) = entry.shared_root {
+                // JointSessionHistory::replace updates every step with this root.
+                for step in &mut self.entries {
+                    if step.shared_root == Some(root) && step.id != entry.id {
+                        step.url.clone_from(&entry.url);
+                        step.title.clone_from(&entry.title);
+                        step.document_sequence_number = entry.document_sequence_number;
+                        step.browsing_context_group
+                            .clone_from(&entry.browsing_context_group);
+                    }
+                }
+            }
+            self.entries[current_index] = entry;
             return;
         }
         self.push_entry(entry);
     }
 
-    fn traverse_to_entry(&mut self, entry_id: i32, mut loaded_entry: PageNavigationHistoryEntry) {
-        if let Some(index) = self.entries.iter().position(|entry| entry.id == entry_id) {
-            loaded_entry.transition_type = self.entries[index].transition_type.clone();
-            loaded_entry.user_typed_url = self.entries[index].user_typed_url.clone();
-            loaded_entry.document_sequence_number = self.entries[index].document_sequence_number;
-            loaded_entry.browsing_context_group =
-                self.entries[index].browsing_context_group.clone();
-            loaded_entry.id = entry_id;
-            self.entries[index] = loaded_entry;
-            self.current_index = Some(index);
-            return;
+    fn restore_entry(
+        &mut self,
+        index: usize,
+        mut entry: PageNavigationHistoryEntry,
+        sequence: DocumentSequence,
+        transition: Option<&'static str>,
+    ) {
+        let target = &self.entries[index];
+        entry.transition_type = transition.unwrap_or(&target.transition_type).to_owned();
+        entry.user_typed_url.clone_from(&target.user_typed_url);
+        if sequence == DocumentSequence::Preserve
+            && let Some(number) = target.document_sequence_number
+        {
+            entry.document_sequence_number = Some(number);
+            entry
+                .browsing_context_group
+                .clone_from(&target.browsing_context_group);
+        } else {
+            self.assign_new_document_sequence_number(&mut entry);
         }
-        self.push_entry(loaded_entry);
+        self.current_index = Some(index);
+        self.replace_current_entry(entry);
     }
 
     pub(crate) fn mark_reload(&mut self) {
@@ -293,7 +323,10 @@ impl TargetNavigationHistoryState {
     }
 
     pub(crate) fn mark_traverse_to_entry(&mut self, entry_id: i32) {
-        self.pending_update = Some(PendingNavigationHistoryUpdate::TraverseToEntry(entry_id));
+        self.pending_update = Some(PendingNavigationHistoryUpdate::TraverseToEntry {
+            entry_id,
+            sequence: None,
+        });
     }
 
     pub(crate) fn mark_viewport_commit(
@@ -313,10 +346,14 @@ impl TargetNavigationHistoryState {
             SessionHistoryCommit::Attach | SessionHistoryCommit::Replace => {
                 Some(PendingNavigationHistoryUpdate::ReplaceCurrent("link"))
             }
-            SessionHistoryCommit::Traverse => self
-                .entries
-                .get(position.index())
-                .map(|entry| PendingNavigationHistoryUpdate::TraverseToEntry(entry.id)),
+            SessionHistoryCommit::Traverse(sequence) => {
+                self.entries.get(position.index()).map(|entry| {
+                    PendingNavigationHistoryUpdate::TraverseToEntry {
+                        entry_id: entry.id,
+                        sequence: Some(sequence),
+                    }
+                })
+            }
         };
     }
 
@@ -348,7 +385,16 @@ impl TargetNavigationHistoryState {
         if current_entry.title == title {
             return false;
         }
-        current_entry.title = title;
+        if let Some(root) = current_entry.shared_root {
+            // The renderer can publish the title after the Document commit.
+            for step in &mut self.entries {
+                if step.shared_root == Some(root) {
+                    step.title.clone_from(&title);
+                }
+            }
+        } else {
+            current_entry.title = title;
+        }
         true
     }
 
@@ -356,9 +402,14 @@ impl TargetNavigationHistoryState {
         (self.current_index.unwrap_or(0), self.entries.clone())
     }
 
-    pub(crate) fn synchronize_root_entry_url(&mut self, steps: &[usize], url: &str) {
+    pub(crate) fn synchronize_root_entry(&mut self, steps: &[usize], url: &str) {
+        let shared_root = match steps {
+            [first, _, ..] => self.entries.get(*first).map(|entry| entry.id),
+            _ => None,
+        };
         for &index in steps {
             if let Some(entry) = self.entries.get_mut(index) {
+                entry.shared_root = shared_root;
                 entry.url = url.to_owned();
             }
         }
@@ -367,7 +418,7 @@ impl TargetNavigationHistoryState {
     pub(crate) fn can_prune_all_but_current(&self) -> bool {
         !matches!(
             self.pending_update,
-            Some(PendingNavigationHistoryUpdate::TraverseToEntry(_))
+            Some(PendingNavigationHistoryUpdate::TraverseToEntry { .. })
         ) && self
             .current_index
             .is_some_and(|current_index| current_index < self.entries.len())
@@ -441,34 +492,33 @@ impl TargetNavigationHistoryState {
                 transition_type,
                 sequence,
             }) => {
-                let current = self.current_index.and_then(|index| self.entries.get(index));
-                if let Some(current) = current {
-                    entry.transition_type = current.transition_type.clone();
-                    entry.user_typed_url = current.user_typed_url.clone();
-                }
-                if let Some(transition) = transition_type {
-                    entry.transition_type = transition.to_owned();
-                }
-                let sequence = sequence.or_else(|| {
-                    current
-                        .map(|current| ReloadSequence::for_destination(&current.url, destination))
-                });
-                if sequence == Some(ReloadSequence::Preserve) {
-                    self.assign_current_document_sequence_number(&mut entry);
+                if let Some(index) = self.current_index {
+                    let sequence = sequence.unwrap_or_else(|| {
+                        DocumentSequence::for_reload(&self.entries[index].url, destination)
+                    });
+                    self.restore_entry(index, entry, sequence, transition_type);
                 } else {
+                    if let Some(transition) = transition_type {
+                        entry.transition_type = transition.to_owned();
+                    }
                     self.assign_new_document_sequence_number(&mut entry);
+                    self.push_entry(entry);
                 }
-                self.replace_current_entry(entry);
             }
             Some(PendingNavigationHistoryUpdate::ReplaceInitialEmptyDocument(transition_type)) => {
                 entry.transition_type = transition_type.to_owned();
                 self.assign_new_document_sequence_number(&mut entry);
                 self.replace_current_entry(entry);
             }
-            Some(PendingNavigationHistoryUpdate::TraverseToEntry(entry_id)) => {
-                self.traverse_to_entry(entry_id, entry);
+            Some(PendingNavigationHistoryUpdate::TraverseToEntry { entry_id, sequence })
+                if let Some(index) = self.entries.iter().position(|entry| entry.id == entry_id) =>
+            {
+                let sequence = sequence.unwrap_or_else(|| {
+                    DocumentSequence::for_traversal(&self.entries[index].url, destination)
+                });
+                self.restore_entry(index, entry, sequence, None);
             }
-            None => {
+            Some(PendingNavigationHistoryUpdate::TraverseToEntry { .. }) | None => {
                 self.assign_new_document_sequence_number(&mut entry);
                 self.push_entry(entry);
             }
@@ -493,6 +543,7 @@ impl TargetNavigationHistoryState {
                         .unwrap_or_default(),
                     title,
                     transition_type: "link".to_owned(),
+                    shared_root: None,
                     document_sequence_number: None,
                     browsing_context_group: self
                         .current_index
@@ -563,7 +614,8 @@ impl TargetNavigationHistoryState {
         // A removed current step shares the preceding step's surviving entries.
         self.current_index =
             Some(current_index - indices.partition_point(|&step| step <= current_index));
-        if let Some(PendingNavigationHistoryUpdate::TraverseToEntry(entry_id)) = self.pending_update
+        if let Some(PendingNavigationHistoryUpdate::TraverseToEntry { entry_id, .. }) =
+            self.pending_update
             && !self.entries.iter().any(|entry| entry.id == entry_id)
         {
             self.pending_update = None;
@@ -626,32 +678,48 @@ mod tests {
     }
 
     #[test]
-    fn viewport_reload_uses_the_sequence_from_the_committed_document() {
+    fn viewport_restoration_uses_the_sequence_from_the_committed_document() {
+        use moli_page_types::SessionHistoryCommit::{Reload, Traverse};
         let mut history = TargetNavigationHistoryState::default();
         let url = "https://example.test/b";
-        for path in ["a", "b"] {
+        // All three steps have the same URL. Only the last two share a root.
+        for _ in 0..3 {
             assert!(history.record_session_history_update(
-                format!("https://example.test/{path}"),
+                url.to_owned(),
                 String::new(),
                 SessionHistoryUpdateKind::Push,
             ));
         }
-        let position = SessionHistoryPosition::new(1, 2).unwrap();
-        let id = history.entries[1].id;
-        for sequence in [ReloadSequence::Preserve, ReloadSequence::Replace] {
-            history.mark_viewport_commit(
-                moli_page_types::SessionHistoryCommit::Reload(sequence),
-                position,
-            );
-            let entry = history.entry_for_page_snapshot((url.to_owned(), String::new()));
-            // The viewport can publish a commit before its URL watch is delivered.
-            history.record_loaded_entry(entry, None);
-            let (index, entries) = history.snapshot();
-            assert_eq!((index, entries.len(), entries[1].id), (1, 2, id));
-            assert_eq!(
-                entries[0].document_sequence_number == entries[1].document_sequence_number,
-                sequence == ReloadSequence::Preserve
-            );
+        history.synchronize_root_entry(&[1, 2], url);
+        let position = SessionHistoryPosition::new(2, 4).unwrap();
+        let last =
+            history.entry_for_page_snapshot(("https://example.test/c".into(), String::new()));
+        history.seed_entry(last);
+        for sequence in [DocumentSequence::Preserve, DocumentSequence::Replace] {
+            for (commit, source) in [(Reload(sequence), 2), (Traverse(sequence), 3)] {
+                let mut state = history.clone();
+                state.current_index = Some(source);
+                state.mark_viewport_commit(commit, position);
+                let entry = state.entry_for_page_snapshot((url.to_owned(), String::new()));
+                // The viewport can publish a commit before its URL watch is delivered.
+                state.record_loaded_entry(entry, None);
+                state.refresh_current_entry_title("updated".to_owned());
+                let (index, entries) = state.snapshot();
+                assert_eq!((index, entries.len()), (2, 4));
+                assert!(entries[0].title.is_empty());
+                assert_eq!(entries[1].title, "updated");
+                assert_eq!(entries[2].title, "updated");
+                assert_eq!(entries[1].id, history.entries[1].id);
+                assert_eq!(entries[2].id, history.entries[2].id);
+                assert_eq!(
+                    entries[1].document_sequence_number,
+                    entries[2].document_sequence_number
+                );
+                assert_eq!(
+                    entries[0].document_sequence_number == entries[1].document_sequence_number,
+                    sequence == DocumentSequence::Preserve
+                );
+            }
         }
     }
 
@@ -817,6 +885,7 @@ mod tests {
             user_typed_url: "https://example.test/a".to_owned(),
             title: String::new(),
             transition_type: "typed".to_owned(),
+            shared_root: None,
             document_sequence_number: None,
             browsing_context_group: None,
         });

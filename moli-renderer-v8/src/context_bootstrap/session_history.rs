@@ -10,7 +10,7 @@ use crate::native_bridge::{
 };
 use crate::util::context_host_ptr_from_global_bridge;
 use moli_history::{HistoryEntry, HistoryEntryRef};
-use moli_page_types::SessionHistoryCommit;
+use moli_page_types::{SessionHistoryCommit, SessionHistoryUpdateKind};
 use moli_session_history::{
     JointSessionHistory, NavigationHistoryEntryKey, SessionHistoryContextId, SessionHistoryEntry,
     SessionHistoryPosition, SessionHistoryStepId, SessionHistoryTraversalPlan,
@@ -40,6 +40,17 @@ pub(super) fn native_entry_reference(entry: &HistoryEntry) -> SessionHistoryEntr
     SessionHistoryEntry {
         key: entry.key.clone(),
         document: entry.document.clone(),
+    }
+}
+
+pub(super) fn snapshot_entry_reference(
+    snapshot: &moli_page_types::NavigationHistorySerializedEntry,
+) -> SessionHistoryEntry {
+    SessionHistoryEntry {
+        key: NavigationHistoryEntryKey::from_serialized(
+            super::navigation_entry::navigation_entry_public_token(snapshot.key.as_str()),
+        ),
+        document: snapshot.document_id.clone(),
     }
 }
 
@@ -76,12 +87,7 @@ pub(super) fn initialize<'s>(
     host.session_histories.get_mut(binding.popup).attach(
         binding.context,
         parent,
-        SessionHistoryEntry {
-            key: NavigationHistoryEntryKey::from_serialized(
-                super::navigation_entry::navigation_entry_public_token(snapshot.key.as_str()),
-            ),
-            document: snapshot.document_id.clone(),
-        },
+        snapshot_entry_reference(snapshot),
     );
 }
 
@@ -109,42 +115,60 @@ pub(super) fn restore<'s>(
         *history = (**snapshot).clone();
         return;
     }
-    let entry = SessionHistoryEntry {
-        key: NavigationHistoryEntryKey::from_serialized(
-            super::navigation_entry::navigation_entry_public_token(snapshot.key.as_str()),
-        ),
-        document: snapshot.document_id.clone(),
-    };
+    let entry = snapshot_entry_reference(snapshot);
     // The seed may be installed repeatedly while a child navigation loads.
     // Identity, rather than URL or list shape, makes the commit idempotent.
-    if history.entry(binding.context) == Some(&entry)
-        || seed.session_history.admitted_entry.is_some()
-    {
+    if history.entry(binding.context) == Some(&entry) {
         return;
     }
-    let update = match seed.session_history.commit {
+    if let Some(admitted) = &seed.session_history.admitted_entry {
+        // The joint traversal has already moved the cursor. A redirect or
+        // error may only replace the child entry that was actually admitted.
+        if history.entry(binding.context) == Some(admitted) {
+            history.replace(binding.context, entry);
+        }
+        return;
+    }
+    if let Some(update) = apply_entry(
+        history,
+        binding.context,
+        entry,
+        seed.session_history.commit,
+        seed.session_history.target_step,
+    ) {
+        publish(scope, owner, update);
+    }
+}
+
+/// Apply the same history operation to a captured traversable or a live one.
+/// Only the live owner publishes the resulting cursor change.
+fn apply_entry(
+    history: &mut JointSessionHistory,
+    context: SessionHistoryContextId,
+    entry: SessionHistoryEntry,
+    commit: SessionHistoryCommit,
+    target_step: Option<SessionHistoryStepId>,
+) -> Option<SessionHistoryUpdateKind> {
+    match commit {
         SessionHistoryCommit::Push => {
-            history.push(binding.context, entry);
-            Some(moli_page_types::SessionHistoryUpdateKind::Push)
+            history.push(context, entry);
+            Some(SessionHistoryUpdateKind::Push)
         }
         SessionHistoryCommit::Attach
         | SessionHistoryCommit::Replace
         | SessionHistoryCommit::Reload(_) => {
-            history.replace(binding.context, entry);
-            (seed.session_history.commit != SessionHistoryCommit::Attach)
-                .then_some(moli_page_types::SessionHistoryUpdateKind::Replace)
+            history.replace(context, entry);
+            (commit != SessionHistoryCommit::Attach).then_some(SessionHistoryUpdateKind::Replace)
         }
-        SessionHistoryCommit::Traverse => seed
-            .session_history
-            .target_step
-            .or_else(|| history.step_for_entry(binding.context, &entry.key))
-            .and_then(|step| history.plan_traversal(step))
-            .and_then(|plan| history.commit_traversal(&plan))
-            .filter(|delta| *delta != 0)
-            .map(|delta| moli_page_types::SessionHistoryUpdateKind::Traverse { delta }),
-    };
-    if let Some(update) = update {
-        publish(scope, owner, update);
+        SessionHistoryCommit::Traverse(sequence) => {
+            let step = target_step.or_else(|| history.step_for_entry(context, &entry.key))?;
+            let plan = history.plan_traversal(step)?;
+            let delta = history.commit_traversal(&plan)?;
+            if sequence == moli_page_types::DocumentSequence::Replace {
+                history.replace(context, entry);
+            }
+            (delta != 0).then_some(SessionHistoryUpdateKind::Traverse { delta })
+        }
     }
 }
 
@@ -219,27 +243,7 @@ pub(super) fn commit<'s>(
     let host = unsafe { &mut *host_ptr };
     let binding = binding(scope, host, owner);
     let history = host.session_histories.get_mut(binding.popup);
-    match kind {
-        SessionHistoryCommit::Push => history.push(binding.context, entry),
-        SessionHistoryCommit::Attach
-        | SessionHistoryCommit::Replace
-        | SessionHistoryCommit::Reload(_) => history.replace(binding.context, entry),
-        SessionHistoryCommit::Traverse => {
-            if let Some(target) = history.step_for_entry(binding.context, &entry.key)
-                && let Some(plan) = history.plan_traversal(target)
-            {
-                history.commit_traversal(&plan);
-            }
-        }
-    }
-    let update = match kind {
-        SessionHistoryCommit::Push => Some(moli_page_types::SessionHistoryUpdateKind::Push),
-        SessionHistoryCommit::Replace | SessionHistoryCommit::Reload(_) => {
-            Some(moli_page_types::SessionHistoryUpdateKind::Replace)
-        }
-        SessionHistoryCommit::Attach | SessionHistoryCommit::Traverse => None,
-    };
-    if let Some(update) = update {
+    if let Some(update) = apply_entry(history, binding.context, entry, kind, None) {
         publish(scope, owner, update);
     }
 }
@@ -278,29 +282,13 @@ pub(super) fn capture_root_for_navigation(
     else {
         return;
     };
-    let entry = SessionHistoryEntry {
-        key: NavigationHistoryEntryKey::from_serialized(
-            super::navigation_entry::navigation_entry_public_token(entry.key.as_str()),
-        ),
-        document: entry.document_id.clone(),
-    };
-    let root = SessionHistoryContextId::ROOT;
-    match seed.session_history.commit {
-        SessionHistoryCommit::Push => history.push(root, entry),
-        SessionHistoryCommit::Attach
-        | SessionHistoryCommit::Replace
-        | SessionHistoryCommit::Reload(_) => history.replace(root, entry),
-        SessionHistoryCommit::Traverse => {
-            if let Some(target) = seed
-                .session_history
-                .target_step
-                .or_else(|| history.step_for_entry(root, &entry.key))
-                && let Some(plan) = history.plan_traversal(target)
-            {
-                history.commit_traversal(&plan);
-            }
-        }
-    }
+    apply_entry(
+        &mut history,
+        SessionHistoryContextId::ROOT,
+        snapshot_entry_reference(entry),
+        seed.session_history.commit,
+        seed.session_history.target_step,
+    );
     seed.session_history.traversable = Some(Box::new(history));
 }
 
@@ -403,11 +391,7 @@ pub(crate) fn prune_joint_session_history(scope: &mut v8::PinScope<'_, '_>) {
             .prune_all_but_current();
     }
     let owner = scope.get_current_context().global(scope);
-    publish(
-        scope,
-        owner,
-        moli_page_types::SessionHistoryUpdateKind::PruneAllButCurrent,
-    );
+    publish(scope, owner, SessionHistoryUpdateKind::PruneAllButCurrent);
 }
 
 pub(super) fn plan_traversal<'s>(
@@ -491,7 +475,7 @@ pub(super) fn commit_traversal<'s>(
 pub(super) fn publish<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
-    update: moli_page_types::SessionHistoryUpdateKind,
+    update: SessionHistoryUpdateKind,
 ) {
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;

@@ -2794,7 +2794,7 @@ impl CdpConnection {
         target_owner
             .target_mut()
             .navigation_history
-            .synchronize_root_entry_url(&update.root_entry_steps, &update.root_url);
+            .synchronize_root_entry(&update.root_entry_steps, &update.root_url);
         let (index, entries) = target_owner.target_mut().navigation_history.snapshot();
         if (index, entries.len()) != (update.position.index(), update.position.length()) {
             tracing::error!(

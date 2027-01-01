@@ -121,9 +121,10 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
         owner,
         match kind {
             LocationNavigationKind::Assign => moli_page_types::SessionHistoryCommit::Push,
-            LocationNavigationKind::Replace | LocationNavigationKind::Reload => {
-                moli_page_types::SessionHistoryCommit::Replace
-            }
+            LocationNavigationKind::Replace => moli_page_types::SessionHistoryCommit::Replace,
+            LocationNavigationKind::Reload => moli_page_types::SessionHistoryCommit::Reload(
+                moli_page_types::DocumentSequence::Preserve,
+            ),
         },
     );
     kind != LocationNavigationKind::Reload

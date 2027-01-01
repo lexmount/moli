@@ -2219,6 +2219,46 @@ async fn popup_pending_script_survives_an_ignored_navigation() {
 }
 
 #[tokio::test]
+async fn popup_redirected_traversal_replaces_only_the_target_document() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(&origin, &loader);
+    vm.eval("globalThis.popup = open('/a', 'report')").unwrap();
+    let a = take_popup_request(&listener, "/a").await;
+    finish_popup_response(&mut vm, &loader, a, Some("<p>A</p>")).await;
+    vm.eval(
+        r#"
+        popup.history.pushState(2, '', '/go');
+        globalThis.key = popup.navigation.currentEntry.key;
+        popup.location.assign('/c');
+        "#,
+    )
+    .unwrap();
+    let c = take_popup_request(&listener, "/c").await;
+    finish_popup_response(&mut vm, &loader, c, Some("<p>C</p>")).await;
+    vm.eval("popup.history.back()").unwrap();
+    let mut go = take_popup_request(&listener, "/go").await;
+    go.write_all(
+        b"HTTP/1.1 302 Found\r\nLocation: /d\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    drop(go);
+    let d = take_popup_request(&listener, "/d").await;
+    finish_popup_response(&mut vm, &loader, d, Some("<p>D</p>")).await;
+    let snapshot = r#"[
+        popup.location.pathname, popup.navigation.currentEntry.key !== key,
+        popup.history.state === null, popup.navigation.canGoForward
+    ].join('|')"#;
+    assert_eq!(vm.eval(snapshot).unwrap(), "/d|true|true|true");
+    vm.eval("popup.history.back()").unwrap();
+    let previous = take_popup_request(&listener, "/a").await;
+    finish_popup_response(&mut vm, &loader, previous, Some("<p>A</p>")).await;
+    assert_eq!(vm.eval("popup.document.body.textContent").unwrap(), "A");
+}
+
+#[tokio::test]
 async fn popup_pending_back_preserves_replace_state_in_the_forward_entry() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());

@@ -1096,6 +1096,108 @@ async fn reload_preserves_same_document_traversal_unless_redirected_to_another_r
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redirected_traversal_replaces_the_item_and_keeps_both_history_neighbors() {
+    check_redirected_traversal(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redirected_traversal_keeps_joint_steps_in_sync() {
+    check_redirected_traversal(true).await;
+}
+
+async fn check_redirected_traversal(child_step: bool) {
+    let (fixture, _server) = spawn_dedicated_fixture_server(
+        Router::new()
+            .route(
+                "/a",
+                get(|| async {
+                    axum::response::Html(r#"<title>/a</title><iframe src="/i"></iframe>"#)
+                }),
+            )
+            .route(
+                "/go",
+                get(|| async { axum::response::Redirect::temporary("/d") }),
+            )
+            .fallback(get(|uri: axum::http::Uri| async move {
+                axum::response::Html(format!("<title>{}</title>", uri.path()))
+            })),
+        "history-redirect",
+    );
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let id = create_dynamic_target(&mut browser, 1).await;
+    let mut page = connect_dynamic_page(addr, &id).await;
+    send_cdp_command(&mut page, 1, "Page.enable", None, json!({})).await;
+    navigate_dynamic_page_and_wait_for_load(&mut page, 2, &format!("http://{fixture}/a")).await;
+    let identity = "[navigation.currentEntry.key, navigation.currentEntry.id]";
+    let before = evaluate_window_name_probe(
+        &mut page,
+        3,
+        &format!(
+            r#"history.replaceState(1, '');
+               history.pushState(2, '', '/go');
+               navigation.updateCurrentEntry({{state: 3}});
+               {identity}"#
+        ),
+    )
+    .await;
+    if child_step {
+        evaluate_window_name_probe(&mut page, 12, "frames[0].history.pushState(9, '', '/i2')")
+            .await;
+    }
+    navigate_dynamic_page_and_wait_for_load(&mut page, 4, &format!("http://{fixture}/c")).await;
+    evaluate_window_name_probe(&mut page, 5, "history.back()").await;
+    wait_for_value(&mut page, "document.title", json!("/d")).await;
+    let redirected = evaluate_window_name_probe(&mut page, 6, identity).await;
+    assert_ne!(redirected[0], before[0]);
+    assert_ne!(redirected[1], before[1]);
+    let state = r#"[
+        history.state, navigation.currentEntry.getState(),
+        navigation.entries().at(-3).sameDocument, navigation.canGoForward
+    ]"#;
+    assert_eq!(
+        evaluate_window_name_probe(&mut page, 7, state).await,
+        json!([null, null, false, true])
+    );
+
+    let messages =
+        send_cdp_command(&mut page, 8, "Page.getNavigationHistory", None, json!({})).await;
+    let history = &response_by_id(&messages, 8)["result"];
+    let index = history["currentIndex"].as_u64().unwrap() as usize;
+    let first = index - usize::from(child_step);
+    for step in first..=index {
+        assert_eq!(
+            history["entries"][step]["url"],
+            format!("http://{fixture}/d")
+        );
+    }
+    let back = send_cdp_command(
+        &mut page,
+        9,
+        "Page.navigateToHistoryEntry",
+        None,
+        json!({"entryId":history["entries"][first - 1]["id"]}),
+    )
+    .await;
+    assert_eq!(response_by_id(&back, 9)["result"], json!({}));
+    wait_for_value(
+        &mut page,
+        "[location.pathname, document.title, history.state]",
+        json!(["/a", "/a", 1]),
+    )
+    .await;
+    evaluate_window_name_probe(&mut page, 10, "history.forward()").await;
+    wait_for_value(&mut page, "document.title", json!("/d")).await;
+    assert_eq!(
+        evaluate_window_name_probe(&mut page, 11, identity).await,
+        redirected
+    );
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn navigating_to_a_forward_url_pushes_a_fresh_entry() {
     let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
         Router::new().fallback(get(|uri: axum::http::Uri| async move {

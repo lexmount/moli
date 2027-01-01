@@ -425,7 +425,7 @@ pub fn reload_navigation_seed(
         .cloned()?;
     Some(NavigationHistoryEntrySeed {
         session_history: crate::SessionHistorySeed {
-            commit: crate::SessionHistoryCommit::Reload(crate::ReloadSequence::Preserve),
+            commit: crate::SessionHistoryCommit::Reload(crate::DocumentSequence::Preserve),
             ..Default::default()
         },
         entries,
@@ -460,7 +460,7 @@ pub fn traversal_navigation_seed_candidate(
         target_url,
         seed: NavigationHistoryEntrySeed {
             session_history: crate::SessionHistorySeed {
-                commit: crate::SessionHistoryCommit::Traverse,
+                commit: crate::SessionHistoryCommit::Traverse(crate::DocumentSequence::Preserve),
                 ..Default::default()
             },
             entries,

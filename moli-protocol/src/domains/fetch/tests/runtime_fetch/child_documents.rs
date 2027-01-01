@@ -625,6 +625,41 @@ async fn ending_fetch_session_resumes_child_navigation_through_remaining_handler
 
 #[tokio::test(flavor = "multi_thread")]
 async fn child_frame_can_navigate_again_after_a_failed_attachment() {
+    check_child_attachment_history(&[
+        ("normal", None, Some("normal"), 0),
+        ("bad#target", None, None, 1),
+        ("normal-again", None, Some("normal-again"), 2),
+        ("bad#target", Some("history.back()"), Some("recovered"), 2),
+        (
+            "normal-again",
+            Some("history.forward()"),
+            Some("normal-again"),
+            2,
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_reload_error_splits_the_document_group_and_retries_on_forward() {
+    let reload = r#"
+        const w = document.querySelector('iframe').contentWindow;
+        w.history.pushState({}, '', '/bad');
+        w.addEventListener('pagehide', () => { w.history.scrollRestoration = 'auto'; });
+        w.location.reload();
+        // Synchronizing the outgoing entry must not turn Reload into Attach.
+        w.history.scrollRestoration = 'manual';
+    "#;
+    check_child_attachment_history(&[
+        ("normal", None, Some("normal"), 0),
+        ("bad", Some(reload), None, 1),
+        ("normal", Some("history.back()"), Some("normal"), 1),
+        ("bad", Some("history.forward()"), Some("recovered"), 1),
+    ])
+    .await;
+}
+
+async fn check_child_attachment_history(steps: &[(&str, Option<&str>, Option<&str>, u64)]) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let attempts = Arc::new(AtomicUsize::new(0));
@@ -667,22 +702,11 @@ async fn child_frame_can_navigate_again_after_a_failed_attachment() {
     enable_runtime_async(&mut ctx, "SID-1", 37_601).await;
     let mut loaders = std::collections::HashSet::new();
     let mut initial_length = None;
-    for (path, traversal, expected_body, added_entries) in [
-        ("normal", None, Some("normal"), 0),
-        ("bad#target", None, None, 1),
-        ("normal-again", None, Some("normal-again"), 2),
-        ("bad#target", Some("history.back()"), Some("recovered"), 2),
-        (
-            "normal-again",
-            Some("history.forward()"),
-            Some("normal-again"),
-            2,
-        ),
-    ] {
+    for &(path, operation, expected_body, added_entries) in steps {
         ctx.sent.clear();
         let url = format!("http://{addr}/{path}");
         let assign = format!("document.querySelector('iframe').src = '{url}'");
-        evaluate_script(&mut ctx, 37_602, traversal.unwrap_or(&assign)).await;
+        evaluate_script(&mut ctx, 37_602, operation.unwrap_or(&assign)).await;
         let child_commit = |event: &Value| {
             event["method"] == "Page.frameNavigated" && event["params"]["frame"]["id"] == frame_id
         };
