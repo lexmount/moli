@@ -26,7 +26,7 @@ use super::toggle_event::{
     construct_toggle_event_with_source, queue_element_toggle_event, toggle_event_source,
 };
 use super::{
-    PageScriptHost, dispatch_public_event, remove_reflected_attribute,
+    ClickEventSource, PageScriptHost, dispatch_public_event, remove_reflected_attribute,
     resolved_reflected_element_attribute_handle, set_reflected_attribute,
 };
 
@@ -1025,6 +1025,9 @@ fn popover_light_dismiss_invoker_target(
     if !(button || button_input || menu_item) || is_disabled_form_control(runtime, handle) {
         return None;
     }
+    if menu_item && let Some(list) = runtime.dom_host().dom().submenu_for_invoker(handle) {
+        return Some(list);
+    }
     let form_owner = form_associated_form_owner(runtime, handle);
     if (button || menu_item)
         && let Some(target) =
@@ -1034,7 +1037,7 @@ fn popover_light_dismiss_invoker_target(
             return None;
         }
         let command = normalized_command(runtime, handle);
-        popover_command_action(&command, runtime.dom_host().element(target)?, menu_item)?;
+        popover_command_action(&command, runtime.dom_host().element(target)?)?;
         return Some(target);
     }
     if menu_item || (form_owner.is_some() && is_valid_submit_button(runtime, handle)) {
@@ -1214,6 +1217,7 @@ pub(crate) fn perform_popover_invoker_default_action(
     runtime_ptr: *mut PageScriptHost,
     invoker: DomHandle,
     event_target: DomHandle,
+    source: ClickEventSource<'_>,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     let Some(target) =
@@ -1232,7 +1236,7 @@ pub(crate) fn perform_popover_invoker_default_action(
         return false;
     }
     let action = popover_target_action(runtime, invoker);
-    apply_popover_invoker_action(scope, runtime_ptr, invoker, target, action);
+    apply_popover_invoker_action(scope, runtime_ptr, invoker, target, action, source);
     true
 }
 
@@ -1254,6 +1258,7 @@ pub(in crate::native_bridge::element) fn apply_popover_invoker_action(
     invoker: DomHandle,
     target: DomHandle,
     action: &str,
+    source: ClickEventSource<'_>,
 ) {
     let open = match action {
         "show" => true,
@@ -1261,4 +1266,21 @@ pub(in crate::native_bridge::element) fn apply_popover_invoker_action(
         _ => !popover_is_open(unsafe { &*runtime_ptr }, target),
     };
     let _ = set_popover_open_state(scope, runtime_ptr, target, open, Some(invoker), false);
+    if open && matches!(source, ClickEventSource::UserAgent) {
+        super::focus::enter_open_menu(scope, runtime_ptr, invoker, target, false);
+    }
+}
+
+pub(super) fn menu_invoker(runtime: &PageScriptHost, list: DomHandle) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    if !dom.is_html_element_named(list, "menulist") || !popover_is_open(runtime, list) {
+        return None;
+    }
+    let document = dom.owner_document_handle(list)?;
+    runtime
+        .document_popovers
+        .get(&document)?
+        .triggers
+        .get(&list)
+        .copied()
 }

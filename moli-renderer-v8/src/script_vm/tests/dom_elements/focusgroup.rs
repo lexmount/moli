@@ -86,6 +86,70 @@ fn native_menu_keys_skip_disabled_items_and_follow_live_fieldsets() {
 }
 
 #[test]
+fn keyboard_menu_entry_uses_the_live_first_or_last_available_item() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://menu-entry.test/",
+        r#"<!doctype html><menubar><submenu>
+          <menuitem id="trigger">File</menuitem>
+          <menulist id="list">
+            <menuitem disabled>Disabled</menuitem>
+            <menuitem tabindex="-1">Skip</menuitem>
+            <menuitem id="first">First</menuitem>
+            <menuitemcheckbox id="last">Last</menuitemcheckbox>
+            <menuitem inert>Inert</menuitem>
+          </menulist>
+        </submenu></menubar><button id="elsewhere">Other</button>"#,
+    );
+    vm.eval("trigger.focus(); trigger.click()").unwrap();
+    assert_eq!(vm.eval("document.activeElement.id").unwrap(), "trigger");
+    press(&mut vm, "ArrowDown", "first");
+    press(&mut vm, "ArrowUp", "last");
+    press(&mut vm, "Escape", "trigger");
+    press(&mut vm, "ArrowUp", "last");
+    press(&mut vm, "Escape", "trigger");
+    vm.eval("list.addEventListener('beforetoggle', e => e.preventDefault(), {once:true})")
+        .unwrap();
+    press(&mut vm, "ArrowDown", "trigger");
+    assert_eq!(vm.eval("list.matches(':popover-open')").unwrap(), "false");
+    vm.eval("trigger.onclick = e => e.preventDefault()")
+        .unwrap();
+    press(&mut vm, "Enter", "trigger");
+    assert_eq!(vm.eval("list.matches(':popover-open')").unwrap(), "false");
+    vm.eval("trigger.onclick = null; first.setAttribute('disabled','')")
+        .unwrap();
+    press(&mut vm, "Enter", "last");
+    press(&mut vm, "Escape", "trigger");
+    vm.eval("list.addEventListener('beforetoggle', () => elsewhere.focus(), {once:true})")
+        .unwrap();
+    press(&mut vm, "ArrowDown", "elsewhere");
+}
+
+#[test]
+fn space_enters_invoked_menulists_on_keyup_but_only_submenus_link_to_the_bar() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://menu-space.test/",
+        r#"<!doctype html><menubar>
+          <menuitem id="show" commandfor="list" command="show-popover">Show</menuitem>
+          <menuitem id="next">Next</menuitem>
+        </menubar>
+        <button id="btn" popovertarget="list">Options</button>
+        <menulist id="list"><menuitem id="opt">Option</menuitem></menulist>"#,
+    );
+    for id in ["show", "btn"] {
+        vm.eval(&format!("document.getElementById('{id}').focus()"))
+            .unwrap();
+        vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("list.matches(':popover-open')").unwrap(), "false");
+        vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("document.activeElement.id").unwrap(), "opt");
+        press(&mut vm, "ArrowRight", "opt");
+        press(&mut vm, "Escape", id);
+    }
+}
+
+#[test]
 fn native_menu_keys_respect_direction_and_explicit_focus_groups() {
     let mut vm = new_streamed_parser_test_vm(
         "https://menubar-keys.test/",

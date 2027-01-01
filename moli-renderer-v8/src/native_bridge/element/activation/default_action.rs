@@ -1541,13 +1541,26 @@ fn perform_element_click_default_action(
         }
         return true;
     }
-    if !perform_command_default_action(scope, runtime_ptr, handle)
+    // Opening a structural submenu keeps its ancestors open. Unlike a
+    // toggle-popover command, activating the same item again keeps it open.
+    if let Some(list) = runtime.dom_host().dom().submenu_for_invoker(handle) {
+        super::super::popover::apply_popover_invoker_action(
+            scope,
+            runtime_ptr,
+            handle,
+            list,
+            "show",
+            source,
+        );
+        return true;
+    }
+    if !perform_command_default_action(scope, runtime_ptr, handle, source)
         && (runtime.dom_host().is_html_element_named(handle, "button")
             || is_button_input(runtime, handle)
             || is_valid_submit_button(runtime, handle)
             || is_valid_reset_button(runtime, handle))
     {
-        perform_popover_invoker_default_action(scope, runtime_ptr, handle, event_target);
+        perform_popover_invoker_default_action(scope, runtime_ptr, handle, event_target, source);
     }
     false
 }
@@ -1645,6 +1658,7 @@ fn perform_command_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
+    click_source: ClickEventSource<'_>,
 ) -> bool {
     enum Action {
         Custom,
@@ -1687,9 +1701,7 @@ fn perform_command_default_action(
             && let Some(direction) = number_step_direction(&command)
         {
             Action::NumberStep(direction)
-        } else if let Some(action) =
-            popover_command_action(&command, target_element, menu.is_some())
-        {
+        } else if let Some(action) = popover_command_action(&command, target_element) {
             Action::Popover(action)
         } else {
             return false;
@@ -1753,6 +1765,7 @@ fn perform_command_default_action(
                 handle,
                 target,
                 action,
+                click_source,
             );
         }
         Action::Custom | Action::Popover(_) => {}

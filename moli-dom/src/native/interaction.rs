@@ -271,6 +271,28 @@ impl NativeDom {
         })
     }
 
+    /// A submenu pairs its leading menuitem with the following menulist.
+    /// Resolve the pair from the current tree, including after click listeners run.
+    pub fn submenu_for_invoker(&self, item: NativeNodeId) -> Option<NativeNodeId> {
+        let node = self.node(item)?;
+        let element = node.as_element()?;
+        if !element.is_html_element("menuitem")
+            || element.has_attribute("command")
+            || element.has_attribute("commandfor")
+        {
+            return None;
+        }
+        let parent = node.parent_node()?;
+        if !self.is_html_element_named(parent, "submenu")
+            || self.node(parent)?.first_element_child(self) != Some(item)
+        {
+            return None;
+        }
+        self.menu_item_owner(item)?;
+        let list = node.next_element_sibling(self)?;
+        self.is_html_element_named(list, "menulist").then_some(list)
+    }
+
     /// None means that neither :enabled nor :disabled applies. The historical
     /// `<menu>` element does not give its descendants native menu item behavior.
     pub fn form_control_disabled_state(&self, node_id: NativeNodeId) -> Option<bool> {

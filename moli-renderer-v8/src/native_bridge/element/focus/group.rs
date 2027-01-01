@@ -166,36 +166,26 @@ fn visit_items(runtime: &PageScriptHost, owner: DomHandle, mut visit: impl FnMut
     }
 }
 
-pub(super) fn target(
-    runtime: &PageScriptHost,
-    dispatched: DomHandle,
-    key: Key,
-) -> Option<FocusTarget> {
+pub(super) enum Step {
+    Focus(FocusTarget),
+    Enter { list: DomHandle, reverse: bool },
+}
+
+pub(super) fn target(runtime: &PageScriptHost, dispatched: DomHandle, key: Key) -> Option<Step> {
     let dom = runtime.dom_host();
     let current = dom.active_focus_target()?;
     if current.anchor() != dispatched {
         return None;
     }
-    // The nearest definition owns the key even when its axis doesn't
-    // match. A top-layer element may own a group but never joins an outer one.
+    // The nearest definition owns the key even when its axis doesn't match.
     let (owner, group) = dom.directional_focusgroup_owner(current)?;
-    let (inline, block, wrap) = match group {
-        FocusGroup::Linear {
-            inline,
-            block,
-            wrap,
-            ..
-        } => (inline, block, wrap),
-        FocusGroup::NativeMenu => {
-            let bar = dom.is_html_element_named(owner, "menubar");
-            (bar, !bar, true)
-        }
-        FocusGroup::Grid | FocusGroup::OptOut => return None,
-    };
-    if owns_navigation_key(runtime, dispatched, &key) || !can_focus_target(runtime, current) {
+    if matches!(group, FocusGroup::Grid | FocusGroup::OptOut)
+        || owns_navigation_key(runtime, dispatched, &key)
+        || !can_focus_target(runtime, current)
+    {
         return None;
     }
-    let reverse = match key {
+    let (start, reverse) = match key {
         Key::Arrow(side) => {
             // An item's inherited direction may differ from its group's.
             let mode = StyleObservation::new(runtime)
@@ -203,22 +193,54 @@ pub(super) fn target(
                 .computed_values()?
                 .writing_mode;
             let inline_start = mode.inline_start_physical_side();
-            if side.parallel_to(inline_start) {
-                inline.then_some(side == inline_start)?
-            } else {
-                block.then_some(side == mode.block_start_physical_side())?
+            let along_inline = side.parallel_to(inline_start);
+            let reverse = side == inline_start || side == mode.block_start_physical_side();
+            if group == FocusGroup::NativeMenu {
+                return menu_arrow(runtime, owner, dispatched, along_inline, reverse);
             }
+            let FocusGroup::Linear { inline, block, .. } = group else {
+                return None;
+            };
+            (if along_inline { inline } else { block })
+                .then_some((Start::After(current), reverse))?
         }
-        Key::Home => false,
-        Key::End => true,
+        Key::Home => (Start::Edge(Some(current)), false),
+        Key::End => (Start::Edge(Some(current)), true),
     };
+    find_item(runtime, owner, group, start, reverse)
+        .filter(|&item| item != current)
+        .map(Step::Focus)
+}
+
+// Home and End still require a current member. Only entering a new
+// menu starts at an edge without an existing item in the group.
+enum Start {
+    After(FocusTarget),
+    Edge(Option<FocusTarget>),
+}
+
+fn find_item(
+    runtime: &PageScriptHost,
+    owner: DomHandle,
+    group: FocusGroup,
+    start: Start,
+    reverse: bool,
+) -> Option<FocusTarget> {
+    let dom = runtime.dom_host();
     let mut order = Vec::new();
     visit_items(runtime, owner, |entry| {
         if let Visit::Item(item) = entry {
             order.push(item);
         }
     });
-    let index = order.iter().position(|&item| item == current)?;
+    let current = match start {
+        Start::After(item) => Some(item),
+        Start::Edge(item) => item,
+    };
+    let index = match current {
+        Some(item) => Some(order.iter().position(|&target| target == item)?),
+        None => None,
+    };
     // A negative tabindex is a valid starting point, never a destination.
     let resolve = |candidate: FocusTarget| {
         if group == FocusGroup::NativeMenu
@@ -228,7 +250,7 @@ pub(super) fn target(
         }
         match candidate {
             FocusTarget::Element(node) => {
-                sequential_tab_index(runtime, node, Some(dispatched))?;
+                sequential_tab_index(runtime, node, current.map(FocusTarget::anchor))?;
             }
             FocusTarget::DetailsSummary(_) if !can_focus_target(runtime, candidate) => return None,
             FocusTarget::DetailsSummary(_) => (),
@@ -236,7 +258,7 @@ pub(super) fn target(
         resolve_sequential_focus_candidate(runtime, candidate, reverse)
     };
     let mut candidates = &order[..];
-    if let Key::Arrow(_) = key {
+    if let Some(index) = index.filter(|_| matches!(start, Start::After(_))) {
         let (before, after) = (&order[..index], &order[index + 1..]);
         let (next, wrapped) = if reverse {
             (before, after)
@@ -246,12 +268,62 @@ pub(super) fn target(
         if let Some(target) = navigation::find_in_direction(next, reverse, resolve) {
             return Some(target);
         }
-        if !wrap {
+        if matches!(group, FocusGroup::Linear { wrap: false, .. }) {
             return None;
         }
         candidates = wrapped;
     }
-    navigation::find_in_direction(candidates, reverse, resolve).filter(|&target| target != current)
+    navigation::find_in_direction(candidates, reverse, resolve)
+}
+
+pub(super) fn menu_entry(
+    runtime: &PageScriptHost,
+    list: DomHandle,
+    reverse: bool,
+) -> Option<FocusTarget> {
+    find_item(
+        runtime,
+        list,
+        FocusGroup::NativeMenu,
+        Start::Edge(None),
+        reverse,
+    )
+}
+
+fn menu_arrow(
+    runtime: &PageScriptHost,
+    owner: DomHandle,
+    item: DomHandle,
+    inline: bool,
+    reverse: bool,
+) -> Option<Step> {
+    let dom = runtime.dom_host();
+    let is_bar = dom.is_html_element_named(owner, "menubar");
+    let child = dom.dom().submenu_for_invoker(item);
+    if is_bar && !inline {
+        return Some(Step::Enter {
+            list: child?,
+            reverse,
+        });
+    }
+    if !is_bar
+        && inline
+        && !reverse
+        && let Some(list) = child
+    {
+        return Some(Step::Enter { list, reverse });
+    }
+    if inline != is_bar {
+        return None;
+    }
+    find_item(
+        runtime,
+        owner,
+        FocusGroup::NativeMenu,
+        Start::After(FocusTarget::Element(item)),
+        reverse,
+    )
+    .map(Step::Focus)
 }
 
 fn needs_tab_escape(runtime: &PageScriptHost, node: DomHandle, inline: bool, block: bool) -> bool {

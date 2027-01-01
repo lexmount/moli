@@ -922,6 +922,98 @@ fn menu_item_commands_respect_disabled_state_and_cancellation() {
 }
 
 #[test]
+fn submenu_activation_preserves_its_menu_and_resolves_the_live_pair() {
+    let mut vm = new_parsed_test_vm(
+        "https://submenu.test/",
+        r#"<!doctype html><menubar>
+          <submenu><menuitem id="topItem">Top</menuitem>
+            <menulist id="outerList">
+              <submenu id="branch"><menuitem id="subItem" disabled>More</menuitem>
+                <!-- not part of the pair -->
+                <menulist id="childList"></menulist>
+              </submenu>
+            </menulist>
+          </submenu>
+        </menubar><menulist id="replacement"></menulist><menu id="legacy"></menu>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+      (() => {
+        const open = node => node.matches(':popover-open');
+        topItem.click();
+        if (!open(outerList)) return 'root';
+        subItem.click();
+        subItem.removeAttribute('disabled');
+        subItem.addEventListener('click', e => e.preventDefault(), {once:true});
+        subItem.click();
+        if (open(childList)) return 'disabled or canceled click';
+        childList.addEventListener('beforetoggle', e => e.preventDefault(), {once:true});
+        subItem.click();
+        if (open(childList) || !open(outerList)) return 'canceled show';
+        let sources = [];
+        childList.addEventListener('beforetoggle', e => sources.push(e.source));
+        subItem.click();
+        subItem.click();
+        if (!open(childList) || !open(outerList)) return 'repeated activation';
+        if (sources.length !== 1 || sources[0] !== subItem) return 'source';
+        childList.hidePopover();
+        subItem.addEventListener('click', () => childList.replaceWith(replacement), {once:true});
+        subItem.click();
+        if (!open(replacement) || !open(outerList)) return 'replacement';
+        outerList.hidePopover();
+        if (open(replacement)) return 'descendant';
+        legacy.append(branch);
+        subItem.click();
+        return open(replacement) ? 'historical menu' : 'ok';
+      })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn menu_items_invoke_menulists_through_cancelable_popover_commands() {
+    let mut vm = new_parsed_test_vm(
+        "https://menulist-command.test/",
+        r#"<!doctype html><menubar>
+          <menuitem id="trigger" command="toggle-popover" commandfor="targetList">More</menuitem>
+        </menubar><menulist id="targetList"></menulist>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+      (() => {
+        const seen = [];
+        const open = () => targetList.matches(':popover-open');
+        targetList.addEventListener('command', e => {
+          if (e.source === trigger) seen.push(e.command);
+        });
+        targetList.addEventListener('command', e => e.preventDefault(), {once:true});
+        trigger.click();
+        if (open()) return 'canceled command';
+        trigger.click();
+        if (!open()) return 'open';
+        trigger.click();
+        if (open()) return 'close';
+        trigger.setAttribute('command', 'SHOW-POPOVER');
+        trigger.click();
+        if (!open()) return 'show';
+        trigger.setAttribute('command', 'hide-popover');
+        trigger.click();
+        return open() ? 'hide' : seen.join(',');
+      })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "toggle-popover,toggle-popover,toggle-popover,show-popover,hide-popover"
+    );
+}
+
+#[test]
 fn menu_item_commands_use_the_live_target_and_the_original_menu() {
     let mut vm = new_parsed_test_vm(
         "https://menu-command.test/",

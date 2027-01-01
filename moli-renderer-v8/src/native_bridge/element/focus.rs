@@ -1377,22 +1377,58 @@ pub(crate) fn perform_keyboard_focus_default_action_for_dispatched_event(
         {
             return;
         }
-        group::target(unsafe { &*runtime_ptr }, handle, key)
+        match group::target(unsafe { &*runtime_ptr }, handle, key) {
+            Some(group::Step::Focus(target)) => Some(target),
+            Some(group::Step::Enter { list, reverse }) => {
+                dispatch_popover_show_events(scope, runtime_ptr, list, handle);
+                enter_open_menu(scope, runtime_ptr, handle, list, reverse);
+                return;
+            }
+            None => None,
+        }
     };
     if let Some(target) = target {
-        let runtime = unsafe { &mut *runtime_ptr };
-        // Switching to keyboard navigation retires the pressed appearance
-        // without changing the target of an eventual pointer release.
-        #[cfg(feature = "devtools")]
-        runtime.set_pointer_active_element_for_input(None);
-        transition_focus(
-            scope,
-            runtime_ptr,
-            runtime.active_element_handle(),
-            FocusDestination::for_target(runtime, Some(target), None),
-            SelectionBehaviorOnFocus::Restore,
-        );
+        move_keyboard_focus(scope, runtime_ptr, target);
     }
+}
+
+pub(super) fn enter_open_menu(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    invoker: DomHandle,
+    list: DomHandle,
+    reverse: bool,
+) {
+    let runtime = unsafe { &*runtime_ptr };
+    // Respect canceled shows, autofocus and focus changes made by author code.
+    if runtime.dom_host().active_element_handle() != Some(invoker)
+        || super::popover::menu_invoker(runtime, list) != Some(invoker)
+    {
+        return;
+    }
+    if let Some(item) = group::menu_entry(runtime, list, reverse) {
+        unsafe { &mut *runtime_ptr }.set_popover_focus_restore_target(list, Some(invoker));
+        move_keyboard_focus(scope, runtime_ptr, item);
+    }
+}
+
+fn move_keyboard_focus(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: FocusTarget,
+) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    // Switching to keyboard navigation retires the pressed appearance
+    // without changing the target of an eventual pointer release.
+    #[cfg(feature = "devtools")]
+    runtime.set_pointer_active_element_for_input(None);
+    transition_focus(
+        scope,
+        runtime_ptr,
+        runtime.active_element_handle(),
+        FocusDestination::for_target(runtime, Some(target), None),
+        SelectionBehaviorOnFocus::Restore,
+    );
 }
 
 fn sequential_focus_target(runtime: &PageScriptHost, reverse: bool) -> Option<FocusTarget> {

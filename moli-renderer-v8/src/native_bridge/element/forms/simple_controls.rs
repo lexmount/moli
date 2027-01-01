@@ -1102,13 +1102,8 @@ pub(in crate::native_bridge) fn button_command_for_element_getter_function<'s>(
 pub(in crate::native_bridge::element) fn popover_command_action(
     command: &str,
     target: &Element,
-    from_menu_item: bool,
 ) -> Option<&'static str> {
-    // A submenu invoker must keep its parent open. It does not follow the
-    // selection and dismissal steps for a leaf command.
-    if target.namespace() != "http://www.w3.org/1999/xhtml"
-        || (from_menu_item && target.is_html_element("menulist"))
-    {
+    if target.namespace() != "http://www.w3.org/1999/xhtml" {
         return None;
     }
     popover_command_keyword(command)
