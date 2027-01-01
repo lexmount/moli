@@ -220,13 +220,10 @@ pub(crate) fn ensure_shadow_root_adopted_style_sheets_initialized<'s>(
     if let Some(existing) = get_private_value(scope, holder, SHADOW_ROOT_ADOPTED_STYLE_SHEETS_SLOT)
         && !existing.is_undefined()
     {
-        if !shadow_root_has_declarative_adopted_style_sheet_specifiers(runtime, handle) {
-            // JS assignment and observable array mutations update style sources
-            // synchronously. Without declarative specifiers, the getter has nothing to
-            // refresh after the wrapper has been initialized.
+        let Some(specifiers) = active_declarative_sheet_specifiers(runtime, handle) else {
             return;
-        }
-        refresh_declarative_css_module_sheets(scope, runtime, handle);
+        };
+        refresh_declarative_css_module_sheets(scope, runtime, handle, &specifiers);
         let installations = adopted_style_sheet_installations_from_value(scope, existing);
         runtime.set_shadow_root_adopted_style_sheet_installations(handle, installations);
         if let Ok(array) = v8::Local::<v8::Object>::try_from(existing) {
@@ -236,20 +233,25 @@ pub(crate) fn ensure_shadow_root_adopted_style_sheets_initialized<'s>(
     }
     let owner = AdoptedStyleSheetsArrayOwner::ShadowRoot(handle);
     if let Some(array) = get_or_create_adopted_style_sheets_array(scope, holder, owner) {
-        populate_declarative_adopted_style_sheets(scope, runtime, handle, array);
+        if let Some(specifiers) = active_declarative_sheet_specifiers(runtime, handle) {
+            populate_declarative_adopted_style_sheets(scope, runtime, handle, array, &specifiers);
+        }
         sync_css_style_sheet_adopted_owner_tracking(scope, array.into(), handle);
     }
 }
 
-fn shadow_root_has_declarative_adopted_style_sheet_specifiers(
+fn active_declarative_sheet_specifiers(
     runtime: &crate::native_bridge::PageScriptHost,
     shadow_root: crate::document_runtime::DomHandle,
-) -> bool {
-    runtime
+) -> Option<String> {
+    let value = runtime
         .dom_host()
-        .shadow_root_adopted_style_sheets(shadow_root)
-        .and_then(|value| value)
-        .is_some_and(|value| value.split_ascii_whitespace().next().is_some())
+        .shadow_root_adopted_style_sheets(shadow_root)??;
+    value.split_ascii_whitespace().next()?;
+    // Cloning preserves the authored specifiers in inert documents. Only
+    // resolve them once the owner is active, including on lazy getter access.
+    let document = shadow_root_owner_document(runtime, shadow_root)?;
+    runtime.document_is_fully_active(document).then_some(value)
 }
 
 pub(crate) fn clear_shadow_root_adopted_style_sheets(
@@ -273,17 +275,12 @@ fn refresh_declarative_css_module_sheets<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime: &mut crate::native_bridge::PageScriptHost,
     shadow_root: crate::document_runtime::DomHandle,
+    specifiers: &str,
 ) {
-    let Some(Some(value)) = runtime
-        .dom_host()
-        .shadow_root_adopted_style_sheets(shadow_root)
-    else {
-        return;
-    };
     let mut declarative_modules = None;
     let mut declarative_import_map = None;
     let mut seen = HashSet::new();
-    for specifier in value.split_ascii_whitespace() {
+    for specifier in specifiers.split_ascii_whitespace() {
         if !seen.insert(specifier) {
             continue;
         }
@@ -321,18 +318,13 @@ fn populate_declarative_adopted_style_sheets<'s>(
     runtime: &mut crate::native_bridge::PageScriptHost,
     shadow_root: crate::document_runtime::DomHandle,
     array: v8::Local<'s, v8::Array>,
+    specifiers: &str,
 ) {
-    let Some(Some(value)) = runtime
-        .dom_host()
-        .shadow_root_adopted_style_sheets(shadow_root)
-    else {
-        return;
-    };
     let mut sheets = Vec::new();
     let mut declarative_modules = None;
     let mut declarative_import_map = None;
     let mut seen = HashSet::new();
-    for specifier in value.split_ascii_whitespace() {
+    for specifier in specifiers.split_ascii_whitespace() {
         if !seen.insert(specifier) {
             continue;
         }

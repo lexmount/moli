@@ -4245,8 +4245,8 @@ fn declarative_shadow_adopted_stylesheets_resolve_same_document_css_module() {
     );
 }
 #[test]
-fn detached_declarative_shadow_adopted_stylesheets_use_first_import_map_only() {
-    let mut vm = new_storage_test_vm("https://shadow-adopted-css-import-map.test/");
+fn declarative_shadow_adopted_stylesheets_wait_for_an_active_owner_document() {
+    let mut vm = new_storage_html_test_vm("https://shadow-adopted-css-import-map.test/");
 
     let result = vm
         .eval(
@@ -4262,20 +4262,62 @@ fn detached_declarative_shadow_adopted_stylesheets_use_first_import_map_only() {
     '<script type="importmap">' +
       JSON.stringify({ imports: { foo: red, bar: green } }) +
     '</script>' +
-    '<div id="host"><template shadowrootmode="open" ' +
-      'shadowrootadoptedstylesheets="foo bar"><span>Detached</span></template></div>'
+    '<div id="host"><template shadowrootmode="open" shadowrootclonable ' +
+      'shadowrootadoptedstylesheets="foo bar ' + green + '"><span>Detached</span></template></div>'
   );
-  const sheets = doc.getElementById('host').shadowRoot.adoptedStyleSheets;
+  const host = doc.getElementById('host');
+  const sheets = host.shadowRoot.adoptedStyleSheets;
+  const imported = document.importNode(host, true);
+  const active = imported.shadowRoot.adoptedStyleSheets;
   return [
     sheets.length,
-    sheets[0] && sheets[0].cssRules[0].cssText
+    host.shadowRoot.adoptedStyleSheets === sheets,
+    active.length,
+    active[0].cssRules[0].cssText
   ].join('|');
 })()
 "#,
         )
-        .expect("detached declarative adoptedStyleSheets should use only the first import map");
+        .expect("only the active document should resolve the authored stylesheet list");
 
-    assert_eq!(result, "1|span { color: blue; }");
+    assert_eq!(result, "0|true|1|span { color: green; }");
+}
+
+#[test]
+fn declarative_shadow_adopted_stylesheets_skip_new_clones_after_frame_removal() {
+    let mut vm = new_storage_html_test_vm("https://shadow-adopted-css-frame.test/");
+    vm.eval(
+        r#"
+  const frame = document.createElement('iframe');
+  frame.srcdoc = '<div id="host"><template shadowrootmode="open" shadowrootclonable ' +
+    'shadowrootserializable shadowrootadoptedstylesheets="data:text/css,span{color:green}">' +
+    '<span>Child</span></template></div>';
+  document.body.appendChild(frame);
+"#,
+    )
+    .expect("frame setup");
+    vm.drain_pending_child_frame_work_for_test();
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = frame.contentDocument.getElementById('host');
+  const sheets = host.shadowRoot.adoptedStyleSheets;
+  const original = sheets[0];
+  frame.remove();
+  const clone = host.cloneNode(true);
+  return [
+    sheets.length,
+    host.shadowRoot.adoptedStyleSheets[0] === original,
+    clone.shadowRoot.adoptedStyleSheets.length,
+    clone.getHTML({serializableShadowRoots:true}).includes('shadowrootadoptedstylesheets="data:text/css,span{color:green}"'),
+    document.importNode(clone, true).shadowRoot.adoptedStyleSheets.length
+  ].join('|');
+})()
+"#,
+        )
+        .expect("retiring the frame preserves existing sheets and the clone's declarations");
+    assert_eq!(result, "1|true|0|true|1");
 }
 #[test]
 fn declarative_shadow_adopted_stylesheets_fill_css_module_placeholder_from_cache() {
