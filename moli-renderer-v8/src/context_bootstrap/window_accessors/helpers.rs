@@ -191,6 +191,14 @@ pub(in crate::context_bootstrap) fn window_has_discarded_child_browsing_context<
     let Some(handle) = window_child_context_handle(scope, receiver) else {
         return false;
     };
+    child_window_is_discarded(scope, receiver, handle)
+}
+
+pub(in crate::context_bootstrap) fn child_window_is_discarded<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    handle: crate::document_runtime::DomHandle,
+) -> bool {
     let Some(host_ptr) = window_host_ptr(scope, receiver) else {
         return true;
     };
@@ -212,8 +220,8 @@ pub(super) fn window_is_closed<'s>(
         return window_host_ptr(scope, receiver)
             .is_none_or(|host| !unsafe { &*host }.lightweight_popup_is_open(popup_id));
     }
-    if window_child_context_handle(scope, receiver).is_some() {
-        return window_has_discarded_child_browsing_context(scope, receiver);
+    if let Some(handle) = window_child_context_handle(scope, receiver) {
+        return child_window_is_discarded(scope, receiver, handle);
     }
     receiver
         .get_creation_context(scope)
