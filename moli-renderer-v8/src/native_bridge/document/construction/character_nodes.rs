@@ -11,12 +11,12 @@ pub(in crate::native_bridge) fn node_create_text_node_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if detached_document_receiver_kind(scope, &args).is_some() {
-        detached_create_text_node_method_callback(scope, args, rv);
-        return;
-    }
     let Ok((runtime_ptr, document_handle)) = node_runtime_and_handle_from_args(scope, &args) else {
-        rv.set_null();
+        if detached_kind_after_live_miss(scope, &args).is_some() {
+            detached_create_text_node_method_callback(scope, args, rv);
+        } else {
+            rv.set_null();
+        }
         return;
     };
     let Some(parsed) = webidl::parse_args::<DocumentCreateTextNodeArgs>(scope, &args) else {
@@ -33,12 +33,12 @@ pub(in crate::native_bridge) fn node_create_comment_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if detached_document_receiver_kind(scope, &args).is_some() {
-        detached_create_comment_method_callback(scope, args, rv);
-        return;
-    }
     let Ok((runtime_ptr, document_handle)) = node_runtime_and_handle_from_args(scope, &args) else {
-        rv.set_null();
+        if detached_kind_after_live_miss(scope, &args).is_some() {
+            detached_create_comment_method_callback(scope, args, rv);
+        } else {
+            rv.set_null();
+        }
         return;
     };
     let Some(parsed) = webidl::parse_args::<DocumentCreateCommentArgs>(scope, &args) else {
@@ -55,12 +55,12 @@ pub(in crate::native_bridge) fn node_create_document_fragment_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if detached_document_receiver_kind(scope, &args).is_some() {
-        detached_create_document_fragment_method_callback(scope, args, rv);
-        return;
-    }
     let Ok((runtime_ptr, document_handle)) = node_runtime_and_handle_from_args(scope, &args) else {
-        rv.set_null();
+        if detached_kind_after_live_miss(scope, &args).is_some() {
+            detached_create_document_fragment_method_callback(scope, args, rv);
+        } else {
+            rv.set_null();
+        }
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
@@ -74,12 +74,12 @@ pub(in crate::native_bridge) fn node_create_processing_instruction_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if detached_document_receiver_kind(scope, &args).is_some() {
-        detached_create_processing_instruction_method_callback(scope, args, rv);
-        return;
-    }
     let Ok((runtime_ptr, document_handle)) = node_runtime_and_handle_from_args(scope, &args) else {
-        rv.set_null();
+        if detached_kind_after_live_miss(scope, &args).is_some() {
+            detached_create_processing_instruction_method_callback(scope, args, rv);
+        } else {
+            rv.set_null();
+        }
         return;
     };
     let Some(parsed) = webidl::parse_args::<DocumentCreateProcessingInstructionArgs>(scope, &args)
