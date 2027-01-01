@@ -164,6 +164,31 @@ fn lazy_navigation_timing_keeps_the_child_creation_url_after_a_fragment_change()
     assert_eq!(result, r#"["about:blank#updated",["about:blank"]]"#);
 }
 
+#[tokio::test]
+async fn lazy_navigation_timing_keeps_the_srcdoc_url_after_replace_state() {
+    let mut vm = new_parsed_test_vm("https://navigation-timing.test/", "<!doctype html><body>");
+    vm.eval(
+        r#"
+        const frame = document.createElement("iframe");
+        frame.srcdoc = "<p>child</p>";
+        document.body.append(frame);
+        "#,
+    )
+    .unwrap();
+    run_child_navigation_commit_and_host_load_for_test(&mut vm, "srcdoc timing").await;
+    let result = vm
+        .eval(
+            r#"
+        const child = frame.contentWindow;
+        child.history.replaceState(null, "", "about:srcdoc#updated");
+        const entries = child.performance.getEntriesByType("navigation");
+        JSON.stringify([child.document.URL, entries.map(entry => entry.name)])
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["about:srcdoc#updated",["about:srcdoc"]]"#);
+}
+
 #[test]
 fn performance_navigation_timing_constructor_matches_navigation_entries() {
     let mut vm = new_storage_test_vm("https://performance-navigation-timing.test/");
