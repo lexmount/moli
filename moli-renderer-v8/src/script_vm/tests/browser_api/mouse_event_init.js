@@ -13,8 +13,8 @@ globalThis.__mousePointerProbe = realms => {
   const mouseFields = ['screenX','screenY','clientX','clientY','button','buttons','ctrlKey','altKey','shiftKey','metaKey','movementX','movementY','pageX','pageY','x','y','relatedTarget'];
   const pointerFields = pointer.filter(k=>!k.endsWith('Events'));
   for (const [r,realm] of realms.entries()) for (const name of ['MouseEvent','WheelEvent','PointerEvent','DragEvent']) {
-    const C=realm[name], prefix=`${r}/${name}`, own=name==='MouseEvent'?mouseFields:name==='WheelEvent'?[...wheel,'wheelDeltaX','wheelDeltaY']:name==='PointerEvent'?pointerFields:['dataTransfer'];
-    const keys=[...base,...modifiers,...mouse,...(name==='WheelEvent'?[...wheel,'wheelDeltaX','wheelDeltaY']:name==='PointerEvent'?pointer:name==='DragEvent'?['dataTransfer']:[])];
+    const C=realm[name], prefix=`${r}/${name}`, own=name==='MouseEvent'?mouseFields:name==='WheelEvent'?[...wheel,'momentum','wheelDeltaX','wheelDeltaY']:name==='PointerEvent'?pointerFields:['dataTransfer'];
+    const keys=[...base,...modifiers,...mouse,...(name==='WheelEvent'?[...wheel,'momentum','wheelDeltaX','wheelDeltaY']:name==='PointerEvent'?pointer:name==='DragEvent'?['dataTransfer']:[])];
     run(prefix+'/metadata',()=>{
       const e=new C('x');
       record(prefix+'/constructor',{name:C.name===name,length:C.length===1,parent:Object.getPrototypeOf(C.prototype)===(name==='MouseEvent'?realm.UIEvent:realm.MouseEvent).prototype,instance:e instanceof realm.MouseEvent});
@@ -91,6 +91,14 @@ globalThis.__mousePointerProbe = realms => {
       record(prefix+'/genuine-'+field,{same:Object.is(getter.call(e),e[field]),other:Object.is(getter.call(other),other[field])});
       const bad=[{},Object.create(C.prototype),Object.create(e),new Proxy(e,{})];let revoked=Proxy.revocable(e,{});revoked.revoke();bad.push(revoked.proxy);
       for(const [i,receiver] of bad.entries()){let error;try{getter.call(receiver);}catch(e){error=e;}record(prefix+'/receiver-'+field+'-'+i,{typeError:error instanceof realm.TypeError,noWrongRealm:r===0||!(error instanceof realms[0].TypeError)},error?.name||'returned');}
+    });
+    if(name==='WheelEvent')run(prefix+'/momentum',()=>{
+      record(prefix+'/momentum-default',{value:new C('wheel').momentum===false});
+      const object = { [Symbol.toPrimitive]() { throw new Error('unexpected primitive conversion'); } };
+      for(const [i,value] of [undefined,null,false,true,0,1,'','false',object].entries()){
+        const event = new C('wheel',{momentum:value});
+        record(prefix+'/momentum-'+i,{value:event.momentum===Boolean(value)});
+      }
     });
     if(name==='PointerEvent')run(prefix+'/pointer',()=>{
       for(const [i,value] of [undefined,null,'pen','\uD800','\uDC00','x\uD800y','\uD83D\uDE80',1n,true,['a','b']].entries()){

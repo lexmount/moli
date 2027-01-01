@@ -21,7 +21,7 @@
     ['mousemove','MouseEvent',e=>e.clientX===11&&e.clientY===12&&e.detail===2],
     ['pointerdown','PointerEvent',e=>e.clientX===11&&e.clientY===12&&e.pointerType==='mouse'],
     ['dragstart','DragEvent',e=>e.dataTransfer===nativeTransfer],
-    ['wheel','WheelEvent',e=>e.deltaX===4&&e.deltaY===5&&e.deltaZ===0],
+    ['wheel','WheelEvent',e=>e.deltaX===4&&e.deltaY===5&&e.deltaZ===0&&e.momentum===false],
     ['touchstart','TouchEvent',e=>e.touches instanceof constructors.TouchList &&
       e.touches.length===2&&e.targetTouches.length===1&&e.changedTouches.length===1&&
       e.touches[0] instanceof constructors.Touch&&e.touches[0].identifier===11&&
@@ -63,7 +63,7 @@
       }else savePoison(globalThis,name,{configurable:true,...(mode==='getter'?{get:poison}:{value:poison,writable:true})});
     }
     const members=['view','detail','location','isComposing','screenX','screenY',
-      'radiusX','radiusY','force','rotationAngle','deltaZ','altitudeAngle','azimuthAngle'];
+      'radiusX','radiusY','force','rotationAngle','deltaZ','momentum','altitudeAngle','azimuthAngle'];
     for(let i=0;i<members.length;i++)savePoison(NativeObject.prototype,members[i],{configurable:true,get:poison});
     savePoison(NativeObject.prototype,'0',{configurable:true,set:poison});
     savePoison(Array.prototype,Symbol.iterator,{configurable:true,get:poison});
