@@ -1,5 +1,16 @@
 use super::*;
 
+// Keep the session registry available for borrowed routes during a mutable lookup.
+pub(super) fn find_browser_context_mut<'a>(
+    active: Option<&'a mut BrowserContext>,
+    inactive: &'a mut [BrowserContext],
+    id: &str,
+) -> Option<&'a mut BrowserContext> {
+    active
+        .filter(|context| context.id == id)
+        .or_else(|| inactive.iter_mut().find(|context| context.id == id))
+}
+
 impl CdpConnection {
     pub fn browser_contexts(&self) -> impl Iterator<Item = &BrowserContext> {
         self.browser_context
@@ -22,16 +33,11 @@ impl CdpConnection {
         &mut self,
         browser_context_id: &str,
     ) -> Option<&mut BrowserContext> {
-        if self
-            .browser_context
-            .as_ref()
-            .is_some_and(|bc| bc.id == browser_context_id)
-        {
-            return self.browser_context.as_mut();
-        }
-        self.inactive_browser_contexts
-            .iter_mut()
-            .find(|bc| bc.id == browser_context_id)
+        find_browser_context_mut(
+            self.browser_context.as_mut(),
+            &mut self.inactive_browser_contexts,
+            browser_context_id,
+        )
     }
 
     pub(crate) fn browser_context_for_command_session_mut(
