@@ -56,7 +56,7 @@ struct IceCandidateObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::RTCIceCandidate, enumerable)]
+#[webapi(interface = web_api_interfaces::RTCIceCandidate, enumerable, signature)]
 struct IceCandidatePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = candidate_attribute_getter, data = callback_data_index_value(scope, 0))]
     candidate: (),

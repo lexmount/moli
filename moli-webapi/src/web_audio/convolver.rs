@@ -27,7 +27,7 @@ pub(super) fn realtime_filter<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ConvolverNode, enumerable)]
+#[webapi(interface = web_api_interfaces::ConvolverNode, enumerable, signature)]
 struct PrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = slot_getter, resolved_setter = buffer_setter, data = v8str(scope, BUFFER))]
     buffer: (),

@@ -404,7 +404,7 @@ pub(super) struct ElementGeometryPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLElement)]
+#[webapi(interface = web_api_interfaces::HTMLElement, signature)]
 pub(super) struct HtmlElementGeometryPrototypeDeclaration {
     #[webapi(
         accessor_property = "offsetWidth",
@@ -813,7 +813,7 @@ pub(super) struct ElementAriaElementReflectionDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document)]
+#[webapi(interface = web_api_interfaces::Document, signature)]
 pub(super) struct DocumentCustomElementRegistryPrototypeDeclaration {
     #[webapi(
         accessor_property = "customElementRegistry",
@@ -836,7 +836,7 @@ pub(super) struct ElementStylePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLElement)]
+#[webapi(interface = web_api_interfaces::HTMLElement, signature)]
 pub(super) struct HtmlElementStandardPrototypeDeclaration {
     #[webapi(
         accessor_property = "htmlCustomElementRegistry",
@@ -996,7 +996,7 @@ pub(super) struct HtmlElementStandardPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLElement)]
+#[webapi(interface = web_api_interfaces::HTMLElement, signature)]
 pub(super) struct HtmlElementActionPrototypeDeclaration {
     #[webapi(method, length = 0, enumerable, callback = node_focus_callback)]
     focus: (),
@@ -1019,7 +1019,7 @@ pub(super) struct HtmlElementActionPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGElement)]
+#[webapi(interface = web_api_interfaces::SVGElement, signature)]
 pub(super) struct SvgElementFocusPrototypeDeclaration {
     #[webapi(method, length = 0, enumerable, callback = node_focus_callback)]
     focus: (),
@@ -1098,7 +1098,7 @@ declare_foreign_attributes! {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLElement)]
+#[webapi(interface = web_api_interfaces::HTMLElement, signature)]
 pub(super) struct HtmlElementPopoverPrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -1257,7 +1257,7 @@ pub(super) struct HtmlUListElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLBodyElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLBodyElement, enumerable, signature)]
 pub(super) struct HtmlBodyElementLegacyPrototypeDeclaration {
     #[webapi(
         accessor_property,

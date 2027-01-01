@@ -83,7 +83,7 @@ struct ErrorEventArgs<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::RTCPeerConnectionIceEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::RTCPeerConnectionIceEvent, enumerable, signature)]
 struct IceEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = event_member_getter, data = callback_data_index_value(scope, 0))]
     candidate: (),
@@ -92,14 +92,14 @@ struct IceEventPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::RTCDataChannelEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::RTCDataChannelEvent, enumerable, signature)]
 struct DataChannelEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = event_member_getter, data = callback_data_index_value(scope, 2))]
     channel: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::RTCErrorEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::RTCErrorEvent, enumerable, signature)]
 struct ErrorEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = event_member_getter, data = callback_data_index_value(scope, 3))]
     error: (),

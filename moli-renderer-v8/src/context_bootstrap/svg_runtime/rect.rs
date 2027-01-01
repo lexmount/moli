@@ -17,7 +17,7 @@ const VIEW_BOX_OWNER: &str = "__moliSvgRectViewBoxOwner";
 const READ_ONLY: &str = "__moliSvgRectReadOnly";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGRect, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGRect, enumerable, signature)]
 struct SvgRectAccessorsDeclaration {
     #[webapi(accessor_property, resolved_getter = get_field, resolved_setter = set_field,
         data = callback_data_index_value(scope, 0))]

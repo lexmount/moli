@@ -57,7 +57,7 @@ struct BiquadFilterNodeObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::BiquadFilterNode, enumerable)]
+#[webapi(interface = web_api_interfaces::BiquadFilterNode, enumerable, signature)]
 struct BiquadFilterNodePrototypeDeclaration {
     #[webapi(accessor_property = "type", resolved_getter = slot_getter, resolved_setter = type_setter, data = v8str(scope, TYPE))]
     kind: (),

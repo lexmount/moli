@@ -351,7 +351,7 @@ struct DomMatrixReadOnlyPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DOMMatrixReadOnly, enumerable)]
+#[webapi(interface = web_api_interfaces::DOMMatrixReadOnly, enumerable, signature)]
 struct DomMatrixReadOnlyWindowPrototypeMethodsDeclaration {
     #[webapi(method = "toString", resolved_callback = dom_matrix_to_string_callback)]
     to_string: (),

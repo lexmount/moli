@@ -108,7 +108,7 @@ struct RtcDataChannelObjectDeclaration<'scope> {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::RTCPeerConnection, enumerable)]
+#[webapi(interface = web_api_interfaces::RTCPeerConnection, enumerable, signature)]
 struct RtcPeerConnectionPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = rtc_peer_connection_state_getter, data = callback_data_index_value(scope, 0))]
     signaling_state: (),
@@ -141,7 +141,7 @@ struct RtcPeerConnectionPrototypeDeclaration {
 }
 
 #[derive(Default, WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::RTCDataChannel, enumerable)]
+#[webapi(interface = web_api_interfaces::RTCDataChannel, enumerable, signature)]
 struct RtcDataChannelPrototypeDeclaration {
     #[webapi(accessor_property, getter = rtc_data_channel_value_getter, data = callback_data_index_value(scope, 0))]
     label: (),

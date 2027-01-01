@@ -1,10 +1,12 @@
 use super::*;
 use crate::web_api_interfaces;
-pub(crate) use moli_webapi::css_stylesheet::css_font_feature_values_map_backing;
+pub(crate) use moli_webapi::css_stylesheet::{
+    css_font_feature_values_map_backing, new_css_font_feature_values_map,
+};
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSFontFeatureValuesMap, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSFontFeatureValuesMap, enumerable, signature)]
 struct CssFontFeatureValuesMapPrototypeDeclaration {
     #[webapi(accessor_property, getter = css_font_feature_values_map_size_getter_callback)]
     size: (),
@@ -191,12 +193,4 @@ pub(in crate::context_bootstrap) fn install_css_stylesheet_template_bindings<'s>
         }
         _ => {}
     }
-}
-
-pub(crate) fn new_css_font_feature_values_map<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    backing: v8::Local<'s, v8::Map>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = ensure_intrinsic_interface_prototype(scope, "CSSFontFeatureValuesMap").ok()?;
-    moli_webapi::css_stylesheet::new_css_font_feature_values_map(scope, backing, prototype)
 }

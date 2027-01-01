@@ -1494,8 +1494,6 @@ html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-bfcache-res
 html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-bfcache-restore.html
 html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-new-document-navigation-iframe.html
 html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-new-document-navigation.html
-html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-fragment-scrolling-cross-origin.html
-html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-fragment-scrolling-samedoc.html
 html/browsers/browsing-the-web/history-traversal/srcdoc/consecutive-srcdoc.html
 html/browsers/browsing-the-web/history-traversal/srcdoc/srcdoc-history-entries.html
 html/browsers/browsing-the-web/navigating-across-documents/012.html
@@ -1559,10 +1557,8 @@ html/browsers/history/the-history-interface/traverse_the_history_5.html
 html/browsers/history/the-location-interface/assign_before_load.html
 html/browsers/history/the-location-interface/location-ancestor-origins-new-object.html
 html/browsers/history/the-location-interface/location-ancestor-origins-referrerpolicy-snapshot.html
-html/browsers/history/the-location-interface/location_hash.html
 html/browsers/history/the-location-interface/location_search.html
 html/browsers/history/the-location-interface/reload_document_write_onload.html
-html/browsers/history/the-location-interface/same-hash.html
 html/browsers/history/the-location-interface/scripted_click_assign_during_load.html
 html/browsers/history/the-location-interface/scripted_form_submit_assign_during_load.html
 html/browsers/history/the-session-history-of-browsing-contexts/navigation-in-onload.html
@@ -1592,13 +1588,10 @@ html/browsers/the-window-object/window-open-popup-behavior.html
 html/browsers/windows/document-domain-removed-iframe.html
 html/browsers/windows/embedded-opener-remove-frame.html
 html/browsers/windows/embedded-opener.html
-html/browsers/windows/nested-browsing-contexts/window-parent-null.html
-html/browsers/windows/nested-browsing-contexts/window-top-null.html
 html/cross-origin-embedder-policy/cache-storage-reporting-service-worker.https.html
 html/cross-origin-embedder-policy/coep-on-response-from-service-worker.https.html
 html/cross-origin-embedder-policy/service-worker-cache-storage.https.html
 html/cross-origin-opener-policy/coop-navigate-same-origin-csp-sandbox.html
-html/dom/documents/dom-tree-accessors/nameditem-02.html
 html/dom/documents/dom-tree-accessors/nameditem-names.html
 html/dom/elements/global-attributes/dir-slots-directionality.html
 html/dom/elements/the-innertext-and-outertext-properties/getter.html
@@ -1674,7 +1667,6 @@ html/semantics/embedded-content/the-embed-element/embed-svg-navigation-resets-si
 html/semantics/embedded-content/the-iframe-element/historical.html
 html/semantics/embedded-content/the-iframe-element/iframe-allow.html
 html/semantics/embedded-content/the-iframe-element/iframe-allowfullscreen.html
-html/semantics/embedded-content/the-iframe-element/iframe-append-to-child-document.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-adopt-lazy-iframe-from-script-disabled-document.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-base-url-2.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-base-url-3.html
@@ -1689,7 +1681,6 @@ html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-multiple-
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-to-eager-srcdoc.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-to-eager.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy.html
-html/semantics/embedded-content/the-iframe-element/iframe-synchronously-discard.html
 html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_loading_lazy.htm
 html/semantics/embedded-content/the-iframe-element/iframe_sandbox_navigate_ancestor-1.html
 html/semantics/embedded-content/the-iframe-element/iframe_sandbox_popups_nonescaping-1.html
@@ -1746,7 +1737,6 @@ html/semantics/interactive-elements/the-dialog-element/centering.html
 html/semantics/interactive-elements/the-dialog-element/child-sequential-focus.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focus-previous-outside.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focus-shadow.html
-html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-inert.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-prevent-autofocus.html
 html/semantics/interactive-elements/the-dialog-element/dialog-overlay.html
 html/semantics/interactive-elements/the-dialog-element/dialog-showModal.html
@@ -1784,10 +1774,6 @@ html/semantics/scripting-1/the-script-element/module/evaluation-error-2.html
 html/semantics/scripting-1/the-script-element/module/evaluation-error-3.html
 html/semantics/scripting-1/the-script-element/module/evaluation-error-4.html
 html/semantics/scripting-1/the-script-element/module/evaluation-error-5.html
-html/semantics/scripting-1/the-script-element/module/instantiation-error-3.html
-html/semantics/scripting-1/the-script-element/module/instantiation-error-6.html
-html/semantics/scripting-1/the-script-element/module/instantiation-error-7.html
-html/semantics/scripting-1/the-script-element/module/specifier-error.html
 html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/delay-load-event-1.html
 html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/delay-load-event-2.html
 html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/in-order.html
@@ -1890,6 +1876,7 @@ navigation-api/ordering-and-transition/back-cross-document-event-order.html
 navigation-api/ordering-and-transition/navigate-cross-document-event-order.html
 navigation-api/per-entry-events/dispose-after-bfcache.html
 navigation-api/scroll-behavior/after-transition-reload.html
+navigation-api/scroll-behavior/manual-scroll-fragment-does-not-exist.html
 navigation-api/scroll-behavior/manual-scroll-reload.html
 navigation-timing/dom-interactive-image-document.html
 navigation-timing/dom-interactive-media-document.html
