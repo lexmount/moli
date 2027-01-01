@@ -826,3 +826,25 @@ fn background_longhand_priority_survives_css_text_round_trip() {
         .unwrap();
     assert_eq!(result, "important|red||blue|important");
 }
+
+#[test]
+fn implicit_nesting_parent_preserves_selector_lists_after_cssom_insertion() {
+    let mut vm = new_parsed_test_vm("https://cssom.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = ':root { :lang(en), :lang(fr) { color: red; } }';
+  const parent = style.sheet.cssRules[0];
+  const nested = parent.cssRules[0];
+  const length = parent.cssRules.length;
+  parent.insertRule('.added { color: green; }', 0);
+  return [length, parent.cssRules.length, parent.cssRules[1] === nested,
+          nested.selectorText.includes(':lang(fr)')].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "1|2|true|true");
+}
