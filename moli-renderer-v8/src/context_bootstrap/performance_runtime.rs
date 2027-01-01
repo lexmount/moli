@@ -439,49 +439,25 @@ impl ResourcePerformanceEntry {
         start_monotonic_millis: Option<f64>,
         network: &crate::protocol_types::ChildFrameDocumentNetworkSnapshot,
     ) -> Self {
+        // A 204 or 205 has no body, but its Content-Type still describes
+        // the response and goes through normal MIME type minimization.
+        let body_size = if matches!(network.status, 204 | 205) {
+            0.0
+        } else {
+            network.encoded_data_length as f64
+        };
         let mut entry = Self::from_response_parts(
             name,
             initiator_type,
             start_monotonic_millis,
             network.status,
             &network.response_headers,
-            network.encoded_data_length as f64,
+            body_size,
             network.cache_state,
             network.preload_state.clone(),
         );
-        if matches!(network.status, 204 | 205) {
-            // A null-body navigation response retains its network status, but
-            // does not supply a Document representation or content metadata.
-            entry.content_type.clear();
-            entry.content_encoding.clear();
-        }
         entry.apply_response_body_visibility(network.resource_timing_body_visible);
         entry
-    }
-
-    pub(crate) fn from_child_frame_no_content(
-        name: String,
-        initiator_type: &'static str,
-        start_monotonic_millis: Option<f64>,
-        response_status: u16,
-        network: &crate::protocol_types::ChildFrameDocumentNetworkSnapshot,
-    ) -> Self {
-        // Null-body responses still carry metadata when the response is visible.
-        let headers = if response_status == 0 {
-            &[][..]
-        } else {
-            network.response_headers.as_slice()
-        };
-        Self::from_response_parts(
-            name,
-            initiator_type,
-            start_monotonic_millis,
-            response_status,
-            headers,
-            0.0,
-            network.cache_state,
-            network.preload_state.clone(),
-        )
     }
 
     pub(crate) fn from_network_failure(

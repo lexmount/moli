@@ -189,13 +189,13 @@ impl PageScriptHost {
         if !network.resource_timing_allowed {
             return;
         }
-        let mut entry = ResourcePerformanceEntry::from_child_frame_no_content(
+        let mut entry = ResourcePerformanceEntry::from_child_frame_document_network(
             timing.request_url.clone(),
             timing.initiator_type,
             Some(timing.start_monotonic_millis()),
-            response_status,
             network,
         );
+        entry.apply_response_body_visibility(response_status != 0);
         timing.apply_native_timing(&mut entry, network, true);
         self.record_frame_owner_resource_timing(scope, timing, entry);
     }
