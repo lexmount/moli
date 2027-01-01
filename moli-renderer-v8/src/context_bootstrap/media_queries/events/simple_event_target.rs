@@ -32,6 +32,7 @@ use listeners::{
     simple_object_event_target_remove_listener_in_registry,
 };
 pub(crate) use state::{
-    ResolvedSimpleEventTarget, SimpleEventListenerRegistry, initialize_simple_event_target,
+    ResolvedSimpleEventTarget, SimpleEventListenerRegistry, initialize_fresh_event_target,
+    initialize_simple_event_target,
 };
 use state::{resolve_simple_event_target, simple_object_event_listener_registry};
