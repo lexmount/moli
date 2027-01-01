@@ -619,6 +619,121 @@ async fn media_source_appends_h264_and_paints_the_seeked_frame() {
 
 #[cfg(all(
     feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+#[tokio::test]
+async fn canvas_draws_the_current_video_frame_and_tracks_its_origin() {
+    use base64::Engine as _;
+    use std::io::{Read as _, Write as _};
+
+    const MP4: &[u8] =
+        include_bytes!("../../../../../multi-media/moli-video/tests/fixtures/primary-colors.mp4");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => request.extend_from_slice(&chunk[..read]),
+                }
+            }
+            let cors = if request.starts_with(b"GET /cors.mp4") {
+                "Access-Control-Allow-Origin: *\r\n"
+            } else {
+                ""
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\n{cors}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                MP4.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(MP4);
+        }
+    });
+
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    loader.set_optional_resource_fetch_enabled(crate::types::SubresourceResourceType::Video, true);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("http://canvas-video.test/", &loader);
+    let data = base64::engine::general_purpose::STANDARD.encode(MP4);
+    for (name, url, cors, readable) in [
+        ("data", format!("data:video/mp4;base64,{data}"), false, true),
+        ("cors", format!("http://{address}/cors.mp4"), true, true),
+        (
+            "opaque",
+            format!("http://{address}/opaque.mp4"),
+            false,
+            false,
+        ),
+    ] {
+        vm.eval(&format!(
+            r#"
+            globalThis.video = document.createElement('video');
+            globalThis.loaded = false;
+            globalThis.context = document.createElement('canvas').getContext('2d');
+            context.drawImage(video, 0, 0);
+            globalThis.before = [...context.getImageData(0, 0, 1, 1).data].join();
+            video.onloadeddata = () => loaded = true;
+            if ({cors}) video.crossOrigin = 'anonymous';
+            video.src = '{url}';
+            document.body.append(video);
+            "#
+        ))
+        .unwrap();
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "loaded",
+            "true",
+            "the video should show its first frame",
+        )
+        .await;
+        let result: serde_json::Value = serde_json::from_str(
+            &vm.eval(
+                r#"
+                (() => {
+                context.drawImage(video, 0, 0, 20, 20);
+                const read = target => {
+                  try { return [...target.getImageData(10, 10, 1, 1).data]; }
+                  catch (error) { return error.name; }
+                };
+                const patterned = document.createElement('canvas').getContext('2d');
+                patterned.fillStyle = patterned.createPattern(video, 'repeat');
+                patterned.fillRect(0, 0, 20, 20);
+                return JSON.stringify([before, read(context), read(patterned)]);
+                })()
+                "#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            result[0], "0,0,0,0",
+            "{name}: a video without a frame draws nothing"
+        );
+        for drawn in [&result[1], &result[2]] {
+            if readable {
+                // The first frame of the fixture is red.
+                let pixel: Vec<u64> = serde_json::from_value(drawn.clone())
+                    .unwrap_or_else(|_| panic!("{name}: {drawn}"));
+                assert!(
+                    pixel[0] > 240 && pixel[1] < 12 && pixel[2] < 12 && pixel[3] == 255,
+                    "{name}: {pixel:?}"
+                );
+            } else {
+                assert_eq!(drawn, "SecurityError", "{name}");
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "media-ext",
     target_os = "macos",
     target_pointer_width = "64"
 ))]

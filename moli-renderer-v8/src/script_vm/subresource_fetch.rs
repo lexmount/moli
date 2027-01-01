@@ -194,6 +194,7 @@ fn apply_media_subresource_terminal(
     sequence: crate::native_bridge::MediaLoadSequenceId,
     internal_id: u64,
     successful: bool,
+    _readable: bool,
     _response: Option<&mut crate::protocol_types::NavigationResponse>,
 ) {
     #[cfg(all(
@@ -209,6 +210,7 @@ fn apply_media_subresource_terminal(
             && let Some(response) = _response
         {
             if crate::network_host::is_mp4_video_response(response) {
+                host.set_video_origin_clean(media_handle, _readable);
                 if host.start_buffered_video(
                     scope,
                     media_handle,

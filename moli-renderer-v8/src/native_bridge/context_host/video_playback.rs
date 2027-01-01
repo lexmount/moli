@@ -32,6 +32,9 @@ pub(super) struct VideoPlayback {
     pub(super) worker: Option<VideoWorker>,
     pub(super) fragment: Option<FragmentPlayback>,
     network_request: Option<u64>,
+    /// Whether page scripts may read the pixels of a fetched resource. Stays
+    /// false until its response is known.
+    origin_clean: bool,
     metadata: Option<VideoMetadata>,
     shown: Option<VideoFrame>,
     queued: VecDeque<VideoFrame>,
@@ -175,6 +178,7 @@ impl VideoPlayback {
             worker: None,
             fragment: None,
             network_request: None,
+            origin_clean: false,
             metadata: None,
             shown: None,
             queued: VecDeque::new(),
@@ -560,6 +564,23 @@ impl PageScriptHost {
             .shown
             .as_ref()
             .map(|frame| frame.image.clone())
+    }
+
+    pub(crate) fn set_video_origin_clean(&mut self, media: DomHandle, origin_clean: bool) {
+        if let Some(video) = self.video_playbacks.get_mut(&media) {
+            video.origin_clean = origin_clean;
+        }
+    }
+
+    /// The frame that a canvas may draw now, and whether it keeps the canvas readable.
+    pub(crate) fn video_canvas_source(
+        &self,
+        media: DomHandle,
+    ) -> Option<(Arc<moli_image::RgbaImage>, bool)> {
+        let video = self.current_video(media)?;
+        // The page itself supplies the bytes of a MediaSource.
+        let origin_clean = video.origin_clean || video.fragment.is_some();
+        Some((self.video_image(media)?, origin_clean))
     }
 
     pub(crate) fn video_dimensions(&self, media: DomHandle) -> Option<(u32, u32)> {

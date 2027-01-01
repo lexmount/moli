@@ -64,7 +64,14 @@ pub(super) fn image_source_snapshot<'s>(
             canvas_like_origin_clean(scope, source),
         )
     } else {
-        // Video elements still need a native pixel producer.
+        #[cfg(all(
+            feature = "media-ext",
+            any(target_os = "linux", target_os = "macos"),
+            target_pointer_width = "64"
+        ))]
+        if let Some(video) = video_element_pixels(scope, source) {
+            return Some(video);
+        }
         return None;
     };
     let (rgba, width, height) = pixels;
@@ -115,4 +122,24 @@ fn canvas_window_origin(context: v8::Local<'_, v8::Context>) -> Option<moli_url:
     }
     let origin = host.window_document_origin(identity.dispatch_scope())?;
     Some(moli_url::WebOrigin::from_serialized(&origin))
+}
+
+/// The frame a video shows now. A video with no frame yet draws nothing.
+#[cfg(all(
+    feature = "media-ext",
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64"
+))]
+pub(super) fn video_element_pixels<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+) -> Option<(moli_image::PixelLease, bool)> {
+    if !web_api_interfaces::HTMLVideoElement::is_instance(scope, source) {
+        return None;
+    }
+    let (host, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, source)
+            .ok()?;
+    let (image, origin_clean) = unsafe { &*host }.video_canvas_source(handle)?;
+    Some((image, origin_clean))
 }

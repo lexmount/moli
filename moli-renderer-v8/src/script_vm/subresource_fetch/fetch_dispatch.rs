@@ -874,6 +874,7 @@ impl ScriptVm {
                             crate::network_host::media_response_status_is_successful(
                                 response_status,
                             ),
+                            metadata.response_type.is_readable(),
                             Some(&mut observable_response),
                         ),
                         PendingSubresourceContinuation::TextTrack {
@@ -1060,6 +1061,7 @@ impl ScriptVm {
                             media_handle,
                             sequence,
                             pending.info.internal_id,
+                            false,
                             false,
                             None,
                         ),
