@@ -1167,6 +1167,7 @@ pub(crate) fn build_inline_fragments(
     debug_assert!(output_ranges_are_monotonic(&context.source_map));
     let mut fragments = InlineFragments {
         coordinates,
+        lines: Vec::with_capacity(layout.len()),
         ..InlineFragments::default()
     };
     let mut box_fragments = HashMap::<(LayoutBoxId, usize), FragmentAccumulator>::new();
