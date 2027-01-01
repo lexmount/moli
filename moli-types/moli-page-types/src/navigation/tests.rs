@@ -63,6 +63,10 @@ fn frame_policy_distinguishes_source_inline_media_and_downloads() {
         ("audio/mp4", Download(Transfer), Commit(Response)),
         ("audio/ogg", Download(Transfer), Commit(Response)),
         ("video/webm", Download(Transfer), Commit(Response)),
+        ("audio/matroska", Download(Transfer), Commit(Response)),
+        ("audio/x-matroska", Download(Transfer), Commit(Response)),
+        ("video/matroska", Download(Transfer), Commit(Response)),
+        ("video/x-matroska", Download(Transfer), Commit(Response)),
     ] {
         let mut response = head(HTTP, mime);
         assert_frames(&response, main, child);
