@@ -45,6 +45,39 @@ pub(crate) fn assert_debugger_defaults(mut dispatch: impl FnMut(&str) -> Vec<Val
     assert_eq!(response["result"]["result"]["value"], 42, "{response}");
 }
 
+/// Only the response that exceeds the Inspector's serialization limit should fail.
+pub(crate) fn assert_too_deep_values_fail_alone(mut dispatch: impl FnMut(&str) -> Vec<Value>) {
+    let mut evaluate = |id: i32, expression: &str| {
+        let params = json!({"expression": expression, "returnByValue": true});
+        let request = json!({"id": id, "method": "Runtime.evaluate", "params": params});
+        let mut replies = dispatch(&request.to_string())
+            .into_iter()
+            .filter(|message| message.get("id").is_some());
+        let reply = replies.next().expect("Runtime.evaluate response");
+        assert_eq!(reply["id"], id);
+        assert!(replies.next().is_none(), "duplicate response to {id}");
+        reply
+    };
+
+    let too_deep = evaluate(
+        41,
+        "Array.from({length: 400}).reduce(child => ({child}), null)",
+    );
+    assert_eq!(too_deep["error"]["code"], -32000, "{too_deep}");
+    assert!(
+        too_deep["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("CBOR: stack limit exceeded")),
+        "{too_deep}"
+    );
+
+    let next = evaluate(42, "({text: '网易', list: [1, 2.5, null]})");
+    assert_eq!(
+        next["result"]["result"]["value"],
+        json!({"text": "网易", "list": [1, 2.5, null]})
+    );
+}
+
 fn stack_probe() -> String {
     json!({
         "id": 100,

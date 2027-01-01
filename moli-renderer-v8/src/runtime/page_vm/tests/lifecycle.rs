@@ -3720,6 +3720,18 @@ fn page_native_inspector_owns_object_namespaces_and_groups() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn page_inspector_survives_values_too_deep_to_return() {
+    let mut page_vm = test_page_vm();
+    crate::inspector_session::tests::assert_too_deep_values_fail_alone(|request| {
+        page_vm
+            .vm_mut()
+            .dispatch_inspector_protocol_message(request)
+            .expect("Page Inspector dispatch")
+    });
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn runtime_stack_capture_follows_session_lifecycle() {
     let mut page_vm = test_page_vm();
     crate::inspector_session::tests::assert_session_lifecycle(|request| {
