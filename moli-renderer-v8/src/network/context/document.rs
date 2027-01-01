@@ -48,6 +48,7 @@ pub struct DocumentResourceLoaderDiagnostics {
 }
 
 pub(crate) struct DocumentResourceLoaderAuthority {
+    creation_url: url::Url,
     allows_local_files: bool,
     id: u64,
     lifecycle: Mutex<DocumentResourceLoaderLifecycle>,
@@ -138,6 +139,10 @@ pub(crate) enum DocumentResourceAuthoritySource {
 }
 
 impl DocumentResourceLoader {
+    pub(crate) fn creation_url(&self) -> &url::Url {
+        &self.authority.creation_url
+    }
+
     pub(crate) fn service_worker_context(
         &self,
         browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
@@ -233,6 +238,7 @@ impl DocumentResourceLoader {
             && (!context.has_sandboxed_origin() || request_client.web_security_disabled());
         let loads = ResourceLoadRegistry::new(task_runner);
         let authority = Arc::new(DocumentResourceLoaderAuthority {
+            creation_url: context.document_url().clone(),
             id: NEXT_DOCUMENT_RESOURCE_LOADER_ID
                 .fetch_add(1, Ordering::Relaxed)
                 .saturating_add(1),
