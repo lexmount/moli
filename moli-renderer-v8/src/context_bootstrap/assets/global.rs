@@ -547,6 +547,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::ReadableByteStreamController::NAME
             | api::ReadableStream::NAME
             | api::ReadableStreamBYOBReader::NAME
+            | api::Node::NAME
             | api::ReadableStreamBYOBRequest::NAME
             | api::ReadableStreamDefaultController::NAME
             | api::ReadableStreamDefaultReader::NAME

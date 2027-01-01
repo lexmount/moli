@@ -1,15 +1,13 @@
 use super::*;
 use crate::dom::native::DomStringValue;
 use crate::util::v8_string_from_utf16_units;
-use moli_webapi_declare::WebApiInstance;
 
 pub(super) fn node_node_type_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "nodeType") else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "nodeType") else {
         return;
     };
     let kind = match node {
@@ -26,11 +24,10 @@ pub(super) fn node_node_type_getter_function<'s>(
 
 pub(super) fn node_node_name_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "nodeName") else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "nodeName") else {
         return;
     };
     let name = match node {
@@ -50,11 +47,10 @@ pub(super) fn node_node_name_getter_function<'s>(
 
 pub(super) fn node_node_value_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "nodeValue") else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "nodeValue") else {
         return;
     };
     let value = match node {
@@ -103,7 +99,7 @@ enum NodeStringProperty {
 
 fn set_node_string<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
+    receiver: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
     property: NodeStringProperty,
 ) {
@@ -128,7 +124,7 @@ fn set_node_string<'s>(
             }
         }
     };
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, member) else {
+    let Some(node) = NativeNodeReference::receiver(scope, receiver, member) else {
         return;
     };
     match node {
@@ -172,20 +168,23 @@ fn set_node_string<'s>(
 
 pub(super) fn node_node_value_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    set_node_string(scope, receiver, args.get(0), NodeStringProperty::NodeValue);
+    set_node_string(
+        scope,
+        args.this(),
+        args.get(0),
+        NodeStringProperty::NodeValue,
+    );
 }
 
 pub(super) fn node_is_connected_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "isConnected") else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "isConnected") else {
         return;
     };
     rv.set_bool(node.tree_node().is_some_and(|node| {
@@ -195,12 +194,10 @@ pub(super) fn node_is_connected_getter_function<'s>(
 
 pub(super) fn node_owner_document_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "ownerDocument")
-    else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "ownerDocument") else {
         return;
     };
     match node {
@@ -226,11 +223,10 @@ pub(super) fn node_owner_document_getter_function<'s>(
 
 pub(super) fn node_base_uri_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "baseURI") else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "baseURI") else {
         return;
     };
     let node = match node {
@@ -263,13 +259,11 @@ enum NodeTreeRelation {
 
 fn node_tree_relation_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
     relation: NodeTreeRelation,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "tree relation")
-    else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "tree relation") else {
         return;
     };
     let Some(node) = node.tree_node() else {
@@ -292,60 +286,53 @@ fn node_tree_relation_getter<'s>(
 
 pub(super) fn node_parent_node_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    node_tree_relation_getter(scope, receiver, args, rv, NodeTreeRelation::Parent);
+    node_tree_relation_getter(scope, args, rv, NodeTreeRelation::Parent);
 }
 pub(super) fn node_parent_element_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    node_tree_relation_getter(scope, receiver, args, rv, NodeTreeRelation::ParentElement);
+    node_tree_relation_getter(scope, args, rv, NodeTreeRelation::ParentElement);
 }
 pub(super) fn node_first_child_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    node_tree_relation_getter(scope, receiver, args, rv, NodeTreeRelation::FirstChild);
+    node_tree_relation_getter(scope, args, rv, NodeTreeRelation::FirstChild);
 }
 pub(super) fn node_last_child_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    node_tree_relation_getter(scope, receiver, args, rv, NodeTreeRelation::LastChild);
+    node_tree_relation_getter(scope, args, rv, NodeTreeRelation::LastChild);
 }
 pub(super) fn node_previous_sibling_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    node_tree_relation_getter(scope, receiver, args, rv, NodeTreeRelation::PreviousSibling);
+    node_tree_relation_getter(scope, args, rv, NodeTreeRelation::PreviousSibling);
 }
 pub(super) fn node_next_sibling_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    node_tree_relation_getter(scope, receiver, args, rv, NodeTreeRelation::NextSibling);
+    node_tree_relation_getter(scope, args, rv, NodeTreeRelation::NextSibling);
 }
 
 pub(super) fn node_child_nodes_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, receiver, "childNodes") else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "childNodes") else {
         return;
     };
     match node {
@@ -375,11 +362,10 @@ pub(super) fn node_child_nodes_getter_function<'s>(
 
 pub(in crate::native_bridge) fn node_text_content_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "textContent") else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "textContent") else {
         return;
     };
     let value = match node {
@@ -425,13 +411,12 @@ fn tree_text_content<'s>(
 
 pub(super) fn node_text_content_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     set_node_string(
         scope,
-        receiver,
+        args.this(),
         args.get(0),
         NodeStringProperty::TextContent,
     );

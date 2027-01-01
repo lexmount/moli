@@ -30,9 +30,33 @@ fn window_node_members_accept_live_detached_and_reparented_receivers() {
         for (const node of [other.document, doc, doc.doctype, text, title, fragment,
                             parsed, parsed.querySelector('select'), parsed.querySelector('option').cloneNode()]) {
           getters(realm, 'Node', node, ['nodeType', 'nodeName', 'ownerDocument']);
+          for (const name of ['contains', 'isSameNode', 'isEqualNode', 'compareDocumentPosition']) {
+            const member = realm.Node.prototype[name];
+            assert(member.call(node, node) === (name === 'compareDocumentPosition' ? 0 : true), name + ' self');
+            let error;
+            try { member.call(node, Object.create(node)); } catch (e) { error = e; }
+            assert(error instanceof realm.TypeError, name + ' checks distinct argument');
+          }
         }
         getters(realm, 'DocumentType', doc.doctype, ['name']);
         getters(realm, 'Attr', title, ['name', 'value']);
+        const value = Object.getOwnPropertyDescriptor(realm.Node.prototype, 'nodeValue');
+        check(realm, title, value.set);
+        const element = title.ownerElement;
+        Object.setPrototypeOf(title, realm.Element.prototype);
+        assert(nodeType.call(title) === 2, 'Attr with altered prototype');
+        value.set.call(title, 'attached');
+        assert(element.getAttribute('title') === 'attached', 'live attribute state');
+        element.removeAttribute('title');
+        Object.setPrototypeOf(title, null);
+        value.set.call(title, 'detached');
+        assert(value.get.call(title) === 'detached' && !element.hasAttribute('title'),
+               'detached attribute state');
+        const forged = other.document.createElement('div');
+        Object.setPrototypeOf(forged, realm.Attr.prototype);
+        forged.__moliAttrState = {localName: 'title', value: 'fake'};
+        assert(nodeType.call(forged) === 1 && value.get.call(forged) === null,
+               'public properties cannot supply an Attr backing');
         getters(realm, 'CharacterData', text, ['length']);
         getters(realm, 'Text', text, ['wholeText']);
         check(realm, fragment, realm.DocumentFragment.prototype.getElementById);
@@ -424,6 +448,7 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::SVGElement::DESCRIPTOR, true),
             (api::HTMLInputElement::DESCRIPTOR, true),
             (api::HTMLTextAreaElement::DESCRIPTOR, true),
+            (api::Node::DESCRIPTOR, true),
             (api::HTMLAnchorElement::DESCRIPTOR, true),
             (api::HTMLElement::DESCRIPTOR, true),
             (api::HTMLButtonElement::DESCRIPTOR, true),
