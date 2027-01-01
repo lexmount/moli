@@ -1,5 +1,5 @@
 use crate::dom_exception::new_dom_exception_value as dom_exception_value;
-use crate::event_target::initialize_simple_event_target;
+use crate::event_target::initialize_constructed_target;
 use moli_v8_util::throw_type_error;
 use moli_webapi_declare::WebApiObject;
 
@@ -16,7 +16,7 @@ pub fn event_target_constructor_callback<'s>(
         return;
     }
     let target = args.this();
-    initialize_simple_event_target(scope, target);
+    initialize_constructed_target(scope, target);
     rv.set(target.into());
 }
 

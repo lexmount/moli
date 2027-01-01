@@ -86,9 +86,17 @@ pub(crate) fn initialize_simple_event_target<'s>(
 ) {
     let target = shared_target_owner(scope, target);
     if Listeners::get_object(scope, target).is_none() {
-        let registry = new_null_prototype_object(scope);
-        Listeners::set(scope, target, registry.into());
+        initialize_fresh_event_target(scope, target);
     }
+}
+
+/// Only the native constructor and the validated empty owner above use this.
+pub(crate) fn initialize_fresh_event_target<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+) {
+    let registry = new_null_prototype_object(scope);
+    Listeners::set(scope, target, registry.into());
 }
 
 pub(super) fn resolve_simple_event_target<'s>(
