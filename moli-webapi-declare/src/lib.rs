@@ -242,12 +242,15 @@
 //! A member can opt out with `signature = false`. Per-member receiver overrides,
 //! access policies, receiver access checks, Promise callbacks and exported
 //! callbacks retain their regular checks. A setter is evaluated separately.
-//! An ordinary signed callback or snapshot only checks that initialization
-//! committed a compatible field. It can use `args.this()` without resolving
-//! the concrete subtype. Choose a `resolved_*` handler when the implementation
+//! By default, signed callbacks also check that initialization committed a
+//! compatible field. For hierarchies that cannot expose provisional receivers,
+//! [`register_published_web_api_constructor`] lets ordinary signed callbacks
+//! proceed directly from V8 to the implementation. Snapshots retain the
+//! initialization check. Choose a `resolved_*` handler when the implementation
 //! needs the concrete interface. These handlers also check subtype ownership
-//! before passing out a [`WebApiInstance`]. Late dynamic subtypes keep their
-//! registry checks on both paths.
+//! before passing out a [`WebApiInstance`]. Guarded owners support late
+//! dynamic subtypes. Declare dynamic descendants before installation in an
+//! opted-in hierarchy so its callbacks retain their initialization checks.
 //! Ambiguous templates and isolate-local numbering disable new signatures.
 //! Registering another constructor cannot revoke a signature already installed.
 //! Hosts with independent templates for one interface must leave signatures disabled.
@@ -385,9 +388,10 @@ macro_rules! web_api_constructor {
 pub use brand::{
     WebApiInstance, WebApiObjectTemplate, WebApiType, enable_web_api_signatures,
     enable_web_api_signatures_for, implements_interface, initialize_web_api_object,
-    register_plain_receiver, register_web_api_constructor, register_web_api_interfaces,
-    register_web_api_type_field, web_api_object, web_api_object_target, web_api_object_template,
-    web_api_object_type, web_api_object_with_prototype,
+    register_plain_receiver, register_published_web_api_constructor, register_web_api_constructor,
+    register_web_api_interfaces, register_web_api_type_field, web_api_object,
+    web_api_object_target, web_api_object_template, web_api_object_type,
+    web_api_object_with_prototype,
 };
 
 pub use cross_origin::{

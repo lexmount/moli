@@ -8,6 +8,7 @@ use crate::{
 };
 
 thread_local! {
+    pub(super) static READ_IDS: Cell<usize> = const { Cell::new(0) };
     pub(super) static RESOLVED: Cell<usize> = const { Cell::new(0) };
     pub(super) static SIGNED: Cell<usize> = const { Cell::new(0) };
     pub(super) static OWNERSHIP_CHECKS: Cell<usize> = const { Cell::new(0) };
@@ -862,5 +863,115 @@ fn dynamic_subtypes_preserve_their_identity_regardless_of_install_order() {
         assert!(obj.set_internal_field(0, wrong.get_internal_field(scope, 0).unwrap()));
         assert!(!base.is_instance(scope, obj));
         assert!(eval(scope, "rejects('identify') && rejects('regular')"));
+    }
+}
+
+#[test]
+fn published_signatures_skip_field_reads_only_for_ordinary_installed_callbacks() {
+    ensure_v8();
+    for (enabled, published) in [(false, true), (true, false), (true, true)] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        let base = interfaces::Base::DESCRIPTOR;
+        let child = interfaces::Sample::DESCRIPTOR;
+        interfaces::CATALOG.install(scope, []).unwrap();
+        if enabled {
+            crate::enable_web_api_signatures(scope);
+        }
+        let owner = base.illegal_constructor_template(scope);
+        let derived = child.illegal_constructor_template(scope);
+        derived.inherit(owner);
+        let register = if published {
+            crate::register_published_web_api_constructor
+        } else {
+            register_web_api_constructor
+        };
+        register(scope, base, owner).unwrap();
+        register(scope, child, derived).unwrap();
+        let prototype = owner.prototype_template(scope);
+        Batch::initialize_prototype_template(scope, prototype);
+        Aliases::initialize_prototype_template(scope, prototype);
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let obj = derived
+            .instance_template(scope)
+            .new_instance(scope)
+            .unwrap();
+        child.initialize(scope, obj).unwrap();
+        let proto = owner
+            .get_function(scope)
+            .unwrap()
+            .get(scope, v8str(scope, "prototype").into())
+            .unwrap()
+            .to_object(scope)
+            .unwrap();
+        LateMembers::default().initialize(scope, proto).unwrap();
+        let global = context.global(scope);
+        global
+            .set(scope, v8str(scope, "obj").into(), obj.into())
+            .unwrap();
+        READ_IDS.set(0);
+        assert!(eval(
+            scope,
+            r#"
+          const regular = obj.regular;
+          const invalid = [Object.create(obj), new Proxy(obj, {}), {}];
+          obj.item = 0;
+          regular.call(obj) === undefined && obj.regularLate() === undefined &&
+          obj.item === 12 && obj.original() === 11 && obj[Symbol.iterator]() === 11 &&
+          invalid.every(o => {
+            try { regular.call(o); } catch (e) { return e instanceof TypeError; }
+            return false;
+          })
+        "#
+        ));
+        assert_eq!(READ_IDS.get() == 0, enabled && published);
+        for call in [
+            "obj.identify() === 'Sample'",
+            "obj.excluded() === undefined",
+            "obj.snapshotValue === true",
+        ] {
+            READ_IDS.set(0);
+            assert!(eval(scope, call));
+            assert_eq!(READ_IDS.get(), 1, "{call}");
+        }
+    }
+}
+
+#[test]
+fn only_a_matching_published_signature_closes_its_static_subtree() {
+    ensure_v8();
+    for (published, install) in [(false, true), (true, false), (true, true)] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        interfaces::CATALOG.install(scope, []).unwrap();
+        crate::enable_web_api_signatures(scope);
+        let base = interfaces::Base::DESCRIPTOR;
+        let owner = base.illegal_constructor_template(scope);
+        let register = if published {
+            crate::register_published_web_api_constructor
+        } else {
+            register_web_api_constructor
+        };
+        register(scope, base, owner).unwrap();
+        let unrelated = v8::ObjectTemplate::new(scope);
+        assert!(super::prototype_member_signature(scope, base, unrelated).is_none());
+        let prototype = owner.prototype_template(scope);
+        if install {
+            Batch::initialize_prototype_template(scope, prototype);
+        }
+        // Sample is a static child whose template has not been built yet.
+        let result = crate::register_web_api_interfaces(
+            scope,
+            [("NewRoot", None), ("Extension", Some("Sample"))],
+        );
+        if published && install {
+            assert!(result.is_err());
+            // No partial declarations from the rejected batch.
+            crate::register_web_api_interfaces(scope, [("NewRoot", Some("Other"))]).unwrap();
+        } else {
+            result.unwrap();
+            assert!(super::prototype_member_signature(scope, base, prototype).is_none());
+        }
     }
 }

@@ -123,6 +123,16 @@ impl WebApiInterfaceDescriptor {
         }
     }
 
+    /// Compare two static declarations in the same inheritance tree. This
+    /// requires the generated catalog, without consulting a realm or object.
+    pub fn is_or_inherits(self, base: Self) -> bool {
+        let Some((catalog, id)) = self.static_identity() else {
+            return false;
+        };
+        base.index_in(catalog)
+            .is_some_and(|base| catalog.implements(id, base))
+    }
+
     /// Register the full ancestry even in a realm without exposed constructors.
     /// Each edge is validated before following it; repeated metadata is cheap,
     /// and invalid cyclic native descriptors fail rather than looping forever.
