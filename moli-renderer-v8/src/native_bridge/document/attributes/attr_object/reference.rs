@@ -82,13 +82,24 @@ impl<'s> AttrReference<'s> {
         Self::from_node_target(scope, instance.target())
     }
 
+    // The nodeType getter only needs an initialized attribute. Do not
+    // convert the namespace and local name to Rust strings just to drop them.
+    pub(in crate::native_bridge) fn has_node_state(
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+    ) -> bool {
+        state::from_target(scope, object)
+            .and_then(|state| state.get(scope, v8str(scope, "localName").into()))
+            .is_some_and(|name| name.is_string())
+    }
+
     // The binding has already checked Node (or Attr). Only an actual Attr
     // owns the private state installed by AttrObjectDeclaration.
     pub(in crate::native_bridge) fn from_node_target(
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
-        let state = get_private_object(scope, object, ATTR_STATE_SLOT)?;
+        let state = state::from_target(scope, object)?;
         Some(Self {
             object,
             state,

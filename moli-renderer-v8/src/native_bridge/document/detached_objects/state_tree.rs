@@ -4,10 +4,7 @@ use crate::{
     dom::native::{DomHost, DomMutationEffects},
     dom_parser::{paired_foreign_node, set_paired_foreign_node},
     native_bridge::node::node_backing_object,
-    util::{
-        context_host_ptr_from_global_bridge, get_private_object, get_private_value,
-        set_private_value,
-    },
+    util::{context_host_ptr_from_global_bridge, get_private_object, set_private_value},
 };
 use moli_v8_util::CachedPrivateSlot;
 use smallvec::SmallVec;
@@ -262,13 +259,24 @@ pub(in crate::native_bridge::document) fn detached_replace_children_array<'s>(
     );
 }
 
+// Live receivers also probe this slot when resolving borrowed Element
+// methods. Cache only the isolate's key. Adoption can change the value.
+struct DetachedNativeHandle;
+
+impl CachedPrivateSlot for DetachedNativeHandle {
+    const NAME: &'static str = DETACHED_NATIVE_HANDLE_SLOT;
+}
+
 pub(crate) fn detached_native_handle_for_runtime<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     node: v8::Local<'s, v8::Object>,
 ) -> Option<DomHandle> {
     let node = node_backing_object(node)?;
-    let value = get_private_value(scope, node, DETACHED_NATIVE_HANDLE_SLOT)?;
+    // Only these factories set the key, always through the same marker.
+    // Until the first detached wrapper there is no value to query in V8.
+    let key = DetachedNativeHandle::cached_key(scope)?;
+    let value = node.get_private(scope, key)?;
     let big = v8::Local::<v8::BigInt>::try_from(value).ok()?;
     let (index, lossless) = big.u64_value();
     if !lossless {
@@ -461,7 +469,7 @@ pub(crate) fn detached_native_object_for_handle<'s>(
     };
     let backing = node_backing_object(object)?;
     let value = v8::BigInt::new_from_u64(scope, handle.index() as u64);
-    set_private_value(scope, backing, DETACHED_NATIVE_HANDLE_SLOT, value.into());
+    DetachedNativeHandle::set(scope, backing, value.into());
     Some(object)
 }
 
@@ -644,7 +652,7 @@ pub(in crate::native_bridge) fn define_detached_native_handle(
         return;
     };
     let value = v8::BigInt::new_from_u64(scope, handle.index() as u64);
-    set_private_value(scope, backing, DETACHED_NATIVE_HANDLE_SLOT, value.into());
+    DetachedNativeHandle::set(scope, backing, value.into());
     pair_detached_native_handle_with_wrapper(scope, node, handle);
 }
 

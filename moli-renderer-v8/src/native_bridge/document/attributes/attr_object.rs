@@ -31,7 +31,6 @@ pub(in crate::native_bridge) fn is_attr_node_value(
     let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
         return false;
     };
-    let object = v8::Global::new(scope, object);
     let object = v8::Local::new(scope, object);
     attr_state_object(scope, object).is_some()
 }

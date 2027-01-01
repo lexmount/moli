@@ -7,19 +7,22 @@ pub(super) fn node_node_type_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "nodeType") else {
+    let target = args.this();
+    // The binding checked Node. A tree wrapper has a reflector, whereas
+    // an Attr is identified by its own private state.
+    if target.internal_field_count() == 1
+        && crate::native_bridge::document::AttrReference::has_node_state(scope, target)
+    {
+        rv.set_int32(2);
+        return;
+    }
+    let Ok((host, handle)) = node_runtime_and_handle_from_target_or_detached(scope, target) else {
+        throw_incompatible_method_receiver(scope, "Node", "nodeType");
         return;
     };
-    let kind = match node {
-        NativeNodeReference::Attr(_) => 2,
-        NativeNodeReference::Tree { node, .. } => {
-            let Some(node) = unsafe { &*node.runtime_ptr }.dom_host().node(node.handle) else {
-                return;
-            };
-            node.node_type() as i32
-        }
-    };
-    rv.set_int32(kind);
+    if let Some(node) = unsafe { &*host }.dom_host().node(handle) {
+        rv.set_int32(node.node_type() as i32);
+    }
 }
 
 pub(super) fn node_node_name_getter_function<'s>(
