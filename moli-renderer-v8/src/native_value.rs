@@ -180,10 +180,12 @@ impl NativeValue {
         instance: WebApiInstance<'s>,
         read: impl FnOnce(&Self) -> Option<R>,
     ) -> Option<R> {
+        // Both factories commit the payload with its own descriptor.
+        // The binding checks the current ID and hides any earlier payload
+        // after refinement, including from a previously resolved instance.
         instance.with_native_payload(scope, |value: &Self| {
-            (value.interface().name() == instance.ty().name())
-                .then(|| read(value))
-                .flatten()
+            debug_assert_eq!(value.interface().name(), instance.ty().name());
+            read(value)
         })?
     }
 }
