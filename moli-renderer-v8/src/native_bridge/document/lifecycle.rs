@@ -248,7 +248,7 @@ fn apply_document_stream_operation(
                 if !runtime.has_active_parser_write_insertion_point()
                     && !runtime.document_write_stream_is_open()
                 {
-                    if runtime.ignores_destructive_writes(document) {
+                    if runtime.has_ignore_destructive_writes_counter(document) {
                         return;
                     }
                     PageScriptHost::prepare_root_document_replacement(scope, runtime_ptr);
