@@ -577,6 +577,54 @@ pub enum ScriptNetworkOutputItem {
 }
 
 impl ScriptNetworkOutputItem {
+    /// Release uploads from the page report after forwarding a full observation
+    /// to the inspector. Redirects can retain earlier uploads even on a final GET.
+    #[doc(hidden)]
+    pub fn discard_report_uploads(&mut self) {
+        fn has_upload(hop: &NavigationRedirect) -> bool {
+            hop.dispatched_request
+                .as_ref()
+                .is_some_and(|request| request.body.is_some())
+        }
+
+        fn clear_redirect(hop: &mut NavigationRedirect) {
+            if let Some(request) = &mut hop.dispatched_request
+                && request.body.is_some()
+            {
+                Arc::make_mut(request).body = None;
+            }
+        }
+
+        match self {
+            Self::SubresourceNetworkRecord(record) => {
+                // Keep sharing the common bodyless record with the observation.
+                if record.request_body().is_none()
+                    && !matches!(record.outcome(), SubresourceNetworkOutcome::Success { redirect_chain, .. }
+                        if redirect_chain.iter().any(has_upload))
+                {
+                    return;
+                }
+                let inner = Arc::make_mut(&mut record.inner);
+                inner.request.body = None;
+                if let SubresourceNetworkOutcome::Success { redirect_chain, .. } =
+                    &mut inner.outcome
+                {
+                    redirect_chain.iter_mut().for_each(clear_redirect);
+                }
+            }
+            Self::SubresourceRequestStarted(request) | Self::SubresourceRequestUpdated(request) => {
+                request.request.body = None;
+                if let Some(hop) = &mut request.redirect {
+                    clear_redirect(hop);
+                }
+            }
+            Self::SubresourceResponseStarted(response) => {
+                response.redirect_chain.iter_mut().for_each(clear_redirect);
+            }
+            _ => {}
+        }
+    }
+
     /// Only the optional diagnostic capture may move out of a queued network
     /// observation. Preserve the request, terminal result and streaming flags.
     #[doc(hidden)]
@@ -4382,6 +4430,69 @@ mod tests {
         assert_eq!(response.network_request_extra_info(), Some(&extra));
         let restored: NavigationResponse = response.into();
         assert_eq!(restored.network_request_extra_info(), Some(&extra));
+    }
+
+    #[test]
+    fn report_releases_staged_and_redirect_uploads_without_changing_protocol_snapshots() {
+        let handle = SubresourceNetworkRequestHandle::new(42);
+        let bytes = bytes::Bytes::from(vec![1, 2, 3]);
+        let mut hop =
+            NavigationResponse::from_text_body(test_url("/first"), 307, vec![], String::new())
+                .head()
+                .into_redirect(
+                    test_url("/upload"),
+                    moli_fetch::RedirectSource::Network,
+                    true,
+                );
+        hop.dispatched_request = Some(Arc::new(moli_fetch::DispatchedRequest {
+            method: "POST".into(),
+            headers: vec![],
+            load_metadata: None,
+            body: Some(bytes.clone().into()),
+        }));
+        let request = SubresourceRequestSnapshot::new(
+            handle,
+            None,
+            test_url("/"),
+            test_url("/upload"),
+            "POST".into(),
+            Default::default(),
+            Some(bytes.clone().into()),
+            SubresourceResourceType::Fetch,
+            SubresourceRequestInitiatorType::Script,
+            None,
+        )
+        .with_redirect(Some(hop.clone()));
+        let mut items = [
+            ScriptNetworkOutputItem::SubresourceRequestStarted(Box::new(request.clone())),
+            ScriptNetworkOutputItem::SubresourceRequestUpdated(Box::new(request)),
+            ScriptNetworkOutputItem::SubresourceResponseStarted(Box::new(
+                SubresourceResponseStarted::new(
+                    handle,
+                    vec![hop],
+                    test_url("/upload"),
+                    200,
+                    vec![],
+                    vec![],
+                ),
+            )),
+        ];
+        let observations = items.clone();
+        for item in &mut items {
+            item.discard_report_uploads();
+        }
+        assert!(!bytes.is_unique());
+        drop(observations);
+        assert!(bytes.is_unique());
+        let ScriptNetworkOutputItem::SubresourceResponseStarted(response) = &items[2] else {
+            unreachable!()
+        };
+        let dispatched = response.redirect_chain()[0]
+            .dispatched_request
+            .as_ref()
+            .unwrap();
+        assert_eq!(dispatched.method, "POST");
+        assert!(dispatched.body.is_none());
     }
 
     #[test]

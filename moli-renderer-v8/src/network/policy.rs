@@ -175,6 +175,23 @@ impl NetworkEventSubscription {
             .store(bytes, Ordering::Relaxed);
     }
 
+    pub(crate) fn stage_network_observation(
+        &self,
+        report: &mut moli_page_types::ScriptNetworkOutputItem,
+    ) -> (
+        moli_page_types::ScriptNetworkOutputItem,
+        Option<super::PendingBody>,
+    ) {
+        let body = self.stage_response_body(report);
+        let observation = report.clone();
+        // The inspector owns upload retention for Network.getRequestPostData.
+        // Standalone Browser reports have no inspector and keep their uploads.
+        if self.inspector.pending.get().is_some() {
+            report.discard_report_uploads();
+        }
+        (observation, body)
+    }
+
     pub(crate) fn stage_response_body(
         &self,
         item: &mut moli_page_types::ScriptNetworkOutputItem,
