@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum::extract::ws::WebSocket;
+use axum_tws::WebSocket;
 use moli_core::{page::RendererDocumentLifecycleMilestone, runtime::NavigationRuntimeConfig};
 use moli_protocol::{
     CdpInitialStoragePartition, DevToolsDocumentResidenceIdentity,

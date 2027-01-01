@@ -1,11 +1,9 @@
 use axum::{
-    extract::{
-        Path, State,
-        ws::{WebSocket, WebSocketUpgrade},
-    },
+    extract::{Path, State},
     http::{StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
+use axum_tws::{WebSocket, WebSocketUpgrade};
 use moli_protocol::{DevToolsTargetInfo, DevToolsTargetKind, version};
 use percent_encoding::percent_decode_str;
 use serde_json::json;
@@ -14,6 +12,7 @@ use super::{
     AppState, DEFAULT_TARGET_URL, SharedAppState,
     cdp_owner::SharedCdpOwnerRegistry,
     cdp_socket::{CdpFrontendSocketKind, run_cdp_frontend_socket},
+    websocket,
 };
 
 pub(super) async fn json_version(State(state): State<SharedAppState>) -> impl IntoResponse {
@@ -239,7 +238,7 @@ pub(super) async fn ws_browser_upgrade_handler(
 ) -> Response {
     let owner_registry = state.cdp_owner_registry.clone();
     let control = state.control.clone();
-    ws.on_upgrade(move |socket| {
+    websocket::configure(ws).on_upgrade(move |socket| {
         run_shared_frontend_socket(
             socket,
             owner_registry,
@@ -282,7 +281,7 @@ fn target_ws_upgrade_response(
     endpoint: crate::cdp_frontend::CdpFrontendEndpoint,
     control: super::BrowserInstanceControl,
 ) -> Response {
-    ws.on_upgrade(move |socket| async move {
+    websocket::configure(ws).on_upgrade(move |socket| async move {
         run_cdp_frontend_socket(
             socket,
             endpoint,

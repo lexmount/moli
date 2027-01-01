@@ -1,6 +1,29 @@
 use super::*;
 
 #[tokio::test]
+async fn websocket_bidi_accepts_binary_json_and_acknowledges_peer_close() {
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut socket, _) = connect_async(format!("ws://{addr}/session")).await.unwrap();
+    let command = json!({"id": 1, "method": "session.status", "params": {}});
+    socket
+        .send(WsMessage::Binary(
+            serde_json::to_vec(&command).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+    let response = recv_ws_json(&mut socket).await;
+    assert_eq!(response["id"], 1);
+    assert_eq!(response["type"], "success");
+
+    socket.close(None).await.unwrap();
+    let reply = timeout(Duration::from_secs(2), socket.next())
+        .await
+        .unwrap();
+    assert!(matches!(reply, Some(Ok(WsMessage::Close(_)))), "{reply:?}");
+    server.abort();
+}
+
+#[tokio::test]
 async fn websocket_bidi_session_route_handles_static_session_commands() {
     let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
     let (mut socket, _) = connect_async(format!("ws://{cdp_addr}/session"))
@@ -94,10 +117,17 @@ async fn websocket_bidi_session_new_reports_route_url_and_end_closes_socket() {
     let closed = timeout(Duration::from_secs(1), socket.next())
         .await
         .expect("BiDi socket should close after session.end");
-    assert!(matches!(
-        closed,
-        Some(Ok(WsMessage::Close(_))) | None | Some(Err(_))
-    ));
+    assert!(
+        matches!(closed, Some(Ok(WsMessage::Close(_)))),
+        "{closed:?}"
+    );
+    // Withhold the client's queued close reply. The server must release the
+    // connection without waiting for a second read from this client.
+    let mut byte = [0];
+    let eof = timeout(Duration::from_secs(2), socket.get_mut().read(&mut byte))
+        .await
+        .expect("BiDi transport released after session.end");
+    assert_eq!(eof.unwrap(), 0);
 
     protocol_server.abort();
 }
