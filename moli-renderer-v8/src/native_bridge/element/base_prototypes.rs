@@ -29,7 +29,7 @@ pub(in crate::native_bridge) const BODY_LEGACY_PROTOTYPE_ACCESSORS: &[&str] = &[
 ];
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element)]
+#[webapi(interface = web_api_interfaces::Element, signature)]
 pub(super) struct ElementPrototypeReflectionDeclaration {
     #[webapi(
         accessor_property = "elementTiming",
@@ -180,7 +180,7 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element)]
+#[webapi(interface = web_api_interfaces::Element, signature)]
 pub(super) struct ElementPrototypeQueryAndAttributeMethodsDeclaration {
     #[webapi(
         accessor_property = "onsearch",
@@ -286,7 +286,7 @@ pub(super) struct ElementPrototypeQueryAndAttributeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element, enumerable)]
+#[webapi(interface = web_api_interfaces::Element, enumerable, signature)]
 pub(super) struct ExtendedElementPrototypeMethodsDeclaration {
     #[webapi(
         accessor_property = "onbeforecopy",
@@ -343,7 +343,7 @@ pub(super) struct ExtendedElementPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element)]
+#[webapi(interface = web_api_interfaces::Element, signature)]
 pub(super) struct ElementGeometryPrototypeDeclaration {
     #[webapi(
         accessor_property = "currentCSSZoom",
@@ -439,7 +439,7 @@ pub(super) struct HtmlElementGeometryPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element, enumerable)]
+#[webapi(interface = web_api_interfaces::Element, enumerable, signature)]
 pub(super) struct ElementAriaStringReflectionDeclaration {
     #[webapi(
         accessor_property,
@@ -752,7 +752,7 @@ pub(super) struct ElementAriaStringReflectionDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element, enumerable)]
+#[webapi(interface = web_api_interfaces::Element, enumerable, signature)]
 pub(super) struct ElementAriaElementReflectionDeclaration {
     #[webapi(
         accessor_property = "ariaActiveDescendantElement",
@@ -824,7 +824,7 @@ pub(super) struct DocumentCustomElementRegistryPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element)]
+#[webapi(interface = web_api_interfaces::Element, signature)]
 pub(super) struct ElementStylePrototypeDeclaration {
     #[webapi(
         accessor_property,

@@ -180,6 +180,7 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::CSSUnitValue::DESCRIPTOR, true),
             (api::DOMMatrix::DESCRIPTOR, true),
             (api::DOMMatrixReadOnly::DESCRIPTOR, true),
+            (api::Element::DESCRIPTOR, true),
             (api::DOMQuad::DESCRIPTOR, true),
             (api::Document::DESCRIPTOR, true),
             (api::ShadowRoot::DESCRIPTOR, true),
@@ -841,6 +842,39 @@ fn webrtc_declarations_validate_foreign_receivers_before_converting_arguments() 
         realm.RTCPeerConnection.prototype.close.call(pc);
       }
     })()"#).unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_element_reflection_survives_adoption_and_public_prototype_changes() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const doc = new other.DOMParser().parseFromString('<form><select id="sel"></select></form>', 'text/html');
+        const id = Object.getOwnPropertyDescriptor(realm.Element.prototype, 'id');
+        const {getAttribute, setAttribute, hasAttribute, querySelector} = realm.Element.prototype;
+        for (const el of [
+            other.document.createElement('input'), doc.querySelector('select'),
+            doc.querySelector('form').cloneNode(true), doc.createElementNS('http://www.w3.org/2000/svg', 'g'),
+            doc.createElementNS('http://www.w3.org/1998/Math/MathML', 'mi'),
+            doc.createElementNS('urn:elements', 'root')]) {
+          for (const member of [id.get, id.set, getAttribute, setAttribute, hasAttribute, querySelector])
+            check(realm, el, member);
+          id.set.call(el, 'first');
+          assert(getAttribute.call(el, 'id') === 'first', 'reflection');
+          realm.document.adoptNode(el);
+          Object.setPrototypeOf(el, null);
+          setAttribute.call(el, 'id', 'second');
+          assert(id.get.call(el) === 'second' && hasAttribute.call(el, 'id'), 'adopted element');
+          assert(querySelector.call(el, '.none') === null, 'query');
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
     finish_receiver_checks(&mut vm);
 }
 
