@@ -306,3 +306,25 @@ fn detached_document_moves_deep_live_subtree_without_snapshot_recursion() {
         assert_eq!(result, "true|true|true|true");
     });
 }
+
+#[test]
+fn adoption_keeps_wrapped_descendants_and_attributes_alive() {
+    let mut vm = new_parsed_test_vm("https://dom.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = document.implementation.createHTMLDocument('');
+  const host = source.body.appendChild(source.createElement('main'));
+  host.innerHTML = '<i title="kept">value</i>';
+  const child = host.firstChild;
+  const attr = child.getAttributeNode('title');
+  const adopted = document.adoptNode(host);
+  return [adopted === host, adopted.firstChild === child, child.ownerDocument === document,
+          child.getAttributeNode('title') === attr, attr.ownerDocument === document].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true|true|true");
+}
