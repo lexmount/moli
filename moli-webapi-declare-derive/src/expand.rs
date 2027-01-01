@@ -133,7 +133,7 @@ pub(crate) fn expand_webapi_function_template(
             if attrs.signature || matches!(constructor, Some(ConstructorAttr::Callback(_))) =>
         {
             quote! {
-                ::moli_webapi_declare::register_web_api_constructor(scope, <#interface>::DESCRIPTOR, template)
+                ::moli_webapi_declare::register_web_api_constructor(scope, <#interface>::DESCRIPTOR, __webapi_constructor_contract(template))
                     .expect("register Web API constructor template");
             }
         }
@@ -280,6 +280,44 @@ pub(crate) fn expand_webapi_function_template(
     } else {
         quote!(::std::option::Option::<::moli_webapi_declare::__private::MemberSignature<'s>>::None)
     };
+    // Install the contract before prototype members capture their adapters.
+    // Standalone declarations can expose a provisional receiver and default
+    // to the guarded callback. An owning allocator can supply its contract.
+    let template =
+        quote!(::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::FunctionTemplate>);
+    let scope = quote!(&mut ::moli_webapi_declare::v8::PinScope<'s, '_, ()>);
+    let build_template = quote! {
+        let _ = Self::__webapi_mark_declaration_fields_used;
+        let template = ::moli_webapi_declare::v8::FunctionTemplate::builder(#constructor_callback)
+            .length(#constructor_length)
+            .build(scope);
+        template.set_class_name(::moli_webapi_declare::__private::v8str(scope, #template_name));
+        Self::initialize_template(scope, template);
+        #register_constructor
+        let prototype = template.prototype_template(scope);
+        Self::initialize_prototype_template(scope, prototype);
+        template
+    };
+    let build = if register_constructor.is_empty() {
+        quote! {
+            pub fn build<'s>(scope: #scope) -> #template {
+                #build_template
+            }
+        }
+    } else {
+        quote! {
+            pub fn build<'s>(scope: #scope) -> #template {
+                Self::build_with_constructor(scope, ::moli_webapi_declare::WebApiConstructor::Callback)
+            }
+
+            pub fn build_with_constructor<'s>(
+                scope: #scope,
+                __webapi_constructor_contract: fn(#template) -> ::moli_webapi_declare::WebApiConstructor<'s>,
+            ) -> #template {
+                #build_template
+            }
+        }
+    };
     Ok(quote! {
         impl #impl_generics #struct_name #ty_generics #where_clause {
             #(#callback_mappings)*
@@ -288,20 +326,7 @@ pub(crate) fn expand_webapi_function_template(
                 #(#declaration_field_reads)*
             }
 
-            pub fn build<'s>(
-                scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_, ()>,
-            ) -> ::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::FunctionTemplate> {
-                let _ = Self::__webapi_mark_declaration_fields_used;
-                let template = ::moli_webapi_declare::v8::FunctionTemplate::builder(#constructor_callback)
-                    .length(#constructor_length)
-                    .build(scope);
-                template.set_class_name(::moli_webapi_declare::__private::v8str(scope, #template_name));
-                Self::initialize_template(scope, template);
-                #register_constructor
-                let prototype = template.prototype_template(scope);
-                Self::initialize_prototype_template(scope, prototype);
-                template
-            }
+            #build
 
             pub fn initialize_template<'s>(
                 scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_, ()>,

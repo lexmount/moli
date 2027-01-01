@@ -7,8 +7,10 @@ use super::metadata::{
     ExposedInterfaceMetadata, ExposedInterfaceMetadataTable, GlobalInstallation, InterfaceId,
     TemplateBuildProfile,
 };
-use crate::context_bootstrap::build_profiled_exposed_interface_template;
 use crate::context_bootstrap::specs::ConstructorSpec;
+use crate::context_bootstrap::{
+    TemplateBuilder, build_profiled_exposed_interface_template, template_override,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TemplateBuildReason {
@@ -24,6 +26,7 @@ enum IsolateTemplateState {
 }
 
 struct ExposedInterfaceTemplateEntry {
+    builder: TemplateBuilder,
     state: RefCell<IsolateTemplateState>,
     build_attempt_count: Cell<usize>,
     build_count: Cell<usize>,
@@ -33,8 +36,9 @@ struct ExposedInterfaceTemplateEntry {
 }
 
 impl ExposedInterfaceTemplateEntry {
-    fn new() -> Self {
+    fn new(builder: TemplateBuilder) -> Self {
         Self {
+            builder,
             state: RefCell::new(IsolateTemplateState::Uninitialized),
             build_attempt_count: Cell::new(0),
             build_count: Cell::new(0),
@@ -61,9 +65,34 @@ impl ExposedInterfaceTemplateRegistry {
         let metadata = ExposedInterfaceMetadataTable::from_constructor_specs(specs)?;
         crate::web_api_interfaces::CATALOG
             .install(scope, specs.iter().map(|spec| spec.interface))?;
-        let templates = (0..metadata.len())
-            .map(|_| ExposedInterfaceTemplateEntry::new())
-            .collect();
+        let mut templates = specs
+            .iter()
+            .map(|spec| {
+                let builder = template_override(*spec, profile)
+                    .map_or(TemplateBuilder::Native, TemplateBuilder::Override);
+                ExposedInterfaceTemplateEntry::new(builder)
+            })
+            .collect::<Vec<_>>();
+        // Record callback ancestors before materializing any template.
+        // Mixed parents retain initialization checks on inherited members
+        // even when a callback child is loaded much later.
+        for member in metadata.entries() {
+            if !matches!(
+                templates[member.id.index()].builder,
+                TemplateBuilder::Override(_)
+            ) {
+                continue;
+            }
+            let mut parent = member.parent;
+            while let Some(id) = parent {
+                let entry = &mut templates[id.index()];
+                if !matches!(entry.builder, TemplateBuilder::Native) {
+                    break;
+                }
+                entry.builder = TemplateBuilder::Mixed;
+                parent = metadata.entries()[id.index()].parent;
+            }
+        }
         let registry = Rc::new(Self {
             metadata,
             specs,
@@ -229,7 +258,12 @@ impl ExposedInterfaceTemplateRegistry {
                 metadata.name
             ));
         }
-        let template = build_profiled_exposed_interface_template(scope, spec, self.profile)?;
+        let template = build_profiled_exposed_interface_template(
+            scope,
+            spec,
+            self.profile,
+            self.templates[id.index()].builder,
+        )?;
         if let Some(parent) = parent {
             if metadata.name == "Window" {
                 parent.prototype_template(scope).set_immutable_proto();

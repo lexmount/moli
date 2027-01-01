@@ -217,7 +217,12 @@ pub(super) fn member_signature<'s>(
     if !matches(owner) {
         return None;
     }
-    let published = constructors.published;
+    // Registration order must not affect the decision for mixed trees.
+    let published = constructors.published
+        && constructors
+            .descendants
+            .iter()
+            .all(|&child| registry.constructors[child].published);
     let signature = v8::Signature::new(scope, owner);
     if published {
         // The direct adapter cannot be revoked after V8 installs it. Freeze
@@ -645,45 +650,44 @@ pub fn register_web_api_type_field(
     Ok(())
 }
 
-/// Reserve field zero before publishing a Web IDL constructor. The existing
-/// interface ID indexes its template, so a read never scans all interfaces.
-pub fn register_web_api_constructor(
-    scope: &mut v8::PinScope<'_, '_, ()>,
-    interface: WebApiInterfaceDescriptor,
-    template: v8::Local<'_, v8::FunctionTemplate>,
-) -> Result<(), BindError> {
-    register_constructor(scope, interface, template, false)
+/// The construction contract travels with the template. A plain V8 callback
+/// can run script with its uninitialized receiver, even on an exception path.
+/// Only a native initializer that owns construction until publication may
+/// supply the stronger contract. This is independent of signature enablement.
+#[derive(Clone, Copy)]
+pub enum WebApiConstructor<'s> {
+    /// Wait for the type field to be committed after a successful callback.
+    Callback(v8::Local<'s, v8::FunctionTemplate>),
+    /// The host controls all allocations, including aliases and factory
+    /// results. It must never expose a provisional receiver, even on failure.
+    Initialized(v8::Local<'s, v8::FunctionTemplate>),
 }
 
-/// Register an owner whose entire native hierarchy publishes only initialized
-/// receivers. This includes subsequently installed static descendants and objects
-/// returned or retained when construction fails. Never opt in a constructor
-/// that can expose its provisional receiver to script. Use
-/// [`register_web_api_constructor`] when the host cannot guarantee this.
-///
-/// Only plain signed callbacks use this guarantee. Raw callbacks, resolved
-/// receivers and members installed without a matching signature still check
-/// the object's native identity. Register dynamic subtypes before installing
-/// members so the installer can choose the checked adapter. A published
-/// signature closes the static subtree to new dynamic registrations.
-pub fn register_published_web_api_constructor(
-    scope: &mut v8::PinScope<'_, '_, ()>,
-    interface: WebApiInterfaceDescriptor,
-    template: v8::Local<'_, v8::FunctionTemplate>,
-) -> Result<(), BindError> {
-    register_constructor(scope, interface, template, true)
-}
-
-fn register_constructor(
-    scope: &mut v8::PinScope<'_, '_, ()>,
-    interface: WebApiInterfaceDescriptor,
-    template: v8::Local<'_, v8::FunctionTemplate>,
-    published: bool,
-) -> Result<(), BindError> {
-    let instance = template.instance_template(scope);
-    if instance.internal_field_count() == 0 {
-        assert!(instance.set_internal_field_count(1));
+impl<'s> From<v8::Local<'s, v8::FunctionTemplate>> for WebApiConstructor<'s> {
+    fn from(template: v8::Local<'s, v8::FunctionTemplate>) -> Self {
+        Self::Callback(template)
     }
+}
+
+impl<'s> WebApiConstructor<'s> {
+    pub fn template(self) -> v8::Local<'s, v8::FunctionTemplate> {
+        match self {
+            Self::Callback(template) | Self::Initialized(template) => template,
+        }
+    }
+}
+
+/// Register the owner before installing any members. Existing registrations
+/// are idempotent. A template registered by a callback adapter can never be
+/// promoted by another installer after the fact.
+pub fn register_web_api_constructor<'s>(
+    scope: &mut v8::PinScope<'_, '_, ()>,
+    interface: WebApiInterfaceDescriptor,
+    constructor: impl Into<WebApiConstructor<'s>>,
+) -> Result<(), BindError> {
+    let constructor = constructor.into();
+    let template = constructor.template();
+    let published = matches!(constructor, WebApiConstructor::Initialized(_));
     interface.register(scope)?;
     let registry = registry(scope);
     let mut registry = registry.borrow_mut();
@@ -692,14 +696,35 @@ fn register_constructor(
     registry
         .constructors
         .resize_with(size, ConstructorTemplates::default);
-    let owner = &mut registry.constructors[id];
-    let exact = &mut owner.exact;
-    if exact.iter().any(|registered| *registered == template) {
+    if registry.constructors[id]
+        .exact
+        .iter()
+        .any(|registered| *registered == template)
+    {
         return Ok(());
     }
-    if exact.is_empty() {
-        owner.published = published;
+    // A parent can be materialized before its static children. Once its
+    // direct adapter is installed, it cannot be replaced. Refuse a later
+    // provisional receiver before changing its layout or the registry.
+    if !published {
+        let mut current = Some(id);
+        while let Some(base) = current {
+            if registry.constructors[base].sealed.get() {
+                return Err(BindError::new(format!(
+                    "cannot expose an uninitialized `{}` below a published receiver signature",
+                    interface.name()
+                )));
+            }
+            current = registry.types.entry(base).and_then(|entry| entry.parent);
+        }
     }
+    let instance = template.instance_template(scope);
+    if instance.internal_field_count() == 0 {
+        assert!(instance.set_internal_field_count(1));
+    }
+    let owner = &mut registry.constructors[id];
+    let exact = &mut owner.exact;
+    owner.published = published && (exact.is_empty() || owner.published);
     exact.push(v8::Global::new(scope, template));
     // Multiple realms can install different templates for the same interface.
     // Each base needs the interface in its index only once.

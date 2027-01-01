@@ -63,8 +63,11 @@ pub(in crate::context_bootstrap) fn build_abstract_range_template<'s>(
 
 pub(in crate::context_bootstrap) fn build_range_constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
+    constructor: fn(
+        v8::Local<'s, v8::FunctionTemplate>,
+    ) -> moli_webapi_declare::WebApiConstructor<'s>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let template = RangeConstructorTemplateDeclaration::build(scope);
+    let template = RangeConstructorTemplateDeclaration::build_with_constructor(scope, constructor);
     let instance = template.instance_template(scope);
     let _ = instance.set_internal_field_count(RANGE_WRAPPER_INTERNAL_FIELD_COUNT);
     template
@@ -72,6 +75,9 @@ pub(in crate::context_bootstrap) fn build_range_constructor_template<'s>(
 
 pub(in crate::context_bootstrap) fn build_static_range_constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
+    constructor: fn(
+        v8::Local<'s, v8::FunctionTemplate>,
+    ) -> moli_webapi_declare::WebApiConstructor<'s>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    StaticRangeConstructorTemplateDeclaration::build(scope)
+    StaticRangeConstructorTemplateDeclaration::build_with_constructor(scope, constructor)
 }

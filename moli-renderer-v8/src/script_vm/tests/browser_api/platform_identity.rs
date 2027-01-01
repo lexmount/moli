@@ -145,12 +145,34 @@ fn document_type_conversion_ignores_public_constructor_and_prototype_forgery() {
 }
 
 #[test]
+fn an_installed_receiver_cannot_be_rebranded_by_a_late_extension() {
+    let mut vm = new_storage_test_vm("https://closed-interface.test/");
+    vm.eval("globalThis.existingBlob = new Blob(['x'])")
+        .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let rejected =
+            moli_webapi_declare::register_web_api_interfaces(scope, [("LateBlob", Some("Blob"))]);
+        assert!(rejected.is_err());
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "existingBlob");
+        let object =
+            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        let instance = crate::web_api_interfaces::Blob::DESCRIPTOR
+            .resolve_instance(scope, object)
+            .unwrap();
+        assert_eq!(instance.ty().name(), "Blob");
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(vm.eval("structuredClone(existingBlob).size").unwrap(), "1");
+}
+
+#[test]
 fn platform_subtypes_do_not_implicitly_inherit_clone_or_transfer_codecs() {
     let mut vm = new_storage_page_task_executor_test_vm("https://primary-interface-codecs.test/");
-    vm.eval(
-        "globalThis.futureBlob = new Blob(['x']); globalThis.futureStream = new WritableStream();",
-    )
-    .expect("create native base payloads");
+    // Model an embedder that extends the catalog before the first native
+    // signatures are installed. This keeps the two families open. Refine
+    // the objects only after their base constructors have completed.
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
         moli_webapi_declare::register_web_api_interfaces(
             scope,
@@ -159,6 +181,14 @@ fn platform_subtypes_do_not_implicitly_inherit_clone_or_transfer_codecs() {
                 ("FutureWritableStream", Some("WritableStream")),
             ],
         )?;
+        Ok(())
+    })
+    .expect("declare dynamic subinterfaces before materializing their bases");
+    vm.eval(
+        "globalThis.futureBlob = new Blob(['x']); globalThis.futureStream = new WritableStream();",
+    )
+    .expect("create native base payloads");
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _host_ptr| {
         let global = scope.get_current_context().global(scope);
         for (key, interface) in [
             ("futureBlob", "FutureBlob"),

@@ -191,14 +191,20 @@ struct OfflineAudioContextPrototypeDeclaration {
 
 pub(in crate::context_bootstrap) fn build_audio_context_constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
+    constructor: fn(
+        v8::Local<'s, v8::FunctionTemplate>,
+    ) -> moli_webapi_declare::WebApiConstructor<'s>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    AudioContextTemplateDeclaration::build(scope)
+    AudioContextTemplateDeclaration::build_with_constructor(scope, constructor)
 }
 
 pub(in crate::context_bootstrap) fn build_audio_worklet_node_constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
+    constructor: fn(
+        v8::Local<'s, v8::FunctionTemplate>,
+    ) -> moli_webapi_declare::WebApiConstructor<'s>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    AudioWorkletNodeTemplateDeclaration::build(scope)
+    AudioWorkletNodeTemplateDeclaration::build_with_constructor(scope, constructor)
 }
 
 pub(in crate::context_bootstrap) fn install_web_audio_template_bindings<'s>(
