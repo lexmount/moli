@@ -1,9 +1,8 @@
-use super::helpers::{attribute_node_for_index, named_node_map_attribute_names};
 use super::*;
 use crate::util::{get_private_value, set_private_value};
 
 const NAMED_NODE_MAP_CACHE_SLOT: &str = "__moliNamedNodeMapCache";
-pub(super) const NAMED_NODE_MAP_ELEMENT_SLOT: &str = "__moliNamedNodeMapElement";
+pub(super) const OWNER_ELEMENT_FIELD: usize = 1;
 
 fn live_named_node_map_cache<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -31,7 +30,6 @@ pub(crate) fn live_named_node_map_wrapper<'s>(
     let element = crate::native_bridge::document::canonical_detached_node_object(scope, element)
         .expect("validated attributes receiver must have a backing");
     if let Some(wrapper) = live_named_node_map_cache(scope, element) {
-        refresh_named_node_map_wrapper(scope, wrapper, element);
         return wrapper;
     }
     // The first access can be a borrowed getter. Allocate the cached map
@@ -43,26 +41,11 @@ pub(crate) fn live_named_node_map_wrapper<'s>(
     let wrapper = web_api_interfaces::NamedNodeMap::DESCRIPTOR
         .new_instance(scope)
         .expect("failed to instantiate NamedNodeMap wrapper");
+    // Named and indexed getters resolve attributes from the owner on demand.
     assert!(
-        wrapper.set_internal_field(1, element.into()),
+        wrapper.set_internal_field(OWNER_ELEMENT_FIELD, element.into()),
         "NamedNodeMap wrapper must expose its owner element field"
     );
-    refresh_named_node_map_wrapper(scope, wrapper, element);
     set_live_named_node_map_cache(scope, element, wrapper);
     wrapper
-}
-
-fn refresh_named_node_map_wrapper<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    wrapper: v8::Local<'s, v8::Object>,
-    element: v8::Local<'s, v8::Object>,
-) {
-    set_private_value(scope, wrapper, NAMED_NODE_MAP_ELEMENT_SLOT, element.into());
-    let names = named_node_map_attribute_names(scope, element);
-    for index in 0..names.len() {
-        let Some(attr) = attribute_node_for_index(scope, element, index) else {
-            continue;
-        };
-        let _ = wrapper.set_index(scope, index as u32, attr);
-    }
 }

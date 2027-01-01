@@ -1,24 +1,21 @@
 use super::super::attribute_node::{
     attr_metadata_from_native_attribute, native_attr_object_from_snapshot,
 };
-use super::cache::NAMED_NODE_MAP_ELEMENT_SLOT;
+use super::cache::OWNER_ELEMENT_FIELD;
 use super::*;
 use crate::dom::native::Node;
 use crate::native_bridge::document::{
     DetachedNativeAttributeSnapshot, detached_attribute_name, detached_attributes_map,
     detached_map_has, read_detached_native_attribute_snapshot,
 };
-use crate::util::get_private_object;
 
 pub(super) fn named_node_map_element<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     map: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let map = moli_webapi_declare::web_api_object_target(scope, map)?;
-    get_private_object(scope, map, NAMED_NODE_MAP_ELEMENT_SLOT).or_else(|| {
-        map.get_internal_field(scope, 1)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    })
+    let owner = map.get_internal_field(scope, OWNER_ELEMENT_FIELD)?;
+    v8::Local::<v8::Object>::try_from(owner).ok()
 }
 
 fn native_named_node_map_attribute_names<'s>(
