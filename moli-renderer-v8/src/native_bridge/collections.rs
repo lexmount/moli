@@ -53,7 +53,7 @@ pub(super) use bridge_callbacks::{
     bridge_get_elements_by_tag_name_callback, bridge_get_elements_by_tag_name_ns_callback,
     bridge_resolve_live_collection_callback,
 };
-pub(in crate::native_bridge) use builders::STATIC_COLLECTION_LENGTH_SLOT;
+pub(in crate::native_bridge) use builders::set_snapshot_length;
 pub(super) use builders::{
     build_collection_wrapper, build_live_child_node_list_for_node, build_live_collection_for_node,
     build_live_collection_wrapper, build_live_collection_wrapper_for_receiver,
@@ -72,10 +72,7 @@ pub(in crate::native_bridge::collections) use live_handlers::*;
 pub(in crate::native_bridge::collections) use options_collection::*;
 pub(in crate::native_bridge::collections) use radio_node_list::*;
 pub(in crate::native_bridge::collections) use shared::*;
-pub(super) use templates::{
-    build_collection_wrapper_template, build_live_collection_wrapper_template,
-    build_static_handle_node_list_wrapper_template,
-};
+pub(in crate::native_bridge) use templates::detached_node_list;
 
 pub(in crate::native_bridge::collections) fn collection_kind_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -96,16 +93,6 @@ fn collection_kind_from_interface(interface: &str) -> Option<CollectionKind> {
     }
 }
 
-pub(in crate::native_bridge) fn initialize_collection_identity<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    kind: CollectionKind,
-) {
-    let interface = collection_interface_name(kind);
-    web_api_interfaces::initialize(scope, object, interface)
-        .expect("native collection identity should initialize");
-}
-
 pub(in crate::native_bridge::collections) fn is_node_list_kind(kind: CollectionKind) -> bool {
     matches!(
         kind,
@@ -122,13 +109,15 @@ pub(in crate::native_bridge::collections) fn is_html_collection_kind(kind: Colle
     )
 }
 
-fn collection_interface_name(kind: CollectionKind) -> &'static str {
+fn collection_interface(kind: CollectionKind) -> moli_webapi_declare::WebApiInterfaceDescriptor {
     match kind {
-        CollectionKind::NodeList => "NodeList",
-        CollectionKind::HtmlCollection => "HTMLCollection",
-        CollectionKind::HtmlAllCollection => "HTMLAllCollection",
-        CollectionKind::FormControlsCollection => "HTMLFormControlsCollection",
-        CollectionKind::OptionsCollection => "HTMLOptionsCollection",
-        CollectionKind::RadioNodeList => "RadioNodeList",
+        CollectionKind::NodeList => web_api_interfaces::NodeList::DESCRIPTOR,
+        CollectionKind::HtmlCollection => web_api_interfaces::HTMLCollection::DESCRIPTOR,
+        CollectionKind::HtmlAllCollection => web_api_interfaces::HTMLAllCollection::DESCRIPTOR,
+        CollectionKind::FormControlsCollection => {
+            web_api_interfaces::HTMLFormControlsCollection::DESCRIPTOR
+        }
+        CollectionKind::OptionsCollection => web_api_interfaces::HTMLOptionsCollection::DESCRIPTOR,
+        CollectionKind::RadioNodeList => web_api_interfaces::RadioNodeList::DESCRIPTOR,
     }
 }

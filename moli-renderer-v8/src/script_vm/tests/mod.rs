@@ -2371,6 +2371,7 @@ mod svg_detached_lengths;
 mod svg_transform_sync_consolidation;
 
 mod audio_value_owner_interface_exposure_interfaces;
+mod collection_receivers;
 mod cross_origin_named_children;
 mod declarative_receivers;
 mod svg_transform_float_arguments;
