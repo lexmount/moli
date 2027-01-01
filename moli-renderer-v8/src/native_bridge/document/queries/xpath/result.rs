@@ -62,27 +62,8 @@ pub(super) fn install_xpath_result_template_bindings<'s>(
     XPathResultPrototypeDeclaration::initialize_prototype_template(scope, prototype);
 }
 
-fn xpath_result_slot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    name: &'static str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
-    get_private_value(scope, object, name)
-}
-
-fn set_xpath_result_slot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    name: &'static str,
-    value: v8::Local<'s, v8::Value>,
-) {
-    let Some(object) = moli_webapi_declare::web_api_object_target(scope, object) else {
-        return;
-    };
-    set_private_value(scope, object, name, value);
-}
-
+// Only freshly bound results and resolved WebIDL targets reach these
+// private slots. Do not resolve the receiver again for each slot access.
 pub(super) fn build_xpath_nodes_result<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     nodes: &[v8::Local<'s, v8::Object>],
@@ -108,8 +89,8 @@ pub(super) fn build_xpath_nodes_result<'s>(
     };
     let object = build_xpath_result_base(scope, result_type)?;
     let node_array = build_object_array(scope, nodes);
-    set_xpath_result_slot(scope, object, XPATH_RESULT_NODES_SLOT, node_array.into());
-    set_xpath_result_slot(
+    set_private_value(scope, object, XPATH_RESULT_NODES_SLOT, node_array.into());
+    set_private_value(
         scope,
         object,
         XPATH_RESULT_SNAPSHOT_LENGTH_SLOT,
@@ -124,8 +105,8 @@ pub(super) fn build_xpath_nodes_result<'s>(
                 query_version,
             } => {
                 let external = v8::External::new(scope, runtime_ptr as *mut c_void);
-                set_xpath_result_slot(scope, object, XPATH_RESULT_RUNTIME_SLOT, external.into());
-                set_xpath_result_slot(
+                set_private_value(scope, object, XPATH_RESULT_RUNTIME_SLOT, external.into());
+                set_private_value(
                     scope,
                     object,
                     XPATH_RESULT_QUERY_VERSION_SLOT,
@@ -136,13 +117,13 @@ pub(super) fn build_xpath_nodes_result<'s>(
                 root,
                 query_version,
             } => {
-                set_xpath_result_slot(
+                set_private_value(
                     scope,
                     object,
                     XPATH_RESULT_OBJECT_TREE_ROOT_SLOT,
                     root.into(),
                 );
-                set_xpath_result_slot(
+                set_private_value(
                     scope,
                     object,
                     XPATH_RESULT_QUERY_VERSION_SLOT,
@@ -152,7 +133,7 @@ pub(super) fn build_xpath_nodes_result<'s>(
         }
     }
     if let Some(first) = nodes.first() {
-        set_xpath_result_slot(
+        set_private_value(
             scope,
             object,
             XPATH_RESULT_SINGLE_NODE_VALUE_SLOT,
@@ -166,7 +147,7 @@ fn xpath_result_type<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     result: v8::Local<'s, v8::Object>,
 ) -> u32 {
-    xpath_result_slot(scope, result, XPATH_RESULT_TYPE_SLOT)
+    get_private_value(scope, result, XPATH_RESULT_TYPE_SLOT)
         .and_then(|value| value.uint32_value(scope))
         .unwrap_or(XPATH_ANY_TYPE)
 }
@@ -200,7 +181,7 @@ fn xpath_result_baseline_query_version<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     result: v8::Local<'s, v8::Object>,
 ) -> Option<u64> {
-    let value = xpath_result_slot(scope, result, XPATH_RESULT_QUERY_VERSION_SLOT)?;
+    let value = get_private_value(scope, result, XPATH_RESULT_QUERY_VERSION_SLOT)?;
     let big = v8::Local::<v8::BigInt>::try_from(value).ok()?;
     let (version, _lossless) = big.u64_value();
     Some(version)
@@ -210,7 +191,7 @@ fn xpath_result_runtime_ptr<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     result: v8::Local<'s, v8::Object>,
 ) -> Option<*mut PageScriptHost> {
-    let value = xpath_result_slot(scope, result, XPATH_RESULT_RUNTIME_SLOT)?;
+    let value = get_private_value(scope, result, XPATH_RESULT_RUNTIME_SLOT)?;
     let external = v8::Local::<v8::External>::try_from(value).ok()?;
     let runtime_ptr = external.value() as *mut PageScriptHost;
     (!runtime_ptr.is_null()).then_some(runtime_ptr)
@@ -220,7 +201,7 @@ fn xpath_result_object_tree_root<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     result: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    xpath_result_slot(scope, result, XPATH_RESULT_OBJECT_TREE_ROOT_SLOT)
+    get_private_value(scope, result, XPATH_RESULT_OBJECT_TREE_ROOT_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
@@ -275,7 +256,7 @@ fn xpath_result_number_value_getter_callback<'s>(
         xpath_result_throw_type_error(scope, "The result type is not a number.");
         return;
     }
-    if let Some(value) = xpath_result_slot(scope, result, XPATH_RESULT_NUMBER_VALUE_SLOT) {
+    if let Some(value) = get_private_value(scope, result, XPATH_RESULT_NUMBER_VALUE_SLOT) {
         rv.set(value);
     }
 }
@@ -291,7 +272,7 @@ fn xpath_result_string_value_getter_callback<'s>(
         xpath_result_throw_type_error(scope, "The result type is not a string.");
         return;
     }
-    if let Some(value) = xpath_result_slot(scope, result, XPATH_RESULT_STRING_VALUE_SLOT) {
+    if let Some(value) = get_private_value(scope, result, XPATH_RESULT_STRING_VALUE_SLOT) {
         rv.set(value);
     }
 }
@@ -307,7 +288,7 @@ fn xpath_result_boolean_value_getter_callback<'s>(
         xpath_result_throw_type_error(scope, "The result type is not a boolean.");
         return;
     }
-    if let Some(value) = xpath_result_slot(scope, result, XPATH_RESULT_BOOLEAN_VALUE_SLOT) {
+    if let Some(value) = get_private_value(scope, result, XPATH_RESULT_BOOLEAN_VALUE_SLOT) {
         rv.set(value);
     }
 }
@@ -323,7 +304,7 @@ fn xpath_result_single_node_value_getter_callback<'s>(
         xpath_result_throw_type_error(scope, "The result type is not a single node.");
         return;
     }
-    if let Some(value) = xpath_result_slot(scope, result, XPATH_RESULT_SINGLE_NODE_VALUE_SLOT) {
+    if let Some(value) = get_private_value(scope, result, XPATH_RESULT_SINGLE_NODE_VALUE_SLOT) {
         rv.set(value);
     }
 }
@@ -339,7 +320,7 @@ fn xpath_result_snapshot_length_getter_callback<'s>(
         xpath_result_throw_type_error(scope, "The result type is not a snapshot.");
         return;
     }
-    if let Some(value) = xpath_result_slot(scope, result, XPATH_RESULT_SNAPSHOT_LENGTH_SLOT) {
+    if let Some(value) = get_private_value(scope, result, XPATH_RESULT_SNAPSHOT_LENGTH_SLOT) {
         rv.set(value);
     }
 }
@@ -365,7 +346,7 @@ pub(super) fn build_xpath_scalar_result<'s>(
     let object = build_xpath_result_base(scope, result_type)?;
     match result_type {
         XPATH_NUMBER_TYPE => {
-            set_xpath_result_slot(
+            set_private_value(
                 scope,
                 object,
                 XPATH_RESULT_NUMBER_VALUE_SLOT,
@@ -373,7 +354,7 @@ pub(super) fn build_xpath_scalar_result<'s>(
             );
         }
         XPATH_BOOLEAN_TYPE => {
-            set_xpath_result_slot(
+            set_private_value(
                 scope,
                 object,
                 XPATH_RESULT_BOOLEAN_VALUE_SLOT,
@@ -382,7 +363,7 @@ pub(super) fn build_xpath_scalar_result<'s>(
         }
         _ => {
             let string = v8_string(scope, &xpath_value_string(&value))?;
-            set_xpath_result_slot(scope, object, XPATH_RESULT_STRING_VALUE_SLOT, string.into());
+            set_private_value(scope, object, XPATH_RESULT_STRING_VALUE_SLOT, string.into());
         }
     }
     Some(object)
@@ -456,13 +437,13 @@ fn xpath_result_iterate_next_callback<'s>(
         );
         return;
     }
-    let Some(nodes) = xpath_result_slot(scope, result, XPATH_RESULT_NODES_SLOT)
+    let Some(nodes) = get_private_value(scope, result, XPATH_RESULT_NODES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     else {
         rv.set_null();
         return;
     };
-    let index = xpath_result_slot(scope, result, XPATH_RESULT_INDEX_SLOT)
+    let index = get_private_value(scope, result, XPATH_RESULT_INDEX_SLOT)
         .and_then(|value| value.uint32_value(scope))
         .unwrap_or(0);
     if index >= nodes.length() {
@@ -472,7 +453,7 @@ fn xpath_result_iterate_next_callback<'s>(
     let value = nodes
         .get_index(scope, index)
         .unwrap_or_else(|| v8::null(scope).into());
-    set_xpath_result_slot(
+    set_private_value(
         scope,
         result,
         XPATH_RESULT_INDEX_SLOT,
@@ -495,7 +476,7 @@ fn xpath_result_snapshot_item_callback<'s>(
         xpath_result_throw_type_error(scope, "The result type is not a snapshot.");
         return;
     }
-    let Some(nodes) = xpath_result_slot(scope, result, XPATH_RESULT_NODES_SLOT)
+    let Some(nodes) = get_private_value(scope, result, XPATH_RESULT_NODES_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     else {
         rv.set_null();
