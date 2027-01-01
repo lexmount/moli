@@ -1,6 +1,13 @@
 use super::*;
 use crate::webidl;
+use moli_v8_util::CachedPrivateSlot;
 use moli_webapi_declare::WebApiObject;
+
+struct HtmlConstructorHandler;
+
+impl CachedPrivateSlot for HtmlConstructorHandler {
+    const NAME: &'static str = "__moliHtmlConstructorHandler";
+}
 
 #[derive(WebApiObject)]
 #[webapi(plain)]
@@ -338,21 +345,24 @@ pub(crate) fn html_element_constructor_callback<'s>(
 pub(crate) fn html_element_constructor_with_early_sanity_trap<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     constructor: v8::Local<'s, v8::Function>,
-    active_constructor_name: &str,
 ) -> Option<v8::Local<'s, v8::Proxy>> {
-    let constructor_name = v8_string(scope, active_constructor_name)?;
-    let construct = v8::Function::builder(html_element_constructor_construct_trap_callback)
-        .data(constructor_name.into())
-        .length(3)
-        .build(scope)?;
-    let handler = HtmlElementConstructorTrapHandlerDeclaration::new(construct)
-        .bind(scope)
-        .ok()?;
-    // Reading a constructor's prototype must not invoke an inherited Proxy trap.
-    let null_prototype = v8::null(scope).into();
-    if !handler.set_prototype(scope, null_prototype)? {
-        return None;
-    }
+    let global = scope.get_current_context().global(scope);
+    let handler = if let Some(handler) = HtmlConstructorHandler::get_object(scope, global) {
+        handler
+    } else {
+        let construct = v8::Function::builder(html_element_constructor_construct_trap_callback)
+            .length(3)
+            .build(scope)?;
+        let handler = HtmlElementConstructorTrapHandlerDeclaration::new(construct)
+            .bind(scope)
+            .ok()?;
+        // Inherited traps must never run, even if Object.prototype was changed.
+        if !handler.set_prototype(scope, v8::null(scope).into())? {
+            return None;
+        }
+        HtmlConstructorHandler::set(scope, global, handler.into());
+        handler
+    };
     v8::Proxy::new(scope, constructor.into(), handler)
 }
 
@@ -368,7 +378,16 @@ fn html_element_constructor_construct_trap_callback<'s>(
         );
         return;
     };
-    let active_constructor_name = html_constructor_name(scope, &args);
+    // V8 passes the original target as argument zero. Its FunctionTemplate
+    // class name is independent of the public name property and new.target.
+    let Some(name) = v8::Local::<v8::Function>::try_from(args.get(0))
+        .ok()
+        .and_then(|target| v8::Local::<v8::String>::try_from(target.get_name(scope)).ok())
+    else {
+        throw_type_error(scope, "Invalid HTML constructor target");
+        return;
+    };
+    let active_constructor_name = name.to_rust_string_lossy(scope);
     let Ok(new_target) = v8::Local::<v8::Function>::try_from(args.get(2)) else {
         throw_type_error(scope, "Invalid custom element constructor target");
         return;

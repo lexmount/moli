@@ -115,3 +115,36 @@ fn dom_rect_static_factories_use_webidl_descriptors_and_dictionary_order() {
 })()
 "#).unwrap(), "passed");
 }
+
+#[test]
+fn window_rect_lists_preserve_snapshot_indices_and_item_identity() {
+    super::declarative_receivers::check_window_members(
+        r#"
+        const box = other.document.body.appendChild(other.document.createElement("div"));
+        box.style.cssText = "width: 18px; height: 22px";
+        const rects = other.document.body.getClientRects();
+        const boxRects = box.getClientRects();
+        const count = boxRects.length;
+        const range = other.document.createRange();
+        range.selectNode(box);
+        const rangeRects = range.getClientRects();
+        const proto = realm.DOMRectList.prototype;
+        const length = Object.getOwnPropertyDescriptor(proto, 'length').get;
+        for (const list of [rects, boxRects, rangeRects, other.document.createElement("p").getClientRects()]) {
+            check(realm, list, length);
+            check(realm, list, proto.item);
+            const size = list.length;
+            if (list === rects) assert(size === 1, "visible rect");
+            const first = list[0];
+            Object.setPrototypeOf(list, null);
+            assert(length.call(list) === size && proto.item.call(list, size) === null, "bounds");
+            if (size) {
+                assert(Object.hasOwn(list, "0") && proto.item.call(list, 0) === first, "index");
+                assert(!Reflect.deleteProperty(list, "0"), "deletion");
+            }
+        }
+        box.remove();
+        assert(length.call(boxRects) === count && box.getClientRects().length === 0, "snapshot");
+        "#,
+    );
+}

@@ -481,45 +481,27 @@ pub(super) fn build_svg_length_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     read_only: bool,
 ) -> v8::Local<'s, v8::Object> {
-    let template = moli_webapi_declare::web_api_object_template(scope, 1);
-    configure_svg_value_list_indexed_property_handler(template);
-    let object = template
-        .new_instance(scope)
-        .expect("SVGLengthList object template should instantiate");
     SvgLengthListObjectDeclaration::new(Vec::new(), read_only)
-        .bind_into(scope, object)
-        .expect("SVGLengthList declaration should bind");
-    object
+        .bind(scope)
+        .expect("SVGLengthList declaration should bind")
 }
 
 pub(super) fn build_svg_number_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     read_only: bool,
 ) -> v8::Local<'s, v8::Object> {
-    let template = moli_webapi_declare::web_api_object_template(scope, 1);
-    configure_svg_value_list_indexed_property_handler(template);
-    let object = template
-        .new_instance(scope)
-        .expect("SVGNumberList object template should instantiate");
     SvgNumberListObjectDeclaration::new(Vec::new(), read_only)
-        .bind_into(scope, object)
-        .expect("SVGNumberList declaration should bind");
-    object
+        .bind(scope)
+        .expect("SVGNumberList declaration should bind")
 }
 
 pub(super) fn build_svg_point_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     read_only: bool,
 ) -> v8::Local<'s, v8::Object> {
-    let template = moli_webapi_declare::web_api_object_template(scope, 1);
-    configure_svg_value_list_indexed_property_handler(template);
-    let object = template
-        .new_instance(scope)
-        .expect("SVGPointList object template should instantiate");
     SvgPointListObjectDeclaration::new(Vec::new(), read_only)
-        .bind_into(scope, object)
-        .expect("SVGPointList declaration should bind");
-    object
+        .bind(scope)
+        .expect("SVGPointList declaration should bind")
 }
 
 pub(super) fn build_svg_point_list_for_attribute<'s>(
@@ -538,13 +520,8 @@ pub(super) fn build_svg_string_list_for_attribute<'s>(
     owner: v8::Local<'s, v8::Object>,
     attribute: &str,
 ) -> v8::Local<'s, v8::Object> {
-    let template = moli_webapi_declare::web_api_object_template(scope, 1);
-    configure_svg_string_list_indexed_property_handler(template);
-    let object = template
-        .new_instance(scope)
-        .expect("SVGStringList object template should instantiate");
-    SvgStringListObjectDeclaration::new(Vec::new())
-        .bind_into(scope, object)
+    let object = SvgStringListObjectDeclaration::new(Vec::new())
+        .bind(scope)
         .expect("SVGStringList declaration should bind");
     set_private_value(
         scope,
@@ -703,15 +680,9 @@ fn serialize_svg_string_list<'s>(
 pub(super) fn build_svg_transform_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
-    let template = moli_webapi_declare::web_api_object_template(scope, 1);
-    configure_svg_value_list_indexed_property_handler(template);
-    let list = template
-        .new_instance(scope)
-        .expect("SVGTransformList object template should instantiate");
     SvgTransformListObjectDeclaration::new(Vec::new())
-        .bind_into(scope, list)
-        .expect("SVGTransformList declaration should bind");
-    list
+        .bind(scope)
+        .expect("SVGTransformList declaration should bind")
 }
 
 pub(super) fn build_svg_transform<'s>(

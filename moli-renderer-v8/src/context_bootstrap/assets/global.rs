@@ -123,18 +123,28 @@ fn window_node_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescri
             | api::HTMLAreaElement::NAME
             | api::HTMLBRElement::NAME
             | api::HTMLBaseElement::NAME
+            | api::HTMLBodyElement::NAME
+            | api::HTMLButtonElement::NAME
+            | api::HTMLCanvasElement::NAME
+            | api::HTMLDListElement::NAME
             | api::HTMLDataElement::NAME
             | api::HTMLDataListElement::NAME
             | api::HTMLDetailsElement::NAME
             | api::HTMLDialogElement::NAME
+            | api::HTMLDirectoryElement::NAME
+            | api::HTMLDivElement::NAME
+            | api::HTMLElement::NAME
             | api::HTMLEmbedElement::NAME
             | api::HTMLFieldSetElement::NAME
             | api::HTMLFontElement::NAME
+            | api::HTMLFormElement::NAME
             | api::HTMLFrameElement::NAME
             | api::HTMLFrameSetElement::NAME
             | api::HTMLHRElement::NAME
+            | api::HTMLHeadingElement::NAME
             | api::HTMLHtmlElement::NAME
             | api::HTMLIFrameElement::NAME
+            | api::HTMLImageElement::NAME
             | api::HTMLInputElement::NAME
             | api::HTMLLIElement::NAME
             | api::HTMLLabelElement::NAME
@@ -142,6 +152,8 @@ fn window_node_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescri
             | api::HTMLLinkElement::NAME
             | api::HTMLMapElement::NAME
             | api::HTMLMarqueeElement::NAME
+            | api::HTMLMediaElement::NAME
+            | api::HTMLMenuElement::NAME
             | api::HTMLMetaElement::NAME
             | api::HTMLMeterElement::NAME
             | api::HTMLModElement::NAME
@@ -150,14 +162,17 @@ fn window_node_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescri
             | api::HTMLOptGroupElement::NAME
             | api::HTMLOptionElement::NAME
             | api::HTMLOutputElement::NAME
+            | api::HTMLParagraphElement::NAME
             | api::HTMLParamElement::NAME
             | api::HTMLPreElement::NAME
             | api::HTMLProgressElement::NAME
             | api::HTMLQuoteElement::NAME
             | api::HTMLScriptElement::NAME
+            | api::HTMLSelectElement::NAME
             | api::HTMLSlotElement::NAME
             | api::HTMLSourceElement::NAME
             | api::HTMLStyleElement::NAME
+            | api::HTMLTableCaptionElement::NAME
             | api::HTMLTableCellElement::NAME
             | api::HTMLTableColElement::NAME
             | api::HTMLTableElement::NAME
@@ -173,6 +188,8 @@ fn window_node_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescri
             | api::MathMLElement::NAME
             | api::ProcessingInstruction::NAME
             | api::SVGAElement::NAME
+            | api::HTMLVideoElement::NAME
+            | api::SVGElement::NAME
             | api::SVGScriptElement::NAME
             | api::SVGStyleElement::NAME
     )
@@ -213,11 +230,62 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::AbortController::NAME
             | api::AbortSignal::NAME
             | api::AudioData::NAME
+            | api::AnalyserNode::NAME
+            | api::AudioBuffer::NAME
+            | api::AudioBufferSourceNode::NAME
+            | api::AudioContext::NAME
+            | api::AudioDestinationNode::NAME
+            | api::AudioNode::NAME
+            | api::AudioParam::NAME
+            | api::BaseAudioContext::NAME
+            | api::BiquadFilterNode::NAME
+            | api::CanvasCaptureMediaStreamTrack::NAME
+            | api::ConstantSourceNode::NAME
+            | api::ConvolverNode::NAME
+            | api::DelayNode::NAME
+            | api::GainNode::NAME
+            | api::IIRFilterNode::NAME
+            | api::MediaDevices::NAME
+            | api::MediaElementAudioSourceNode::NAME
+            | api::MediaError::NAME
+            | api::MediaSession::NAME
+            | api::MediaStream::NAME
+            | api::MediaStreamTrack::NAME
+            | api::OfflineAudioContext::NAME
+            | api::OscillatorNode::NAME
+            | api::OverconstrainedError::NAME
+            | api::PannerNode::NAME
+            | api::PictureInPictureWindow::NAME
+            | api::RTCDataChannel::NAME
+            | api::RTCError::NAME
+            | api::RTCIceCandidate::NAME
+            | api::RTCPeerConnection::NAME
+            | api::RTCSessionDescription::NAME
+            | api::SpeechSynthesis::NAME
+            | api::SpeechSynthesisUtterance::NAME
+            | api::StereoPannerNode::NAME
+            | api::TextTrack::NAME
+            | api::TextTrackCue::NAME
+            | api::TextTrackCueList::NAME
+            | api::TextTrackList::NAME
+            | api::TimeRanges::NAME
+            | api::VTTCue::NAME
+            | api::VideoPlaybackQuality::NAME
+            | api::WaveShaperNode::NAME
             | api::AudioWorkletNode::NAME
             | api::Blob::NAME
             | api::ByteLengthQueuingStrategy::NAME
             | api::BroadcastChannel::NAME
             | api::CSSColor::NAME
+            | api::AbstractRange::NAME
+            | api::Animation::NAME
+            | api::CSSAnimation::NAME
+            | api::CSSTransition::NAME
+            | api::CaretPosition::NAME
+            | api::KeyframeEffect::NAME
+            | api::Range::NAME
+            | api::ViewTransition::NAME
+            | api::XPathResult::NAME
             | api::CSSHSL::NAME
             | api::CSSHWB::NAME
             | api::CSSKeywordValue::NAME
@@ -238,8 +306,19 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CSSOKLab::NAME
             | api::CSSFontFaceDescriptors::NAME
             | api::CSSPageDescriptors::NAME
+            | api::CSSFontFeatureValuesRule::NAME
+            | api::CSSKeyframeRule::NAME
+            | api::CSSMarginRule::NAME
+            | api::CSSNestedDeclarations::NAME
+            | api::CSSPropertyRule::NAME
+            | api::CSSStyleRule::NAME
+            | api::CSSStyleSheet::NAME
+            | api::MediaQueryList::NAME
+            | api::StyleSheet::NAME
+            | api::StyleSheetList::NAME
             | api::CSSStyleDeclaration::NAME
             | api::CSSStyleProperties::NAME
+            | api::StylePropertyMapReadOnly::NAME
             | api::CSSPerspective::NAME
             | api::CSSRGB::NAME
             | api::CSSRotate::NAME
@@ -254,6 +333,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::CSSUnitValue::NAME
             | api::CSSUnparsedValue::NAME
             | api::CSSVariableReferenceValue::NAME
+            | api::CSSFontFeatureValuesMap::NAME
             | api::CanvasGradient::NAME
             | api::CanvasPattern::NAME
             | api::ChapterInformation::NAME
@@ -267,6 +347,11 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DOMException::NAME
             | api::DOMMatrix::NAME
             | api::DOMMatrixReadOnly::NAME
+            | api::Attr::NAME
+            | api::CharacterData::NAME
+            | api::DocumentFragment::NAME
+            | api::DocumentType::NAME
+            | api::Text::NAME
             | api::DOMParser::NAME
             | api::DOMPoint::NAME
             | api::DOMPointReadOnly::NAME
@@ -274,14 +359,72 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::DOMTokenList::NAME
             | api::DOMQuad::NAME
             | api::DOMRect::NAME
+            | api::DOMRectList::NAME
             | api::DOMRectReadOnly::NAME
+            | api::Document::NAME
+            | api::ShadowRoot::NAME
             | api::DecompressionStream::NAME
             | api::DeviceMotionEventAcceleration::NAME
             | api::DeviceMotionEventRotationRate::NAME
             | api::DynamicsCompressorNode::NAME
             | api::ElementInternals::NAME
             | api::EncodedAudioChunk::NAME
+            | api::EncodedVideoChunk::NAME
             | api::Event::NAME
+            | api::AnimationEvent::NAME
+            | api::AnimationPlaybackEvent::NAME
+            | api::AudioProcessingEvent::NAME
+            | api::BeforeUnloadEvent::NAME
+            | api::BlobEvent::NAME
+            | api::ClipboardChangeEvent::NAME
+            | api::ClipboardEvent::NAME
+            | api::ClipboardItem::NAME
+            | api::CommandEvent::NAME
+            | api::CompositionEvent::NAME
+            | api::ContentVisibilityAutoStateChangeEvent::NAME
+            | api::DataTransfer::NAME
+            | api::DataTransferItem::NAME
+            | api::DeviceMotionEvent::NAME
+            | api::DeviceOrientationEvent::NAME
+            | api::DragEvent::NAME
+            | api::FocusEvent::NAME
+            | api::FormDataEvent::NAME
+            | api::GamepadEvent::NAME
+            | api::HashChangeEvent::NAME
+            | api::InputEvent::NAME
+            | api::InterestEvent::NAME
+            | api::KeyboardEvent::NAME
+            | api::MIDIConnectionEvent::NAME
+            | api::MIDIMessageEvent::NAME
+            | api::MediaQueryListEvent::NAME
+            | api::MediaStreamTrackEvent::NAME
+            | api::MouseEvent::NAME
+            | api::OfflineAudioCompletionEvent::NAME
+            | api::PageRevealEvent::NAME
+            | api::PageSwapEvent::NAME
+            | api::PageTransitionEvent::NAME
+            | api::PaymentMethodChangeEvent::NAME
+            | api::PaymentRequestUpdateEvent::NAME
+            | api::PictureInPictureEvent::NAME
+            | api::PointerEvent::NAME
+            | api::PopStateEvent::NAME
+            | api::RTCDataChannelEvent::NAME
+            | api::RTCErrorEvent::NAME
+            | api::RTCPeerConnectionIceErrorEvent::NAME
+            | api::RTCPeerConnectionIceEvent::NAME
+            | api::SpeechSynthesisErrorEvent::NAME
+            | api::SpeechSynthesisEvent::NAME
+            | api::StorageEvent::NAME
+            | api::SubmitEvent::NAME
+            | api::TextEvent::NAME
+            | api::ToggleEvent::NAME
+            | api::ToolActivatedEvent::NAME
+            | api::ToolCancelEvent::NAME
+            | api::TouchEvent::NAME
+            | api::TrackEvent::NAME
+            | api::TransitionEvent::NAME
+            | api::UIEvent::NAME
+            | api::WheelEvent::NAME
             | api::CloseEvent::NAME
             | api::ErrorEvent::NAME
             | api::File::NAME
@@ -300,6 +443,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::FileSystemFileEntry::NAME
             | api::FileSystemHandle::NAME
             | api::FileSystemWritableFileStream::NAME
+            | api::FontFace::NAME
+            | api::FontFaceSet::NAME
             | api::FontFaceSetLoadEvent::NAME
             | api::FormData::NAME
             | api::Headers::NAME
@@ -325,6 +470,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::IDBVersionChangeEvent::NAME
             | api::IdleDetector::NAME
             | api::ImageCapture::NAME
+            | api::ImageBitmap::NAME
+            | api::ImageData::NAME
             | api::MediaMetadata::NAME
             | api::MediaSource::NAME
             | api::ModelContext::NAME
@@ -336,6 +483,7 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::NavigatorUAData::NAME
             | api::Notification::NAME
             | api::OffscreenCanvas::NAME
+            | api::OffscreenCanvasRenderingContext2D::NAME
             | api::OpaqueRange::NAME
             | api::Path2D::NAME
             | api::PaymentRequest::NAME
@@ -372,7 +520,68 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::ReadableStreamBYOBRequest::NAME
             | api::ReadableStreamDefaultController::NAME
             | api::ReadableStreamDefaultReader::NAME
+            | api::RTCEncodedAudioFrame::NAME
+            | api::RTCEncodedVideoFrame::NAME
             | api::SVGAnimatedAngle::NAME
+            | api::SVGAngle::NAME
+            | api::SVGAnimatedEnumeration::NAME
+            | api::SVGAnimatedNumber::NAME
+            | api::SVGAnimatedRect::NAME
+            | api::SVGAnimatedString::NAME
+            | api::SVGAnimationElement::NAME
+            | api::SVGCircleElement::NAME
+            | api::SVGClipPathElement::NAME
+            | api::SVGComponentTransferFunctionElement::NAME
+            | api::SVGEllipseElement::NAME
+            | api::SVGFEBlendElement::NAME
+            | api::SVGFEColorMatrixElement::NAME
+            | api::SVGFEComponentTransferElement::NAME
+            | api::SVGFECompositeElement::NAME
+            | api::SVGFEConvolveMatrixElement::NAME
+            | api::SVGFEDiffuseLightingElement::NAME
+            | api::SVGFEDisplacementMapElement::NAME
+            | api::SVGFEDistantLightElement::NAME
+            | api::SVGFEDropShadowElement::NAME
+            | api::SVGFEFloodElement::NAME
+            | api::SVGFEGaussianBlurElement::NAME
+            | api::SVGFEImageElement::NAME
+            | api::SVGFEMergeElement::NAME
+            | api::SVGFEMergeNodeElement::NAME
+            | api::SVGFEMorphologyElement::NAME
+            | api::SVGFEOffsetElement::NAME
+            | api::SVGFEPointLightElement::NAME
+            | api::SVGFESpecularLightingElement::NAME
+            | api::SVGFESpotLightElement::NAME
+            | api::SVGFETileElement::NAME
+            | api::SVGFETurbulenceElement::NAME
+            | api::SVGFilterElement::NAME
+            | api::SVGForeignObjectElement::NAME
+            | api::SVGGeometryElement::NAME
+            | api::SVGGradientElement::NAME
+            | api::SVGGraphicsElement::NAME
+            | api::SVGImageElement::NAME
+            | api::SVGLength::NAME
+            | api::SVGLineElement::NAME
+            | api::SVGLinearGradientElement::NAME
+            | api::SVGMPathElement::NAME
+            | api::SVGMarkerElement::NAME
+            | api::SVGMaskElement::NAME
+            | api::SVGMatrix::NAME
+            | api::SVGPatternElement::NAME
+            | api::SVGPolygonElement::NAME
+            | api::SVGPolylineElement::NAME
+            | api::SVGRadialGradientElement::NAME
+            | api::SVGRect::NAME
+            | api::SVGRectElement::NAME
+            | api::SVGSVGElement::NAME
+            | api::SVGStopElement::NAME
+            | api::SVGSymbolElement::NAME
+            | api::SVGTextContentElement::NAME
+            | api::SVGTextPathElement::NAME
+            | api::SVGTextPositioningElement::NAME
+            | api::SVGUseElement::NAME
+            | api::SVGViewElement::NAME
+            | api::SVGTransform::NAME
             | api::SVGAnimatedBoolean::NAME
             | api::SVGAnimatedInteger::NAME
             | api::SVGAnimatedLength::NAME
@@ -380,14 +589,20 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::SVGAnimatedNumberList::NAME
             | api::SVGAnimatedPreserveAspectRatio::NAME
             | api::SVGAnimatedTransformList::NAME
+            | api::SVGLengthList::NAME
             | api::SVGNumber::NAME
+            | api::SVGNumberList::NAME
+            | api::SVGPointList::NAME
+            | api::SVGStringList::NAME
             | api::SVGPreserveAspectRatio::NAME
+            | api::SVGTransformList::NAME
             | api::SecurityPolicyViolationEvent::NAME
             | api::Screen::NAME
             | api::ScreenOrientation::NAME
             | api::SourceBuffer::NAME
             | api::Selection::NAME
             | api::SourceBufferList::NAME
+            | api::Storage::NAME
             | api::StorageBucket::NAME
             | api::StylePropertyMap::NAME
             | api::TaskController::NAME
@@ -407,6 +622,8 @@ fn window_signature_owner(owner: moli_webapi_declare::WebApiInterfaceDescriptor)
             | api::URLPattern::NAME
             | api::URLSearchParams::NAME
             | api::VTTRegion::NAME
+            | api::VideoColorSpace::NAME
+            | api::VideoFrame::NAME
             | api::Viewport::NAME
             | api::VisualViewport::NAME
             | api::WebGL2RenderingContext::NAME

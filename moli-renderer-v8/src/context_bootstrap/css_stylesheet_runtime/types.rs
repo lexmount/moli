@@ -94,7 +94,7 @@ pub const ADOPTED_STYLE_SHEETS_ARRAY_TRACKED_SHEETS_SLOT: &str =
     "__moliAdoptedStyleSheetsArrayTrackedSheets";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::StyleSheet, enumerable)]
+#[webapi(interface = web_api_interfaces::StyleSheet, enumerable, signature)]
 pub struct StyleSheetBasePrototypeDeclaration {
     #[webapi(accessor_property, getter = css_style_sheet_type_getter_callback)]
     r#type: (),
@@ -121,7 +121,7 @@ pub struct StyleSheetBasePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSStyleSheet, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSStyleSheet, enumerable, signature)]
 pub struct CssStyleSheetPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_style_sheet_css_rules_getter_callback)]
     pub css_rules: (),
@@ -144,7 +144,7 @@ pub struct CssStyleSheetPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::StyleSheetList, enumerable)]
+#[webapi(interface = web_api_interfaces::StyleSheetList, enumerable, signature)]
 pub struct StyleSheetListPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = style_sheet_list_length_getter_callback)]
     pub length: (),
@@ -201,7 +201,7 @@ macro_rules! declare_link_style {
     ($($declaration:ident => $owner:ident),+ $(,)?) => {
         $(
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
             pub struct $declaration {
                 #[webapi(accessor_property, getter = crate::native_bridge::element::style_sheet_getter_function)]
                 pub sheet: (),
@@ -337,7 +337,7 @@ pub struct CssFontFaceRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSMarginRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSMarginRule, enumerable, signature)]
 pub struct CssMarginRulePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_margin_rule_name_getter_callback)]
     pub name: (),
@@ -350,7 +350,7 @@ pub struct CssMarginRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSFontFeatureValuesRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSFontFeatureValuesRule, enumerable, signature)]
 pub struct CssFontFeatureValuesRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -376,7 +376,7 @@ pub struct CssFontFeatureValuesRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSPropertyRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSPropertyRule, enumerable, signature)]
 pub struct CssPropertyRulePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_property_rule_name_getter_callback)]
     pub name: (),
@@ -435,7 +435,7 @@ pub struct CssKeyframesRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSKeyframeRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSKeyframeRule, enumerable, signature)]
 pub struct CssKeyframeRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -464,7 +464,7 @@ pub struct CssNamespaceRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSStyleRule, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSStyleRule, enumerable, signature)]
 pub struct CssStyleRulePrototypeDeclaration {
     #[webapi(
         accessor_property,
@@ -483,7 +483,7 @@ pub struct CssStyleRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CSSNestedDeclarations, enumerable)]
+#[webapi(interface = web_api_interfaces::CSSNestedDeclarations, enumerable, signature)]
 pub struct CssNestedDeclarationsPrototypeDeclaration {
     #[webapi(
         accessor_property,

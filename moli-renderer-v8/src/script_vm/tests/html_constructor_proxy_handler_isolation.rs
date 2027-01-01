@@ -143,3 +143,34 @@ fn illegal_document_constructor_errors_identify_the_requested_interface() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn html_constructor_trap_uses_the_native_target_before_reading_new_target_prototype() {
+    let mut vm = new_storage_html_test_vm("https://html-constructor-name.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        let reads = 0;
+        const fake = new Proxy(function () {}, {
+            get(target, key) { if (key === 'prototype') reads++; return Reflect.get(target, key); }
+        });
+        for (const realm of [window, child]) {
+            for (const name of ['HTMLDivElement', 'HTMLSpanElement', 'HTMLButtonElement']) {
+                const ctor = realm[name];
+                Object.defineProperty(ctor, 'name', { get() { reads++; throw Error('name'); } });
+                try {
+                    Reflect.construct(ctor, [], fake);
+                    throw Error('accepted unregistered constructor');
+                } catch (e) {
+                    if (!(e instanceof realm.TypeError) || !e.message.includes(name)) throw e;
+                }
+            }
+        }
+        return reads;
+    })()"#
+        )
+        .unwrap(),
+        "0"
+    );
+}

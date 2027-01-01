@@ -64,7 +64,7 @@ pub(crate) fn text_track_cue_id<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TextTrackCue, enumerable)]
+#[webapi(interface = web_api_interfaces::TextTrackCue, enumerable, signature)]
 struct TextTrackCueTemplateDeclaration {
     #[webapi(accessor_property, resolved_getter = text_track_cue_track_getter)]
     track: (),
@@ -113,7 +113,7 @@ struct TextTrackCueTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::VTTCue, enumerable)]
+#[webapi(interface = web_api_interfaces::VTTCue, enumerable, signature)]
 struct VttCueTemplateDeclaration {
     #[webapi(accessor_property, resolved_getter = cue_region_getter, resolved_setter = cue_region_setter)]
     region: (),

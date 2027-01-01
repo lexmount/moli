@@ -118,8 +118,7 @@ struct OfflineAudioCompletePayloadDeclaration<'scope> {
     interface = web_api_interfaces::AudioContext,
     constructor_callback = audio_context_constructor_callback,
     constructor_length = 0,
-    enumerable
-)]
+    enumerable, signature)]
 struct AudioContextTemplateDeclaration {
     #[webapi(accessor_property, resolved_getter = moli_webapi::web_audio::context::base_latency_getter)]
     base_latency: (),
@@ -150,7 +149,7 @@ struct AudioWorkletNodeTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
+#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable, signature)]
 struct BaseAudioContextPrototypeDeclaration {
     #[webapi(accessor_property = "currentTime", resolved_getter = context::current_time_getter)]
     current_time: (),
@@ -169,7 +168,7 @@ struct BaseAudioContextPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::OfflineAudioContext, enumerable)]
+#[webapi(interface = web_api_interfaces::OfflineAudioContext, enumerable, signature)]
 struct OfflineAudioContextPrototypeDeclaration {
     #[webapi(
         accessor_property = "oncomplete",
