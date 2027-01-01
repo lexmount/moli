@@ -9,30 +9,6 @@ struct NativeBridgeDetachedBootstrapDeclaration {
         callback = document::bridge_clone_node_into_document_callback
     )]
     clone_node_into_document: (),
-
-    #[webapi(
-        method = "__createDetachedDocument",
-        callback = document::bridge_create_detached_document_callback
-    )]
-    create_detached_document: (),
-
-    #[webapi(
-        method = "__createDetachedDocumentFragment",
-        callback = document::bridge_create_detached_document_fragment_callback
-    )]
-    create_detached_document_fragment: (),
-
-    #[webapi(
-        method = "__createDetachedText",
-        callback = document::bridge_create_detached_text_callback
-    )]
-    create_detached_text: (),
-
-    #[webapi(
-        method = "__createDetachedComment",
-        callback = document::bridge_create_detached_comment_callback
-    )]
-    create_detached_comment: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

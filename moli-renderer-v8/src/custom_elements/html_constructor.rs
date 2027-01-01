@@ -47,7 +47,15 @@ pub(crate) fn create_element_from_registered_constructor<'s>(
             && extends_local_name.is_none()
             && active_constructor_name == "HTMLElement"
         {
-            return Some(receiver);
+            // This fallback has the author's prototype but no native element.
+            // Do not expose the provisional HTMLElement template to V8 signatures.
+            let prototype = receiver.get_prototype(scope)?;
+            return Some(v8::Object::with_prototype_and_properties(
+                scope,
+                prototype,
+                &[],
+                &[],
+            ));
         }
         if !receiver_uses_object_fallback {
             return None;
