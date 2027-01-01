@@ -635,6 +635,40 @@ fn interest_invokers_follow_live_link_and_menu_state() {
 }
 
 #[test]
+fn focus_interest_requires_visible_focus() {
+    let mut vm = new_parsed_test_vm(
+        "https://focus-interest.test/",
+        "<!doctype html><button interestfor=tip>Show</button><div id=tip popover=hint></div>",
+    );
+    vm.eval(
+        r#"
+(() => {
+  const button = document.querySelector("button");
+  const hint = document.querySelector("[popover]");
+  const events = [];
+  for (const type of ["interest", "loseinterest"])
+    hint.addEventListener(type, e => events.push(e.type));
+
+  function check(visible) {
+    button.focus({focusVisible: visible});
+    if (document.activeElement !== button || button.matches(":focus-visible") !== visible)
+      throw Error("unexpected focus state");
+    if (hint.matches(":popover-open") !== visible) throw Error("unexpected hint visibility");
+    button.blur();
+    const expected = visible ? "interest,loseinterest" : "";
+    if (events.splice(0).join() !== expected) throw Error("unexpected interest events");
+    if (hint.matches(":popover-open")) hint.hidePopover();
+  }
+  check(false);
+  check(true);
+  check(false);
+})()
+"#,
+    )
+    .expect("focus interest and its hint should follow focus visibility");
+}
+
+#[test]
 fn canceled_or_interrupted_interest_does_not_activate_or_report_a_loss() {
     let mut vm = new_parsed_test_vm(
         "https://interest-cancellation.test/",

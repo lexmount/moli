@@ -1268,11 +1268,18 @@ fn gain_focus_interest_if_needed(
     source_handle: DomHandle,
     document: DomHandle,
 ) {
+    let runtime = unsafe { &*runtime_ptr };
+    if !runtime
+        .dom_host()
+        .element_matches_focus_visible(source_handle)
+    {
+        return;
+    }
     let Some(target) = interest_for_element_target(runtime_ptr, source_handle) else {
         return;
     };
     // An interest listener can move focus away and back during dispatch.
-    let epoch = unsafe { &*runtime_ptr }.focus_change_epoch(document);
+    let epoch = runtime.focus_change_epoch(document);
     if !request_interest(scope, runtime_ptr, source_handle, target) {
         return;
     }
