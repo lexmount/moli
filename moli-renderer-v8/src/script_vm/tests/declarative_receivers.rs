@@ -680,6 +680,50 @@ fn window_signatures_accept_cross_realm_factories_before_and_after_prototype_cha
 }
 
 #[test]
+fn window_member_access_rejects_proxies_before_converting_arguments() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const frameElement = Object.getOwnPropertyDescriptor(realm, 'frameElement').get;
+        const scheduler = Object.getOwnPropertyDescriptor(realm, 'scheduler').get;
+        const borrowed = scheduler.call(other);
+        assert(borrowed === other.scheduler && borrowed !== realm.scheduler, 'scheduler per Window');
+        assert(Object.getPrototypeOf(borrowed) === other.Scheduler.prototype, 'scheduler realm');
+        for (const fn of [realm.clearTimeout, realm.captureEvents, realm.matchMedia, frameElement, scheduler]) {
+          check(realm, other, fn);
+        }
+        const windowGetter = Object.getOwnPropertyDescriptor(realm, 'window').get;
+        assert(windowGetter.call(other) === other, 'borrowed Window identity');
+        for (const value of [{}, Object.create(other), new Proxy(other, {})]) {
+          let error;
+          try { windowGetter.call(value); } catch (e) { error = e; }
+          assert(error instanceof realm.TypeError, 'unforgeable Window receiver');
+        }
+        for (const key of ['self', 'parent', 'top', 'frames', 'length', 'closed', 'opener',
+                           'credentialless', 'crossOriginIsolated',
+                           'innerWidth', 'innerHeight', 'outerWidth', 'outerHeight',
+                           'devicePixelRatio', 'scrollX', 'scrollY', 'name', 'status']) {
+          const {get, set} = Object.getOwnPropertyDescriptor(realm, key);
+          check(realm, other, get);
+          if (set) check(realm, other, set);
+          assert(get.call(other) === other[key], 'borrowed ' + key);
+        }
+        check(realm, other, realm.focus);
+        check(realm, other, realm.blur);
+        check(realm, other, realm.createImageBitmap, true);
+        assert(realm.captureEvents.call(other) === undefined, 'borrowed Window method');
+        assert(frameElement.call(other) === other.frameElement, 'borrowed Window getter');
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn set_matrix_value_checks_mutable_receivers_before_string_conversion() {
     let mut vm = receiver_test_vm();
     vm.eval(

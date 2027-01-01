@@ -14,9 +14,8 @@ pub(super) use base64::{
     window_atob_callback as global_atob_callback, window_btoa_callback as global_btoa_callback,
 };
 pub(crate) use dialogs::{
-    WindowOpenArgs, open_window, window_blur_callback, window_close_callback,
-    window_const_false_callback, window_focus_callback, window_noop_callback, window_open_callback,
-    window_stop_callback,
+    WindowOpenArgs, open_window, window_close_callback, window_const_false_callback,
+    window_focus_callback, window_noop_callback, window_open_callback, window_stop_callback,
 };
 pub(super) use dialogs::{entered_window_api_base_url, parse_entered_window_api_url};
 pub(super) use dialogs::{window_alert_callback, window_confirm_callback, window_prompt_callback};

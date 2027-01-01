@@ -3951,6 +3951,43 @@ async fn cross_origin_named_children_precede_fallbacks_and_refresh_after_removal
     assert_eq!(vm.eval_in_child_default_context(observer, "top.then === undefined && Object.getOwnPropertyDescriptor(top, 'then').value === undefined").unwrap(), "true");
 }
 
+#[tokio::test]
+async fn cross_origin_keys_preserve_long_frame_names_and_well_known_symbols() {
+    let mut vm = new_storage_test_vm("https://cross-origin-keys.test/");
+    let observer = commit_opaque_child_for_test(&mut vm, "observer").await;
+    vm.eval(
+        r#"
+        const child = document.createElement('iframe');
+        child.name = '長'.repeat(80);
+        document.body.appendChild(child);
+        void child.contentWindow;
+        "#,
+    )
+    .unwrap();
+    let result = vm.eval_in_child_default_context(observer, r#"
+        (() => {
+          const name = '長'.repeat(80);
+          if (top[name] !== top[1] || !(name in top) ||
+              Object.getOwnPropertyDescriptor(top, name).value !== top[1]) return false;
+          const location = top.location;
+          for (const key of ['then', Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable]) {
+            if (!(key in location) || location[key] !== undefined ||
+                Object.getOwnPropertyDescriptor(location, key).value !== undefined) return false;
+          }
+          for (const key of ['then' + String.fromCharCode(0), Symbol('then'), name]) {
+            for (const read of [() => location[key], () => key in location,
+                                () => Object.getOwnPropertyDescriptor(location, key)]) {
+              try { read(); return false; } catch (e) {
+                if (!(e instanceof DOMException) || e.name !== 'SecurityError') return false;
+              }
+            }
+          }
+          return true;
+        })()
+        "#).unwrap();
+    assert_eq!(result, "true");
+}
+
 #[test]
 fn frame_owner_content_accessors_live_on_exact_owner_prototypes() {
     let mut vm = new_storage_html_test_vm("https://frame-owner-content-accessors.test/");

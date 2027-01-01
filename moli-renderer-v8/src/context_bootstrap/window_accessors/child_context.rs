@@ -1,6 +1,6 @@
 use super::helpers::{
     window_child_context_handle, window_current_dispatch_scope, window_hidden_value,
-    window_host_ptr, window_receiver,
+    window_host_ptr,
 };
 use super::*;
 
@@ -9,9 +9,7 @@ pub(crate) fn window_length_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     if let Some(value) = super::values::window_length_value(scope, receiver) {
         rv.set(value);
     }
@@ -67,9 +65,7 @@ pub(in crate::context_bootstrap) fn window_credentialless_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     let Some(handle) = window_child_context_handle(scope, receiver) else {
         rv.set_bool(false);
         return;
@@ -86,9 +82,7 @@ pub(in crate::context_bootstrap) fn window_cross_origin_isolated_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(receiver) = window_receiver(scope, &args) else {
-        return;
-    };
+    let receiver = args.this();
     // The Window can outlive its frame owner. Its clock retains the realm's
     // capability even if the same iframe later hosts a different Window.
     if let Some(clock) = moli_webapi::performance::clock::get(scope, receiver) {

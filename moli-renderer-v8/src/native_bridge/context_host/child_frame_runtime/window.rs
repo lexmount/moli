@@ -1826,15 +1826,10 @@ fn is_cross_origin_window_proxy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> bool {
-    get_cross_origin_proxy_private_value(scope, object, CROSS_ORIGIN_WINDOW_LOCATION_SLOT).is_some()
-        || get_cross_origin_proxy_private_value(
-            scope,
-            object,
-            DETACHED_CROSS_ORIGIN_WINDOW_PROXY_SLOT,
-        )
-        .is_some()
-        || get_cross_origin_proxy_private_value(scope, object, CROSS_ORIGIN_TOP_WINDOW_PROXY_SLOT)
-            .is_some()
+    let storage = cross_origin_proxy_storage_object(scope, object);
+    get_private_value(scope, storage, CROSS_ORIGIN_WINDOW_LOCATION_SLOT).is_some()
+        || get_private_value(scope, storage, DETACHED_CROSS_ORIGIN_WINDOW_PROXY_SLOT).is_some()
+        || get_private_value(scope, storage, CROSS_ORIGIN_TOP_WINDOW_PROXY_SLOT).is_some()
 }
 
 fn cross_origin_proxy_storage_object<'s>(
@@ -2252,11 +2247,7 @@ fn cross_origin_accessing_context<'s>(
 }
 
 pub(crate) fn throw_cross_origin_location_security_error(scope: &mut v8::PinScope<'_, '_>) {
-    let accessing_context = {
-        let context = cross_origin_accessing_context(scope);
-        v8::Global::new(scope, context)
-    };
-    let accessing_context = v8::Local::new(scope, &accessing_context);
+    let accessing_context = cross_origin_accessing_context(scope);
     if accessing_context == scope.get_current_context() {
         throw_dom_exception(scope, "SecurityError", 18, CROSS_ORIGIN_ACCESS_ERROR);
         return;
@@ -2270,16 +2261,6 @@ pub(crate) fn throw_cross_origin_location_security_error(scope: &mut v8::PinScop
     );
 }
 
-fn is_cross_origin_location_href_key_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    key: v8::Local<'s, v8::Value>,
-) -> bool {
-    let Ok(key) = v8::Local::<v8::String>::try_from(key) else {
-        return false;
-    };
-    key.to_rust_string_lossy(scope) == "href"
-}
-
 fn cross_origin_location_proxy_get_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -2288,11 +2269,11 @@ fn cross_origin_location_proxy_get_callback<'s>(
     let Ok(key) = v8::Local::<v8::Name>::try_from(args.get(1)) else {
         return;
     };
-    let member = v8::Local::<v8::String>::try_from(key)
-        .ok()
-        .and_then(|key| LocationMembers::cross_origin_property(&key.to_rust_string_lossy(scope)));
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let key = CrossOriginKey::read(scope, key, &mut buffer);
+    let member = key.member::<LocationMembers>();
     let Some(member) = member.filter(|member| member.has_getter()) else {
-        if is_fallback_key(scope, key) {
+        if key.fallback {
             rv.set_undefined();
         } else {
             throw_cross_origin_location_security_error(scope);
@@ -2318,16 +2299,16 @@ fn cross_origin_location_proxy_descriptor_callback<'s>(
     let Ok(key) = v8::Local::<v8::Name>::try_from(args.get(1)) else {
         return;
     };
-    let member = v8::Local::<v8::String>::try_from(key)
-        .ok()
-        .and_then(|key| LocationMembers::cross_origin_property(&key.to_rust_string_lossy(scope)));
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let key = CrossOriginKey::read(scope, key, &mut buffer);
+    let member = key.member::<LocationMembers>();
     let context = cross_origin_accessing_context(scope);
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(member) = member {
         if let Some(descriptor) = member.descriptor(scope) {
             rv.set(descriptor.into());
         }
-    } else if is_fallback_key(scope, key) {
+    } else if key.fallback {
         if let Ok(descriptor) = CrossOriginPropertyDescriptorDeclaration::new(
             v8::undefined(scope).into(),
             false,
@@ -2351,11 +2332,9 @@ fn cross_origin_location_proxy_has_callback<'s>(
     let Ok(key) = v8::Local::<v8::Name>::try_from(args.get(1)) else {
         return;
     };
-    let known = v8::Local::<v8::String>::try_from(key)
-        .ok()
-        .and_then(|key| LocationMembers::cross_origin_property(&key.to_rust_string_lossy(scope)))
-        .is_some();
-    if known || is_fallback_key(scope, key) {
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let key = CrossOriginKey::read(scope, key, &mut buffer);
+    if key.member::<LocationMembers>().is_some() || key.fallback {
         rv.set_bool(true);
     } else {
         throw_cross_origin_location_security_error(scope);
@@ -2385,7 +2364,7 @@ fn cross_origin_location_proxy_set_callback<'s>(
         rv.set(v8::Boolean::new(scope, false).into());
         return;
     };
-    if !is_cross_origin_location_href_key_value(scope, args.get(1)) {
+    if !args.get(1).strict_equals(v8str(scope, "href").into()) {
         throw_cross_origin_location_security_error(scope);
         return;
     }
@@ -2605,11 +2584,7 @@ fn child_handle_from_object<'s>(
 }
 
 pub(crate) fn throw_cross_origin_type_error(scope: &mut v8::PinScope<'_, '_>, message: &str) {
-    let accessing_context = {
-        let context = cross_origin_accessing_context(scope);
-        v8::Global::new(scope, context)
-    };
-    let accessing_context = v8::Local::new(scope, &accessing_context);
+    let accessing_context = cross_origin_accessing_context(scope);
     if accessing_context == scope.get_current_context() {
         throw_type_error(scope, message);
         return;

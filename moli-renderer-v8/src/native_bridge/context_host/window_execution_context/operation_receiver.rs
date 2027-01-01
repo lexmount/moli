@@ -1,5 +1,5 @@
 use super::super::{OwnerDispatchScope, PageScriptHost, lightweight_popup_id_from_window};
-use super::WindowExecutionContextBinding;
+use super::{WindowExecutionContextBinding, WindowExecutionContextIdentity};
 use crate::{
     context_bootstrap::{CHILD_BROWSING_CONTEXT_HANDLE_SLOT, is_window_receiver},
     native_bridge::child_window_handle_from_marker_data,
@@ -151,22 +151,28 @@ impl WindowOperationReceiver {
         self,
         host: &PageScriptHost,
     ) -> Option<WindowExecutionContextBinding> {
-        self.binding_at_capture
-            .filter(|binding| binding.is_current(host))
+        self.resolve_live_binding_with_identity(host)
+            .map(|(binding, _)| binding)
+    }
+
+    /// Resolve liveness and the identity used by per-Window objects together.
+    pub(crate) fn resolve_live_binding_with_identity(
+        self,
+        host: &PageScriptHost,
+    ) -> Option<(
+        WindowExecutionContextBinding,
+        WindowExecutionContextIdentity,
+    )> {
+        let binding = self.binding_at_capture?;
+        let identity = binding.resolve_identity(host)?;
+        Some((binding, identity))
     }
 }
 
-fn marked_window_dispatch_scope(
-    scope: &mut v8::PinScope<'_, '_>,
-    receiver: v8::Local<'_, v8::Object>,
+fn marked_window_dispatch_scope<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
 ) -> Option<OwnerDispatchScope> {
-    // Re-localize the receiver into this handle scope before private lookup;
-    // borrowed Window methods commonly receive an object created in another
-    // context of the same isolate.
-    let receiver = {
-        let receiver = v8::Global::new(scope, receiver);
-        v8::Local::new(scope, receiver)
-    };
     get_private_value(scope, receiver, CHILD_BROWSING_CONTEXT_HANDLE_SLOT)
         .and_then(|value| child_window_handle_from_marker_data(scope, value))
         .map(OwnerDispatchScope::Child)

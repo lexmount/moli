@@ -312,6 +312,8 @@
     inlineMapSize: stable(() => document.body.attributeStyleMap, v => v.size),
     canvasVideoTracks: stable(
       () => document.createElement('canvas').captureStream(0), s => s.getVideoTracks().length, 'calls'),
+    windowCaptureEvents: stable(() => window, v => v.captureEvents(), 'calls'),
+    windowFrameElement: stable(() => window, v => v.frameElement),
     visualViewportWidth: stable(() => visualViewport, v => v.width),
     walkerRoot: stable(() => document.createTreeWalker(document.body), v => v.root),
     iteratorMask: stable(() => document.createNodeIterator(document.body), v => v.whatToShow),

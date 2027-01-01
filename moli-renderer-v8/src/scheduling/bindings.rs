@@ -172,12 +172,15 @@ fn window_scheduler<'s>(
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let host = unsafe { &*context_host_ptr_from_global_bridge(scope)? };
-    let binding = WindowOperationReceiver::capture_and_authorize(scope, receiver, host)
+    let (binding, identity) = WindowOperationReceiver::capture_and_authorize(scope, receiver, host)
         .ok()?
-        .resolve_live_binding(host)?;
-    let identity = binding.resolve_identity(host)?;
+        .resolve_live_binding_with_identity(host)?;
     let context = binding.context(scope);
-    let receiver = moli_webapi_declare::web_api_object_target(scope, receiver)?;
+    // The authorized realm identifies its exact global. Other wrappers,
+    // including lightweight popups, still need their own native identity.
+    if !receiver.strict_equals(context.global(scope).into()) {
+        moli_webapi_declare::web_api_object_target(scope, receiver)?;
+    }
     let scope = &mut v8::ContextScope::new(scope, context);
     scheduler_object(scope, receiver, Some(identity))
 }
