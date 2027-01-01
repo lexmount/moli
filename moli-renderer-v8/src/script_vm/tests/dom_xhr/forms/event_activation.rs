@@ -1071,3 +1071,27 @@ fn canceled_command_click_never_dispatches_a_command() {
     ).unwrap();
     assert_eq!(result, "--save:true:true");
 }
+
+#[test]
+fn nested_auto_popovers_remain_open_until_an_unrelated_popover_shows() {
+    let mut vm = new_parsed_test_vm(
+        "https://popover.test/",
+        "<!doctype html><body><div popover><div popover></div></div><aside popover></aside>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const popovers = [...document.querySelectorAll('[popover]')];
+  const state = () => popovers.map(el => el.matches(':popover-open')).join(',');
+  popovers[0].showPopover();
+  popovers[1].showPopover();
+  const first = state();
+  popovers[2].showPopover();
+  return first + '|' + state();
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true,true,false|false,false,true");
+}
