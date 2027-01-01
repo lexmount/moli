@@ -258,7 +258,7 @@ async fn null_body_child_navigation_reports_network_without_replacing_document()
                     if let Some(entry) = entries.first() {
                         assert_eq!(entry["initiatorType"], "iframe");
                         assert_eq!(entry["responseStatus"], if same_origin { status } else { 0 });
-                        assert_eq!(entry["contentType"], "");
+                        assert_eq!(entry["contentType"], if same_origin { "text/html" } else { "" });
                         assert_eq!(entry["encodedBodySize"], 0);
                         assert_eq!(entry["decodedBodySize"], 0);
                         assert_eq!(entry["transferSize"], 300);
