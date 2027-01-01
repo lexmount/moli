@@ -4,9 +4,9 @@ use crate::{
         CHILD_BROWSING_CONTEXT_HANDLE_SLOT, clear_event_composed_path,
         error_event_handler_arguments, mark_event_trusted,
     },
-    dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
+    dom_parser::paired_foreign_node,
     native_bridge::{IsolatedWindowWorldId, element},
-    util::{context_host_ptr_from_context_slot, get_private_object, get_private_value},
+    util::{context_host_ptr_from_context_slot, get_private_value},
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
 use moli_webapi::events::{
@@ -1002,7 +1002,7 @@ fn event_target_object<'s>(
                 .native_bridge_mut()
                 .wrap_handle(scope, host_ptr, handle)
                 .ok_or_else(|| format!("failed to resolve event target wrapper `{handle:?}`"))?;
-            Ok(get_private_object(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT).unwrap_or(wrapper))
+            Ok(paired_foreign_node(scope, wrapper).unwrap_or(wrapper))
         }
     }
 }

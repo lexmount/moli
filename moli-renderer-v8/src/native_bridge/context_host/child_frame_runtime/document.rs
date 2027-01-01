@@ -4,7 +4,7 @@ use crate::context_bootstrap::bind_current_child_window_document;
 use crate::document_runtime::DomHandle;
 use crate::document_script_scheduler::FrameDocumentClassicScriptSchedulerWork;
 use crate::dom::native::Node;
-use crate::dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT;
+use crate::dom_parser::set_paired_foreign_node;
 use crate::native_bridge::{OwnerDispatchScope, node::remove_child_to_current_reaction_queue};
 use crate::util::set_private_value;
 use url::Url;
@@ -195,13 +195,7 @@ impl PageScriptHost {
                 .native_bridge_mut()
                 .cached_handle_wrapper(scope, current)
             {
-                let undefined = v8::undefined(scope);
-                set_private_value(
-                    scope,
-                    wrapper,
-                    DOM_PARSER_FOREIGN_NODE_SLOT,
-                    undefined.into(),
-                );
+                set_paired_foreign_node(scope, wrapper, None);
             }
         }
     }
