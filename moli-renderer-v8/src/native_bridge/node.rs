@@ -127,7 +127,7 @@ struct NodePrototypeReflectionDeclaration {
 macro_rules! declare_parent_node_prototype {
     ($declaration:ident, $owner:ident) => {
         #[derive(WebApiFunctionTemplate)]
-        #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+        #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
         struct $declaration {
             #[webapi(accessor_property, getter = parent_node_children_getter_function)]
             children: (),
@@ -165,7 +165,7 @@ macro_rules! declare_child_node {
     ($($declaration:ident => $owner:ident),+ $(,)?) => {
         $(
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
             struct $declaration {
                 #[webapi(method, length = 0, callback = node_before_callback)]
                 before: (),
@@ -190,7 +190,7 @@ macro_rules! declare_sibling_accessors {
     ($($declaration:ident => $owner:ident),+ $(,)?) => {
         $(
             #[derive(WebApiFunctionTemplate)]
-            #[webapi(interface = web_api_interfaces::$owner, enumerable)]
+            #[webapi(interface = web_api_interfaces::$owner, enumerable, signature)]
             struct $declaration {
                 #[webapi(accessor_property, getter = non_document_type_child_node_previous_element_sibling_getter_function)]
                 previous_element_sibling: (),
