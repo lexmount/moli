@@ -1721,3 +1721,48 @@ async fn event_worlds_precommit_controllers_expire_after_navigation_settles() {
         r##"["#next",1,"InvalidStateError"]"##
     );
 }
+
+#[test]
+fn progress_event_redispatch_preserves_the_first_wrapper_in_each_world() {
+    let mut vm = new_storage_test_vm("https://progress-views.test/");
+    let isolated = vm.create_isolated_world("progress-views", false).unwrap();
+    vm.eval_in_isolated_context(
+        isolated,
+        r#"
+        globalThis.seen = [];
+        navigation.addEventListener('progress', event => {
+            if (!(event instanceof ProgressEvent) || event.loaded !== 7 ||
+                event.page !== undefined) throw Error('progress receiver');
+            event.isolated = true;
+            seen.push(event);
+        });
+        'ready'
+    "#,
+    )
+    .unwrap();
+    vm.eval(
+        r#"
+        globalThis.original = new ProgressEvent('progress', { loaded:7, total:12 });
+        original.page = true;
+        globalThis.matches = [];
+        navigation.addEventListener('progress', event => {
+            matches.push(event === original && event.page && event.isolated === undefined);
+        });
+        navigation.dispatchEvent(original);
+        'sent'
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_in_isolated_context(
+            isolated,
+            r#"
+        navigation.dispatchEvent(seen[0]);
+        seen.length === 2 && seen[0] === seen[1] && seen[0].total === 12
+    "#
+        )
+        .unwrap(),
+        "true"
+    );
+    assert_eq!(vm.eval("JSON.stringify(matches)").unwrap(), "[true,true]");
+}

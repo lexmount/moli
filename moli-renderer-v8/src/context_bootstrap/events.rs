@@ -361,6 +361,7 @@ pub(super) fn form_data_event_form_data_getter_function<'s>(
     }
 }
 
+pub(in crate::context_bootstrap) use wrappers::event_view_in_world;
 pub(crate) use wrappers::{
     event_attribute, event_bool_attribute, event_callback_values, event_private_value,
     initialize_event_wrapper, new_event_state, new_event_wrapper, node_event_callback_values,

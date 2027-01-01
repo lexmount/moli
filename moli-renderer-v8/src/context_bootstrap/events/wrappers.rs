@@ -97,7 +97,6 @@ pub(crate) fn initialize_event_wrapper<'s>(
     if interface == "NavigateEvent" {
         super::subclasses::initialize_navigate_event_methods(scope, wrapper);
     }
-    world_wrappers::insert(scope, state, wrapper);
     Some(())
 }
 
@@ -203,14 +202,32 @@ fn event_in_realm<'s>(
     if world_wrappers::belongs_to_world(scope, event, context) {
         return Some(event);
     }
+    event_view_in_world(scope, event, context)
+}
+
+/// A same-world event already carries its private state. Allocate weak
+/// identities only when a dispatch actually needs a view in another world.
+/// Navigation also passes internal state directly, which is never a view.
+pub(in crate::context_bootstrap) fn event_view_in_world<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Object>,
+    context: v8::Local<'s, v8::Context>,
+) -> Option<v8::Local<'s, v8::Object>> {
     let backing = event_backing(scope, event);
-    let wrapper = if let Some(wrapper) = world_wrappers::get(scope, backing, context) {
-        wrapper
-    } else {
-        let scope = &mut v8::ContextScope::new(scope, context);
-        new_event_wrapper(scope, backing)?
-    };
-    Some(wrapper)
+    if !event.strict_equals(backing.into()) {
+        if world_wrappers::belongs_to_world(scope, event, context) {
+            return Some(event);
+        }
+        // A redispatch from the other world must find the original wrapper.
+        world_wrappers::cache_initial_view(scope, backing, event);
+    }
+    if let Some(view) = world_wrappers::get(scope, backing, context) {
+        return Some(view);
+    }
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let view = new_event_wrapper(scope, backing)?;
+    world_wrappers::insert(scope, backing, view);
+    Some(view)
 }
 
 fn attribute_getters<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
