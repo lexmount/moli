@@ -16,6 +16,9 @@ pub(crate) struct HoverSample {
 pub(super) struct MouseInputState {
     pub(super) presses: std::collections::BTreeMap<i32, DomHandle>,
     pub(super) origin: BoundaryOrigin,
+    // Keep the last mouseover target until the next hit. Pointer boundary
+    // events and click targeting treat even temporary removals as final.
+    pub(super) removed_over_target: Option<DomHandle>,
     hover: Option<HoverSample>,
     pre_focus_range: Option<(DomHandle, u64)>,
     #[cfg(feature = "molio")]
@@ -133,6 +136,7 @@ impl PageScriptHost {
     pub(crate) fn cancel_mouse_presses(&mut self) {
         self.mouse_input = MouseInputState {
             origin: self.mouse_input.origin,
+            removed_over_target: self.mouse_input.removed_over_target,
             ..Default::default()
         };
     }

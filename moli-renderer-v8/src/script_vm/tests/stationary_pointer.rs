@@ -171,3 +171,110 @@ async fn stationary_mouse_defers_a_listener_layout_change_to_the_next_frame() {
         "pointerover@next"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn reappending_before_a_hover_refresh_only_reenters_for_pointer_events() {
+    let (mut vm, loader) = hovered_page();
+    vm.eval("const child = topmost; child.remove(); void under.offsetWidth; under.append(child)")
+        .unwrap();
+    vm.run_animation_frame_for_test(&loader).await.unwrap();
+    assert_eq!(
+        vm.eval("events.splice(0).join(' ')").unwrap(),
+        "pointerover@topmost pointerenter@topmost"
+    );
+
+    // Once another hit has been observed, subsequent reattachment is a new entry.
+    vm.eval("child.remove()").unwrap();
+    vm.run_animation_frame_for_test(&loader).await.unwrap();
+    assert_eq!(
+        vm.eval("events.splice(0).join(' ')").unwrap(),
+        "pointerover@under mouseover@under"
+    );
+    vm.eval("under.append(child)").unwrap();
+    vm.run_animation_frame_for_test(&loader).await.unwrap();
+    assert_eq!(
+        vm.eval("events.splice(0).filter(e => e.startsWith('mouse')).join(' ')")
+            .unwrap(),
+        "mouseout@under mouseover@topmost mouseenter@topmost"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn reappending_during_mouse_entry_preserves_the_pending_move_target() {
+    for name in ["mouseover", "mouseenter"] {
+        let (mut vm, loader) = hovered_page();
+        vm.dispatch_mouse_event_at_point(20.0, 100.0, "mousemove", -1, Some(0), 0.0, 0.0)
+            .unwrap();
+        vm.eval(&format!(
+            "events.length = 0; topmost.addEventListener('{name}', () => under.append(topmost), {{once:true}})"
+        ))
+        .unwrap();
+        vm.dispatch_mouse_event_at_point(20.0, 20.0, "mousemove", -1, Some(0), 0.0, 0.0)
+            .unwrap();
+        vm.run_animation_frame_for_test(&loader).await.unwrap();
+        assert_eq!(
+            vm.eval("events.filter(e => e.startsWith('mouse') && !e.endsWith('@next')).join(' ')")
+                .unwrap(),
+            "mouseover@topmost mouseenter@under mouseenter@topmost mousemove@topmost",
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn reparenting_during_mouseover_corrects_the_old_path_after_the_move() {
+    let (mut vm, loader) = hovered_page();
+    vm.dispatch_mouse_event_at_point(20.0, 100.0, "mousemove", -1, Some(0), 0.0, 0.0)
+        .unwrap();
+    vm.eval("events.length = 0; topmost.addEventListener('mouseover', () => under.before(topmost), {once:true})")
+        .unwrap();
+    vm.dispatch_mouse_event_at_point(20.0, 20.0, "mousemove", -1, Some(0), 0.0, 0.0)
+        .unwrap();
+    assert_eq!(
+        vm.eval("events.splice(0).at(-1)").unwrap(),
+        "mousemove@topmost"
+    );
+    vm.run_animation_frame_for_test(&loader).await.unwrap();
+    assert_eq!(
+        vm.eval("events.filter(e => e.startsWith('mouse')).join(' ')")
+            .unwrap(),
+        "mouseleave@under mouseover@topmost mouseenter@topmost"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn reappending_during_a_button_gesture_requires_fresh_mouse_entry() {
+    for name in ["mousedown", "mouseup"] {
+        let (mut vm, loader) = hovered_page();
+        vm.eval(&format!(
+            "topmost.addEventListener('{name}', () => under.append(topmost), {{once:true}})"
+        ))
+        .unwrap();
+        vm.dispatch_mouse_event_at_point(20.0, 20.0, "mousedown", 0, Some(1), 0.0, 0.0)
+            .unwrap();
+        vm.dispatch_mouse_event_at_point(20.0, 20.0, "mouseup", 0, Some(0), 0.0, 0.0)
+            .unwrap();
+        vm.run_animation_frame_for_test(&loader).await.unwrap();
+        assert_eq!(
+            vm.eval("events.filter(e => e.startsWith('mouse')).join(' ')")
+                .unwrap(),
+            "mouseover@topmost mouseenter@topmost",
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn reappending_in_pointermove_retargets_the_mouse_and_reenters_on_refresh() {
+    let (mut vm, loader) = hovered_page();
+    vm.eval("topmost.addEventListener('pointermove', () => under.append(topmost), {once:true})")
+        .unwrap();
+    vm.dispatch_mouse_event_at_point(21.0, 20.0, "mousemove", -1, Some(0), 0.0, 0.0)
+        .unwrap();
+    vm.run_animation_frame_for_test(&loader).await.unwrap();
+    assert_eq!(
+        vm.eval("events.filter(e => e.startsWith('mouse')).join(' ')")
+            .unwrap(),
+        "mousemove@under mouseover@topmost mouseenter@topmost"
+    );
+}
