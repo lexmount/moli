@@ -45,7 +45,7 @@ pub(in crate::native_bridge) struct DocumentPopovers {
     pub(super) triggers: HashMap<DomHandle, DomHandle>,
     hint_parent: Option<DomHandle>,
     showing: Option<DomHandle>,
-    hiding: Vec<DomHandle>,
+    hiding: Vec<(DomHandle, HidePopover)>,
     close_watcher_owner: Option<WindowExecutionContextOwner>,
 }
 
@@ -459,12 +459,17 @@ fn hide_popover(
         return Ok(());
     };
     let state = runtime.document_popovers.entry(document).or_default();
-    options.fire_events &= !state.hiding.contains(&handle);
-    state.hiding.push(handle);
+    if let Some((_, outer)) = state.hiding.iter().rfind(|(node, _)| *node == handle) {
+        // A beforetoggle listener can finish the same hide synchronously.
+        // Keep a dismissal from restoring focus over its new destination.
+        options.fire_events = false;
+        options.restore_focus &= outer.restore_focus;
+    }
+    state.hiding.push((handle, options));
     let result = hide_popover_steps(scope, runtime_ptr, document, handle, source, options);
     let runtime = unsafe { &mut *runtime_ptr };
     if let Some(state) = runtime.document_popovers.get_mut(&document) {
-        let hidden = state.hiding.pop();
+        let hidden = state.hiding.pop().map(|(node, _)| node);
         debug_assert_eq!(hidden, Some(handle));
     }
     discard_idle_popover_state(runtime, document);

@@ -542,6 +542,45 @@ fn hiding_auto_popover_restores_prior_focus() {
 
     assert_eq!(result, "true|true|true|false");
 }
+
+#[test]
+fn reentrant_popover_hide_preserves_the_original_focus_behavior() {
+    let mut vm = new_storage_html_test_vm("https://popover-reentrant-hide.test/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              document.body.innerHTML = `
+                <button id="prior">Open</button>
+                <div popover><button>Inside</button></div>
+                <div popover><button autofocus id="next">Next</button></div>`;
+              const [prior, first, second] = document.body.children;
+              const inside = first.firstElementChild;
+              const events = [];
+              first.addEventListener("beforetoggle", event => {
+                if (event.newState !== "closed") return;
+                events.push("closing");
+                first.hidePopover();
+              });
+              prior.focus();
+              prior.addEventListener("focus", () => events.push("restored"));
+              first.showPopover();
+              inside.focus();
+              first.hidePopover();
+              events.push(document.activeElement.id);
+
+              first.showPopover();
+              inside.focus();
+              second.showPopover();
+              events.push(document.activeElement.id);
+              return events.join(",");
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "closing,restored,prior,closing,next");
+}
+
 #[test]
 fn showing_popover_throws_when_force_close_removes_opening_popover() {
     let mut vm = new_storage_test_vm("https://popover-side-effect-removal.test/");
