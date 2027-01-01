@@ -240,12 +240,10 @@ pub(crate) fn prepare_client_hint_request(
     let mut effective_request = request.clone();
     let mut sent_hints = configured_client_hint_names(config, request);
 
-    if browser_request {
-        sent_hints.extend(
-            [ClientHint::Ua, ClientHint::UaMobile, ClientHint::UaPlatform]
-                .into_iter()
-                .filter(|hint| hint.value(identity, request, request_url).is_some()),
-        );
+    // All three low-entropy hints are present together. The transport
+    // formats their values once, when it builds the outgoing headers.
+    if browser_request && identity.has_user_agent_metadata() {
+        sent_hints.extend([ClientHint::Ua, ClientHint::UaMobile, ClientHint::UaPlatform]);
     }
 
     if browser_request && is_potentially_trustworthy_url(request_url) {
@@ -332,13 +330,15 @@ fn parse_client_hint_header(
 }
 
 fn clear_site_data_clears_client_hints(headers: &[(String, Vec<u8>)]) -> bool {
-    let headers = crate::headers_to_byte_strings(headers);
     headers
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("clear-site-data"))
-        .flat_map(|(_, value)| value.split(','))
-        .map(|directive| directive.trim().trim_matches('"'))
-        .any(|directive| directive.eq_ignore_ascii_case("clientHints") || directive == "*")
+        .any(|(_, value)| {
+            crate::decode_header_value(value)
+                .split(',')
+                .map(|directive| directive.trim().trim_matches('"'))
+                .any(|directive| directive.eq_ignore_ascii_case("clientHints") || directive == "*")
+        })
 }
 
 #[cfg(test)]
@@ -356,6 +356,41 @@ mod tests {
     #[test]
     fn quoted_header_value_escapes_structured_header_string_delimiters() {
         assert_eq!(quoted_header_value("x86\"\\64"), "\"x86\\\"\\\\64\"");
+    }
+
+    #[test]
+    fn low_entropy_hints_follow_the_request_identity() {
+        let mut config = FetchConfig::default();
+        let request = Request::get("https://example.test/").unwrap();
+        for ua in [None, Some("PlainBrowser/1")] {
+            if let Some(ua) = ua {
+                config.set_user_agent(ua);
+            }
+            let sent = prepare_client_hint_request(
+                &shared_preferences(),
+                &shared_restarts(),
+                &config,
+                &request,
+                &request.url,
+            )
+            .response_policy
+            .sent_hints;
+            for hint in [ClientHint::Ua, ClientHint::UaMobile, ClientHint::UaPlatform] {
+                let value = hint.value(request.browser_identity(&config), &request, &request.url);
+                assert_eq!(sent.contains(&hint), value.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn only_clear_site_data_directives_can_reset_hints() {
+        let mut headers = vec![
+            ("Example".into(), b"*".to_vec()),
+            ("Clear-Site-Data".into(), br#""cache", "cookies""#.to_vec()),
+        ];
+        assert!(!clear_site_data_clears_client_hints(&headers));
+        headers.push(("cLEAR-site-data".into(), b"\xff, \"CLIENTHINTS\"".to_vec()));
+        assert!(clear_site_data_clears_client_hints(&headers));
     }
 
     #[test]
