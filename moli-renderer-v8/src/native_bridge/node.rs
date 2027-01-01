@@ -127,14 +127,21 @@ struct NodePrototypeReflectionDeclaration {
 
 macro_rules! declare_parent_node_prototype {
     ($declaration:ident, $owner:ident) => {
+        declare_parent_node_prototype!(
+            $declaration, $owner,
+            parent_node_children_getter_function,
+            parent_node_element_child
+        );
+    };
+    ($declaration:ident, $owner:ident, $children:ident, $edge:ident $(, receiver = $check:literal)?) => {
         #[derive(WebApiFunctionTemplate)]
         #[webapi(interface = web_api_interfaces::$owner, enumerable)]
         struct $declaration {
-            #[webapi(accessor_property, getter = parent_node_children_getter_function)]
+            #[webapi(accessor_property, getter = $children $(, receiver = $check)?)]
             children: (),
-            #[webapi(accessor_property, getter = parent_node_first_element_child_getter_function)]
+            #[webapi(accessor_property, getter = $edge::<true> $(, receiver = $check)?)]
             first_element_child: (),
-            #[webapi(accessor_property, getter = parent_node_last_element_child_getter_function)]
+            #[webapi(accessor_property, getter = $edge::<false> $(, receiver = $check)?)]
             last_element_child: (),
             #[webapi(accessor_property, getter = parent_node_child_element_count_getter_function)]
             child_element_count: (),
@@ -160,7 +167,15 @@ declare_parent_node_prototype!(
     DocumentFragmentParentNodePrototypeDeclaration,
     DocumentFragment
 );
-declare_parent_node_prototype!(ElementParentNodePrototypeDeclaration, Element);
+// These three getters validate the Element while reading its traced children.
+// All other members retain the declaration's receiver check.
+declare_parent_node_prototype!(
+    ElementParentNodePrototypeDeclaration,
+    Element,
+    element_children_read,
+    element_child_read,
+    receiver = false
+);
 
 macro_rules! declare_child_node {
     ($($declaration:ident => $owner:ident),+ $(,)?) => {
@@ -523,7 +538,7 @@ fn child_list_for_receiver<'s>(
     kind: LiveCollectionQueryKind,
 ) -> anyhow::Result<Option<v8::Local<'s, v8::Object>>> {
     if receiver == target
-        && let Some(view) = PageScriptHost::primary_child_for_target(scope, target, kind)
+        && let Some(view) = PageScriptHost::primary_child_for_target(scope, target, kind, false)
     {
         return Ok(Some(view));
     }
@@ -568,6 +583,50 @@ fn child_list_for_receiver<'s>(
         let scope = &mut v8::ContextScope::new(scope, context);
         build(scope)
     }))
+}
+
+// The private graph marker and the native node kind together prove Element
+// identity. Keep the full Web IDL check for every other kind of wrapper.
+fn element_children_read<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let receiver = args.this();
+    if !receiver.is_proxy()
+        && let Some(view) = PageScriptHost::primary_child_for_target(
+            scope,
+            receiver,
+            LiveCollectionQueryKind::Children,
+            true,
+        )
+    {
+        rv.set(view.into());
+    } else if web_api_interfaces::Element::is_instance(scope, receiver) {
+        parent_node_children_getter_function(scope, args, rv);
+    } else {
+        moli_webapi_declare::__private::throw_illegal_invocation(scope);
+    }
+}
+
+fn element_child_read<'s, const FIRST: bool>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let receiver = args.this();
+    if !receiver.is_proxy()
+        && let Some(child) = PageScriptHost::primary_element_child(scope, receiver, FIRST)
+    {
+        match child {
+            Some(wrapper) => rv.set(wrapper.into()),
+            None => rv.set_null(),
+        }
+    } else if web_api_interfaces::Element::is_instance(scope, receiver) {
+        parent_node_element_child::<FIRST>(scope, args, rv);
+    } else {
+        moli_webapi_declare::__private::throw_illegal_invocation(scope);
+    }
 }
 
 fn parent_node_children_getter_function<'s>(
@@ -674,20 +733,17 @@ fn element_relation_getter<'s>(
     target.set(scope, &mut rv, runtime_ptr, args.this());
 }
 
-fn parent_node_first_element_child_getter_function<'s>(
+fn parent_node_element_child<'s, const FIRST: bool>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    element_relation_getter(scope, args, rv, ElementRelation::FirstChild);
-}
-
-fn parent_node_last_element_child_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    element_relation_getter(scope, args, rv, ElementRelation::LastChild);
+    let relation = if FIRST {
+        ElementRelation::FirstChild
+    } else {
+        ElementRelation::LastChild
+    };
+    element_relation_getter(scope, args, rv, relation);
 }
 
 fn non_document_type_child_node_previous_element_sibling_getter_function<'s>(

@@ -484,6 +484,38 @@ impl PageScriptHost {
         Some((u32::MAX, position.max(range.start)))
     }
 
+    /// Only a direct Element in the active primary world can resolve
+    /// its child here. Other realms and adopted facades need wrapper pairing.
+    pub(in crate::native_bridge) fn primary_element_child<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        target: v8::Local<'s, v8::Object>,
+        first: bool,
+    ) -> Option<Option<v8::Local<'s, v8::Object>>> {
+        let (runtime, context, owner) = Self::inline_node_target(scope, target, true)?;
+        // SAFETY: The context slot validates the host. The target Local
+        // retains the owner and all light-tree edges throughout this walk.
+        let host = unsafe { &*runtime };
+        if context != scope.get_current_context() || !host.is_page_default_context(context) {
+            return None;
+        }
+        let node = NodeRef::from_traced(unsafe { owner.as_ref() });
+        node.data().as_element()?;
+        let child = if first {
+            node.first_element_child()
+        } else {
+            node.last_element_child()
+        };
+        let Some(child) = child else {
+            return Some(None);
+        };
+        // SAFETY: The selected child belongs to the rooted light tree.
+        // Transfer just the stack handle across wrapper allocation.
+        let ptr = unsafe { child.traced::<HeapNode>()?.incoming()? };
+        let graph = host.bridge.identity.oilpan.as_ref()?;
+        let wrapper = graph.member_wrapper(scope, context, host, &ptr)?;
+        (wrapper.get_creation_context(scope) == Some(context)).then_some(Some(wrapper))
+    }
+
     /// Reuse the owner's direct binding for a same-realm property read.
     /// The target Local traces the node, including through a GC during
     /// holder creation. No native borrow crosses prototype installation.
@@ -491,11 +523,14 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'s, '_>,
         target: v8::Local<'s, v8::Object>,
         kind: LiveCollectionQueryKind,
+        require_element: bool,
     ) -> Option<v8::Local<'s, v8::Object>> {
         let (runtime, context, owner) = Self::inline_node_target(scope, target, true)?;
         // SAFETY: The Local roots the validated target for this read.
         let node = unsafe { owner.as_ref() };
-        if kind == LiveCollectionQueryKind::Children && !node.data().can_have_children() {
+        if require_element {
+            node.data().as_element()?;
+        } else if kind == LiveCollectionQueryKind::Children && !node.data().can_have_children() {
             return None;
         }
         if let Some(wrapper) = node.cached_child(scope, kind) {
