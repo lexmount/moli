@@ -13,7 +13,7 @@ pub(crate) use self::bindings::response_constructor_callback;
 pub(super) use self::bindings::{new_error_response, new_response_with_init};
 pub(super) use self::body_methods::install_response_body_methods;
 pub(crate) use self::cors::{
-    FetchResponseSecurityViolation, cors_preflight_request_headers,
+    FetchResponseSecurityViolation, cors_preflight_request_headers, cors_response_head,
     filter_cors_exposed_response_headers, is_cors_policy_failure_message,
     validate_cors_preflight_response, validate_cors_response_chain,
     validate_cross_origin_embedder_and_document_isolation_policy,
