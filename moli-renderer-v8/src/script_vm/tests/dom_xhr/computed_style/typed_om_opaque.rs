@@ -45,3 +45,16 @@ fn typed_om_snapshots_follow_their_wrappers_across_gc() {
         })()"#,
     ).unwrap(), "true");
 }
+
+#[test]
+fn typed_om_snapshot_factories_keep_prototypes_local_to_each_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://snapshot-realms.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("typed_om_snapshot_realms.js"))
+            .unwrap(),
+        "true"
+    );
+}

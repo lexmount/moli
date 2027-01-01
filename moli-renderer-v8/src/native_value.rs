@@ -2,7 +2,7 @@
 use crate::{context_bootstrap::IntrinsicInterface, web_api_interfaces as api};
 use moli_webapi_declare::{WebApiInstance, WebApiInterfaceDescriptor};
 use moli_xpath::Expression;
-use std::{rc::Rc, sync};
+use std::{cell::OnceCell, rc::Rc, sync};
 use style::moli_declaration_block::{OpaqueValue, TypedColor};
 use style::servo_arc::Arc;
 use style::typed_om::ImageValue;
@@ -47,19 +47,18 @@ impl StyleSnapshot {
         self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let interface = match self {
-            Self::Opaque { .. } => api::CSSStyleValue::DESCRIPTOR,
-            Self::Image(_) => api::CSSImageValue::DESCRIPTOR,
+        let factories = PayloadFactories::current(scope);
+        let factory = match self {
+            Self::Opaque { .. } => &factories.style,
+            Self::Image(_) => &factories.image,
         };
-        interface
-            .new_instance_with_payload(
-                scope,
-                BoundStyle {
-                    snapshot: self,
-                    text: sync::OnceLock::new(),
-                },
-            )
-            .ok()
+        factory.bind(
+            scope,
+            BoundStyle {
+                snapshot: self,
+                text: sync::OnceLock::new(),
+            },
+        )
     }
 
     fn with_binding<'s, R>(
@@ -144,27 +143,75 @@ pub(crate) fn materialize_parsed_color<'s, R>(
 
 // Keep the allocation proof with the isolate's template. Every realm
 // still installs its own prototype before an expression is created.
-struct ExpressionFactory {
+struct PayloadTemplate {
     interface: IntrinsicInterface,
     objects: moli_webapi_declare::WebApiObjectTemplate,
 }
 
-impl ExpressionFactory {
-    fn current(scope: &mut v8::PinScope<'_, '_>) -> Option<Rc<Self>> {
-        if let Some(factory) = scope.get_slot::<Rc<Self>>() {
-            return Some(factory.clone());
+// The isolate owns the template and its allocation proof. Only the current
+// realm can supply the prototype, and only the current wrapper owns the value.
+struct PayloadFactory {
+    descriptor: WebApiInterfaceDescriptor,
+    template: OnceCell<PayloadTemplate>,
+}
+
+impl PayloadFactory {
+    fn new(descriptor: WebApiInterfaceDescriptor) -> Self {
+        Self {
+            descriptor,
+            template: OnceCell::new(),
         }
-        let descriptor = api::XPathExpression::DESCRIPTOR;
-        let (template, interface) = IntrinsicInterface::template(scope, descriptor.name()).ok()?;
-        let factory = Rc::new(Self {
-            interface,
-            objects: moli_webapi_declare::WebApiObjectTemplate::new(
-                v8::Global::new(scope, template),
-                descriptor,
-            ),
+    }
+
+    fn bind<'s, T: cppgc::GarbageCollected + 'static>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        value: T,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let template = match self.template.get() {
+            Some(template) => template,
+            None => {
+                let Ok((object, interface)) =
+                    IntrinsicInterface::template(scope, self.descriptor.name())
+                else {
+                    // Standalone embedders may only provide an intrinsic resolver.
+                    return self.descriptor.new_instance_with_payload(scope, value).ok();
+                };
+                self.template.get_or_init(|| PayloadTemplate {
+                    interface,
+                    objects: moli_webapi_declare::WebApiObjectTemplate::new(
+                        v8::Global::new(scope, object),
+                        self.descriptor,
+                    ),
+                })
+            }
+        };
+        template.interface.ensure_ready(scope).ok()?;
+        template
+            .objects
+            .new_instance_with_payload(scope, value)
+            .ok()
+    }
+}
+
+struct PayloadFactories {
+    style: PayloadFactory,
+    image: PayloadFactory,
+    expression: PayloadFactory,
+}
+
+impl PayloadFactories {
+    fn current(scope: &mut v8::PinScope<'_, '_>) -> Rc<Self> {
+        if let Some(factories) = scope.get_slot::<Rc<Self>>() {
+            return factories.clone();
+        }
+        let factories = Rc::new(Self {
+            style: PayloadFactory::new(api::CSSStyleValue::DESCRIPTOR),
+            image: PayloadFactory::new(api::CSSImageValue::DESCRIPTOR),
+            expression: PayloadFactory::new(api::XPathExpression::DESCRIPTOR),
         });
-        scope.set_slot(factory.clone());
-        Some(factory)
+        scope.set_slot(factories.clone());
+        factories
     }
 }
 
@@ -173,12 +220,9 @@ pub(crate) fn new_xpath_expression<'s>(
     expression: Expression,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let value = NativeValue::XPath(sync::Arc::new(expression));
-    let Some(factory) = ExpressionFactory::current(scope) else {
-        // Standalone embedders may only provide an intrinsic resolver.
-        return value.bind(scope);
-    };
-    factory.interface.ensure_ready(scope).ok()?;
-    factory.objects.new_instance_with_payload(scope, value).ok()
+    PayloadFactories::current(scope)
+        .expression
+        .bind(scope, value)
 }
 
 // Evaluation can reenter JS. Keep the AST alive independently of the
