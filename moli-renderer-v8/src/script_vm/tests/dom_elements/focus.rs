@@ -1733,3 +1733,30 @@ fn shadow_root_active_element_tracks_focus_event_phases() {
         "blur:false:null:true|focusout:false:null:true|focus:true:b:true|focusin:true:b:true"
     );
 }
+
+#[test]
+fn focus_events_observe_their_own_target_and_related_target() {
+    let mut vm = new_parsed_test_vm(
+        "https://focus.test/",
+        "<!doctype html><body><input id=a><input id=b>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [a, b] = document.querySelectorAll('input');
+  a.focus();
+  const log = [];
+  for (const type of ['blur', 'focus']) {
+    document.addEventListener(type, e => {
+      log.push([e.type, e.target.id, e.relatedTarget.id, document.activeElement.tagName].join(':'));
+    }, true);
+  }
+  b.focus();
+  return log.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "blur:a:b:BODY|focus:b:a:INPUT");
+}
