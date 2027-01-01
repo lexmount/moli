@@ -69,9 +69,14 @@ fn document_replacement_for_navigation(
 ) -> RendererPageReplacementTarget {
     let target = target.with_initial_document_environment(environment);
     match policy {
+        NavigationRequestLoadPolicy::BrowserInitiated => target,
         NavigationRequestLoadPolicy::Reload => target.with_document_reload(true),
-        NavigationRequestLoadPolicy::DocumentInitiatedReload => target.with_document_reload(false),
-        _ => target,
+        NavigationRequestLoadPolicy::DocumentInitiated => {
+            target.with_renderer_initiated_navigation()
+        }
+        NavigationRequestLoadPolicy::DocumentInitiatedReload => target
+            .with_renderer_initiated_navigation()
+            .with_document_reload(false),
     }
 }
 

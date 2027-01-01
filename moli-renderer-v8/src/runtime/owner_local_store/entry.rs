@@ -374,10 +374,17 @@ impl LivePageEntry {
         self.top_level_navigation_dispatch = dispatch;
     }
 
-    pub(in crate::runtime) fn top_level_navigation_dispatch(
-        &self,
-    ) -> RendererTopLevelNavigationDispatch {
-        self.top_level_navigation_dispatch
+    /// Route the request produced by this turn, even when the turn itself
+    /// followed a renderer-owned javascript: URL. Only the browser commits
+    /// a delegated Document. The source page remains live in the meantime.
+    pub(in crate::runtime) fn delegate_pending_document_navigation(&mut self) -> Result<bool> {
+        match self.top_level_navigation_dispatch {
+            RendererTopLevelNavigationDispatch::DelegateToBrowser => self
+                .page_vm_mut()
+                .vm_mut()
+                .publish_pending_document_location_navigation(),
+            RendererTopLevelNavigationDispatch::FollowInStandaloneAdapter => Ok(false),
+        }
     }
 
     pub(in crate::runtime) fn pending_javascript_navigation_handoff(

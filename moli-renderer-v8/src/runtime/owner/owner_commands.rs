@@ -576,7 +576,7 @@ impl RendererOwnerHandle {
                 let RendererPageReplacementReservationRequest {
                     token,
                     reservation_nonce,
-                    replacement_scope: _replacement_scope,
+                    replacement_scope,
                 } = request;
                 if token.local_host_id != self.state.owner_local_host_id {
                     return Err(anyhow!(
@@ -585,8 +585,11 @@ impl RendererOwnerHandle {
                     .into();
                 }
                 owner_local_store
-                    .reserve_live_page_replacement(token, reservation_nonce)
-                    .map(RendererOwnerReply::LivePageReplacementReserved)
+                    .reserve_live_page_replacement(
+                        token,
+                        reservation_nonce,
+                        replacement_scope.renderer_navigation_order,
+                    )
                     .into()
             }
             RendererOwnerCommand::CancelLivePageReplacementReservation {

@@ -1796,6 +1796,9 @@ fn anchor_click_default_action(
                         .document_base_target_for_handle(document)
                         .filter(|target| !target.is_empty())
                 })
+                .filter(|name| {
+                    !SpecialBrowsingContextTarget::names_top_level_source(runtime, handle, name)
+                })
                 .map(str::to_owned);
             (target, RendererPopupDisposition::Foreground)
         }
@@ -2165,11 +2168,14 @@ pub(in crate::native_bridge) fn navigate_form_target_browsing_context(
             return false;
         };
         let source_element = node_wrapper_from_handle(scope, form_handle);
-        if !crate::context_bootstrap::dispatch_top_level_navigation_event_with_source_element(
+        let Ok(url) = url::Url::parse(resolved_url) else {
+            return false;
+        };
+        if !crate::context_bootstrap::begin_top_level_element_navigation(
             scope,
             window,
-            resolved_url,
-            history.navigation_type(),
+            &url,
+            history,
             source_element,
             true,
             user_initiated,
@@ -2181,9 +2187,7 @@ pub(in crate::native_bridge) fn navigate_form_target_browsing_context(
             initiator,
             initial_document_environment: None,
         };
-        if !queue_top_level_location_navigation(runtime_ptr, resolved_url, history, Some(source)) {
-            return false;
-        }
+        queue_top_level_location_navigation(runtime_ptr, url, history, Some(source));
         crate::context_bootstrap::web_mcp::bind_root_navigation(
             unsafe { &mut *runtime_ptr },
             form_handle,

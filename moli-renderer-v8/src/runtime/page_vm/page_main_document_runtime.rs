@@ -172,13 +172,17 @@ impl PageVm {
                         application,
                     )
                 }
-                RendererPageMainDocumentRuntimeAction::ExecuteReadyPostParseWork(work) => {
+                RendererPageMainDocumentRuntimeAction::ExecuteReadyPostParseWork(mut work) => {
+                    let ready = work.take_replacement_signal();
                     let completion = self
                         .execute_post_parse_page_owned_task_on_named_owner_lane(
                             loader,
                             work.into_post_parse_work(),
                         )
                         .await?;
+                    if let Some(ready) = ready {
+                        let _ = ready.send(());
+                    }
                     match completion {
                         super::parser_completion::SelectedPostParsePageOwnedCompletion::Ordinary => {
                             PageMainDocumentRuntimeTurnAction::remaining_or_runtime_owned(
