@@ -7183,3 +7183,27 @@ fn slot_attribute_mutation_apis_preserve_assignment_and_microtask_order() {
         assert_eq!(vm.eval("__slotApis.log.join('|')").unwrap(), "title");
     }
 }
+
+#[test]
+fn declarative_shadow_custom_elements_upgrade_without_touching_template_contents() {
+    let mut vm = new_parsed_test_vm("https://shadow-dom.test/", r#"<!doctype html><body>"#);
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  document.body.setHTMLUnsafe(
+    '<main><template shadowrootmode="open"><x-item></x-item>' +
+    '<template><x-item></x-item></template></template></main>');
+  const host = document.querySelector('main');
+  const root = host.shadowRoot;
+  let count = 0;
+  class Item extends HTMLElement { constructor() { super(); count++; } }
+  customElements.define('x-item', Item);
+  const inert = root.querySelector('template').content.firstChild;
+  return [root.firstChild instanceof Item, !(inert instanceof Item), count].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|1");
+}
