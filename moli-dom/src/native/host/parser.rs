@@ -10,7 +10,7 @@ impl DomHost {
         document: Document,
         parse: impl FnOnce(&mut Self, DomHandle) -> Option<()>,
     ) -> Option<DomHandle> {
-        let document = self.create_detached_document(document);
+        let document = self.create_detached_document(document.clone_metadata_for_new_arena());
         let page_errors = std::mem::take(&mut self.dom.parse_errors);
         let result = parse(self, document);
         self.dom.parse_errors = page_errors;

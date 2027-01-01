@@ -713,52 +713,35 @@ impl DomHost {
         handle: DomHandle,
         value: &str,
     ) -> DomMutationEffects {
-        let Some(node_type) = self.node(handle).map(Node::node_type) else {
+        let Some(node) = self.node(handle) else {
             return DomMutationEffects::default();
         };
 
-        match node_type {
-            NodeType::Text | NodeType::CDataSection => {
-                let records_enabled = self.mutation_records_enabled();
-                let old_value = if records_enabled {
-                    self.node(handle)
-                        .and_then(Node::node_value)
-                        .map(str::to_owned)
-                } else {
-                    None
-                };
-                let changed = match node_type {
-                    NodeType::Text => {
-                        let Some(text) = self
-                            .node_mut(handle)
-                            .and_then(|node| node.data_mut().as_text_mut())
-                        else {
-                            return DomMutationEffects::default();
-                        };
-                        if text.data() == value {
-                            false
-                        } else {
-                            text.set_data(value.to_owned());
-                            true
-                        }
+        match node.node_type() {
+            NodeType::Text
+            | NodeType::CDataSection
+            | NodeType::Comment
+            | NodeType::ProcessingInstruction => {
+                let is_text = node.is_text() || node.is_cdata_section();
+                let old = node.data_value().expect("character data");
+                let old_value = self.mutation_records_enabled().then(|| old.to_owned());
+                let changed = old != value;
+                // Equal writes still produce mutation records. Avoid taking
+                // a mutable text reference, which invalidates title text.
+                if changed {
+                    match self
+                        .node_mut(handle)
+                        .expect("character data node")
+                        .data_mut()
+                    {
+                        NodeData::Text(text) => text.set_data(value),
+                        NodeData::CDataSection(cdata) => cdata.set_data(value),
+                        NodeData::Comment(comment) => comment.set_data(value),
+                        NodeData::ProcessingInstruction(pi) => pi.set_data(value),
+                        _ => unreachable!("validated character data"),
                     }
-                    NodeType::CDataSection => {
-                        let Some(cdata) = self
-                            .node_mut(handle)
-                            .and_then(|node| node.data_mut().as_cdata_section_mut())
-                        else {
-                            return DomMutationEffects::default();
-                        };
-                        if cdata.data() == value {
-                            false
-                        } else {
-                            cdata.set_data(value.to_owned());
-                            true
-                        }
-                    }
-                    _ => false,
-                };
-                self.character_data_effects(handle, changed, true, old_value)
+                }
+                self.character_data_effects(handle, changed, is_text, old_value)
             }
             NodeType::Element | NodeType::DocumentFragment => {
                 let children = self.child_handles(handle).collect::<Vec<_>>();
@@ -798,50 +781,7 @@ impl DomHost {
                 }
                 effects
             }
-            NodeType::Document => DomMutationEffects::default(),
-            NodeType::Comment => {
-                let records_enabled = self.mutation_records_enabled();
-                let old_value = if records_enabled {
-                    self.node(handle)
-                        .and_then(Node::node_value)
-                        .map(str::to_owned)
-                } else {
-                    None
-                };
-                let Some(comment) = self
-                    .node_mut(handle)
-                    .and_then(|node| node.data_mut().as_comment_mut())
-                else {
-                    return DomMutationEffects::default();
-                };
-                let changed = comment.data() != value;
-                if changed {
-                    comment.set_data(value.to_owned());
-                }
-                self.character_data_effects(handle, changed, false, old_value)
-            }
-            NodeType::ProcessingInstruction => {
-                let records_enabled = self.mutation_records_enabled();
-                let old_value = if records_enabled {
-                    self.node(handle)
-                        .and_then(Node::node_value)
-                        .map(str::to_owned)
-                } else {
-                    None
-                };
-                let Some(pi) = self
-                    .node_mut(handle)
-                    .and_then(|node| node.data_mut().as_processing_instruction_mut())
-                else {
-                    return DomMutationEffects::default();
-                };
-                let changed = pi.data() != value;
-                if changed {
-                    pi.set_data(value.to_owned());
-                }
-                self.character_data_effects(handle, changed, false, old_value)
-            }
-            NodeType::DocumentType => DomMutationEffects::default(),
+            NodeType::Document | NodeType::DocumentType => DomMutationEffects::default(),
         }
     }
 

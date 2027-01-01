@@ -1857,24 +1857,25 @@ impl PageVm {
     }
 
     fn record_document_title_change_if_needed(&mut self) {
-        let vm = self.vm_mut();
-        if !vm.has_renderer_output_journal() {
+        let Some(vm) = self
+            .vm
+            .as_mut()
+            .filter(|vm| vm.has_renderer_output_journal())
+        else {
             return;
-        }
-        let dirty = vm
-            .document_runtime
-            .dom_host_mut()
-            .take_document_title_dirty();
+        };
+        let host = vm.document_runtime.dom_host_mut();
         // A newly bound page must check even a clean, restored document.
-        if !dirty && self.last_published_document_title.is_some() {
+        if !host.take_document_title_dirty() && self.last_published_document_title.is_some() {
             return;
         }
-        let title = self.vm().document_runtime.dom_host().dom().document_title();
+        let title = host.document_title_text(host.document_handle());
         let previous = self.last_published_document_title.get_or_insert_default();
-        if *previous == title {
+        if previous == title {
             return;
         }
-        previous.clone_from(&title);
+        title.clone_into(previous);
+        let title = title.to_owned();
         self.append_renderer_output_records(vec![PendingRendererOutputRecord::observation(
             None,
             RendererProtocolObservation::DocumentTitleChanged(RendererDocumentTitleChanged {

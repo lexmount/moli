@@ -86,7 +86,7 @@ struct DocumentMetadata {
 // Document identity. Only a whole-arena snapshot may copy them unchanged.
 #[derive(Debug, Clone, Default)]
 struct DocumentArenaState {
-    title: Option<title::DocumentTitle>,
+    title: title::DocumentTitle,
     source_response_status: Option<u16>,
     meta_csp_generation: u64,
     is_inert_template_document: bool,

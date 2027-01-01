@@ -126,6 +126,7 @@ impl NativeDom {
             None => self.last_child(parent),
         };
 
+        self.title_children_changed(parent, roots);
         let source = self.tree_node_mut(fragment);
         source.set_first_child(None);
         source.set_last_child(None);
@@ -161,7 +162,6 @@ impl NativeDom {
             target.owner_document()
         };
         let connected = target.is_connected();
-        self.title_children_changed(parent, owner);
         self.retarget_subtrees_and_register_stylesheet_candidates(
             roots, owner, connected, connected, false, true,
         )
@@ -287,6 +287,7 @@ impl NativeDom {
         let mut changes =
             self.detach_from_parent_with_owner_lifecycle_changes(child, is_atomic_move);
 
+        self.title_children_changed(parent, &[child]);
         self.link_child_before(parent, child, reference_child);
 
         let owner_document = if self.node(parent).and_then(Node::as_document).is_some() {
@@ -294,7 +295,6 @@ impl NativeDom {
         } else {
             self.node(parent).and_then(Node::owner_document)
         };
-        self.title_children_changed(parent, owner_document);
         let parent_connected = self
             .node(parent)
             .is_some_and(|node| node.flags().connected());
@@ -433,7 +433,7 @@ impl NativeDom {
         let owner_document = self.node(child).and_then(Node::owner_document);
         let base_document = self.document_tree_owner(child);
         self.unlink_child(parent, child);
-        self.title_children_changed(parent, owner_document);
+        self.title_children_changed(parent, &[child]);
         let changes = self.retarget_subtree_and_unregister_stylesheet_candidates(
             child,
             owner_document,
@@ -621,12 +621,20 @@ impl NativeDom {
             if let Some(element) = self.element(handle) {
                 match (scope_change, element.local_name()) {
                     (TreeScopeChange::Inserted(scope), "title")
-                        if Some(scope) == owner_document =>
+                        if Some(scope) == owner_document
+                            && (element.is_html_element("title")
+                                || (element.is_svg_element("title")
+                                    && self
+                                        .parent_node(handle)
+                                        .and_then(|p| self.parent_node(p))
+                                        == Some(scope))) =>
                     {
-                        self.title_inserted(scope, handle);
+                        self.invalidate_title_selection(scope);
                     }
-                    (TreeScopeChange::Removed(scope), "title") if Some(scope) == owner_document => {
-                        self.title_removed(scope, handle);
+                    (TreeScopeChange::Removed(scope), "title")
+                        if self.could_be_document_title(scope, handle) =>
+                    {
+                        self.invalidate_title_selection(scope);
                     }
                     (TreeScopeChange::Inserted(_), "meta") if element.is_html_element("meta") => {
                         self.note_meta_csp_candidate(handle);
