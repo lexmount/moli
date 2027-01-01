@@ -710,6 +710,40 @@ mod tests {
     }
 
     #[test]
+    fn substring_uses_rounded_xpath_positions_before_clipping() {
+        let (snapshot, document) = sample_snapshot();
+        for (expression, expected) in [
+            ("substring('abc', 0, 3)", "ab"),
+            ("substring('abc', -1.5, 3)", "a"),
+            ("substring('12345', 1.5, 2.6)", "234"),
+            ("substring('abc', 0 div 0)", ""),
+            ("substring('abc', 1, 0 div 0)", ""),
+            ("substring('abc', 0 - (1 div 0), 1)", ""),
+            ("substring('abc', 0 - (1 div 0))", "abc"),
+            ("substring('abc', 0 - (1 div 0), 1 div 0)", ""),
+            ("substring('abc', -42, 1 div 0)", "abc"),
+        ] {
+            let result = evaluate_snapshot_xpath(&snapshot, expression, document, true).unwrap();
+            let SnapshotValue::String(value) = result else {
+                panic!("expected a string for {expression}");
+            };
+            assert_eq!(value, expected, "{expression}");
+        }
+    }
+
+    #[test]
+    fn round_breaks_ties_toward_positive_infinity_and_preserves_negative_zero() {
+        let (snapshot, document) = sample_snapshot();
+        for (expression, expected) in [("round(-1.5)", -1.0_f64), ("round(-0.5)", -0.0)] {
+            let result = evaluate_snapshot_xpath(&snapshot, expression, document, true).unwrap();
+            let SnapshotValue::Number(value) = result else {
+                panic!("expected a number for {expression}");
+            };
+            assert_eq!(value.to_bits(), expected.to_bits(), "{expression}");
+        }
+    }
+
+    #[test]
     fn name_functions_read_attribute_expanded_names() {
         let mut builder = SnapshotBuilder::new();
         let document = builder.append_document();

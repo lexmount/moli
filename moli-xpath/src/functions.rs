@@ -63,17 +63,29 @@ fn substring_after(s1: &str, s2: &str) -> String {
     }
 }
 
-/// <https://www.w3.org/TR/xpath-10/#function-substring>
-fn substring(source: &str, start: isize, length: Option<isize>) -> String {
-    let start_index = start.max(0) as usize;
-    let length = length
-        .map(|length| length.max(0) as usize)
-        .unwrap_or(usize::MAX);
+/// <https://www.w3.org/TR/xpath-10/#function-round>
+fn xpath_round(value: f64) -> f64 {
+    // XPath breaks ties toward positive infinity, including -0.5 rounding to -0.
+    if value.fract() == -0.5 {
+        value.ceil()
+    } else {
+        value.round()
+    }
+}
 
-    // The specification doesn't tell us whether the term "length" refers
-    // to bytes, codepoints, graphemes etc. We choose code points.
-    // Firefox uses bytes and allows slicing at indices that are not char boundaries... Let's not do that.
-    source.chars().skip(start_index).take(length).collect()
+/// <https://www.w3.org/TR/xpath-10/#function-substring>
+fn substring(source: &str, start: f64, length: Option<f64>) -> String {
+    // Compute both one-based bounds before clipping. A NaN bound makes the range empty.
+    let start = xpath_round(start);
+    let end = length.map_or(f64::INFINITY, |length| start + xpath_round(length));
+    if (start..end).is_empty() {
+        return String::new();
+    }
+
+    // The casts saturate negative indices at zero and an unbounded end at usize::MAX.
+    let start_index = (start - 1.0) as usize;
+    let end_index = (end - 1.0) as usize;
+    source.chars().take(end_index).skip(start_index).collect()
 }
 
 /// <https://www.w3.org/TR/1999/REC-xpath-19991116/#function-normalize-space>
@@ -259,17 +271,12 @@ impl CoreFunction {
             }
             CoreFunction::Substring(source_expression, start, length) => {
                 let source = source_expression.evaluate(context)?.convert_to_string();
-                let start_idx = start.evaluate(context)?.convert_to_number().round() as isize - 1;
-                let result = if let Some(length_expression) = length {
-                    let length = length_expression
-                        .evaluate(context)?
-                        .convert_to_number()
-                        .round() as isize;
-                    substring(&source, start_idx, Some(length))
-                } else {
-                    substring(&source, start_idx, None)
+                let start = start.evaluate(context)?.convert_to_number();
+                let length = match length {
+                    Some(expr) => Some(expr.evaluate(context)?.convert_to_number()),
+                    None => None,
                 };
-                Ok(Value::String(result))
+                Ok(Value::String(substring(&source, start, length)))
             }
             CoreFunction::StringLength(expr_opt) => {
                 let string = match expr_opt {
@@ -317,7 +324,7 @@ impl CoreFunction {
             }
             CoreFunction::Round(expr) => {
                 let num = expr.evaluate(context)?.convert_to_number();
-                Ok(Value::Number(num.round()))
+                Ok(Value::Number(xpath_round(num)))
             }
             CoreFunction::Boolean(expr) => {
                 Ok(Value::Boolean(expr.evaluate(context)?.convert_to_boolean()))
@@ -362,26 +369,27 @@ mod tests {
 
     #[test]
     fn test_substring() {
-        assert_eq!(substring("hello world", 0, Some(5)), "hello");
-        assert_eq!(substring("hello world", 6, Some(5)), "world");
-        assert_eq!(substring("hello", 1, Some(3)), "ell");
-        assert_eq!(substring("hello", -5, Some(2)), "he");
-        assert_eq!(substring("hello", 0, None), "hello");
-        assert_eq!(substring("hello", 2, Some(10)), "llo");
-        assert_eq!(substring("hello", 5, Some(1)), "");
-        assert_eq!(substring("", 0, Some(5)), "");
-        assert_eq!(substring("hello", 0, Some(0)), "");
-        assert_eq!(substring("hello", 0, Some(-5)), "");
+        assert_eq!(substring("hello world", 1.0, Some(5.0)), "hello");
+        assert_eq!(substring("hello world", 7.0, Some(5.0)), "world");
+        assert_eq!(substring("hello", 2.0, Some(3.0)), "ell");
+        assert_eq!(substring("hello", -5.0, Some(2.0)), "");
+        assert_eq!(substring("hello", 0.0, None), "hello");
+        assert_eq!(substring("hello", 3.0, Some(10.0)), "llo");
+        assert_eq!(substring("hello", 6.0, Some(1.0)), "");
+        assert_eq!(substring("", 1.0, Some(5.0)), "");
+        assert_eq!(substring("hello", 1.0, Some(0.0)), "");
+        assert_eq!(substring("hello", 1.0, Some(-5.0)), "");
     }
 
     #[test]
     fn test_substring_with_out_of_bounds_index() {
-        assert_eq!(substring("Servo", 42, None), "");
+        assert_eq!(substring("Servo", 42.0, None), "");
     }
 
     #[test]
     fn test_substring_with_multi_byte_characters() {
-        assert_eq!(substring("🦞🦞🦞", 1, None), "🦞🦞");
+        assert_eq!(substring("🦞🦞🦞", 2.0, None), "🦞🦞");
+        assert_eq!(substring("a🦞bc", 2.0, Some(2.0)), "🦞b");
     }
 
     #[test]
