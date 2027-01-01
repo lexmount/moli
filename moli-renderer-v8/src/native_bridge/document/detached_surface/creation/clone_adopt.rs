@@ -5,24 +5,6 @@ use crate::native_bridge::document::{
 use crate::native_bridge::node::node_runtime_and_handle_from_object_or_detached;
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
 
-fn clone_detached_document_shell<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-    deep: bool,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let cloned = build_detached_document_clone_shell(scope, document)?;
-    if !deep {
-        return Some(cloned);
-    }
-
-    let children = detached_child_node_objects(scope, document);
-    for child in children {
-        let cloned_child = clone_js_node_like_into_document_object(scope, cloned, child, true)?;
-        detached_insert_node(scope, cloned, cloned_child, None).ok()?;
-    }
-    Some(cloned)
-}
-
 pub(in crate::native_bridge) fn bridge_clone_node_into_document_callback<'a>(
     scope: &mut v8::PinScope<'a, '_>,
     args: v8::FunctionCallbackArguments<'a>,
@@ -160,35 +142,6 @@ pub(in crate::native_bridge) fn bridge_adopt_node_into_document_callback<'a>(
     });
     match adopted {
         Some(adopted) => rv.set(adopted.into()),
-        None => rv.set_null(),
-    }
-}
-
-pub(in crate::native_bridge) fn bridge_detached_clone_node_callback<'a>(
-    scope: &mut v8::PinScope<'a, '_>,
-    args: v8::FunctionCallbackArguments<'a>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(node) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        rv.set_null();
-        return;
-    };
-    let deep = args.get(1).boolean_value(scope);
-    let cloned = match detached_node_type(scope, node) {
-        Some(9) => clone_detached_document_shell(scope, node, deep),
-        Some(_) => {
-            let owner_document =
-                object_property_as_object(scope, node, "ownerDocument").or_else(|| {
-                    object_property_as_object(scope, node, "documentElement").map(|_| node)
-                });
-            owner_document.and_then(|document| {
-                clone_js_node_like_into_document_object(scope, document, node, deep)
-            })
-        }
-        None => None,
-    };
-    match cloned {
-        Some(cloned) => rv.set(cloned.into()),
         None => rv.set_null(),
     }
 }

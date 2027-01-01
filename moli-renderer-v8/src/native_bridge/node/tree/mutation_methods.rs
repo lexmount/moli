@@ -33,16 +33,6 @@ pub(in crate::native_bridge) fn node_clone_node_callback<'s>(
         NativeNodeReference::Tree { node, .. } => node,
     };
     let (runtime_ptr, handle) = (node.runtime_ptr, node.handle);
-    if crate::native_bridge::document::detached_native_handle_for_runtime(
-        scope,
-        runtime_ptr,
-        args.this(),
-    )
-    .is_some()
-    {
-        crate::native_bridge::document::detached_clone_node_method_callback(scope, args, rv);
-        return;
-    }
     let deep = args.get(0).boolean_value(scope);
     let runtime = unsafe { &mut *runtime_ptr };
     let is_document = runtime
@@ -59,6 +49,19 @@ pub(in crate::native_bridge) fn node_clone_node_callback<'s>(
         return;
     };
     if is_document {
+        let this = v8::Local::new(scope, args.this());
+        if crate::native_bridge::document::detached_native_handle_for_runtime(
+            scope,
+            runtime_ptr,
+            this,
+        )
+        .is_some()
+            && crate::native_bridge::document::pair_detached_document_clone(scope, this, clone)
+                .is_none()
+        {
+            rv.set_null();
+            return;
+        }
         runtime.set_inert_document_execution_context(clone, execution_context);
     }
     set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), Some(clone));

@@ -194,11 +194,10 @@ pub(crate) use detached_objects::{
     write_detached_native_attribute_ns_appending_to_current_reaction_queue,
 };
 pub(in crate::native_bridge) use detached_objects::{
-    canonical_detached_node_object, define_detached_native_handle,
-    detached_clone_node_method_callback, detached_doctype_name, detached_doctype_public_id,
-    detached_doctype_system_id, detached_parent_node_object,
+    canonical_detached_node_object, define_detached_native_handle, detached_doctype_name,
+    detached_doctype_public_id, detached_doctype_system_id, detached_parent_node_object,
     detached_processing_instruction_target, detached_record_tree_mutation,
-    detached_set_owner_document,
+    detached_set_owner_document, pair_detached_document_clone,
 };
 pub(in crate::native_bridge) use detached_objects::{
     detached_attach_shadow_method_callback, detached_blur_method_callback,
@@ -233,9 +232,8 @@ pub(super) use detached_surface::{
     bridge_detached_append_callback, bridge_detached_before_callback,
     bridge_detached_character_data_getter_callback, bridge_detached_character_data_setter_callback,
     bridge_detached_child_element_count_callback, bridge_detached_child_nodes_callback,
-    bridge_detached_children_callback, bridge_detached_clone_node_callback,
-    bridge_detached_create_cdata_section_callback, bridge_detached_create_comment_callback,
-    bridge_detached_create_document_fragment_callback,
+    bridge_detached_children_callback, bridge_detached_create_cdata_section_callback,
+    bridge_detached_create_comment_callback, bridge_detached_create_document_fragment_callback,
     bridge_detached_create_processing_instruction_callback, bridge_detached_create_text_callback,
     bridge_detached_doctype_name_callback, bridge_detached_doctype_public_id_callback,
     bridge_detached_doctype_system_id_callback, bridge_detached_document_base_uri_callback,

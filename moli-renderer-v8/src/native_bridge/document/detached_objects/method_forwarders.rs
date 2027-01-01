@@ -31,25 +31,6 @@ macro_rules! detached_bridge_method_forwarder {
     };
 }
 
-pub(in crate::native_bridge) fn detached_clone_node_method_callback<'a>(
-    scope: &mut v8::PinScope<'a, '_>,
-    args: v8::FunctionCallbackArguments<'a>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if detached_state_kind(scope, args.this()).as_deref() == Some("shadowRoot") {
-        throw_dom_exception(
-            scope,
-            "NotSupportedError",
-            9,
-            "ShadowRoot cannot be cloned.",
-        );
-        return;
-    }
-    match detached_method_forward(scope, args, "__detachedCloneNode") {
-        Some(value) => rv.set(value),
-        None => rv.set_undefined(),
-    }
-}
 detached_bridge_method_forwarder!(
     detached_get_attribute_method_callback,
     "__detachedGetAttribute"

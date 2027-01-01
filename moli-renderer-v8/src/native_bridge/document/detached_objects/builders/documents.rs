@@ -60,20 +60,21 @@ fn wrap_detached_document<'s>(
     Some(document)
 }
 
-pub(in crate::native_bridge::document) fn build_detached_document_clone_shell<'s>(
+// The native clone already owns its metadata and descendants. Pair its handle
+// with the same kind of windowless Document wrapper as the source.
+pub(in crate::native_bridge) fn pair_detached_document_clone<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let (source_runtime, source_handle) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, source)
-            .ok()?;
-    let runtime = unsafe { &*source_runtime };
-    let metadata = runtime
+    clone_handle: DomHandle,
+) -> Option<()> {
+    let source = canonical_detached_node_object(scope, source)?;
+    let context = source.get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
+    let metadata = unsafe { &*runtime_ptr }
         .dom_host()
-        .node(source_handle)?
-        .as_document()?
-        .clone();
-    let execution_context = runtime.document_execution_context_for_node(source_handle)?;
+        .node(clone_handle)?
+        .as_document()?;
     let kind = detached_state_string(scope, source, "documentKind").unwrap_or_else(|| {
         if metadata.is_html_document() {
             "html"
@@ -82,22 +83,9 @@ pub(in crate::native_bridge::document) fn build_detached_document_clone_shell<'s
         }
         .to_owned()
     });
-    let cloned = new_detached_document_shell(
-        scope,
-        &kind,
-        metadata.content_type(),
-        metadata.url().clone(),
-    )?;
-    let (clone_runtime, clone_handle) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, cloned)
-            .ok()?;
-    let runtime = unsafe { &mut *clone_runtime };
-    runtime.set_inert_document_execution_context(clone_handle, Some(execution_context));
-    runtime
-        .dom_host_mut()
-        .initialize_document_clone_metadata(clone_handle, &metadata)
-        .then_some(())?;
-    Some(cloned)
+    let content_type = metadata.content_type().to_owned();
+    wrap_detached_document(scope, &kind, &content_type, clone_handle)?;
+    Some(())
 }
 
 const EAGER_DOCUMENT_WRAPPER_LIMIT: usize = 1_000;

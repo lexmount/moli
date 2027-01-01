@@ -4,7 +4,6 @@ mod dom_implementation;
 
 pub(in crate::native_bridge) use self::clone_adopt::{
     bridge_adopt_node_into_document_callback, bridge_clone_node_into_document_callback,
-    bridge_detached_clone_node_callback,
 };
 pub(in crate::native_bridge::document) use self::document_methods::create_detached_element_for_document;
 pub(in crate::native_bridge) use self::document_methods::{
