@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, sync::Arc, time::Instant};
+use std::{fmt, num::NonZeroU64, sync::Arc, time::Instant};
 
 use anyhow::{Result, anyhow};
 use moli_cookie_jar::{StoredCookieQueryReport, StoredCookieSetReport};
@@ -312,7 +312,6 @@ pub(crate) fn parse_http_response_status_line(data: &[u8]) -> Option<HttpRespons
     })
 }
 
-#[derive(Debug)]
 pub enum ResponseBody {
     MaterializedText {
         text: String,
@@ -321,6 +320,32 @@ pub enum ResponseBody {
     MaterializedBytes(Vec<u8>),
     StreamingText(Box<StreamingHtmlResponse>),
     StreamingBytes(Box<StreamingRawResponse>),
+}
+
+// Conversion errors carry the original body. Report its shape without dumping
+// the payload or the request metadata held by a live stream.
+impl fmt::Debug for ResponseBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MaterializedText { text, exact_bytes } => f
+                .debug_struct("MaterializedText")
+                .field("utf8_len", &text.len())
+                .field("exact_bytes_len", &exact_bytes.as_ref().map(Vec::len))
+                .finish(),
+            Self::MaterializedBytes(bytes) => f
+                .debug_struct("MaterializedBytes")
+                .field("len", &bytes.len())
+                .finish(),
+            Self::StreamingText(stream) => f
+                .debug_struct("StreamingText")
+                .field("status", &stream.status)
+                .finish_non_exhaustive(),
+            Self::StreamingBytes(stream) => f
+                .debug_struct("StreamingBytes")
+                .field("status", &stream.status)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl ResponseBody {
