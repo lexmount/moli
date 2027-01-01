@@ -8,6 +8,12 @@ use crate::forms::{
 use selectors::attr::CaseSensitivity;
 
 impl NativeDom {
+    pub(super) fn handle_precedes(&self, left: NativeNodeId, right: NativeNodeId) -> bool {
+        self.node(left).is_some_and(|node| {
+            node.compare_document_position(self, right) & Node::DOCUMENT_POSITION_FOLLOWING != 0
+        })
+    }
+
     pub fn is_html_element_named(&self, node_id: NativeNodeId, local_name: &str) -> bool {
         self.node(node_id)
             .is_some_and(|node| node.is_html_element_named(local_name))

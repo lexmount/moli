@@ -8,6 +8,7 @@ use super::{DomStringValue, NativeDom, NativeNodeId};
 
 mod base_url;
 mod referrer_policy;
+mod title;
 
 #[cfg(test)]
 mod tests;
@@ -85,6 +86,7 @@ struct DocumentMetadata {
 // Document identity. Only a whole-arena snapshot may copy them unchanged.
 #[derive(Debug, Clone, Default)]
 struct DocumentArenaState {
+    title: Option<title::DocumentTitle>,
     source_response_status: Option<u16>,
     meta_csp_generation: u64,
     is_inert_template_document: bool,

@@ -1418,7 +1418,7 @@ fn detached_label_accessors_use_html_label_element_prototype() {
 }
 
 #[test]
-fn detached_document_title_getter_and_setter_walk_full_tree() {
+fn detached_document_title_getter_and_setter_follow_tree_order() {
     let mut vm = new_storage_test_vm("https://detached-title.test/");
     let result = vm
         .eval(
@@ -1790,7 +1790,12 @@ fn document_title_normalizes_direct_text_without_losing_utf16() {
                 try { doc.title = {toString() { throw sentinel; }}; return 'missing exception'; }
                 catch (e) { if (e !== sentinel) return 'wrong exception'; }
                 if (title.firstChild.data !== raw) return 'mutation after exception';
+                title.firstChild.data = '\ud801';
+                if (doc.title !== '\ud801 C') return 'changed surrogate';
+                title.firstChild.data = '\ud802';
+                if (doc.title !== '\ud802 C') return 'same lossy text';
                 doc.title = 'done';
+                if (doc.title !== 'done') return 'back to scalar text';
             }
             return 'ok';
         })()
