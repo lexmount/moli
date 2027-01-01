@@ -634,7 +634,7 @@ fn navigate_event_scroll_callback<'s>(
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
         .and_then(|destination| navigation_destination_url_value(scope, destination))
         .and_then(|href| url::Url::parse(&href).ok())
-        && let Err(error) = scroll_navigated_document(scope, owner, &url)
+        && let Err(error) = scroll_navigated_document(scope, owner, &url, true)
         && let Some(message) = v8_string(
             scope,
             &format!("Layout failed while scrolling navigation: {error}"),

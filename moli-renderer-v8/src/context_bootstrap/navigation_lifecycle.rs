@@ -11,7 +11,8 @@ use super::navigation_events::{
 use super::*;
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
 use crate::native_bridge::element::{
-    process_post_parse_autofocus, scroll_to_url_fragment_or_top, update_focus,
+    process_post_parse_autofocus, scroll_document_to_start, scroll_to_url_fragment_or_top,
+    update_focus,
 };
 use crate::{native_bridge::NavigationAttemptId, util::get_private_value};
 use moli_webapi_declare::WebApiObject;
@@ -257,7 +258,7 @@ pub(super) fn perform_navigation_scroll_if_needed<'s>(
         fallback_href
     };
     if let Ok(url) = url::Url::parse(href)
-        && let Err(error) = scroll_navigated_document(scope, owner, &url)
+        && let Err(error) = scroll_navigated_document(scope, owner, &url, active_event.is_some())
     {
         tracing::warn!(%error, "failed to resolve navigation fragment geometry");
     }
@@ -268,11 +269,17 @@ pub(super) fn scroll_navigated_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
     url: &url::Url,
+    intercepted: bool,
 ) -> Result<(), moli_layout::LayoutError> {
     let Some((host_ptr, document)) = window_accessors::window_current_document(scope, owner) else {
         return Ok(());
     };
-    scroll_to_url_fragment_or_top(scope, host_ptr, document, url)
+    // NavigateEvent scroll processing starts at the beginning of the
+    // document when no fragment target exists. Ordinary hash changes do nothing.
+    if !scroll_to_url_fragment_or_top(scope, host_ptr, document, url)? && intercepted {
+        scroll_document_to_start(scope, host_ptr, document)?;
+    }
+    Ok(())
 }
 
 pub(super) fn reset_navigation_focus_if_unchanged<'s>(
