@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, sync::Arc};
+use std::{fmt, num::NonZeroU64, sync::Arc};
 
 use parking_lot::Mutex;
 
@@ -8,7 +8,6 @@ use super::{
     RendererOutputStreamControl, RendererOutputStreamIdentity, RendererOutputTransportSender,
 };
 
-#[derive(Debug)]
 struct RendererTurnOutputJournalState {
     stream: RendererOutputStreamIdentity,
     next_sequence: NonZeroU64,
@@ -19,6 +18,20 @@ struct RendererTurnOutputJournalState {
     closed: bool,
     deferred_publications: Vec<RendererOutputPublication>,
     deferred_close: Option<RendererOutputStreamControl>,
+}
+
+impl fmt::Debug for RendererTurnOutputJournalState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Records can hold live renderer handles. Keep their formatting out of the journal lock.
+        f.debug_struct("RendererTurnOutputJournalState")
+            .field("stream", &self.stream)
+            .field("next_sequence", &self.next_sequence)
+            .field("last_published_sequence", &self.last_published_sequence)
+            .field("pending_records", &self.records.len())
+            .field("deferred_publications", &self.deferred_publications.len())
+            .field("closed", &self.closed)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RendererTurnOutputJournalState {

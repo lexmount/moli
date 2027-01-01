@@ -91,6 +91,19 @@ fn default_context_record_requires_an_origin_bound_at_context_creation() {
 }
 
 #[test]
+fn journal_debug_summarizes_pending_output_without_formatting_records() {
+    let stream =
+        RendererOutputStreamIdentity::new_page_for_protocol_test(PageId::new_for_testing(7));
+    let journal = RendererTurnOutputJournal::new(stream);
+    journal.append(lifecycle_record(11));
+    let description = format!("{journal:?}");
+    assert!(description.contains(&format!("{stream:?}")));
+    assert!(description.contains("pending_records: 1"));
+    assert!(!description.contains("DocumentLifecycle"));
+    assert_eq!(journal.settle().unwrap().records().len(), 1);
+}
+
+#[test]
 fn journal_preserves_append_order_and_only_sequences_non_empty_publications() {
     let page_id = PageId::new_for_testing(7);
     let journal = RendererTurnOutputJournal::new(
