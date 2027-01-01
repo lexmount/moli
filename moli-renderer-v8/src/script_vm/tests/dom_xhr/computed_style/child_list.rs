@@ -31,6 +31,39 @@ fn deferred_removals_restore_last_child_and_relative_selector_matches() {
 }
 
 #[test]
+fn relative_selectors_track_type_and_negation_before_a_class_sibling() {
+    let mut vm = new_parsed_test_vm(
+        "https://relative-sibling-compounds.test/",
+        r#"<!doctype html><style>
+          section:has(> div + .next) { opacity: 0.5 }
+          article:has(:not(.skip) ~ .next) { opacity: 0.25 }
+          aside:has(.left + .next) { opacity: 0.75 }
+        </style><section><i class="next"></i></section><article><i class="next"></i></article><aside><i class="left next"></i></aside>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+              // In article and aside the last node matches both sides.
+              // It cannot serve as its own preceding sibling.
+              const probe = selector => {
+                const parent = document.querySelector(selector);
+                const read = () => getComputedStyle(parent).opacity;
+                const before = read();
+                const sibling = document.createElement("div");
+                if (selector === "aside") sibling.className = "left";
+                parent.insertBefore(sibling, parent.firstChild);
+                const inserted = read();
+                sibling.remove();
+                return [before, inserted, read()].join(",");
+              };
+              return [probe("section"), probe("article"), probe("aside")].join("|");
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "1,0.5,1|1,0.25,1|1,0.75,1");
+}
+
+#[test]
 fn relative_selector_reaches_an_ancestor_sibling_after_inserting_a_branch() {
     let mut vm = new_parsed_test_vm(
         "https://relative-sibling-subtree.test/",
