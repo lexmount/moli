@@ -253,6 +253,60 @@ fn native_clicks_do_not_reuse_presses_after_a_move_reports_no_held_buttons() {
 }
 
 #[test]
+fn disabled_controls_bound_the_trusted_mouse_event_path_before_capture() {
+    let mut vm = new_rendered_test_vm(
+        "https://disabled-mouse-events.test/",
+        r#"<!doctype html><body style="margin:0">
+        <button disabled style="display:block;border:0;padding:0;width:200px;height:60px">
+          <span id="child" style="display:block;width:200px;height:60px">Item</span>
+        </button>"#,
+    );
+    vm.eval(
+        r#"
+        const target = document.getElementById('child');
+        const control = target.parentElement;
+        const log = [];
+        for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+            document.addEventListener(type, () => log.push('capture:' + type), true);
+            control.addEventListener(type, () => log.push('bubble:' + type));
+        }
+        for (const type of ['mousedown', 'mouseup', 'click']) {
+            target.addEventListener(type, e => {
+                if (!e.isTrusted) return;
+                if (type === 'click') control.disabled = false;
+                log.push(type + ':' + e.composedPath().map(node => node.id).join(','));
+            });
+        }
+    "#,
+    )
+    .unwrap();
+    for (event, buttons) in [("mousedown", 1), ("mouseup", 0)] {
+        vm.dispatch_mouse_event_at_point(100.0, 30.0, event, 0, Some(buttons), 0.0, 0.0)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("log.join('|')").unwrap(),
+        concat!(
+            "capture:pointerdown|bubble:pointerdown|mousedown:child|",
+            "capture:pointerup|bubble:pointerup|mouseup:child|click:child"
+        )
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            log.length = 0;
+            control.disabled = true;
+            control.dispatchEvent(new MouseEvent('mousedown', {bubbles:true}));
+            target.click();
+            log.join('|')
+        "#
+        )
+        .unwrap(),
+        "capture:mousedown|bubble:mousedown|capture:click|bubble:click"
+    );
+}
+
+#[test]
 fn disabled_fieldsets_receive_clicks_without_enabling_their_controls() {
     let mut vm = new_rendered_test_vm(
         "https://fieldset-click.test/",
