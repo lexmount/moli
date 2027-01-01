@@ -1,31 +1,54 @@
 use super::*;
 
-pub(in crate::native_bridge) fn node_contains_callback<'s>(
+// A Node passed as its own argument has already passed the binding's
+// receiver check. Resolve its backing once. For a distinct argument keep
+// the usual Web IDL conversion and independent native type check.
+fn compare_nullable_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
+    operation: &'static str,
+    compare: impl FnOnce(
+        &mut v8::PinScope<'s, '_>,
+        &NativeNodeReference<'s>,
+        &NativeNodeReference<'s>,
+    ) -> bool,
 ) {
+    let this = args.this();
+    if this.strict_equals(args.get(0)) {
+        if let Some(node) = NativeNodeReference::receiver(scope, this, operation) {
+            rv.set_bool(compare(scope, &node, &node));
+        }
+        return;
+    }
     let Some(parsed) = webidl::parse_args::<NullableNodeArgs>(scope, &args) else {
         return;
     };
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "contains") else {
+    let Some(node) = NativeNodeReference::receiver(scope, this, operation) else {
         return;
     };
     let other = parsed
         .node
         .and_then(|other| NativeNodeReference::from_instance(scope, other.0));
-    rv.set_bool(other.is_some_and(|other| node.contains(&other)));
+    rv.set_bool(other.is_some_and(|other| compare(scope, &node, &other)));
+}
+
+pub(in crate::native_bridge) fn node_contains_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    compare_nullable_node(scope, args, rv, "contains", |_, node, other| {
+        node.contains(other)
+    });
 }
 
 pub(in crate::native_bridge) fn node_has_child_nodes_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "hasChildNodes")
-    else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "hasChildNodes") else {
         return;
     };
     let has_children = node.tree_node().is_some_and(|node| {
@@ -39,51 +62,39 @@ pub(in crate::native_bridge) fn node_has_child_nodes_callback<'s>(
 
 pub(in crate::native_bridge) fn node_is_same_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(parsed) = webidl::parse_args::<NullableNodeArgs>(scope, &args) else {
-        return;
-    };
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "isSameNode") else {
-        return;
-    };
-    let other = parsed
-        .node
-        .and_then(|other| NativeNodeReference::from_instance(scope, other.0));
-    rv.set_bool(other.is_some_and(|other| node.is_same(&other)));
+    compare_nullable_node(scope, args, rv, "isSameNode", |_, node, other| {
+        node.is_same(other)
+    });
 }
 
 pub(in crate::native_bridge) fn node_is_equal_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(parsed) = webidl::parse_args::<NullableNodeArgs>(scope, &args) else {
-        return;
-    };
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "isEqualNode") else {
-        return;
-    };
-    let other = parsed
-        .node
-        .and_then(|other| NativeNodeReference::from_instance(scope, other.0));
-    rv.set_bool(other.is_some_and(|other| node.is_equal(scope, &other)));
+    compare_nullable_node(scope, args, rv, "isEqualNode", |scope, node, other| {
+        node.is_equal(scope, other)
+    });
 }
 
 pub(in crate::native_bridge) fn node_compare_document_position_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if args.this().strict_equals(args.get(0)) {
+        if NativeNodeReference::receiver(scope, args.this(), "compareDocumentPosition").is_some() {
+            rv.set_uint32(0);
+        }
+        return;
+    }
     let Some(parsed) = webidl::parse_args::<ComparePositionArgs>(scope, &args) else {
         return;
     };
-    let Some(node) =
-        NativeNodeReference::resolved_receiver(scope, instance, "compareDocumentPosition")
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "compareDocumentPosition")
     else {
         return;
     };
@@ -191,15 +202,13 @@ fn non_empty_value(value: &str) -> Option<String> {
 
 pub(in crate::native_bridge) fn node_lookup_namespace_uri_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<NodeNamespaceArgs>(scope, &args) else {
         return;
     };
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "lookupNamespaceURI")
-    else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "lookupNamespaceURI") else {
         return;
     };
     let prefix = parsed.namespace.filter(|value| !value.is_empty());
@@ -218,15 +227,13 @@ pub(in crate::native_bridge) fn node_lookup_namespace_uri_callback<'s>(
 
 pub(in crate::native_bridge) fn node_is_default_namespace_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<NodeNamespaceArgs>(scope, &args) else {
         return;
     };
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "isDefaultNamespace")
-    else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "isDefaultNamespace") else {
         return;
     };
     let namespace = parsed.namespace.filter(|value| !value.is_empty());
@@ -238,14 +245,13 @@ pub(in crate::native_bridge) fn node_is_default_namespace_callback<'s>(
 
 pub(in crate::native_bridge) fn node_lookup_prefix_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<NodeNamespaceArgs>(scope, &args) else {
         return;
     };
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "lookupPrefix") else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "lookupPrefix") else {
         return;
     };
     let prefix = parsed
@@ -293,11 +299,10 @@ fn locate_prefix(runtime: &PageScriptHost, start: DomHandle, namespace: &str) ->
 
 pub(in crate::native_bridge) fn node_get_root_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "getRootNode") else {
+    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "getRootNode") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<GetRootNodeArgs>(scope, &args) else {

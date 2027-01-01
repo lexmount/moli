@@ -51,76 +51,76 @@ pub(super) use self::tree::*;
 // A named interceptor can shadow these properties on documents and forms.
 // A miss must continue to the prototype with the original receiver.
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Node, enumerable)]
+#[webapi(interface = web_api_interfaces::Node, enumerable, signature)]
 struct NodePrototypeReflectionDeclaration {
-    #[webapi(accessor_property = "nodeType", resolved_getter = node_node_type_getter_function)]
+    #[webapi(accessor_property = "nodeType", getter = node_node_type_getter_function)]
     node_type: (),
-    #[webapi(accessor_property = "nodeName", resolved_getter = node_node_name_getter_function)]
+    #[webapi(accessor_property = "nodeName", getter = node_node_name_getter_function)]
     node_name: (),
     #[webapi(
         accessor_property = "nodeValue",
-        resolved_getter = node_node_value_getter_function,
-        resolved_setter = node_node_value_setter_function
+        getter = node_node_value_getter_function,
+        setter = node_node_value_setter_function
     )]
     node_value: (),
-    #[webapi(accessor_property = "isConnected", resolved_getter = node_is_connected_getter_function)]
+    #[webapi(accessor_property = "isConnected", getter = node_is_connected_getter_function)]
     is_connected: (),
     #[webapi(
         accessor_property = "ownerDocument",
-        resolved_getter = node_owner_document_getter_function
+        getter = node_owner_document_getter_function
     )]
     owner_document: (),
-    #[webapi(accessor_property = "baseURI", resolved_getter = node_base_uri_getter_function)]
+    #[webapi(accessor_property = "baseURI", getter = node_base_uri_getter_function)]
     base_uri: (),
-    #[webapi(accessor_property, resolved_getter = node_parent_node_getter_function)]
+    #[webapi(accessor_property, getter = node_parent_node_getter_function)]
     parent_node: (),
-    #[webapi(accessor_property, resolved_getter = node_parent_element_getter_function)]
+    #[webapi(accessor_property, getter = node_parent_element_getter_function)]
     parent_element: (),
-    #[webapi(accessor_property, resolved_getter = node_child_nodes_getter_function)]
+    #[webapi(accessor_property, getter = node_child_nodes_getter_function)]
     child_nodes: (),
-    #[webapi(accessor_property, resolved_getter = node_first_child_getter_function)]
+    #[webapi(accessor_property, getter = node_first_child_getter_function)]
     first_child: (),
-    #[webapi(accessor_property, resolved_getter = node_last_child_getter_function)]
+    #[webapi(accessor_property, getter = node_last_child_getter_function)]
     last_child: (),
-    #[webapi(accessor_property, resolved_getter = node_previous_sibling_getter_function)]
+    #[webapi(accessor_property, getter = node_previous_sibling_getter_function)]
     previous_sibling: (),
-    #[webapi(accessor_property, resolved_getter = node_next_sibling_getter_function)]
+    #[webapi(accessor_property, getter = node_next_sibling_getter_function)]
     next_sibling: (),
     #[webapi(
         accessor_property,
-        resolved_getter = node_text_content_getter_function,
-        resolved_setter = node_text_content_setter_function
+        getter = node_text_content_getter_function,
+        setter = node_text_content_setter_function
     )]
     text_content: (),
-    #[webapi(method, length = 1, resolved_callback = node_append_child_callback)]
+    #[webapi(method, length = 1, callback = node_append_child_callback)]
     append_child: (),
-    #[webapi(method, length = 2, resolved_callback = node_insert_before_callback)]
+    #[webapi(method, length = 2, callback = node_insert_before_callback)]
     insert_before: (),
-    #[webapi(method, length = 1, resolved_callback = node_remove_child_callback)]
+    #[webapi(method, length = 1, callback = node_remove_child_callback)]
     remove_child: (),
-    #[webapi(method, length = 2, resolved_callback = node_replace_child_callback)]
+    #[webapi(method, length = 2, callback = node_replace_child_callback)]
     replace_child: (),
-    #[webapi(method, length = 0, resolved_callback = node_clone_node_callback)]
+    #[webapi(method, length = 0, callback = node_clone_node_callback)]
     clone_node: (),
-    #[webapi(method, length = 1, resolved_callback = node_contains_callback)]
+    #[webapi(method, length = 1, callback = node_contains_callback)]
     contains: (),
-    #[webapi(method, length = 0, resolved_callback = node_has_child_nodes_callback)]
+    #[webapi(method, length = 0, callback = node_has_child_nodes_callback)]
     has_child_nodes: (),
-    #[webapi(method, length = 1, resolved_callback = node_is_same_node_callback)]
+    #[webapi(method, length = 1, callback = node_is_same_node_callback)]
     is_same_node: (),
-    #[webapi(method, length = 1, resolved_callback = node_is_equal_node_callback)]
+    #[webapi(method, length = 1, callback = node_is_equal_node_callback)]
     is_equal_node: (),
-    #[webapi(method, length = 1, resolved_callback = node_compare_document_position_callback)]
+    #[webapi(method, length = 1, callback = node_compare_document_position_callback)]
     compare_document_position: (),
-    #[webapi(method, length = 0, resolved_callback = node_get_root_node_callback)]
+    #[webapi(method, length = 0, callback = node_get_root_node_callback)]
     get_root_node: (),
-    #[webapi(method, length = 1, resolved_callback = node_lookup_prefix_callback)]
+    #[webapi(method, length = 1, callback = node_lookup_prefix_callback)]
     lookup_prefix: (),
-    #[webapi(method = "lookupNamespaceURI", length = 1, resolved_callback = node_lookup_namespace_uri_callback)]
+    #[webapi(method = "lookupNamespaceURI", length = 1, callback = node_lookup_namespace_uri_callback)]
     lookup_namespace_uri: (),
-    #[webapi(method, length = 1, resolved_callback = node_is_default_namespace_callback)]
+    #[webapi(method, length = 1, callback = node_is_default_namespace_callback)]
     is_default_namespace: (),
-    #[webapi(method, length = 0, resolved_callback = node_normalize_callback)]
+    #[webapi(method, length = 0, callback = node_normalize_callback)]
     normalize: (),
 }
 
