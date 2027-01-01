@@ -82,7 +82,7 @@ struct SpeechSynthesisErrorEventInit<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SpeechSynthesisEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::SpeechSynthesisEvent, enumerable, signature)]
 struct SpeechSynthesisEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, UTTERANCE))]
     utterance: (),
@@ -97,7 +97,7 @@ struct SpeechSynthesisEventPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SpeechSynthesisErrorEvent, enumerable)]
+#[webapi(interface = web_api_interfaces::SpeechSynthesisErrorEvent, enumerable, signature)]
 struct SpeechSynthesisErrorEventPrototypeDeclaration {
     #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, ERROR))]
     error: (),

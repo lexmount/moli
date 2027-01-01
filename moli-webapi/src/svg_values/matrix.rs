@@ -85,7 +85,7 @@ struct SvgMatrixRotateFromVectorArgs {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGMatrix, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGMatrix, enumerable, signature)]
 struct SvgMatrixTemplateMethodsDeclaration {
     #[webapi(method = "multiply", length = 1, resolved_callback = svg_matrix_multiply_callback)]
     multiply: (),
@@ -130,7 +130,7 @@ struct SvgMatrixTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::SVGMatrix, enumerable)]
+#[webapi(interface = web_api_interfaces::SVGMatrix, enumerable, signature)]
 struct SvgMatrixTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "a",

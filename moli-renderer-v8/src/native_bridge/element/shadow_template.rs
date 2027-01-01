@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ShadowRoot, enumerable)]
+#[webapi(interface = web_api_interfaces::ShadowRoot, enumerable, signature)]
 pub(super) struct ShadowRootPrototypeReflectionDeclaration {
     #[webapi(accessor_property, enumerable, getter = shadow_root_host_getter_function)]
     host: (),
@@ -46,6 +46,7 @@ pub(super) struct ShadowRootPrototypeReflectionDeclaration {
     )]
     pointer_lock_element: (),
     #[webapi(
+        signature = false,
         accessor_property = "fullscreenElement",
         enumerable,
         getter = super::super::fullscreen::fullscreen_element_getter,
@@ -95,7 +96,7 @@ pub(super) struct ShadowRootPrototypeReflectionDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Text)]
+#[webapi(interface = web_api_interfaces::Text, signature)]
 pub(super) struct TextPrototypeReflectionDeclaration {
     #[webapi(accessor_property = "assignedSlot", enumerable, getter = slot_assigned_slot_getter_function)]
     assigned_slot: (),

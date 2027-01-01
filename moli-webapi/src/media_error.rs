@@ -32,7 +32,7 @@ struct MediaErrorConstantsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaError, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaError, enumerable, signature)]
 struct MediaErrorPrototypeDeclaration {
     #[webapi(
         accessor_property,

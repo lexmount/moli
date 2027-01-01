@@ -39,7 +39,7 @@ const OFFLINE_AUDIO_SAMPLE_RATE_SLOT: &str = "__moliOfflineAudioSampleRate";
 const OFFLINE_AUDIO_CHANNEL_COUNT_SLOT: &str = "__moliOfflineAudioChannelCount";
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
+#[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable, signature)]
 struct BaseAudioContextNodeFactoryDeclaration {
     #[webapi(accessor_property, resolved_getter = context::render_quantum_size_getter)]
     render_quantum_size: (),

@@ -17,7 +17,7 @@ use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentViewTransitionTemplateDeclaration {
     #[webapi(
         method = "startViewTransition",
@@ -34,7 +34,7 @@ struct DocumentViewTransitionTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ViewTransition, enumerable)]
+#[webapi(interface = web_api_interfaces::ViewTransition, enumerable, signature)]
 struct ViewTransitionTemplateDeclaration {
     #[webapi(method = "skipTransition", length = 0, resolved_callback = view_transition_skip_callback)]
     skip_transition: (),

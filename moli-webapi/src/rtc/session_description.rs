@@ -57,7 +57,7 @@ struct SessionDescriptionObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::RTCSessionDescription, enumerable)]
+#[webapi(interface = web_api_interfaces::RTCSessionDescription, enumerable, signature)]
 struct SessionDescriptionPrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = description_attribute_getter, data = callback_data_index_value(scope, 0))]
     r#type: (),

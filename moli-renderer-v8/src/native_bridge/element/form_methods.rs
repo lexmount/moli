@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLFormElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLFormElement, enumerable, signature)]
 struct HtmlFormElementTemplateMethodsDeclaration {
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
@@ -22,7 +22,7 @@ struct HtmlFormElementTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLFormElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLFormElement, enumerable, signature)]
 struct HtmlFormElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "windowFeatures",
@@ -93,7 +93,7 @@ struct HtmlFormElementPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLMediaElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLMediaElement, enumerable, signature)]
 pub(super) struct HtmlMediaElementPrototypeMethodsDeclaration {
     #[webapi(method, length = 0, callback = media_play_callback, returns_promise)]
     play: (),
@@ -147,7 +147,7 @@ pub(super) struct HtmlTextAreaElementPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLSelectElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLSelectElement, enumerable, signature)]
 pub(super) struct HtmlSelectElementPrototypeMethodsDeclaration {
     #[webapi(accessor_property = "type", getter = select_type_getter_function)]
     type_: (),
