@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::event_target::SIMPLE_EVENT_TARGET_LISTENERS_SLOT;
-use moli_webapi_declare::WebApiInstance;
 use offline_context_options::{
     RenderSizeCategory, RenderSizeHint, parse_offline_audio_context_options,
 };
@@ -11,11 +10,11 @@ use offline_context_options::{
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable, signature)]
 pub(super) struct BaseAudioContextMetadata {
-    #[webapi(accessor_property, resolved_getter = destination_getter)]
+    #[webapi(accessor_property, getter = destination_getter)]
     destination: (),
-    #[webapi(accessor_property = "sampleRate", resolved_getter = sample_rate_getter)]
+    #[webapi(accessor_property = "sampleRate", getter = sample_rate_getter)]
     sample_rate: (),
-    #[webapi(accessor_property, resolved_getter = listener::get)]
+    #[webapi(accessor_property, getter = listener::get)]
     listener: (),
 }
 
@@ -163,7 +162,7 @@ pub fn initialize_realtime<'s>(
     initialize_render_quantum(scope, context, sample_rate, options.render_size_hint)?;
     let sample_rate = f64::from(sample_rate);
     set_web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT, sample_rate);
-    let destination = audio_destination_node(scope, context);
+    let destination = audio_destination_node(scope, context, 2);
     AudioContextObjectDeclaration::new("running", destination)
         .initialize(scope, context)
         .expect("AudioContext declaration should initialize object");
@@ -194,7 +193,7 @@ pub fn initialize_offline<'s>(
         options.sample_rate,
         options.render_size_hint,
     )?;
-    let destination = audio_destination_node(scope, context);
+    let destination = audio_destination_node(scope, context, options.number_of_channels);
     let length = f64::from(options.length);
     let sample_rate = f64::from(options.sample_rate);
     OfflineAudioContextObjectDeclaration::new(
@@ -210,23 +209,20 @@ pub fn initialize_offline<'s>(
 
 fn destination_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    if let Some(value) = get_private_value(scope, instance.target(), AUDIO_CONTEXT_DESTINATION_SLOT)
-    {
+    if let Some(value) = get_private_value(scope, args.this(), AUDIO_CONTEXT_DESTINATION_SLOT) {
         rv.set(value);
     }
 }
 
 fn sample_rate_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    rv.set_double(audio_context_sample_rate(scope, instance.target()));
+    rv.set_double(audio_context_sample_rate(scope, args.this()));
 }
 
 fn offline_length_getter<'s>(
@@ -242,11 +238,10 @@ fn offline_length_getter<'s>(
 
 pub(super) fn render_quantum_size_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    rv.set_uint32(render_quantum(scope, instance.target()) as u32);
+    rv.set_uint32(render_quantum(scope, args.this()) as u32);
 }
 
 fn render_quantum<'s>(
@@ -259,11 +254,10 @@ fn render_quantum<'s>(
 
 pub fn current_time_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    rv.set_double(current_time(scope, instance.target()));
+    rv.set_double(current_time(scope, args.this()));
 }
 
 pub(super) fn current_time<'s>(

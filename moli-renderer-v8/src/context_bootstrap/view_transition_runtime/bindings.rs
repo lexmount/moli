@@ -22,13 +22,13 @@ struct DocumentViewTransitionTemplateDeclaration {
     #[webapi(
         method = "startViewTransition",
         length = 0,
-        resolved_callback = document_start_view_transition_callback
+        callback = document_start_view_transition_callback
     )]
     start_view_transition: (),
 
     #[webapi(
         accessor_property = "activeViewTransition",
-        resolved_getter = document_active_view_transition_getter
+        getter = document_active_view_transition_getter
     )]
     active_view_transition: (),
 }

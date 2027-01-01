@@ -7,8 +7,10 @@
 
 use super::{history_runtime::native, media_queries};
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
-use crate::util::{get_private_value, set_private_value, v8str};
-use moli_v8_util::CachedPrivateSlot;
+use crate::util::{get_private_value, set_private_value};
+use crate::web_api_interfaces;
+use moli_v8_util::{CachedPrivateSlot, callback_data_index_value, callback_data_item};
+use moli_webapi_declare::WebApiFunctionTemplate;
 
 struct ListenerOwner;
 impl CachedPrivateSlot for ListenerOwner {
@@ -213,38 +215,54 @@ pub(super) fn node_target_in_realm<'s>(
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
-pub(super) fn install_handlers<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    entry: bool,
-) {
-    bind_shared_target(scope, target, target);
-    for (index, (property, _)) in HANDLERS.iter().enumerate() {
-        if (*property == "ondispose") != entry {
-            continue;
-        }
-        let data = v8::Integer::new(scope, index as i32);
-        let getter = v8::Function::builder(handler_getter)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .data(data.into())
-            .build(scope)
-            .unwrap();
-        let setter = v8::Function::builder(handler_setter)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .data(data.into())
-            .build(scope)
-            .unwrap();
-        crate::definitions::define_get_set_property(
-            scope,
-            target,
-            v8str(scope, property).into(),
-            getter.into(),
-            setter.into(),
-            v8::PropertyAttribute::NONE,
-            "Navigation event handler",
-        )
-        .expect("Navigation handler accessor");
-    }
+// The listener list can be shared between worlds. EventHandler values always
+// belong to the individual wrapper accepted by the declaring interface.
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::Navigation, signature, enumerable)]
+pub(super) struct NavigationHandlers {
+    #[webapi(
+        accessor_property,
+        getter = handler_getter,
+        setter = handler_setter,
+        data = callback_data_index_value(scope, 0)
+    )]
+    onnavigate: (),
+
+    #[webapi(
+        accessor_property,
+        getter = handler_getter,
+        setter = handler_setter,
+        data = callback_data_index_value(scope, 1)
+    )]
+    onnavigatesuccess: (),
+
+    #[webapi(
+        accessor_property,
+        getter = handler_getter,
+        setter = handler_setter,
+        data = callback_data_index_value(scope, 2)
+    )]
+    onnavigateerror: (),
+
+    #[webapi(
+        accessor_property,
+        getter = handler_getter,
+        setter = handler_setter,
+        data = callback_data_index_value(scope, 3)
+    )]
+    oncurrententrychange: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::NavigationHistoryEntry, signature, enumerable)]
+pub(super) struct NavigationHistoryEntryHandlers {
+    #[webapi(
+        accessor_property,
+        getter = handler_getter,
+        setter = handler_setter,
+        data = callback_data_index_value(scope, 4)
+    )]
+    ondispose: (),
 }
 
 fn handler_getter<'s>(
@@ -252,11 +270,12 @@ fn handler_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let index = args.data().int32_value(scope).unwrap_or(-1) as usize;
-    if let Some((slot, _)) = HANDLERS.get(index) {
-        let target = resolve_event_target(scope, args.this())
-            .map_or(args.this(), |target| target.handler_owner);
-        rv.set(get_private_value(scope, target, slot).unwrap_or_else(|| v8::null(scope).into()));
+    if let Some((slot, _)) =
+        callback_data_item(scope, &args, &HANDLERS, "Navigation event handlers")
+    {
+        rv.set(
+            get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::null(scope).into()),
+        );
     }
 }
 
@@ -265,11 +284,15 @@ fn handler_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let index = args.data().int32_value(scope).unwrap_or(-1) as usize;
-    let Some((slot, event_type)) = HANDLERS.get(index) else {
-        return;
-    };
-    let target =
-        resolve_event_target(scope, args.this()).map_or(args.this(), |target| target.handler_owner);
-    media_queries::simple_object_event_set_handler(scope, target, event_type, slot, args.get(0));
+    if let Some((slot, event_type)) =
+        callback_data_item(scope, &args, &HANDLERS, "Navigation event handlers")
+    {
+        media_queries::simple_object_event_set_handler(
+            scope,
+            args.this(),
+            event_type,
+            slot,
+            args.get(0),
+        );
+    }
 }

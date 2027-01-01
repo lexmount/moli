@@ -9,7 +9,7 @@ use crate::types::DedicatedWorkerId;
 use crate::webidl;
 use crate::worker::{NestedWorkerContext, WorkerScriptCsp, WorkerScriptKind};
 use moli_encoding::{encode_url_query_for_legacy_web, form_output_encoding_for_label};
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use url::Url;
 
 const WORKER_CONTEXT_UNAVAILABLE: &str =
@@ -54,7 +54,11 @@ struct WorkerObjectDeclaration {
 
     #[webapi(slot = WORKER_ONERROR_SLOT, init = "null")]
     onerror_slot: (),
+}
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::Worker, signature)]
+pub(in crate::context_bootstrap) struct WorkerEventHandlers {
     #[webapi(
         accessor_property,
         enumerable,

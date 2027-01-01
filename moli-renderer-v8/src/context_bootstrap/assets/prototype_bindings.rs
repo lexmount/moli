@@ -95,10 +95,10 @@ struct HtmlDocumentTemplateAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Animation, enumerable, signature)]
 struct AnimationTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "playState", resolved_getter = animation_play_state_getter)]
+    #[webapi(accessor_property = "playState", getter = animation_play_state_getter)]
     play_state: (),
 
-    #[webapi(accessor_property, resolved_getter = animation_pending_getter)]
+    #[webapi(accessor_property, getter = animation_pending_getter)]
     pending: (),
 
     #[webapi(returns_promise, accessor_property, resolved_getter = animation_ready_getter)]
@@ -109,22 +109,22 @@ struct AnimationTemplateAccessorsDeclaration {
 
     #[webapi(
         accessor_property,
-        resolved_getter = animation_effect_getter,
-        resolved_setter = animation_effect_setter
+        getter = animation_effect_getter,
+        setter = animation_effect_setter
     )]
     effect: (),
 
     #[webapi(
         accessor_property,
-        resolved_getter = animation_timeline_getter,
-        resolved_setter = animation_timeline_setter
+        getter = animation_timeline_getter,
+        setter = animation_timeline_setter
     )]
     timeline: (),
 
     #[webapi(
         accessor_property = "startTime",
-        resolved_getter = animation_start_time_getter,
-        resolved_setter = animation_start_time_setter
+        getter = animation_start_time_getter,
+        setter = animation_start_time_setter
     )]
     start_time: (),
 }
@@ -591,6 +591,18 @@ pub(super) fn install_constructor_template_bindings<'s>(
     );
 
     match spec.interface.name() {
+        "BatteryManager" => {
+            crate::context_bootstrap::window_runtime::install_battery_template_bindings(
+                scope, template,
+            );
+        }
+        "SharedWorker" => {
+            crate::context_bootstrap::shared_worker_host::SharedWorkerEventHandlers::initialize_instance_template(scope, template);
+        }
+        "NavigationHistoryEntry" => {
+            crate::context_bootstrap::navigation_entry::NavigationHistoryEntryMembers::initialize_instance_template(scope, template);
+            crate::context_bootstrap::shared_event_targets::NavigationHistoryEntryHandlers::initialize_instance_template(scope, template);
+        }
         "NavigationDestination" => {
             crate::context_bootstrap::navigation_events::install_navigation_destination_template_bindings(
                 scope, template,
@@ -666,6 +678,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
             install_navigation_bindings(scope, template);
         }
         "Worker" => {
+            crate::context_bootstrap::worker_host::WorkerEventHandlers::initialize_instance_template(scope, template);
             let proto = template.prototype_template(scope);
             WorkerTemplateMethodsDeclaration::initialize_prototype_template(scope, proto);
         }

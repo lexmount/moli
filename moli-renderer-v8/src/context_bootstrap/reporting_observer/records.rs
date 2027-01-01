@@ -76,7 +76,7 @@ struct ReportSnapshotDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ReportBody, enumerable, signature)]
 struct ReportBodyPrototypeDeclaration {
-    #[webapi(method = "toJSON", length = 0, resolved_callback = body_to_json)]
+    #[webapi(method = "toJSON", length = 0, callback = body_to_json)]
     to_json: (),
 }
 
@@ -105,7 +105,7 @@ struct CspViolationReportBodyPrototypeDeclaration {
     line_number: (),
     #[webapi(accessor_property, resolved_getter = body_attribute, data = crate::util::v8str(scope, "columnNumber"))]
     column_number: (),
-    #[webapi(method = "toJSON", length = 0, resolved_callback = body_to_json)]
+    #[webapi(method = "toJSON", length = 0, callback = body_to_json)]
     to_json: (),
 }
 
@@ -126,7 +126,7 @@ struct PermissionsPolicyViolationReportBodyPrototypeDeclaration {
     allow_attribute: (),
     #[webapi(accessor_property, resolved_getter = body_attribute, data = crate::util::v8str(scope, "srcAttribute"))]
     src_attribute: (),
-    #[webapi(method = "toJSON", length = 0, resolved_callback = body_to_json)]
+    #[webapi(method = "toJSON", length = 0, callback = body_to_json)]
     to_json: (),
 }
 
@@ -269,11 +269,10 @@ fn report_to_json<'s>(
 
 fn body_to_json<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     rv.set(snapshot(scope, receiver, BODY_JSON));
 }
 

@@ -141,18 +141,9 @@ pub(in crate::context_bootstrap) fn install_cache_template_bindings<'s>(
     }
 }
 
-#[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::BatteryManager, data_properties)]
-struct NavigatorBatteryStatusObjectDeclaration {
-    #[webapi(data_property, enumerable)]
-    charging: bool,
-    #[webapi(data_property, enumerable)]
-    charging_time: f64,
-    #[webapi(data_property, enumerable)]
-    discharging_time: f64,
-    #[webapi(data_property, enumerable)]
-    level: f64,
-
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::BatteryManager, signature)]
+struct BatteryEventHandlers {
     #[webapi(accessor_property, enumerable, getter = simple_event_target_handler_getter_callback, setter = simple_event_target_handler_setter_callback, data = v8str(scope, "onchargingchange"), setter_data = v8str(scope, "onchargingchange"))]
     onchargingchange: (),
 
@@ -164,7 +155,35 @@ struct NavigatorBatteryStatusObjectDeclaration {
 
     #[webapi(accessor_property, enumerable, getter = simple_event_target_handler_getter_callback, setter = simple_event_target_handler_setter_callback, data = v8str(scope, "onlevelchange"), setter_data = v8str(scope, "onlevelchange"))]
     onlevelchange: (),
+}
 
+pub(in crate::context_bootstrap) fn install_battery_template_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    template: v8::Local<'s, v8::FunctionTemplate>,
+) {
+    // Define the fixed status fields before the handlers to preserve own key order.
+    // Each instance gets its own writable data properties and listener state.
+    let instance = template.instance_template(scope);
+    instance.set(
+        v8str(scope, "charging").into(),
+        v8::Boolean::new(scope, true).into(),
+    );
+    for (name, value) in [
+        ("chargingTime", 0.0),
+        ("dischargingTime", f64::INFINITY),
+        ("level", 1.0),
+    ] {
+        instance.set(
+            v8str(scope, name).into(),
+            v8::Number::new(scope, value).into(),
+        );
+    }
+    BatteryEventHandlers::initialize_instance_template(scope, template);
+}
+
+#[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::BatteryManager)]
+struct NavigatorBatteryStatusObjectDeclaration {
     #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
     event_listeners: (),
 }
@@ -334,7 +353,7 @@ pub(in crate::context_bootstrap) fn navigator_get_battery_callback<'s>(
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
-    let battery = NavigatorBatteryStatusObjectDeclaration::new(true, 0.0, f64::INFINITY, 1.0)
+    let battery = NavigatorBatteryStatusObjectDeclaration::new()
         .bind(scope)
         .expect("Navigator battery status declaration should bind");
     let _ = moli_v8_util::js::pending::resolve(scope, resolver, battery.into());

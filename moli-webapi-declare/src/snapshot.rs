@@ -1,5 +1,5 @@
-use crate::brand::signed_instance;
-use crate::{WebApiInstance, WebApiInterfaceDescriptor, callback::throw_illegal_invocation};
+use crate::brand::signed_receiver_ready;
+use crate::{WebApiInterfaceDescriptor, callback::throw_illegal_invocation};
 use moli_v8_util::{get_private_value, js, throw_type_error};
 
 /// Data-only Web IDL results. A snapshot cannot run an implementation
@@ -28,15 +28,15 @@ pub fn return_snapshot<'s>(
         return;
     }
     // Only field reads and native template checks run outside invoke_native.
-    let instance = if signed {
-        signed_instance(scope, object, owner)
+    let ready = if signed {
+        signed_receiver_ready(scope, object, owner)
     } else {
-        owner.resolve_instance(scope, object)
+        owner.resolve_instance(scope, object).is_some()
     };
-    let Some(instance) = instance else {
+    if !ready {
         return js::invoke_native(scope, throw_illegal_invocation);
-    };
-    snapshot.read(scope, instance, rv);
+    }
+    snapshot.read(scope, object, rv);
 }
 
 impl WebApiSnapshot {
@@ -44,7 +44,7 @@ impl WebApiSnapshot {
     fn read<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
-        instance: WebApiInstance<'s>,
+        target: v8::Local<'s, v8::Object>,
         mut rv: v8::ReturnValue<'s>,
     ) {
         match self {
@@ -54,7 +54,6 @@ impl WebApiSnapshot {
                 slot,
                 property,
             } => {
-                let target = instance.target();
                 if let Some(value) = target
                     .get_internal_field(scope, index)
                     .and_then(|data| v8::Local::<v8::Value>::try_from(data).ok())

@@ -2,11 +2,10 @@ use super::*;
 
 pub(crate) fn css_grouping_rule_css_rules_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    rv.set(css_grouping_rule_rules_array(scope, instance.target()).into());
+    rv.set(css_grouping_rule_rules_array(scope, args.this()).into());
 }
 
 pub(crate) fn css_grouping_rule_rules_array<'s>(
@@ -73,11 +72,10 @@ fn new_css_rule_child_list<'s>(
 
 pub(crate) fn css_grouping_rule_insert_rule_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = instance.target();
+    let this = args.this();
     let rules = css_grouping_rule_rules_array(scope, this);
     let rules_len = css_rule_list_length(scope, rules);
     let Some(parsed) = parse_grouping_rule_insert_rule_args(scope, &args, rules_len) else {
@@ -133,14 +131,13 @@ pub(crate) fn css_grouping_rule_insert_rule_callback<'s>(
 
 pub(crate) fn css_grouping_rule_delete_rule_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<CssGroupingRuleDeleteRuleArgs>(scope, &args) else {
         return;
     };
-    let this = instance.target();
+    let this = args.this();
     let rules = css_grouping_rule_rules_array(scope, this);
     if parsed.index >= css_rule_list_length(scope, rules) {
         webidl::throw_index_size_error(scope);

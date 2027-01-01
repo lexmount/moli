@@ -2,7 +2,7 @@ use super::throw_named_dom_exception;
 use crate::context_bootstrap::range::range_backing_object;
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
-    PageScriptHost, node_relevant_context, node_runtime_and_handle_from_object_or_detached,
+    node_relevant_context, node_runtime_and_handle_from_object_or_detached,
 };
 use crate::util::{context_host_ptr_from_context_slot, get_private_value};
 use crate::{web_api_interfaces, webidl};
@@ -83,26 +83,34 @@ pub(crate) fn create_value_range_callback<'s>(
     rv.set(range.into());
 }
 
-// A borrowed getter may run in a different Window. Resolve the registry
-// belonging to the original wrapper, not the current global.
+// Only a value range has these private slots. Keep the original wrapper
+// so borrowed accessors read the registry in the control's realm.
 fn record<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
-) -> Option<(*mut PageScriptHost, DomHandle, u32)> {
+) -> Option<(v8::Local<'s, v8::Object>, DomHandle, u32)> {
     let range = range_backing_object(scope, range)?;
-    let host = context_host_ptr_from_context_slot(range.get_creation_context(scope)?)?;
     let control = get_private_value(scope, range, CONTROL)?.uint32_value(scope)?;
     let id = get_private_value(scope, range, ID)?.uint32_value(scope)?;
-    Some((host, DomHandle::new(control as usize), id))
+    Some((range, DomHandle::new(control as usize), id))
 }
 
 pub(super) fn offsets<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
-) -> Range<u32> {
-    record(scope, range)
-        .and_then(|(host, control, id)| unsafe { &*host }.value_range_offsets(control, id))
-        .unwrap_or_default()
+) -> Option<Range<u32>> {
+    // A live Range has its own record fields. StaticRange and OpaqueRange
+    // share the standard layout and must be distinguished by their state.
+    if range.internal_field_count() == super::RANGE_WRAPPER_INTERNAL_FIELD_COUNT {
+        return None;
+    }
+    let (owner, control, id) = record(scope, range)?;
+    let offsets = owner
+        .get_creation_context(scope)
+        .and_then(context_host_ptr_from_context_slot)
+        .and_then(|host| unsafe { &*host }.value_range_offsets(control, id));
+    // Disconnected value ranges still expose null containers and zero offsets.
+    Some(offsets.unwrap_or_default())
 }
 
 pub(super) fn disconnect_callback<'s>(
@@ -110,7 +118,11 @@ pub(super) fn disconnect_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some((host, control, id)) = record(scope, args.this()) {
+    if let Some((owner, control, id)) = record(scope, args.this())
+        && let Some(host) = owner
+            .get_creation_context(scope)
+            .and_then(context_host_ptr_from_context_slot)
+    {
         unsafe { &*host }.disconnect_value_range(control, id);
     }
 }

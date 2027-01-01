@@ -98,28 +98,28 @@ struct PerformancePrototypeCommonAccessorsDeclaration {
 }
 
 #[derive(Default, WebApiObject)]
-#[webapi(fragment, prototype = "Performance", enumerable, receiver = [web_api_interfaces::Performance])]
+#[webapi(fragment, prototype = "Performance", enumerable, receiver = [web_api_interfaces::Performance], signature)]
 struct PerformancePrototypeWindowAccessorsDeclaration {
     #[webapi(accessor_property, getter = super::memory::performance_memory_getter)]
     memory: (),
 
     #[webapi(
         accessor_property,
-        resolved_getter = performance_attribute_getter_callback,
+        getter = performance_attribute_getter_callback,
         data = callback_data_index_value(scope, 0)
     )]
     timing: (),
 
     #[webapi(
         accessor_property,
-        resolved_getter = performance_attribute_getter_callback,
+        getter = performance_attribute_getter_callback,
         data = callback_data_index_value(scope, 1)
     )]
     navigation: (),
 
     #[webapi(
         accessor_property,
-        resolved_getter = performance_attribute_getter_callback,
+        getter = performance_attribute_getter_callback,
         data = callback_data_index_value(scope, 2)
     )]
     event_counts: (),
@@ -658,7 +658,6 @@ fn performance_time_origin_getter<'s>(
 
 fn performance_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -672,18 +671,14 @@ fn performance_attribute_getter_callback<'s>(
         return;
     };
     if let Some(subobject) = super::lazy_subobjects::PerformanceSubobject::from_slot(slot) {
-        match super::lazy_subobjects::ensure_performance_subobject(
-            scope,
-            instance.target(),
-            subobject,
-        ) {
+        match super::lazy_subobjects::ensure_performance_subobject(scope, args.this(), subobject) {
             Ok(value) => rv.set(value),
             Err(error) => throw_type_error(scope, &error.to_string()),
         }
         return;
     }
     rv.set(
-        performance_slot_value(scope, instance.target(), slot)
+        performance_slot_value(scope, args.this(), slot)
             .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }

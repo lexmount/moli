@@ -15,7 +15,7 @@ use super::navigation_entry_state::{
 };
 use super::navigation_events::{
     NavigationDispatchOutcome, cancel_active_navigation_event,
-    dispatch_cross_document_navigation_navigate_event_for_window_with_type_and_form_data,
+    dispatch_cross_document_navigation_navigate_event_for_window_with_type_form_data_and_intercept,
     dispatch_navigation_navigate_event_with_form_data_and_outcome,
     dispatch_navigation_navigate_event_with_outcome, dispatch_popstate_event,
     queue_hash_change_for_runtime_owner,
@@ -208,11 +208,7 @@ pub(crate) fn queue_related_popup_navigation<'s>(
     .then(|| LocationNavigateEvent {
         source_element,
         user_initiated,
-        can_intercept: moli_url::equal_ignoring_fragment(&current_url, &target)
-            || (matches!(current_url.scheme(), "http" | "https")
-                && moli_url::same_origin(&current_url, &target)
-                && current_url.username() == target.username()
-                && current_url.password() == target.password()),
+        can_intercept: can_intercept_navigation(&current_url, &target),
     });
     navigate_top_level_cross_document_location(
         scope,
@@ -673,6 +669,9 @@ fn navigate_location_object_with_options<'s>(
         return;
     }
 
+    let can_intercept = current_url
+        .as_ref()
+        .is_some_and(|current| can_intercept_navigation(current, &resolved));
     let child_handle = if runtime_window_is_global(scope, owner) {
         None
     } else {
@@ -710,7 +709,7 @@ fn navigate_location_object_with_options<'s>(
             || dispatch_child_navigate_event_for_all_kinds)
             && !is_javascript_url
             && let Some(window) = window_for_child_cross_document_location_navigation(scope, owner)
-            && !dispatch_cross_document_navigation_navigate_event_for_window_with_type_and_form_data(
+            && !dispatch_cross_document_navigation_navigate_event_for_window_with_type_form_data_and_intercept(
                 scope,
                 window,
                 resolved.as_str(),
@@ -723,6 +722,7 @@ fn navigate_location_object_with_options<'s>(
                 user_initiated,
                 None,
                 None,
+                can_intercept,
             )
         {
             return;
@@ -763,10 +763,22 @@ fn navigate_location_object_with_options<'s>(
         Some(LocationNavigateEvent {
             source_element,
             user_initiated,
-            can_intercept: true,
+            can_intercept,
         }),
         navigation_source,
     );
+}
+
+// Interception can turn a cross-document load into a same-document URL change.
+// Use the destination Window's current URL even when another Window initiated it.
+pub(super) fn can_intercept_navigation(current: &url::Url, target: &url::Url) -> bool {
+    if matches!(current.scheme(), "http" | "https") {
+        // The normalized prefix includes the scheme, credentials, host and port.
+        // A blob URL can have the same origin but cannot replace this URL.
+        current[..url::Position::BeforePath] == target[..url::Position::BeforePath]
+    } else {
+        moli_url::equal_ignoring_fragment(current, target)
+    }
 }
 
 struct LocationNavigateEvent<'s> {

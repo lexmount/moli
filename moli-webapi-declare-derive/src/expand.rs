@@ -253,6 +253,21 @@ pub(crate) fn expand_webapi_function_template(
         template_methods,
         prototype_methods,
     } = template_fields;
+    let initialize_instance = attrs.signature.then(|| {
+        let interface = attrs.interface.as_ref().expect("validated signature owner");
+        quote! {
+            /// Install own members on the constructor's instance template once per isolate.
+            pub fn initialize_instance_template<'s>(
+                scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_, ()>,
+                template: ::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::FunctionTemplate>,
+            ) {
+                let signature = ::moli_webapi_declare::__private::instance_signature(
+                    scope, #interface::DESCRIPTOR, template,
+                );
+                Self::__webapi_install_members(scope, template.instance_template(scope), signature);
+            }
+        }
+    });
     let prototype_signature = if attrs.signature {
         let interface = attrs.interface.as_ref().expect("validated signature owner");
         quote!(::moli_webapi_declare::__private::prototype_signature(scope, #interface::DESCRIPTOR, prototype))
@@ -301,6 +316,18 @@ pub(crate) fn expand_webapi_function_template(
             ) {
                 let __webapi_signature = #prototype_signature;
                 #initialize_prototype_to_string_tag
+                Self::__webapi_install_members(scope, prototype, __webapi_signature);
+            }
+
+            #initialize_instance
+
+            fn __webapi_install_members<'s>(
+                scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_, ()>,
+                prototype: ::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::ObjectTemplate>,
+                __webapi_signature: ::std::option::Option<
+                    ::moli_webapi_declare::v8::Local<'s, ::moli_webapi_declare::v8::Signature>,
+                >,
+            ) {
                 #(#prototype_methods)*
             }
         }
@@ -455,7 +482,24 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
             <#interface>::DESCRIPTOR.initialize(scope, object)?;
         }
     });
+    let signature = attrs.signature.then(|| {
+        let Some(ReceiverAttr::Interfaces(types)) = &attrs.receiver else {
+            unreachable!("validated object signature owner")
+        };
+        let interface = &types[0];
+        let target = match role {
+            ObjectRole::Instance(_) => quote!(::std::option::Option::Some(object)),
+            ObjectRole::Fragment => quote!(::std::option::Option::None),
+            ObjectRole::Plain => unreachable!("plain objects cannot declare signatures"),
+        };
+        quote! {
+            let __webapi_signature = ::moli_webapi_declare::__private::object_signature(
+                scope, #interface::DESCRIPTOR, #target,
+            );
+        }
+    });
     let initialize_body = quote! {
+        #signature
         #(#fields)*
         #initialize_brand
         ::std::result::Result::Ok(())
@@ -1747,8 +1791,6 @@ fn expand_callback_adapter(
         }};
     }
     let returns_promise = attrs.returns_promise && !is_setter;
-    // Signed callbacks must use the template's identity check below, even
-    // when their Rust handler doesn't need a resolved instance.
     if !signed && attrs.access_policy.is_none() && !returns_promise {
         let invoke = match &attrs.receiver {
             Some(ReceiverAttr::Interfaces(interfaces)) if callback.resolved => {
@@ -1777,7 +1819,7 @@ fn expand_callback_adapter(
         return;
     };
     let (receiver_check, receiver_arg) = match &attrs.receiver {
-        Some(ReceiverAttr::Interfaces(interfaces)) if callback.resolved || signed => {
+        Some(ReceiverAttr::Interfaces(interfaces)) if callback.resolved => {
             let resolve = if signed {
                 let [interface] = interfaces.as_slice() else {
                     unreachable!("validated signature owner")
@@ -1792,11 +1834,22 @@ fn expand_callback_adapter(
                         #illegal_invocation
                     };
                 },
-                if callback.resolved {
-                    quote!(__webapi_receiver,)
-                } else {
-                    quote!()
+                quote!(__webapi_receiver,),
+            )
+        }
+        Some(ReceiverAttr::Interfaces(interfaces)) if signed => {
+            let [interface] = interfaces.as_slice() else {
+                unreachable!("validated signature owner")
+            };
+            (
+                quote! {
+                    if !::moli_webapi_declare::__private::signed_receiver_ready(
+                        scope, args.this(), #interface::DESCRIPTOR,
+                    ) {
+                        #illegal_invocation
+                    }
                 },
+                quote!(),
             )
         }
         Some(receiver) => {
@@ -1855,12 +1908,8 @@ fn expand_function_builder(
         access.checks_getter()
     };
     let signed = if can_sign_callback(attrs, setter) {
-        let Some(ReceiverAttr::Interfaces(types)) = &attrs.receiver else {
-            unreachable!("signed fragment receiver")
-        };
-        let interface = &types[0];
         let adapter = expand_callback_adapter(callback, attrs, setter, true);
-        quote!(::std::option::Option::Some((#interface::DESCRIPTOR, ::moli_webapi_declare::v8::MapFnTo::<
+        quote!(__webapi_signature.map(|signature| (signature, ::moli_webapi_declare::v8::MapFnTo::<
             ::moli_webapi_declare::v8::FunctionCallback
         >::map_fn_to(#adapter))))
     } else {

@@ -2,7 +2,7 @@
 
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{new_null_prototype_object, v8str};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 pub const DATA_TRANSFER_ITEM_ENTRY_SLOT: &str = "__lmDataTransferItemEntry";
 pub const DATA_TRANSFER_ITEM_FILE_SLOT: &str = "__lmDataTransferItemFile";
@@ -140,24 +140,24 @@ struct FileSystemDirectoryReaderObjectDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::FileSystem, enumerable, signature)]
 struct FileSystemPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_NAME_SLOT))]
+    #[webapi(accessor_property, getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_NAME_SLOT))]
     name: (),
-    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ROOT_SLOT))]
+    #[webapi(accessor_property, getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ROOT_SLOT))]
     root: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::FileSystemEntry, enumerable, signature)]
 struct FileSystemEntryPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_FILESYSTEM_SLOT))]
+    #[webapi(accessor_property, getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_FILESYSTEM_SLOT))]
     filesystem: (),
-    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_FULL_PATH_SLOT))]
+    #[webapi(accessor_property, getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_FULL_PATH_SLOT))]
     full_path: (),
-    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_IS_DIRECTORY_SLOT))]
+    #[webapi(accessor_property, getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_IS_DIRECTORY_SLOT))]
     is_directory: (),
-    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_IS_FILE_SLOT))]
+    #[webapi(accessor_property, getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_IS_FILE_SLOT))]
     is_file: (),
-    #[webapi(accessor_property, resolved_getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_NAME_SLOT))]
+    #[webapi(accessor_property, getter = entry_attribute, data = v8str(scope, FILE_SYSTEM_ENTRY_NAME_SLOT))]
     name: (),
 }
 
@@ -213,13 +213,12 @@ pub fn install_file_system_entry_template_bindings<'s>(
 // File and directory factories store the final JS values in private slots.
 fn entry_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let name = v8::Local::<v8::String>::try_from(args.data()).expect("entry attribute slot");
     let slot = v8::Private::for_api(scope, Some(name));
-    if let Some(value) = instance.target().get_private(scope, slot) {
+    if let Some(value) = args.this().get_private(scope, slot) {
         rv.set(value);
     }
 }

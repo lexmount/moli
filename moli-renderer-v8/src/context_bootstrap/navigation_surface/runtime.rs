@@ -40,7 +40,7 @@ pub(in crate::context_bootstrap) fn build_navigation_runtime_state<'s>(
     let owner = history_window_owner(scope, window);
     set_runtime_window_owner(scope, navigation, owner);
     super::media_queries::initialize_simple_event_target(scope, navigation);
-    super::super::shared_event_targets::install_handlers(scope, navigation, false);
+    super::super::shared_event_targets::bind_shared_target(scope, navigation, navigation);
     if window_has_shared_history(scope, window)
         && let Some(canonical) =
             super::super::navigation_window::window_navigation_for_holder(scope, owner)

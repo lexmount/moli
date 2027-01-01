@@ -3,7 +3,6 @@ use super::{
     simple_object_event_set_handler,
 };
 use crate::util::{get_private_value, set_private_value};
-use moli_webapi_declare::WebApiInstance;
 
 const ONABORT_SLOT: &str = "__moliAbortSignalOnabort";
 const ONPRIORITYCHANGE_SLOT: &str = "__moliTaskSignalOnprioritychange";
@@ -32,51 +31,45 @@ pub(crate) fn dispatch_abort<'s>(
 
 pub(crate) fn onabort_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    signal_handler_getter(scope, instance, rv, ONABORT_SLOT);
+    signal_handler_getter(scope, args.this(), rv, ONABORT_SLOT);
 }
 
 pub(crate) fn onprioritychange_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    signal_handler_getter(scope, instance, rv, ONPRIORITYCHANGE_SLOT);
+    signal_handler_getter(scope, args.this(), rv, ONPRIORITYCHANGE_SLOT);
 }
 
 fn signal_handler_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    signal: WebApiInstance<'s>,
+    signal: v8::Local<'s, v8::Object>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
     slot: &'static str,
 ) {
-    rv.set(
-        get_private_value(scope, signal.target(), slot).unwrap_or_else(|| v8::null(scope).into()),
-    );
+    rv.set(get_private_value(scope, signal, slot).unwrap_or_else(|| v8::null(scope).into()));
 }
 
 pub(crate) fn onabort_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    simple_object_event_set_handler(scope, instance.target(), "abort", ONABORT_SLOT, args.get(0));
+    simple_object_event_set_handler(scope, args.this(), "abort", ONABORT_SLOT, args.get(0));
 }
 
 pub(crate) fn onprioritychange_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _: v8::ReturnValue<'_, v8::Value>,
 ) {
     simple_object_event_set_handler(
         scope,
-        instance.target(),
+        args.this(),
         "prioritychange",
         ONPRIORITYCHANGE_SLOT,
         args.get(0),

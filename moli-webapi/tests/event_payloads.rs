@@ -158,7 +158,7 @@ fn install(scope: &mut v8::PinScope<'_, '_>, now: f64) {
             #[derive(moli_webapi_declare::WebApiFunctionTemplate)]
             #[webapi(interface = interfaces::PointerEvent, enumerable)]
             struct Methods {
-                #[webapi(method = "getCoalescedEvents", length = 0, resolved_callback = subclasses::pointer_event_get_coalesced_events_callback)]
+                #[webapi(method = "getCoalescedEvents", length = 0, callback = subclasses::pointer_event_get_coalesced_events_callback)]
                 get_coalesced_events: (),
                 #[webapi(method = "getPredictedEvents", length = 0, resolved_callback = subclasses::pointer_event_get_predicted_events_callback)]
                 get_predicted_events: (),

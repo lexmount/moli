@@ -520,21 +520,15 @@ fn pointer_event_sequence_copy<'s>(
 
 pub fn pointer_event_get_coalesced_events_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(context) = instance.target().get_creation_context(scope) else {
+    let Some(context) = args.this().get_creation_context(scope) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, context);
     rv.set(
-        pointer_event_sequence_copy(
-            scope,
-            instance.target(),
-            POINTER_EVENT_COALESCED_EVENTS_SLOT,
-        )
-        .into(),
+        pointer_event_sequence_copy(scope, args.this(), POINTER_EVENT_COALESCED_EVENTS_SLOT).into(),
     );
 }
 

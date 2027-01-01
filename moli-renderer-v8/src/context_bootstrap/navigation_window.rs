@@ -142,34 +142,93 @@ pub(super) fn window_task_target_for_runtime_owner<'s>(
     ))
 }
 
+/// Resolve the Window once for the synchronous Navigation accessors. Keep only
+/// its location, never a host borrow or a cached decision about liveness.
+#[derive(Clone, Copy)]
+pub(super) enum NavigationDocument {
+    Top,
+    Child(crate::document_runtime::DomHandle),
+    Inactive,
+}
+
+impl NavigationDocument {
+    pub(super) fn for_owner<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        owner: v8::Local<'s, v8::Object>,
+    ) -> Self {
+        use crate::native_bridge::OwnerDispatchScope;
+        match runtime_window_dispatch_scope(scope, owner) {
+            Some(OwnerDispatchScope::Top) => Self::Top,
+            Some(OwnerDispatchScope::Child(handle)) => Self::Child(handle),
+            Some(OwnerDispatchScope::LightweightPopup(_)) => {
+                // A popup marker takes precedence in the dispatch scope. Retain
+                // the explicit child marker fallback used by navigation.
+                child_browsing_context_handle_for_runtime_owner(scope, owner)
+                    .map_or(Self::Inactive, Self::Child)
+            }
+            None if owner.strict_equals(scope.get_current_context().global(scope).into()) => {
+                Self::Top
+            }
+            None => Self::Inactive,
+        }
+    }
+
+    pub(super) fn is_active(self, scope: &mut v8::PinScope<'_, '_>) -> bool {
+        match self {
+            Self::Top => true,
+            Self::Child(handle) => context_host_ptr_from_global_bridge(scope)
+                .is_some_and(|host| unsafe { &*host }.child_browsing_context_is_live(handle)),
+            Self::Inactive => false,
+        }
+    }
+
+    fn is_initial_empty(self, scope: &mut v8::PinScope<'_, '_>) -> bool {
+        matches!(self, Self::Top)
+            && context_host_ptr_from_global_bridge(scope)
+                .is_some_and(|host| unsafe { &*host }.main_document_is_initial_empty())
+    }
+
+    fn has_opaque_origin(self, scope: &mut v8::PinScope<'_, '_>) -> bool {
+        let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+            return false;
+        };
+        let host = unsafe { &*host_ptr };
+        match self {
+            Self::Top => top_level_navigation_document_has_opaque_origin(host.document_url()),
+            Self::Child(handle) => host.child_browsing_context_has_opaque_origin(handle),
+            Self::Inactive => false,
+        }
+    }
+
+    pub(super) fn hides_entries(self, scope: &mut v8::PinScope<'_, '_>) -> bool {
+        self.has_opaque_origin(scope) || self.is_initial_empty(scope)
+    }
+}
+
 pub(super) fn navigation_document_is_initial_empty<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> bool {
-    runtime_window_is_global(scope, owner)
-        && context_host_ptr_from_global_bridge(scope)
-            .is_some_and(|host| unsafe { &*host }.main_document_is_initial_empty())
+    NavigationDocument::for_owner(scope, owner).is_initial_empty(scope)
 }
 
 pub(super) fn navigation_document_is_active<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> bool {
-    navigation_document_is_live(scope, owner)
+    NavigationDocument::for_owner(scope, owner).is_active(scope)
 }
 
 pub(super) fn navigation_document_can_update_current_entry<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> bool {
-    if !navigation_document_is_live(scope, owner) {
+    let document = NavigationDocument::for_owner(scope, owner);
+    if !document.is_active(scope) {
         return false;
     }
-    if runtime_window_is_global(scope, owner) {
-        return !navigation_document_is_initial_empty(scope, owner);
-    }
-    let Some(handle) = child_browsing_context_handle_for_runtime_owner(scope, owner) else {
-        return false;
+    let NavigationDocument::Child(handle) = document else {
+        return !document.is_initial_empty(scope);
     };
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return false;
@@ -183,17 +242,7 @@ pub(super) fn navigation_document_has_opaque_origin<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> bool {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return false;
-    };
-    let host = unsafe { &*host_ptr };
-    if runtime_window_is_global(scope, owner) {
-        return top_level_navigation_document_has_opaque_origin(host.document_url());
-    }
-    let Some(handle) = child_browsing_context_handle_for_runtime_owner(scope, owner) else {
-        return false;
-    };
-    host.child_browsing_context_has_opaque_origin(handle)
+    NavigationDocument::for_owner(scope, owner).has_opaque_origin(scope)
 }
 
 pub(super) fn navigation_unload_event_active<'s>(
@@ -247,23 +296,6 @@ pub(super) fn navigation_document_base_url<'s>(
         );
     }
     Some(base)
-}
-
-fn navigation_document_is_live<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
-) -> bool {
-    if runtime_window_is_global(scope, owner) {
-        return true;
-    }
-    let Some(handle) = child_browsing_context_handle_for_runtime_owner(scope, owner) else {
-        return false;
-    };
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return false;
-    };
-    let host = unsafe { &*host_ptr };
-    host.child_browsing_context_is_live(handle)
 }
 
 pub(in crate::context_bootstrap) fn dom_handle_from_marker_value(

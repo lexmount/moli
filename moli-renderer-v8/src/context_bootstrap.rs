@@ -935,8 +935,8 @@ struct WorkerAbortSignalTemplateDeclaration {
 
     #[webapi(
         accessor_property,
-        resolved_getter = abort_signal_events::onabort_getter,
-        resolved_setter = abort_signal_events::onabort_setter
+        getter = abort_signal_events::onabort_getter,
+        setter = abort_signal_events::onabort_setter
     )]
     onabort: (),
 }

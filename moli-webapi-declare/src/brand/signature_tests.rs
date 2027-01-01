@@ -109,7 +109,8 @@ fn signed_and_checked_getters_validate_the_same_objects_before_conversion() {
                 catch (e) { return e instanceof TypeError && e.message === 'Illegal invocation'; }
             }
             get.name === 'get value' && get.length === 0 && !set && enumerable && configurable &&
-            !('prototype' in get) && rejects(get, obj) && rejects(raw, obj)
+            !('prototype' in get) && rejects(get, obj) && rejects(raw, obj) &&
+            rejects(desc('other').set, obj)
         "#
         ));
         interface.initialize(scope, object).unwrap();
@@ -135,7 +136,7 @@ fn signed_and_checked_getters_validate_the_same_objects_before_conversion() {
         ));
         assert_eq!(
             (SIGNED.take(), RESOLVED.take()),
-            if signed { (1, 2) } else { (0, 3) }
+            if signed { (0, 2) } else { (0, 3) }
         );
         assert!(eval(
             scope,
@@ -162,7 +163,10 @@ fn signed_and_checked_getters_validate_the_same_objects_before_conversion() {
             sibling.get_internal_field(scope, 0).unwrap(),
         ] {
             assert!(object.set_internal_field(0, wrong));
-            assert!(eval(scope, "rejects(get, obj) && conversions === 0"));
+            assert!(eval(
+                scope,
+                "rejects(get, obj) && rejects(desc('other').set, obj) && conversions === 0"
+            ));
         }
         assert!(object.set_internal_field(0, field));
         assert!(eval(
@@ -171,6 +175,85 @@ fn signed_and_checked_getters_validate_the_same_objects_before_conversion() {
              get.call(obj, effect) === obj && conversions === 1"
         ));
     }
+}
+
+fn constructing<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _: v8::ReturnValue<'s>,
+) {
+    let inspect = v8::Local::<v8::Function>::try_from(args.get(0)).unwrap();
+    let _ = moli_v8_util::js::pending::call(scope, inspect, args.this().into(), &[]);
+}
+
+fn convert<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    if args.get(0).to_string(scope).is_some() {
+        rv.set(args.this().into());
+    }
+}
+
+const READY: crate::WebApiSnapshot = crate::WebApiSnapshot::Boolean(true);
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = interfaces::Base, constructor_callback = constructing, signature)]
+struct Reentrant {
+    #[webapi(method, callback = convert)]
+    inspect: (),
+    #[webapi(accessor_property, snapshot = READY)]
+    ready: (),
+}
+
+#[test]
+fn signed_members_wait_for_a_successful_constructor_commit() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    interfaces::Base::DESCRIPTOR.register(scope).unwrap();
+    crate::enable_web_api_signatures(scope);
+    let template = Reentrant::build(scope);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let ctor = template.get_function(scope).unwrap();
+    let global = context.global(scope);
+    assert_eq!(
+        global.set(scope, v8str(scope, "Base").into(), ctor.into()),
+        Some(true)
+    );
+    assert!(eval(
+        scope,
+        r#"
+        let conversions = 0, rejections = 0, failed;
+        const effect = {toString() { ++conversions; return 'ok'; }};
+        function inspect() {
+            for (const fn of [() => this.inspect(effect), () => this.ready]) {
+                try { fn(); } catch (e) {
+                    if (!(e instanceof TypeError)) throw e;
+                    ++rejections;
+                }
+            }
+        }
+        const ok = new (class extends Base {})(inspect);
+        try { new Base(function() { failed = this; inspect.call(this); throw 42; }); }
+        catch (e) { if (e !== 42) throw e; }
+        inspect.call(failed);
+        conversions === 0 && rejections === 6
+    "#
+    ));
+    SIGNED.set(0);
+    RESOLVED.set(0);
+    OWNERSHIP_CHECKS.set(0);
+    assert!(eval(
+        scope,
+        "ok.ready && ok.inspect(effect) === ok && conversions === 1"
+    ));
+    assert_eq!(
+        (SIGNED.take(), RESOLVED.take(), OWNERSHIP_CHECKS.take()),
+        (0, 0, 0)
+    );
 }
 
 #[test]
@@ -279,6 +362,8 @@ struct Batch {
     identify: (),
     #[webapi(method, callback = echo)]
     regular: (),
+    #[webapi(accessor_property, snapshot = READY)]
+    snapshot_value: (),
     #[webapi(accessor_property, resolved_getter = concrete_type, resolved_setter = concrete_type)]
     kind: (),
     #[webapi(accessor_property, getter = echo, setter = echo, receiver_access_check = "getter")]
@@ -309,12 +394,144 @@ struct Aliases {
 #[derive(Default, crate::WebApiObject)]
 #[webapi(fragment, receiver = [interfaces::Base], signature)]
 struct LateMembers {
+    #[webapi(method, callback = echo)]
+    regular_late: (),
     #[webapi(method, resolved_callback = concrete_type)]
     identify_late: (),
     #[webapi(accessor_property, resolved_getter = concrete_type)]
     kind_late: (),
     #[webapi(method, callback = echo, returns_promise)]
     async_late: (),
+}
+
+#[derive(Default, crate::WebApiObject)]
+#[webapi(interface = interfaces::Sample, signature)]
+struct OwnMembers {
+    #[webapi(method, callback = convert)]
+    inspect: (),
+    #[webapi(accessor_property, resolved_getter = concrete_type)]
+    kind: (),
+    #[webapi(method, callback = echo, signature = false, data = 7)]
+    checked: (),
+}
+
+#[test]
+fn instance_template_accessors_are_own_properties_on_initialized_receivers() {
+    ensure_v8();
+    for enabled in [false, true] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let interface = interfaces::Sample::DESCRIPTOR;
+        let owner = interface.illegal_constructor_template(scope);
+        register_web_api_constructor(scope, interface, owner).unwrap();
+        if enabled {
+            crate::enable_web_api_signatures(scope);
+        }
+        let other = interface.illegal_constructor_template(scope);
+        assert!(crate::__private::instance_signature(scope, interface, other).is_none());
+        Properties::initialize_instance_template(scope, owner);
+        let template = owner.instance_template(scope);
+        let native = template.new_instance(scope).unwrap();
+        let pending = template.new_instance(scope).unwrap();
+        interface.initialize(scope, native).unwrap();
+        for (name, object) in [("native", native), ("pending", pending)] {
+            context
+                .global(scope)
+                .set(scope, v8str(scope, name).into(), object.into())
+                .unwrap();
+        }
+
+        SIGNED.set(0);
+        RESOLVED.set(0);
+        assert!(eval(
+            scope,
+            r#"
+            const read = Object.getOwnPropertyDescriptor(native, 'value').get;
+            Object.setPrototypeOf(native, null);
+            read.call(native) === native && native.other === 7 && native.ordinary === undefined
+        "#
+        ));
+        assert_eq!(
+            (SIGNED.take(), RESOLVED.take()),
+            if enabled { (2, 1) } else { (0, 3) }
+        );
+        assert!(eval(
+            scope,
+            r#"
+            for (const target of [pending, {}, new Proxy(native, {})]) {
+                try { read.call(target); throw 1; }
+                catch (e) { if (!(e instanceof TypeError)) throw e; }
+            }
+            true
+        "#
+        ));
+    }
+}
+
+#[test]
+fn instance_members_only_use_a_signature_on_their_registered_template() {
+    ensure_v8();
+    for enabled in [false, true] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let interface = interfaces::Sample::DESCRIPTOR;
+        let owner = interface.illegal_constructor_template(scope);
+        register_web_api_constructor(scope, interface, owner).unwrap();
+        if enabled {
+            crate::enable_web_api_signatures(scope);
+        }
+        let native = owner.instance_template(scope).new_instance(scope).unwrap();
+        let shell = crate::web_api_object(scope);
+        for (name, target) in [("native", native), ("shell", shell)] {
+            OwnMembers::default().initialize(scope, target).unwrap();
+            let global = context.global(scope);
+            global
+                .set(scope, v8str(scope, name).into(), target.into())
+                .unwrap();
+        }
+
+        SIGNED.set(0);
+        RESOLVED.set(0);
+        OWNERSHIP_CHECKS.set(0);
+        assert!(eval(
+            scope,
+            r#"
+            let conversions = 0;
+            const input = {toString() { conversions++; return 'x'; }};
+            Object.setPrototypeOf(native, null);
+            native.inspect(input) === native && conversions === 1 && native.kind === 'Sample'
+            "#
+        ));
+        assert_eq!(
+            (SIGNED.take(), RESOLVED.take(), OWNERSHIP_CHECKS.take()),
+            if enabled { (1, 0, 0) } else { (0, 2, 2) }
+        );
+        assert!(eval(
+            scope,
+            r#"
+            for (const receiver of [native, shell]) {
+                for (const fake of [{}, Object.create(receiver), new Proxy(receiver, {})]) {
+                    try { receiver.inspect.call(fake, input); throw 1; }
+                    catch (e) { if (!(e instanceof TypeError)) throw e; }
+                }
+            }
+            conversions === 1
+            "#
+        ));
+        SIGNED.set(0);
+        RESOLVED.set(0);
+        assert!(eval(
+            scope,
+            "native.checked() === 7 && shell.inspect(input) === shell && shell.kind === 'Sample'"
+        ));
+        assert_eq!((SIGNED.take(), RESOLVED.take()), (0, 3));
+    }
 }
 
 #[test]
@@ -374,7 +591,9 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
             }
             const calls = [proto.identify, desc('kind').get, desc('kind').set,
                 desc('target').get, raw, proto.identifyLate, desc('kindLate').get];
-            calls.every(fn => rejects(fn, obj) && rejects(fn, child)) && conversions === 0
+            const plain = [proto.regular, proto.original, desc('item').get, desc('item').set,
+                proto.regularLate, desc('snapshotValue').get];
+            [...calls, ...plain].every(fn => rejects(fn, obj) && rejects(fn, child)) && conversions === 0
         "#
         ));
         base.initialize(scope, object).unwrap();
@@ -405,7 +624,7 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
         ));
         assert_eq!(
             (SIGNED.take(), RESOLVED.take()),
-            if enabled { (9, 0) } else { (0, 9) }
+            if enabled { (3, 0) } else { (0, 9) }
         );
         assert!(eval(
             scope,
@@ -426,7 +645,7 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
             scope,
             r#"
             [Object.create(obj), new Proxy(obj, {}), {}, null].every(
-                o => calls.every(fn => rejects(fn, o))) && conversions === 3
+                o => [...calls, ...plain].every(fn => rejects(fn, o))) && conversions === 3
         "#
         ));
         OWNERSHIP_CHECKS.set(0);
@@ -443,7 +662,7 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
             assert!(sample.set_internal_field(0, invalid));
             assert!(eval(
                 scope,
-                "calls.every(fn => rejects(fn, child)) && conversions === 3"
+                "[...calls, ...plain].every(fn => rejects(fn, child)) && conversions === 3"
             ));
         }
 
@@ -476,6 +695,20 @@ fn managed_members_preserve_concrete_types_and_check_each_callback_independently
         OWNERSHIP_CHECKS.set(0);
         assert!(eval(scope, "late.kind === 'Sibling'"));
         assert_eq!(OWNERSHIP_CHECKS.take(), 1);
+        // A base method with no concrete instance has nothing to prove about
+        // the leaf. Even a second registered constructor needs no lookup.
+        SIGNED.set(0);
+        RESOLVED.set(0);
+        assert!(eval(
+            scope,
+            "late.regular() === undefined && late.original() === 11 && late.item === 12 &&
+             desc('item').set.call(late, 0) === 13 && late.regularLate() === undefined &&
+             late.snapshotValue === true"
+        ));
+        assert_eq!(
+            (SIGNED.take(), RESOLVED.take(), OWNERSHIP_CHECKS.take()),
+            if enabled { (0, 0, 0) } else { (0, 6, 6) }
+        );
         assert!(late.set_internal_field(0, sample_id));
         assert!(eval(
             scope,
@@ -606,11 +839,11 @@ fn dynamic_subtypes_preserve_their_identity_regardless_of_install_order() {
         assert!(eval(
             scope,
             r#"
-            function rejects() {
-                try { obj.identify(); return false; }
+            function rejects(key) {
+                try { obj[key](); return false; }
                 catch (e) { return e instanceof TypeError; }
             }
-            rejects()
+            rejects('identify') && rejects('regular')
         "#
         ));
         extension.initialize(scope, obj).unwrap();
@@ -618,7 +851,7 @@ fn dynamic_subtypes_preserve_their_identity_regardless_of_install_order() {
         SIGNED.set(0);
         assert!(eval(
             scope,
-            "obj.identify() === 'Extension' && obj.kind === 'Extension'"
+            "obj.identify() === 'Extension' && obj.kind === 'Extension' && obj.regular() === undefined"
         ));
         assert_eq!(SIGNED.take(), if late { 2 } else { 0 });
 
@@ -628,6 +861,6 @@ fn dynamic_subtypes_preserve_their_identity_regardless_of_install_order() {
         sibling.initialize(scope, wrong).unwrap();
         assert!(obj.set_internal_field(0, wrong.get_internal_field(scope, 0).unwrap()));
         assert!(!base.is_instance(scope, obj));
-        assert!(eval(scope, "rejects()"));
+        assert!(eval(scope, "rejects('identify') && rejects('regular')"));
     }
 }

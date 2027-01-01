@@ -174,19 +174,18 @@ pub fn constructor<'s>(
 
 pub fn create<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    let realm = instance
-        .target()
+    let realm = args
+        .this()
         .get_creation_context(scope)
         .expect("Audio context should have a creation realm");
     let scope = &mut v8::ContextScope::new(scope, realm);
     let Ok(node) = web_api_interfaces::WaveShaperNode::DESCRIPTOR.new_instance(scope) else {
         return;
     };
-    if initialize(scope, node, instance.target(), Options::default()) {
+    if initialize(scope, node, args.this(), Options::default()) {
         rv.set(node.into());
     }
 }

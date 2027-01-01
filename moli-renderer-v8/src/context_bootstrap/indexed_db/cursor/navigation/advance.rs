@@ -18,14 +18,13 @@ struct IdbCursorContinueArgs<'s> {
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_continue_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<IdbCursorContinueArgs<'s>>(scope, &args) else {
         return;
     };
-    let cursor = instance.target();
+    let cursor = args.this();
     if cursor_active_transaction(scope, cursor).is_none()
         || cursor_effective_object_store(scope, cursor).is_none()
     {
@@ -63,14 +62,13 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_continue_callback<'s>
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_advance_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<IdbCursorAdvanceArgs>(scope, &args) else {
         return;
     };
-    let cursor = instance.target();
+    let cursor = args.this();
     let count = parsed.count;
     if count == 0 {
         throw_type_error(

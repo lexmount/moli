@@ -146,12 +146,11 @@ pub(in crate::native_bridge) fn media_volume_setter_function<'s>(
 
 pub(in crate::native_bridge) fn media_preserves_pitch_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some((runtime_ptr, handle)) =
-        html_media_element_getter_receiver(scope, instance.target(), "preservesPitch")
+        html_media_element_getter_receiver(scope, args.this(), "preservesPitch")
     else {
         return;
     };
@@ -165,12 +164,11 @@ pub(in crate::native_bridge) fn media_preserves_pitch_getter<'s>(
 
 pub(in crate::native_bridge) fn media_preserves_pitch_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some((runtime_ptr, handle)) =
-        html_media_element_setter_receiver(scope, instance.target(), "preservesPitch")
+        html_media_element_setter_receiver(scope, args.this(), "preservesPitch")
     else {
         return;
     };

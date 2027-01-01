@@ -190,7 +190,6 @@ fn create<'s>(
 
 pub fn create_channel_merger<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
@@ -199,7 +198,7 @@ pub fn create_channel_merger<'s>(
     };
     create(
         scope,
-        instance.target(),
+        args.this(),
         rv,
         Kind::Merger,
         parsed.number_of_inputs,
@@ -208,7 +207,6 @@ pub fn create_channel_merger<'s>(
 
 pub fn create_channel_splitter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
@@ -217,7 +215,7 @@ pub fn create_channel_splitter<'s>(
     };
     create(
         scope,
-        instance.target(),
+        args.this(),
         rv,
         Kind::Splitter,
         parsed.number_of_outputs,

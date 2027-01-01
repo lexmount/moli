@@ -799,13 +799,12 @@ pub(in crate::native_bridge) fn node_input_mode_setter_function<'s>(
 
 pub(super) fn virtual_keyboard_policy_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     canonical_attribute_getter_from_object(
         scope,
-        instance.target(),
+        args.this(),
         "virtualkeyboardpolicy",
         |raw| {
             ["auto", "manual"]
@@ -819,13 +818,12 @@ pub(super) fn virtual_keyboard_policy_getter<'s>(
 
 pub(super) fn virtual_keyboard_policy_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     set_dom_string_attribute_property_on_object(
         scope,
-        instance.target(),
+        args.this(),
         "virtualkeyboardpolicy",
         args.get(0),
         "HTMLElement",
@@ -2425,13 +2423,12 @@ pub(in crate::native_bridge) fn node_focus_group_setter_function<'s>(
 
 pub(super) fn focus_group_row_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     boolean_attribute_property_getter_from_object_or_detached(
         scope,
-        instance.target(),
+        args.this(),
         "focusgrouprow",
         rv,
     );
@@ -2439,13 +2436,12 @@ pub(super) fn focus_group_row_getter<'s>(
 
 pub(super) fn focus_group_row_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     set_boolean_attribute_property_on_object_or_detached(
         scope,
-        instance.target(),
+        args.this(),
         "focusgrouprow",
         args.get(0),
     );

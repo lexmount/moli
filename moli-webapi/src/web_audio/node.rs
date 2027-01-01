@@ -48,28 +48,28 @@ pub fn apply_options<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::AudioNode, enumerable, signature)]
 struct AudioNodePrototypeDeclaration {
-    #[webapi(method, length = 1, resolved_callback = audio_node_connect_callback)]
+    #[webapi(method, length = 1, callback = audio_node_connect_callback)]
     connect: (),
-    #[webapi(method, length = 0, resolved_callback = audio_node_disconnect_callback)]
+    #[webapi(method, length = 0, callback = audio_node_disconnect_callback)]
     disconnect: (),
-    #[webapi(accessor_property, resolved_getter = context_getter)]
+    #[webapi(accessor_property, getter = context_getter)]
     context: (),
-    #[webapi(accessor_property, resolved_getter = metadata_getter, data = v8str(scope, INPUT_COUNT))]
+    #[webapi(accessor_property, getter = metadata_getter, data = v8str(scope, INPUT_COUNT))]
     number_of_inputs: (),
-    #[webapi(accessor_property, resolved_getter = metadata_getter, data = v8str(scope, OUTPUT_COUNT))]
+    #[webapi(accessor_property, getter = metadata_getter, data = v8str(scope, OUTPUT_COUNT))]
     number_of_outputs: (),
-    #[webapi(accessor_property, resolved_getter = channel_count_getter, resolved_setter = channel_count_setter)]
+    #[webapi(accessor_property, getter = channel_count_getter, resolved_setter = channel_count_setter)]
     channel_count: (),
-    #[webapi(accessor_property, resolved_getter = metadata_getter, resolved_setter = channel_mode_setter, data = v8str(scope, CHANNEL_MODE))]
+    #[webapi(accessor_property, getter = metadata_getter, resolved_setter = channel_mode_setter, data = v8str(scope, CHANNEL_MODE))]
     channel_count_mode: (),
-    #[webapi(accessor_property, resolved_getter = metadata_getter, resolved_setter = interpretation_setter, data = v8str(scope, INTERPRETATION))]
+    #[webapi(accessor_property, getter = metadata_getter, setter = interpretation_setter, data = v8str(scope, INTERPRETATION))]
     channel_interpretation: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::AudioDestinationNode, enumerable, signature)]
 struct DestinationPrototypeDeclaration {
-    #[webapi(accessor_property, resolved_getter = max_channel_count_getter)]
+    #[webapi(accessor_property, getter = max_channel_count_getter)]
     max_channel_count: (),
 }
 
@@ -114,9 +114,6 @@ pub fn initialize<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8::
     let destination = instance
         .is_some_and(|i| i.implements(scope, web_api_interfaces::AudioDestinationNode::DESCRIPTOR));
     let clamped = instance.is_some_and(|i| has_stereo_channel_limit(scope, i));
-    // The destination also exposes its mixed input on output zero.
-    set_port_counts(scope, node, u32::from(!source), 1);
-    set_web_audio_number_slot(scope, node, CHANNEL_COUNT, 2.0);
     let mode = if destination {
         "explicit"
     } else if clamped {
@@ -124,6 +121,19 @@ pub fn initialize<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8::
     } else {
         "max"
     };
+    initialize_metadata(scope, node, u32::from(!source), 2, mode);
+}
+
+pub(super) fn initialize_metadata<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    inputs: u32,
+    channels: u32,
+    mode: &'static str,
+) {
+    // The destination also exposes its mixed input on output zero.
+    set_port_counts(scope, node, inputs, 1);
+    set_web_audio_number_slot(scope, node, CHANNEL_COUNT, f64::from(channels));
     set_private_value(scope, node, CHANNEL_MODE, v8str(scope, mode).into());
     set_private_value(scope, node, INTERPRETATION, v8str(scope, "speakers").into());
     crate::event_target::initialize_simple_event_target(scope, node);
@@ -203,23 +213,21 @@ fn fixed_channel_count<'s>(
 
 fn context_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(context) = graph::node_context(scope, instance.target()) {
+    if let Some(context) = graph::node_context(scope, args.this()) {
         rv.set(context.into());
     }
 }
 
 fn metadata_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    if let Some(value) = get_private_value(scope, instance.target(), &slot) {
+    if let Some(value) = get_private_value(scope, args.this(), &slot) {
         rv.set(value);
     }
 }
@@ -231,31 +239,34 @@ fn offline_destination_channel_count<'s>(
     if !instance.implements(scope, web_api_interfaces::AudioDestinationNode::DESCRIPTOR) {
         return None;
     }
-    let context = graph::node_context(scope, instance.target())?;
+    offline_channel_count(scope, instance.target())
+}
+
+fn offline_channel_count<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    destination: v8::Local<'s, v8::Object>,
+) -> Option<f64> {
+    let context = graph::node_context(scope, destination)?;
     web_audio_number_slot(scope, context, OFFLINE_AUDIO_CHANNEL_COUNT_SLOT)
 }
 
 fn channel_count_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(count) = offline_destination_channel_count(scope, instance)
-        .or_else(|| web_audio_number_slot(scope, instance.target(), CHANNEL_COUNT))
-    {
-        rv.set(v8::Number::new(scope, count).into());
+    if let Some(count) = get_private_value(scope, args.this(), CHANNEL_COUNT) {
+        rv.set(count);
     }
 }
 
 fn max_channel_count_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     // The partial realtime backend currently advertises two channels.
-    let count = offline_destination_channel_count(scope, instance).unwrap_or(2.0);
+    let count = offline_channel_count(scope, args.this()).unwrap_or(2.0);
     rv.set(v8::Number::new(scope, count).into());
 }
 
@@ -473,7 +484,6 @@ struct InterpretationArgs {
 
 fn interpretation_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -484,7 +494,7 @@ fn interpretation_setter<'s>(
     else {
         return;
     };
-    set_interpretation(scope, instance.target(), value);
+    set_interpretation(scope, args.this(), value);
 }
 
 fn set_interpretation<'s>(

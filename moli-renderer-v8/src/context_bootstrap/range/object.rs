@@ -158,7 +158,12 @@ pub(in crate::context_bootstrap) fn range_boundary_container_object<'s>(
     range: v8::Local<'s, v8::Object>,
     side: RangeBoundarySide,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(native) = native_range_boundary_container_object(scope, range, side) {
+    // Only a live range record can have an Attr boundary. Snapshots can
+    // read their private endpoints without looking for a live container.
+    let Some(handle) = range_native_record_handle(scope, range) else {
+        return static_range_boundary_container_object(scope, range, side);
+    };
+    if let Some(native) = native_range_boundary_container_object(scope, handle, side) {
         return Some(native);
     }
     if let Some(attr) = range_attribute_container(scope, range)
@@ -174,7 +179,10 @@ pub(in crate::context_bootstrap) fn range_boundary_offset<'s>(
     range: v8::Local<'s, v8::Object>,
     side: RangeBoundarySide,
 ) -> f64 {
-    if let Some(native) = native_range_boundary_offset(scope, range, side) {
+    let Some(handle) = range_native_record_handle(scope, range) else {
+        return static_range_boundary_offset(scope, range, side);
+    };
+    if let Some(native) = native_range_boundary_offset(scope, handle, side) {
         return native as f64;
     }
     if range_attribute_container(scope, range).is_some() {
@@ -310,22 +318,20 @@ fn set_range_native_record_handle_storage<'s>(
 
 fn native_range_boundary_container_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    range: v8::Local<'s, v8::Object>,
+    handle: RangeRecordHandle,
     side: RangeBoundarySide,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let handle = range_native_record_handle(scope, range)?;
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     let handle = unsafe { &*host_ptr }.range_record_boundary_container(handle, side)?;
     native_bridge::wrapped_handle_value(scope, host_ptr, handle)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
-fn native_range_boundary_offset<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    range: v8::Local<'s, v8::Object>,
+fn native_range_boundary_offset(
+    scope: &mut v8::PinScope<'_, '_>,
+    handle: RangeRecordHandle,
     side: RangeBoundarySide,
 ) -> Option<u32> {
-    let handle = range_native_record_handle(scope, range)?;
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     unsafe { &mut *host_ptr }.range_record_boundary_offset(handle, side)
 }

@@ -50,12 +50,14 @@ impl<'s> BlobParts<'s> {
         for part in self.0 {
             match part {
                 BlobPart::Blob(object) => {
-                    let data = super::blob_data_from_instance(scope, object).ok_or_else(|| {
-                        webidl::WebIdlError::cannot_convert(
-                            webidl::Context::member("BlobPart", "value"),
-                            "Blob",
-                        )
-                    })?;
+                    let data = super::blob_data_from_receiver(scope, object.target()).ok_or_else(
+                        || {
+                            webidl::WebIdlError::cannot_convert(
+                                webidl::Context::member("BlobPart", "value"),
+                                "Blob",
+                            )
+                        },
+                    )?;
                     bytes.push(data);
                 }
                 BlobPart::Buffer(source) => {

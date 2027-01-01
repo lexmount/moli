@@ -168,6 +168,11 @@ fn read_id<'s>(scope: &v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) 
     // IsUint32 alone checks the exact type without coercing the field.
     let field = object.get_internal_field(scope, TYPE_ID)?;
     let value = v8::Local::<v8::Value>::try_from(field).ok()?;
+    type_id(value)
+}
+
+#[inline]
+fn type_id(value: v8::Local<'_, v8::Value>) -> Option<usize> {
     Some(v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize)
 }
 
@@ -231,9 +236,30 @@ pub fn prototype_signature<'s>(
     (owner.prototype_template(scope) == prototype).then(|| v8::Signature::new(scope, owner))
 }
 
-// Only valid in the paired signed adapter. V8 already checked the template,
-// but the factory may not yet have committed the object's identity.
-// Keep the expected ID constant and let target-only getters drop the metadata.
+// A signature proves the declared interface even on a derived template. A
+// constructor can still reenter before it has committed the receiver. Use the
+// field only to reject incomplete or incompatible initialization. Never grant
+// a concrete subtype from this check.
+#[inline(always)]
+pub fn signed_receiver_ready<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    interface: WebApiInterfaceDescriptor,
+) -> bool {
+    let Some((catalog, expected)) = interface.static_identity() else {
+        return false;
+    };
+    let Some(id) = read_id(scope, target) else {
+        return false;
+    };
+    if id == expected || catalog.implements(id, expected) {
+        return true;
+    }
+    id >= catalog.entries.len() && signed_extension_type(scope, target, id, expected).is_some()
+}
+
+// Only resolved handlers receive a concrete type. The signature by itself
+// cannot distinguish siblings, so these still check ownership of a subtype.
 #[inline(always)]
 pub fn signed_instance<'s>(
     scope: &v8::PinScope<'s, '_>,
@@ -866,7 +892,7 @@ fn missing_field(interface: &str) -> BindError {
 }
 
 fn write_id<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
+    scope: &v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     id: u32,
     interface: &str,
@@ -969,11 +995,10 @@ pub fn initialize_web_api_object<'s>(
     object: v8::Local<'s, v8::Object>,
     interface: &'static str,
 ) -> Result<(), BindError> {
-    initialize_descriptor(
-        scope,
-        object,
-        WebApiInterfaceDescriptor::new(interface, None),
-    )
+    ensure_brandable(object, interface)?;
+    let registry = registry(scope);
+    let id = registry.borrow_mut().types.intern(interface);
+    commit_identity(scope, object, &registry.borrow(), id, interface)
 }
 
 pub(crate) fn initialize_descriptor<'s>(
@@ -981,7 +1006,27 @@ pub(crate) fn initialize_descriptor<'s>(
     object: v8::Local<'s, v8::Object>,
     descriptor: WebApiInterfaceDescriptor,
 ) -> Result<(), BindError> {
-    let interface = descriptor.name();
+    // A matching catalog installs the entire static prefix at once. Reuse the
+    // same registry borrow for the template check and the identity commit.
+    if let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() {
+        let registry = registry.borrow();
+        if let Some(id) = registry
+            .types
+            .catalog
+            .and_then(|catalog| descriptor.index_in(catalog))
+        {
+            let interface = descriptor.name();
+            ensure_brandable(object, interface)?;
+            return commit_identity(scope, object, &registry, id, interface);
+        }
+    }
+    // First use, a different catalog or a dynamic descriptor still requires
+    // registration and the isolate's own numbering.
+    descriptor.register(scope)?;
+    initialize_web_api_object(scope, object, descriptor.name())
+}
+
+fn ensure_brandable(object: v8::Local<'_, v8::Object>, interface: &str) -> Result<(), BindError> {
     if interface == "Object" {
         return Err(BindError::new(
             "platform identity requires a native interface instance",
@@ -990,10 +1035,32 @@ pub(crate) fn initialize_descriptor<'s>(
     if object.is_proxy() {
         return Err(BindError::new("proxies cannot carry platform identity"));
     }
-    let registry = registry(scope);
-    let mut registry = registry.borrow_mut();
-    let id = registry.types.interface_id(descriptor);
-    if let Some(existing) = registry.field_id(scope, object) {
+    Ok(())
+}
+
+fn commit_identity<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    registry: &TypeRegistry,
+    id: usize,
+    interface: &str,
+) -> Result<(), BindError> {
+    let field = object
+        .get_internal_field(scope, TYPE_ID)
+        .and_then(|field| v8::Local::<v8::Value>::try_from(field).ok())
+        .ok_or_else(|| missing_field(interface))?;
+    // Only an empty slot can begin initialization. A populated but invalid
+    // slot must not be silently overwritten by a later constructor or factory.
+    if !field.is_undefined() {
+        let existing = type_id(field)
+            .filter(|&existing| {
+                existing < registry.types.len() && registry.owns_field(scope, object, existing)
+            })
+            .ok_or_else(|| {
+                BindError::new(format!(
+                    "invalid existing native identity for `{interface}`"
+                ))
+            })?;
         if registry.types.implements_index(existing, id) {
             return Ok(());
         }

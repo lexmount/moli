@@ -33,13 +33,11 @@ pub(super) fn animation_timeline_value<'s>(
 
 pub(super) fn timeline_current_time_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     rv.set(v8::null(scope).into());
-    let Some(document) = get_private_object(scope, receiver.target(), TIMELINE_DOCUMENT_SLOT)
-    else {
+    let Some(document) = get_private_object(scope, args.this(), TIMELINE_DOCUMENT_SLOT) else {
         return;
     };
     let Ok((runtime, handle)) = node_runtime_and_handle_from_object(scope, document) else {
@@ -48,7 +46,7 @@ pub(super) fn timeline_current_time_getter<'s>(
     if !unsafe { &*runtime }.document_is_fully_active(handle) {
         return;
     }
-    if let Some(origin) = timeline_origin(scope, receiver.target()) {
+    if let Some(origin) = timeline_origin(scope, args.this()) {
         rv.set_double(
             operations::animation_time(scope)
                 .saturating_duration_since(origin)

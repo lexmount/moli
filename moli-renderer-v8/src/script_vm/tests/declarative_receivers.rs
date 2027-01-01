@@ -135,6 +135,15 @@ fn window_style_sheets_and_media_queries_accept_borrowed_members() {
         getters(realm, 'StyleSheet', sheet, ['type', 'title']);
         getters(realm, 'CSSStyleSheet', sheet, ['cssRules']);
         getters(realm, 'CSSStyleRule', sheet.cssRules[0], ['selectorText']);
+        const nested = new other.CSSStyleSheet();
+        nested.replaceSync('@media screen { div { color: red; } }');
+        const group = nested.cssRules[0];
+        getters(realm, 'CSSGroupingRule', group, ['cssRules']);
+        getters(realm, 'CSSConditionRule', group, ['conditionText']);
+        getters(realm, 'StyleSheet', nested, ['disabled', 'href']);
+        getters(realm, 'CSSStyleDeclaration', group.cssRules[0].style, ['parentRule']);
+        getters(realm, 'CSSRule', group.cssRules[0], ['type', 'parentRule', 'parentStyleSheet', 'cssText']);
+        check(realm, group.cssRules[0], Object.getOwnPropertyDescriptor(realm.CSSRule.prototype, 'cssText').set);
         getters(realm, 'MediaQueryList', other.matchMedia('screen'), ['matches', 'media']);
         const insert = realm.CSSStyleSheet.prototype.insertRule;
         const rules = sheet.cssRules;
@@ -241,6 +250,7 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::CSSUnitValue::DESCRIPTOR, true),
             (api::DOMMatrix::DESCRIPTOR, true),
             (api::DOMMatrixReadOnly::DESCRIPTOR, true),
+            (api::Element::DESCRIPTOR, true),
             (api::DOMQuad::DESCRIPTOR, true),
             (api::Document::DESCRIPTOR, true),
             (api::ShadowRoot::DESCRIPTOR, true),
@@ -261,6 +271,12 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::ResizeObserverEntry::DESCRIPTOR, true),
             (api::ResizeObserverSize::DESCRIPTOR, true),
             (api::CSPViolationReportBody::DESCRIPTOR, true),
+            (api::NetworkInformation::DESCRIPTOR, true),
+            (api::ServiceWorkerContainer::DESCRIPTOR, true),
+            (api::BatteryManager::DESCRIPTOR, true),
+            (api::NavigationHistoryEntry::DESCRIPTOR, true),
+            (api::SharedWorker::DESCRIPTOR, true),
+            (api::NavigateEvent::DESCRIPTOR, true),
             (api::Performance::DESCRIPTOR, true),
             (api::PerformanceEntry::DESCRIPTOR, true),
             (api::PerformanceMark::DESCRIPTOR, true),
@@ -611,9 +627,14 @@ fn window_svg_members_accept_live_and_parsed_native_descendants() {
         }
         const rect = doc.querySelector('rect');
         const gradient = doc.querySelector('linearGradient');
-        getters(realm, 'SVGGraphicsElement', rect, ['transform']);
+        getters(realm, 'SVGElement', rect, ['className', 'ownerSVGElement']);
+        getters(realm, 'SVGGraphicsElement', rect, ['transform', 'requiredExtensions', 'systemLanguage']);
+        const text = other.document.createElementNS(ns, 'text');
+        getters(realm, 'SVGTextContentElement', text, ['textLength', 'lengthAdjust']);
         getters(realm, 'SVGRectElement', rect, ['width', 'height']);
         getters(realm, 'SVGGradientElement', gradient, ['gradientTransform']);
+        getters(realm, 'SVGGeometryElement', rect, ['pathLength']);
+        getters(realm, 'SVGTextPositioningElement', text, ['x']);
         getters(realm, 'SVGLinearGradientElement', gradient, ['x1']);
         const read = Object.getOwnPropertyDescriptor(realm.SVGRectElement.prototype, 'width').get;
         const width = rect.width;
@@ -698,9 +719,29 @@ fn window_file_and_exception_receivers_keep_inherited_brands_after_cloning() {
         const input = other.document.createElement('input');
         input.type = 'file';
         const file = new other.File(['hi'], 'file.txt');
+        const unicode = new other.File(['hi'], '資料😃.txt', {lastModified: 1729});
+        const clone = other.structuredClone(unicode);
+        clone.__lmFileName = 'public';
+        clone.__lmFileRelativePath = 'public/path';
+        for (const [property, expected] of [['name', '資料😃.txt'], ['webkitRelativePath', ''], ['lastModified', 1729]]) {
+          const read = Object.getOwnPropertyDescriptor(realm.File.prototype, property).get;
+          check(realm, clone, read);
+          Object.setPrototypeOf(clone, null);
+          assert(read.call(clone) === expected, 'File.' + property);
+        }
+        const date = Object.getOwnPropertyDescriptor(realm.File.prototype, 'lastModifiedDate').get.call(clone);
+        assert(date instanceof other.Date && date.getTime() === 1729, 'file date realm');
+        const stream = realm.Blob.prototype.stream;
+        check(realm, clone, stream);
+        assert(stream.call(clone) instanceof other.ReadableStream, 'File stream realm');
+        const slice = realm.Blob.prototype.slice;
+        check(realm, clone, slice);
+        const part = slice.call(clone, 1, 2, 'TEXT/PLAIN');
+        assert(part instanceof other.Blob && part.type === 'text/plain' && part.size === 1, 'borrowed File slice');
         const quota = new other.QuotaExceededError('limit', {quota: 3, requested: 5});
         for (const [name, property, value] of [
             ['Blob', 'size', file],
+            ['Blob', 'type', new other.File(['a'], 'data', {type: 'TEXT/PLAIN'})],
             ['File', 'name', other.structuredClone(file)],
             ['FileList', 'length', input.files],
             ['FileReader', 'readyState', new other.FileReader()],
@@ -849,6 +890,12 @@ fn window_task_and_messaging_objects_accept_foreign_native_receivers() {
         const channel = new other.MessageChannel();
         const broadcast = new other.BroadcastChannel('window-signature');
         const controller = new other.TaskController();
+        const abortSignal = Object.getOwnPropertyDescriptor(realm.AbortController.prototype, 'signal').get;
+        check(realm, controller, abortSignal);
+        assert(abortSignal.call(controller) === controller.signal, 'task signal');
+        const aborted = Object.getOwnPropertyDescriptor(realm.AbortSignal.prototype, 'aborted').get;
+        const onabort = Object.getOwnPropertyDescriptor(realm.AbortSignal.prototype, 'onabort');
+        for (const fn of [aborted, onabort.get, onabort.set]) check(realm, controller.signal, fn);
         const signal = controller.signal;
         const notification = new other.Notification('test');
         for (const [name, property, value] of [
@@ -864,6 +911,9 @@ fn window_task_and_messaging_objects_accept_foreign_native_receivers() {
           assert(get.call(value) === expected, name + '.' + property);
         }
         const change = realm.TaskController.prototype.setPriority;
+        const handler = () => {};
+        onabort.set.call(signal, handler);
+        assert(!aborted.call(signal) && onabort.get.call(signal) === handler, 'borrowed abort state');
         check(realm, controller, change);
         Object.setPrototypeOf(controller, null);
         change.call(controller, 'background');
@@ -918,6 +968,39 @@ fn webrtc_declarations_validate_foreign_receivers_before_converting_arguments() 
     finish_receiver_checks(&mut vm);
 }
 
+#[test]
+fn window_element_reflection_survives_adoption_and_public_prototype_changes() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const doc = new other.DOMParser().parseFromString('<form><select id="sel"></select></form>', 'text/html');
+        const id = Object.getOwnPropertyDescriptor(realm.Element.prototype, 'id');
+        const {getAttribute, setAttribute, hasAttribute, querySelector} = realm.Element.prototype;
+        for (const el of [
+            other.document.createElement('input'), doc.querySelector('select'),
+            doc.querySelector('form').cloneNode(true), doc.createElementNS('http://www.w3.org/2000/svg', 'g'),
+            doc.createElementNS('http://www.w3.org/1998/Math/MathML', 'mi'),
+            doc.createElementNS('urn:elements', 'root')]) {
+          for (const member of [id.get, id.set, getAttribute, setAttribute, hasAttribute, querySelector])
+            check(realm, el, member);
+          id.set.call(el, 'first');
+          assert(getAttribute.call(el, 'id') === 'first', 'reflection');
+          realm.document.adoptNode(el);
+          Object.setPrototypeOf(el, null);
+          setAttribute.call(el, 'id', 'second');
+          assert(id.get.call(el) === 'second' && hasAttribute.call(el, 'id'), 'adopted element');
+          assert(querySelector.call(el, '.none') === null, 'query');
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
 #[tokio::test]
 async fn navigator_declarations_preserve_receiver_checks_and_promise_identity_across_realms() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
@@ -937,7 +1020,7 @@ async fn navigator_declarations_preserve_receiver_checks_and_promise_identity_ac
           check(realm, nav, realm.Navigator.prototype[name]);
         }
         check(realm, nav, realm.Navigator.prototype.getBattery, true);
-        getters(realm, 'Navigator', nav, ['cookieEnabled']);
+        getters(realm, 'Navigator', nav, ['cookieEnabled', 'credentials', 'language', 'userAgent', 'connection']);
         assert(realm.Navigator.prototype.javaEnabled.call(nav) === false, 'foreign Navigator method');
         const localConnection = realm.navigator.connection;
         const saveData = Object.getOwnPropertyDescriptor(localConnection, 'saveData').get;
@@ -946,6 +1029,31 @@ async fn navigator_declarations_preserve_receiver_checks_and_promise_identity_ac
         for (const name of ['addEventListener', 'removeEventListener']) check(realm, nav.connection, localConnection[name]);
         const battery = await nav.getBattery();
         const localBattery = await realm.navigator.getBattery();
+        const charging = Object.getOwnPropertyDescriptor(battery, 'charging');
+        assert(charging.writable && charging.enumerable && charging.configurable, 'battery status descriptor');
+        battery.charging = false;
+        assert(!battery.charging && localBattery.charging, 'separate battery properties');
+        for (const [owner, target, keys] of [
+            [localConnection, nav.connection, ['onchange']],
+            [localBattery, battery, ['onchargingchange', 'onchargingtimechange', 'ondischargingtimechange', 'onlevelchange']],
+            [realm.navigator.serviceWorker, nav.serviceWorker, ['onmessage', 'onmessageerror', 'oncontrollerchange']],
+        ]) {
+          for (const key of keys) {
+            const {get, set} = Object.getOwnPropertyDescriptor(owner, key);
+            check(realm, target, get);
+            check(realm, target, set);
+            const fn = () => {};
+            set.call(target, fn);
+            assert(get.call(target) === fn && get.call(owner) === null, 'borrowed ' + key);
+            set.call(target, null);
+          }
+        }
+        const start = realm.navigator.serviceWorker.startMessages;
+        check(realm, nav.serviceWorker, start);
+        assert(start.call(nav.serviceWorker) === undefined, 'foreign startMessages');
+        const controller = Object.getOwnPropertyDescriptor(realm.navigator.serviceWorker, 'controller').get;
+        check(realm, nav.serviceWorker, controller);
+        assert(controller.call(nav.serviceWorker) === nav.serviceWorker.controller, 'foreign controller');
         for (const name of ['addEventListener', 'removeEventListener', 'dispatchEvent']) check(realm, battery, localBattery[name]);
         check(realm, nav.permissions, realm.Permissions.prototype.query, true);
         check(realm, nav.userAgentData, realm.NavigatorUAData.prototype.toJSON);
@@ -1084,6 +1192,10 @@ fn window_ui_event_members_keep_inherited_brands_after_prototype_changes() {
         check(realm, pointer, read);
         Object.setPrototypeOf(pointer, null);
         assert(read.call(pointer) === 7, 'detached pointer event');
+        const coalesced = realm.PointerEvent.prototype.getCoalescedEvents;
+        check(realm, pointer, coalesced);
+        const events = coalesced.call(pointer);
+        assert(events instanceof other.Array && events.length === 0, 'coalesced events receiver realm');
         let error;
         try {read.call(wheel);} catch (caught) {error = caught;}
         assert(error instanceof realm.TypeError, 'wheel must not implement PointerEvent');
@@ -1143,6 +1255,8 @@ fn window_data_transfer_members_use_real_store_objects_across_realms() {
         getters(realm, 'DataTransfer', transfer, ['dropEffect']);
         getters(realm, 'DataTransferItemList', items, ['length']);
         getters(realm, 'DataTransferItem', entry, ['kind', 'type']);
+        const file = items.add(new other.File(['test'], 'entry'));
+        getters(realm, 'FileSystemEntry', file.webkitGetAsEntry(), ['name', 'fullPath', 'isFile']);
         const read = realm.DataTransfer.prototype.getData;
         check(realm, transfer, read);
         check(realm, items, realm.DataTransferItemList.prototype.add);
@@ -1205,6 +1319,178 @@ fn window_event_getters_work_on_constructed_and_dispatched_wrappers() {
 }
 
 #[test]
+fn window_worker_handlers_are_own_accessors_with_native_receivers() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      const create = realm => {
+        const url = realm.URL.createObjectURL(new realm.Blob([''], {type: 'text/javascript'}));
+        try { return new realm.Worker(url); }
+        finally { realm.URL.revokeObjectURL(url); }
+      };
+      const a = create(window), b = create(child);
+      try {
+        for (const [realm, owner, receiver] of [[window, a, b], [child, b, a]]) {
+          for (const key of ['onmessage', 'onmessageerror', 'onerror']) {
+            const d = Object.getOwnPropertyDescriptor(owner, key);
+            check(realm, receiver, d.get);
+            check(realm, receiver, d.set);
+            const handler = () => {};
+            d.set.call(receiver, handler);
+            assert(d.get.call(receiver) === handler && d.get.call(owner) === null, 'borrowed ' + key);
+            d.set.call(receiver, null);
+          }
+        }
+      } finally { a.terminate(); b.terminate(); }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_navigation_handlers_are_bound_to_their_declaring_interface_and_wrapper() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const nav = realm.navigation, entry = nav.currentEntry;
+        const properties = ['onnavigate', 'onnavigatesuccess', 'onnavigateerror', 'oncurrententrychange'];
+        for (const [source, receiver, wrong, keys] of [
+          [nav, other.navigation, entry, properties],
+          [entry, other.navigation.currentEntry, nav, ['ondispose']],
+        ]) {
+          for (const key of keys) {
+            const {get, set, enumerable, configurable} = Object.getOwnPropertyDescriptor(source, key);
+            assert(enumerable && configurable && get.length === 0 && set.length === 1, key + ' descriptor');
+            assert(get.name === 'get ' + key && set.name === 'set ' + key, key + ' names');
+            for (const fn of [get, set]) {
+              check(realm, receiver, fn);
+              let error;
+              try { fn.call(wrong, null); } catch (e) { error = e; }
+              assert(error instanceof realm.TypeError, key + ' wrong interface');
+            }
+            const log = [];
+            const handler = function(e) { log.push(this === receiver && e.currentTarget === receiver); };
+            set.call(receiver, handler);
+            assert(get.call(receiver) === handler && get.call(source) === null, key + ' handler owner');
+            receiver.dispatchEvent(new other.Event(key.slice(2)));
+            set.call(receiver, null);
+            receiver.dispatchEvent(new other.Event(key.slice(2)));
+            assert(log.join() === 'true' && get.call(receiver) === null, key + ' dispatch and clear');
+          }
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_navigation_entry_and_shared_worker_own_members_check_foreign_receivers() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      const create = realm => {
+        const url = realm.URL.createObjectURL(new realm.Blob([''], {type: 'text/javascript'}));
+        try { return new realm.SharedWorker(url); }
+        finally { realm.URL.revokeObjectURL(url); }
+      };
+      const a = create(window), b = create(child);
+      try {
+        for (const [realm, owner, receiver] of [[window, a, b], [child, b, a]]) {
+          const {get, set} = Object.getOwnPropertyDescriptor(owner, 'onerror');
+          check(realm, receiver, get);
+          check(realm, receiver, set);
+          const fn = () => {};
+          set.call(receiver, fn);
+          assert(get.call(receiver) === fn && get.call(owner) === null, 'shared worker handler');
+          set.call(receiver, null);
+          const entry = realm.navigation.currentEntry;
+          const foreign = (realm === window ? child : window).navigation.currentEntry;
+          for (const key of ['url', 'index', 'id', 'key', 'sameDocument']) {
+            const read = Object.getOwnPropertyDescriptor(entry, key).get;
+            check(realm, foreign, read);
+            assert(read.call(foreign) === foreign[key], 'navigation entry ' + key);
+          }
+          check(realm, foreign, entry.getState);
+          assert(entry.getState.call(foreign) === foreign.getState(), 'navigation state');
+        }
+      } finally { a.port.close(); b.port.close(); }
+      let event;
+      navigation.addEventListener('navigate', item => {event = item}, {once: true});
+      navigation.navigate('#entry');
+      for (const key of ['intercept', 'deferPageSwap', 'scroll']) check(window, event, event[key]);
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_borrowed_navigate_event_intercept_uses_the_dispatching_receiver() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {assert} = receiverChecks;
+      let previous;
+      const results = [];
+      const intercept = (method, event) => {
+        try {
+          method.call(event);
+          return 'ok';
+        } catch (error) {
+          return error.name;
+        }
+      };
+      navigation.addEventListener('navigate', event => { previous = event; }, {once: true});
+      navigation.navigate('#first');
+      navigation.addEventListener('navigate', current => {
+        results.push(intercept(current.intercept, previous));
+        results.push(intercept(previous.intercept, current));
+      }, {once: true});
+      navigation.navigate('#second');
+      assert(results.join(',') === 'InvalidStateError,ok', 'borrowed intercept ' + results);
+
+      const target = 'https://navigation-target.example/next';
+      const checkBlocked = navigate => {
+        const seen = [];
+        navigation.addEventListener('navigate', event => {
+          seen.push(event.canIntercept);
+          seen.push(intercept(event.intercept, event));
+          seen.push(intercept(previous.intercept, event));
+          seen.push(intercept(event.intercept, previous));
+          event.preventDefault();
+          seen.push(intercept(previous.intercept, event));
+        }, {once: true});
+        navigate();
+        assert(seen.join(',') === 'false,SecurityError,SecurityError,InvalidStateError,InvalidStateError',
+               'blocked intercept ' + seen);
+      };
+      const credentials = new URL('/next', location.href);
+      credentials.username = 'guest';
+      checkBlocked(() => { location.href = credentials.href; });
+      const blob = URL.createObjectURL(new Blob(['next']));
+      try {
+        checkBlocked(() => { location.href = blob; });
+      } finally { URL.revokeObjectURL(blob); }
+      checkBlocked(() => { location.href = target; });
+      checkBlocked(() => {
+        const result = navigation.navigate(target);
+        result.committed.catch(() => {});
+        result.finished.catch(() => {});
+      });
+    })()"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn window_page_timing_navigation_and_browser_bars_accept_foreign_receivers() {
     let mut vm = receiver_test_vm();
     vm.eval(
@@ -1214,12 +1500,17 @@ fn window_page_timing_navigation_and_browser_bars_accept_foreign_receivers() {
         const other = realm === window ? child : window;
         const {getters} = receiverChecks;
         const perf = other.performance;
+        getters(realm, 'Performance', perf, ['timing', 'navigation', 'eventCounts']);
+        const memory = Object.getOwnPropertyDescriptor(realm.Performance.prototype, 'memory').get;
+        check(realm, perf, memory);
+        assert(typeof memory.call(perf).jsHeapSizeLimit === 'number', 'borrowed performance memory');
         getters(realm, 'PerformanceTiming', perf.timing, ['navigationStart', 'domComplete']);
         getters(realm, 'PerformanceNavigation', perf.navigation, ['type', 'redirectCount']);
         getters(realm, 'BarProp', other.menubar, ['visible']);
         getters(realm, 'Navigation', other.navigation, ['canGoBack', 'canGoForward']);
         const entry = perf.getEntriesByType('navigation')[0];
         getters(realm, 'PerformanceNavigationTiming', entry, ['domComplete', 'type']);
+        getters(realm, 'PerformanceResourceTiming', entry, ['nextHopProtocol', 'transferSize', 'fetchStart']);
         const read = Object.getOwnPropertyDescriptor(realm.PerformanceNavigationTiming.prototype, 'type').get;
         const expected = entry.type;
         Object.setPrototypeOf(entry, null);
@@ -1315,6 +1606,10 @@ fn window_performance_entries_and_observers_use_their_creation_templates() {
             Object.setPrototypeOf(value, proto);
           }
         }
+        const entryJSON = realm.PerformanceEntry.prototype.toJSON;
+        check(realm, mark, entryJSON);
+        Object.setPrototypeOf(mark, null);
+        assert(entryJSON.call(mark).name === 'example', 'entry snapshot');
         for (const name of ['PerformanceObserver', 'ReportingObserver']) {
           const observer = new other[name](() => {});
           const disconnect = realm[name].prototype.disconnect;
@@ -1476,6 +1771,8 @@ fn window_media_and_canvas_members_check_the_concrete_receiver() {
           const canvas = doc.createElement('canvas');
           for (const el of [audio, video]) {
             getters(realm, 'HTMLMediaElement', el, ['paused', 'volume']);
+            getters(realm, 'HTMLMediaElement', el, ['textTracks', 'preservesPitch']);
+            getters(realm, 'HTMLElement', el, ['virtualKeyboardPolicy']);
             check(realm, el, realm.HTMLMediaElement.prototype.play, true);
           }
           getters(realm, 'HTMLVideoElement', video, ['width', 'videoWidth']);
@@ -1624,6 +1921,7 @@ fn window_audio_graph_receivers_keep_their_context_and_parameter_identity() {
         const source = context.createBufferSource();
         const buffer = context.createBuffer(1, 128, 48000);
         getters(realm, 'BaseAudioContext', context, ['sampleRate', 'destination']);
+        getters(realm, 'BaseAudioContext', context, ['state', 'currentTime', 'audioWorklet']);
         getters(realm, 'OfflineAudioContext', context, ['length']);
         getters(realm, 'AudioBuffer', buffer, ['sampleRate', 'length']);
         getters(realm, 'GainNode', gain, ['gain']);
@@ -1631,12 +1929,88 @@ fn window_audio_graph_receivers_keep_their_context_and_parameter_identity() {
         getters(realm, 'OscillatorNode', oscillator, ['type']);
         getters(realm, 'AudioBufferSourceNode', source, ['loop']);
         getters(realm, 'AudioDestinationNode', context.destination, ['maxChannelCount']);
+        const channels = Object.getOwnPropertyDescriptor(realm.AudioNode.prototype, 'channelCount');
+        const max = Object.getOwnPropertyDescriptor(realm.AudioDestinationNode.prototype, 'maxChannelCount').get;
+        check(realm, gain, channels.get);
+        check(realm, gain, channels.set);
+        assert(channels.get.call(gain) === 2, 'initial gain channels');
+        channels.set.call(gain, 3);
+        assert(channels.get.call(gain) === 3, 'mutable gain channels');
+        const wide = new other.OfflineAudioContext({numberOfChannels: 4, length: 256, sampleRate: 48000});
+        const base = realm.BaseAudioContext.prototype;
+        const listen = Object.getOwnPropertyDescriptor(base, 'listener').get;
+        check(realm, wide, listen);
+        assert(listen.call(wide) === wide.listener && wide.listener instanceof other.AudioListener, 'audio listener realm');
+        for (const [method, args = []] of [
+            ['createGain'], ['createOscillator'], ['createAnalyser'], ['createDelay'],
+            ['createWaveShaper'], ['createChannelMerger'], ['createChannelSplitter'],
+            ['createConstantSource'], ['createBufferSource'], ['createBiquadFilter'],
+            ['createIIRFilter', [[1, 0], [1]]], ['createConvolver'], ['createStereoPanner'],
+            ['createPanner'], ['createDynamicsCompressor'],
+        ]) {
+          check(realm, wide, base[method]);
+          const made = Reflect.apply(base[method], wide, args);
+          assert(made instanceof other.AudioNode && made.context === wide, method + ' receiver realm');
+        }
+        check(realm, wide, base.createPeriodicWave);
+        const wave = base.createPeriodicWave.call(wide, [0, 0], [0, 1]);
+        assert(wave instanceof other.PeriodicWave, 'periodic wave realm');
+        for (const [dest, count] of [[context.destination, 1], [wide.destination, 4]]) {
+          assert(channels.get.call(dest) === count && max.call(dest) === count, 'offline channel count');
+          channels.set.call(dest, count);
+          let error;
+          try { channels.set.call(dest, 2); } catch (caught) { error = caught; }
+          assert(error?.name === 'NotSupportedError' && channels.get.call(dest) === count, 'fixed offline channels');
+        }
+        const realtime = new other.AudioContext().destination;
+        assert(channels.get.call(realtime) === 2, 'initial realtime channels');
+        channels.set.call(realtime, 1);
+        assert(channels.get.call(realtime) === 1 && max.call(realtime) === 2, 'realtime channel limit');
         const get = Object.getOwnPropertyDescriptor(realm.AudioNode.prototype, 'context').get;
         for (const node of [gain, source, oscillator, context.destination]) {
           check(realm, node, get);
           check(realm, node, realm.AudioNode.prototype.connect);
+          getters(realm, 'AudioNode', node, ['numberOfInputs', 'numberOfOutputs', 'channelCountMode', 'channelInterpretation']);
           Object.setPrototypeOf(node, null);
           assert(get.call(node) === context, 'audio node context');
+          const count = node === context.destination ? 1 : node === gain ? 3 : 2;
+          assert(channels.get.call(node) === count, 'channel count after prototype replacement');
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn window_token_lists_and_media_ranges_use_the_checked_element() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        for (const [name, tag, key] of [
+          ['HTMLAnchorElement', 'a', 'relList'],
+          ['HTMLLinkElement', 'link', 'sizes'],
+          ['HTMLOutputElement', 'output', 'htmlFor'],
+          ['HTMLIFrameElement', 'iframe', 'sandbox'],
+        ]) {
+          const element = other.document.createElement(tag);
+          const expected = element[key];
+          const get = Object.getOwnPropertyDescriptor(realm[name].prototype, key).get;
+          check(realm, element, get);
+          Object.setPrototypeOf(element, null);
+          assert(get.call(element) === expected && expected instanceof other.DOMTokenList, key);
+        }
+        for (const key of ['buffered', 'played', 'seekable']) {
+          const video = other.document.createElement('video');
+          const get = Object.getOwnPropertyDescriptor(realm.HTMLMediaElement.prototype, key).get;
+          check(realm, video, get);
+          Object.setPrototypeOf(video, null);
+          const ranges = get.call(video);
+          assert(ranges instanceof other.TimeRanges && ranges.length === 0, key);
         }
       }
     })()"#,
@@ -1656,8 +2030,21 @@ fn window_media_stream_members_validate_native_streams_and_canvas_tracks() {
         const stream = other.document.createElement('canvas').captureStream(0);
         const [track] = stream.getVideoTracks();
         const read = realm.MediaStream.prototype.getTracks;
+        const {addTrack, removeTrack, getTrackById} = realm.MediaStream.prototype;
+        const active = Object.getOwnPropertyDescriptor(realm.MediaStream.prototype, 'active').get;
+        const id = track.id;
+        const copy = new realm.MediaStream([track, track]);
+        assert(read.call(copy).length === 1 && active.call(copy), 'native track identity');
+        for (const fn of [addTrack, removeTrack]) {
+          let error;
+          try { fn.call(copy, new Proxy(track, {})); } catch (e) { error = e; }
+          assert(error instanceof realm.TypeError, 'track argument brand');
+        }
         const kind = Object.getOwnPropertyDescriptor(realm.MediaStreamTrack.prototype, 'kind').get;
         const request = realm.CanvasCaptureMediaStreamTrack.prototype.requestFrame;
+        const enabled = Object.getOwnPropertyDescriptor(realm.MediaStreamTrack.prototype, 'enabled');
+        const ended = Object.getOwnPropertyDescriptor(realm.MediaStreamTrack.prototype, 'onended');
+        for (const fn of [enabled.get, enabled.set, ended.get, ended.set]) check(realm, track, fn);
         check(realm, stream, read);
         check(realm, track, kind);
         check(realm, track, request);
@@ -1665,6 +2052,14 @@ fn window_media_stream_members_validate_native_streams_and_canvas_tracks() {
         Object.setPrototypeOf(track, null);
         const result = read.call(stream);
         assert(result.length === 1 && result[0] === track && kind.call(track) === 'video', 'media stream');
+        addTrack.call(stream, track);
+        assert(read.call(stream).length === 1 && getTrackById.call(stream, id) === track, 'same track');
+        removeTrack.call(copy, track);
+        assert(!active.call(copy) && active.call(stream), 'independent stream membership');
+        enabled.set.call(track, false);
+        const handler = () => {};
+        ended.set.call(track, handler);
+        assert(!enabled.get.call(track) && ended.get.call(track) === handler, 'borrowed track state');
         assert(Object.getPrototypeOf(result) === other.Array.prototype, 'stream realm');
         request.call(track);
       }
@@ -1692,6 +2087,10 @@ fn window_text_track_and_cue_receivers_retain_identity_without_prototypes() {
         getters(realm, 'TextTrackList', video.textTracks, ['length']);
         getters(realm, 'TextTrack', track, ['label', 'mode']);
         getters(realm, 'TextTrackCue', cue, ['startTime', 'track']);
+        const pause = Object.getOwnPropertyDescriptor(realm.TextTrackCue.prototype, 'pauseOnExit').set;
+        check(realm, cue, pause);
+        pause.call(cue, true);
+        assert(cue.pauseOnExit, 'borrowed cue setter');
         getters(realm, 'TextTrackCueList', track.cues, ['length']);
         getters(realm, 'VTTCue', cue, ['text']);
         getters(realm, 'TimeRanges', video.buffered, ['length']);
@@ -1754,6 +2153,14 @@ fn window_streams_use_native_receivers_and_preserve_promise_getters() {
         let rc, tc, wc, bytes;
         const readable = new other.ReadableStream({start(c) { rc = c; }});
         const writable = new other.WritableStream({start(c) { wc = c; }});
+        const getWriter = realm.WritableStream.prototype.getWriter;
+        check(realm, writable, getWriter);
+        const locked = Object.getOwnPropertyDescriptor(realm.WritableStream.prototype, 'locked').get;
+        assert(!locked.call(writable), 'fresh writable stream');
+        const borrowed = getWriter.call(writable);
+        assert(locked.call(writable), 'borrowed writer locks stream');
+        borrowed.releaseLock();
+        assert(!locked.call(writable), 'released writer unlocks stream');
         const transform = new other.TransformStream({start(c) { tc = c; }});
         const byob = new other.ReadableStream({type: 'bytes', start(c) { bytes = c; }});
         const reader = readable.getReader(), writer = writable.getWriter();
@@ -1841,7 +2248,19 @@ fn window_animation_and_keyframe_effect_operations_check_native_receivers() {
         const node = other.document.createElement('div');
         const effect = new other.KeyframeEffect(node, [{opacity: 0}, {opacity: 1}], 100);
         const animation = new other.Animation(effect);
+        getters(realm, 'Document', other.document, ['timeline']);
         getters(realm, 'Animation', animation, ['playState', 'effect', 'id']);
+        const style = other.document.createElement('style');
+        style.textContent = '@keyframes opacityTest { from { opacity: 0 } to { opacity: 1 } } ' +
+          '#anim { animation: opacityTest 100s infinite }';
+        other.document.head.append(style);
+        node.id = 'anim';
+        other.document.body.append(node);
+        const css = node.getAnimations()[0];
+        getters(realm, 'Animation', css, ['id', 'effect', 'playbackRate']);
+        check(realm, css, realm.Animation.prototype.pause);
+        realm.Animation.prototype.pause.call(css);
+        assert(css.playState === 'paused', 'borrowed pause on CSSAnimation');
         getters(realm, 'KeyframeEffect', effect, ['target']);
         const cancel = realm.Animation.prototype.cancel;
         const timing = realm.KeyframeEffect.prototype.getTiming;
@@ -1873,7 +2292,19 @@ fn window_range_and_xpath_members_keep_native_state_across_realms() {
         range.selectNodeContents(node);
         const fixed = new other.StaticRange({startContainer: node, startOffset: 1, endContainer: node, endOffset: 3});
         for (const value of [range, fixed])
-          receiverChecks.getters(realm, 'AbstractRange', value, ['startContainer', 'startOffset', 'endOffset', 'collapsed']);
+          receiverChecks.getters(realm, 'AbstractRange', value, ['startContainer', 'startOffset', 'endContainer', 'endOffset', 'collapsed']);
+        const input = doc.createElement('input');
+        input.value = 'hello';
+        const opaque = input.createValueRange(1, 3);
+        const start = Object.getOwnPropertyDescriptor(realm.AbstractRange.prototype, 'startContainer').get;
+        const end = Object.getOwnPropertyDescriptor(realm.AbstractRange.prototype, 'endOffset').get;
+        fixed.__moliOpaqueRangeId = fixed.__moliOpaqueRangeControl = 1;
+        assert(start.call(fixed) === node && end.call(fixed) === 3, 'static boundaries');
+        check(realm, opaque, end);
+        Object.setPrototypeOf(opaque, null);
+        assert(start.call(opaque) === null && end.call(opaque) === 3, 'opaque boundaries');
+        realm.OpaqueRange.prototype.disconnect.call(opaque);
+        assert(start.call(opaque) === null && end.call(opaque) === 0, 'disconnected boundaries');
         const set = realm.Range.prototype.setStart;
         const read = Object.getOwnPropertyDescriptor(realm.AbstractRange.prototype, 'startOffset').get;
         check(realm, range, set);
@@ -1903,9 +2334,11 @@ fn window_supplementary_members_use_their_existing_owner_templates() {
         const link = other.document.createElementNS('http://www.w3.org/2000/svg', 'a');
         const {getters} = receiverChecks;
         getters(realm, 'SVGAElement', link, ['target']);
+        getters(realm, 'DOMPointReadOnly', new other.DOMPoint(1, 2), ['x', 'y', 'z', 'w']);
         getters(realm, 'XMLHttpRequest', new other.XMLHttpRequest(), ['responseXML']);
         const stringify = realm.DOMMatrixReadOnly.prototype.toString;
         for (const matrix of [new other.DOMMatrix(), new other.DOMMatrixReadOnly()]) {
+          getters(realm, 'DOMMatrixReadOnly', matrix, ['a', 'm42', 'is2D', 'isIdentity']);
           const expected = String(matrix);
           check(realm, matrix, stringify);
           Object.setPrototypeOf(matrix, null);

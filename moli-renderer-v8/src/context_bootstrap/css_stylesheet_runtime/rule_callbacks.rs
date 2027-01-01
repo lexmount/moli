@@ -249,23 +249,20 @@ pub(crate) fn css_rule_serialized_css_text<'s>(
 
 pub(crate) fn css_rule_type_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let value =
-        css_rule_type_from_object(scope, instance.target()).unwrap_or(CSS_RULE_UNKNOWN_RULE_TYPE);
+    let value = css_rule_type_from_object(scope, args.this()).unwrap_or(CSS_RULE_UNKNOWN_RULE_TYPE);
     rv.set(v8::Integer::new_from_unsigned(scope, value).into());
 }
 
 pub(crate) fn css_rule_parent_rule_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     rv.set(
-        get_private_value(scope, instance.target(), CSS_RULE_PARENT_RULE_SLOT)
+        get_private_value(scope, args.this(), CSS_RULE_PARENT_RULE_SLOT)
             .unwrap_or_else(|| v8::null(scope).into()),
     );
 }
@@ -279,12 +276,11 @@ pub(crate) fn css_rule_current_css_text<'s>(
 
 pub(crate) fn css_condition_rule_condition_text_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let condition_text =
-        with_css_rule_native_binding(scope, instance.target(), |binding| binding.condition_text())
+        with_css_rule_native_binding(scope, args.this(), |binding| binding.condition_text())
             .flatten()
             .unwrap_or_default();
     rv.set(v8_dynamic_string_value(scope, &condition_text));

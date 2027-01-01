@@ -17,7 +17,7 @@ use source::MapSource;
 
 const ELEMENT_COMPUTED_STYLE_MAP_SLOT: &str = "__moliElementComputedStyleMap";
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Element, enumerable)]
+#[webapi(interface = web_api_interfaces::Element, enumerable, signature)]
 struct ElementComputedStyleMapPrototypeDeclaration {
     #[webapi(
         method = "computedStyleMap",

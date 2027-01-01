@@ -84,11 +84,10 @@ pub fn install<'s>(
 
 pub fn get<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    rv.set(get_or_create(scope, instance.target()).into());
+    rv.set(get_or_create(scope, args.this()).into());
 }
 
 pub(super) fn get_or_create<'s>(

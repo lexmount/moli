@@ -29,7 +29,7 @@ pub(in crate::context_bootstrap) use constructor::{
     worker_creator_secure_context, worker_script_resource_url, worker_script_scheme_can_load,
 };
 
-pub(super) use constructor::worker_constructor_callback;
+pub(super) use constructor::{WorkerEventHandlers, worker_constructor_callback};
 pub(crate) use dispatch::{
     dispatch_worker_error_event_with_kind, dispatch_worker_event,
     flush_pending_worker_messages_for_listener, worker_has_message_delivery_listener,

@@ -2,6 +2,7 @@ use moli_webapi::navigation_values::options::{
     NavigationNavigateArgs, NavigationNavigateOptionsMembers,
 };
 
+use super::super::location_navigation::can_intercept_navigation;
 use super::super::navigation_activation::{
     clear_navigation_transition, install_navigation_transition,
     navigation_transition_matches_resolver, reject_navigation_transition_committed,
@@ -492,7 +493,9 @@ pub(in crate::context_bootstrap) fn navigation_navigate_callback<'s>(
             },
             false,
             false,
-            true,
+            current_url
+                .as_ref()
+                .is_some_and(|current| can_intercept_navigation(current, &next_url)),
             false,
             None,
             cloned_navigation_state,

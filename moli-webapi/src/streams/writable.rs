@@ -14,11 +14,10 @@ struct WritableStreamAbortArgs<'s> {
 
 pub(in crate::streams) fn writable_stream_get_writer_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = instance.target();
+    let stream = args.this();
     if writable_stream_snapshot(scope, stream).plan_acquire_writer()
         == AcquireWriterPlan::RejectLocked
     {
@@ -98,11 +97,10 @@ pub(in crate::streams) fn writable_stream_close_callback<'s>(
 
 pub(in crate::streams) fn writable_stream_locked_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let stream = instance.target();
+    let stream = args.this();
     let locked = writable_stream_snapshot(scope, stream).locked();
     rv.set(v8::Boolean::new(scope, locked).into());
 }

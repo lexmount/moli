@@ -913,7 +913,7 @@ pub(crate) fn dispatch_cross_document_navigation_navigate_event_for_window_with_
 }
 
 #[allow(clippy::too_many_arguments)]
-fn dispatch_cross_document_navigation_navigate_event_for_window_with_type_form_data_and_intercept<
+pub(super) fn dispatch_cross_document_navigation_navigate_event_for_window_with_type_form_data_and_intercept<
     's,
 >(
     scope: &mut v8::PinScope<'s, '_>,

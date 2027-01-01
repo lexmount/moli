@@ -66,48 +66,48 @@ pub(crate) fn text_track_cue_id<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TextTrackCue, enumerable, signature)]
 struct TextTrackCueTemplateDeclaration {
-    #[webapi(accessor_property, resolved_getter = text_track_cue_track_getter)]
+    #[webapi(accessor_property, getter = text_track_cue_track_getter)]
     track: (),
 
     #[webapi(
         accessor_property,
-        resolved_getter = text_track_cue_id_getter,
-        resolved_setter = text_track_cue_id_setter
+        getter = text_track_cue_id_getter,
+        setter = text_track_cue_id_setter
     )]
     id: (),
 
     #[webapi(
         accessor_property = "startTime",
-        resolved_getter = text_track_cue_start_time_getter,
-        resolved_setter = text_track_cue_start_time_setter
+        getter = text_track_cue_start_time_getter,
+        setter = text_track_cue_start_time_setter
     )]
     start_time: (),
 
     #[webapi(
         accessor_property = "endTime",
-        resolved_getter = text_track_cue_end_time_getter,
-        resolved_setter = text_track_cue_end_time_setter
+        getter = text_track_cue_end_time_getter,
+        setter = text_track_cue_end_time_setter
     )]
     end_time: (),
 
     #[webapi(
         accessor_property = "pauseOnExit",
-        resolved_getter = text_track_cue_pause_on_exit_getter,
-        resolved_setter = text_track_cue_pause_on_exit_setter
+        getter = text_track_cue_pause_on_exit_getter,
+        setter = text_track_cue_pause_on_exit_setter
     )]
     pause_on_exit: (),
 
     #[webapi(
         accessor_property,
-        resolved_getter = text_track_cue_onenter_getter,
-        resolved_setter = text_track_cue_onenter_setter
+        getter = text_track_cue_onenter_getter,
+        setter = text_track_cue_onenter_setter
     )]
     onenter: (),
 
     #[webapi(
         accessor_property,
-        resolved_getter = text_track_cue_onexit_getter,
-        resolved_setter = text_track_cue_onexit_setter
+        getter = text_track_cue_onexit_getter,
+        setter = text_track_cue_onexit_setter
     )]
     onexit: (),
 }
@@ -197,11 +197,10 @@ pub(crate) fn set_text_track_cue_track<'s>(
 
 fn text_track_cue_track_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     rv.set(
         get_private_value(scope, receiver, TEXT_TRACK_CUE_TRACK_SLOT)
             .unwrap_or_else(|| v8::null(scope).into()),
@@ -210,22 +209,20 @@ fn text_track_cue_track_getter<'s>(
 
 fn text_track_cue_start_time_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let value = private_number(scope, receiver, TEXT_TRACK_CUE_START_TIME_SLOT);
     rv.set(v8::Number::new(scope, value).into());
 }
 
 fn text_track_cue_start_time_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let Some(value) = finite_double_property(scope, args.get(0), "TextTrackCue", "startTime")
     else {
         return;
@@ -236,22 +233,20 @@ fn text_track_cue_start_time_setter<'s>(
 
 fn text_track_cue_end_time_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let value = private_number(scope, receiver, TEXT_TRACK_CUE_END_TIME_SLOT);
     rv.set(v8::Number::new(scope, value).into());
 }
 
 fn text_track_cue_end_time_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let Some(value) = finite_double_property(scope, args.get(0), "TextTrackCue", "endTime") else {
         return;
     };
@@ -570,11 +565,10 @@ fn decode_vtt_cue_entity(name: &str) -> Option<char> {
 
 fn text_track_cue_id_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     rv.set(
         get_private_value(scope, receiver, TEXT_TRACK_CUE_ID_SLOT).expect("cue initialized string"),
     );
@@ -582,11 +576,10 @@ fn text_track_cue_id_getter<'s>(
 
 fn text_track_cue_id_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let value = match webidl::convert::<webidl::DomString16>(
         scope,
         args.get(0),
@@ -934,22 +927,20 @@ fn text_track_cue_align_setter<'s>(
 
 fn text_track_cue_pause_on_exit_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let value = private_bool(scope, receiver, TEXT_TRACK_CUE_PAUSE_ON_EXIT_SLOT);
     rv.set(v8::Boolean::new(scope, value).into());
 }
 
 fn text_track_cue_pause_on_exit_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = instance.target();
+    let receiver = args.this();
     let value = match webidl::convert::<webidl::Boolean>(
         scope,
         args.get(0),
@@ -966,22 +957,20 @@ fn text_track_cue_pause_on_exit_setter<'s>(
 
 fn text_track_cue_onenter_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    event_handler_getter(scope, instance.target(), rv, TEXT_TRACK_CUE_ONENTER_SLOT);
+    event_handler_getter(scope, args.this(), rv, TEXT_TRACK_CUE_ONENTER_SLOT);
 }
 
 fn text_track_cue_onenter_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     simple_object_event_set_handler(
         scope,
-        instance.target(),
+        args.this(),
         "enter",
         TEXT_TRACK_CUE_ONENTER_SLOT,
         args.get(0),
@@ -990,22 +979,20 @@ fn text_track_cue_onenter_setter<'s>(
 
 fn text_track_cue_onexit_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    event_handler_getter(scope, instance.target(), rv, TEXT_TRACK_CUE_ONEXIT_SLOT);
+    event_handler_getter(scope, args.this(), rv, TEXT_TRACK_CUE_ONEXIT_SLOT);
 }
 
 fn text_track_cue_onexit_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     simple_object_event_set_handler(
         scope,
-        instance.target(),
+        args.this(),
         "exit",
         TEXT_TRACK_CUE_ONEXIT_SLOT,
         args.get(0),

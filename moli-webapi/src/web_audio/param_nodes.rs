@@ -247,27 +247,19 @@ struct DelayArgs {
 
 pub fn create_delay<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
     let Some(parsed) = webidl::parse_args::<DelayArgs>(scope, &args) else {
         return;
     };
-    create(
-        scope,
-        instance.target(),
-        rv,
-        Kind::Delay,
-        parsed.max_delay_time,
-    );
+    create(scope, args.this(), rv, Kind::Delay, parsed.max_delay_time);
 }
 
 pub fn create_stereo_panner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s>,
 ) {
-    create(scope, instance.target(), rv, Kind::StereoPanner, 1.0);
+    create(scope, args.this(), rv, Kind::StereoPanner, 1.0);
 }

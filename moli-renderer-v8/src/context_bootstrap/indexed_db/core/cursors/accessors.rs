@@ -17,33 +17,30 @@ pub(in crate::context_bootstrap::indexed_db) fn cursor_request<'s>(
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_source_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(source) = cursor_source(scope, instance.target()) {
+    if let Some(source) = cursor_source(scope, args.this()) {
         rv.set(source.into());
     }
 }
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_request_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(request) = cursor_request(scope, instance.target()) {
+    if let Some(request) = cursor_request(scope, args.this()) {
         rv.set(request.into());
     }
 }
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_direction_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if let Some(state) = indexed_db_cursor_state(scope, instance.target()) {
+    if let Some(state) = indexed_db_cursor_state(scope, args.this()) {
         rv.set(v8str(scope, state.direction.as_str()).into());
     }
 }
@@ -147,20 +144,18 @@ fn cached_attribute_getter<'s>(
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_key_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let _ = cached_attribute_getter(scope, instance.target(), CachedAttribute::Key, rv);
+    let _ = cached_attribute_getter(scope, args.this(), CachedAttribute::Key, rv);
 }
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_primary_key_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let _ = cached_attribute_getter(scope, instance.target(), CachedAttribute::PrimaryKey, rv);
+    let _ = cached_attribute_getter(scope, args.this(), CachedAttribute::PrimaryKey, rv);
 }
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_cursor_value_getter<'s>(
