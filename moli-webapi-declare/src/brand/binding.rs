@@ -218,7 +218,7 @@ impl<'s> WebApiInstance<'s> {
     /// Borrow this wrapper's payload without leaking a reference into the VM.
     pub fn with_native_payload<T: 'static, R>(
         self,
-        scope: &mut v8::PinScope<'s, '_>,
+        scope: &v8::PinScope<'s, '_>,
         read: impl FnOnce(&T) -> R,
     ) -> Option<R> {
         // SAFETY: A resolved instance belongs to the binding layer. The

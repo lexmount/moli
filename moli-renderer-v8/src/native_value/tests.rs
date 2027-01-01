@@ -16,6 +16,7 @@ fn new_wrapper<'s>(
 fn native_values_follow_their_exact_wrappers_through_gc_and_teardown() {
     fn assert_thread_safe<T: Send + Sync>() {}
     assert_thread_safe::<NativeValue>();
+    assert_thread_safe::<BoundStyle>();
     moli_v8_test_util::ensure_v8();
     for collect in [true, false] {
         let color = Arc::new(OpaqueValue::text("red".into()));
@@ -56,6 +57,10 @@ fn native_values_follow_their_exact_wrappers_through_gc_and_teardown() {
                     assert!(Arc::ptr_eq(value, &image));
                 })
                 .unwrap();
+                for _ in 0..2 {
+                    StyleSnapshot::with_text(scope, base, |text| assert_eq!(text, Some("red")))
+                        .unwrap();
+                }
                 // Rust can refine a base brand. That cannot change its payload.
                 api::CSSImageValue::DESCRIPTOR
                     .initialize(scope, style)
@@ -63,6 +68,8 @@ fn native_values_follow_their_exact_wrappers_through_gc_and_teardown() {
                 let refined = WebApiInstance::from_object(scope, style).unwrap();
                 assert!(StyleSnapshot::with(scope, refined, |_| ()).is_none());
                 assert!(StyleSnapshot::with(scope, base, |_| ()).is_none());
+                assert!(StyleSnapshot::with_text(scope, refined, |_| ()).is_none());
+                assert!(StyleSnapshot::with_text(scope, base, |_| ()).is_none());
 
                 let source = || {
                     TypedColor::Rgb(std::array::from_fn(|_| {
