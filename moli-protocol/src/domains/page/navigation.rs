@@ -57,6 +57,8 @@ pub(super) struct PendingNavigateLoadCommand {
     pub(super) token: DocumentNavigationToken,
     pub(super) state: NavigationDispatchState,
     pub(super) job: BackgroundNavigationLoadJob,
+    body_completion_sender:
+        Option<tokio::sync::mpsc::UnboundedSender<BackgroundNavigationCompletion>>,
 }
 
 pub(crate) struct CompletedNavigateLoadCommand {
@@ -195,7 +197,17 @@ impl CompletedSameDocumentHistoryTraversalCommand {
 
 impl PendingNavigateLoadCommand {
     pub(super) async fn wait(self) -> CompletedNavigateLoadCommand {
-        let (navigation, _early_result_sent) = self.job.run(None).await;
+        // The command may still be waiting for Load when the body finishes.
+        // Publish the body through the same gate as the renderer's Load turn
+        // so a retained command result cannot take the terminal event first.
+        let sink = self.body_completion_sender.map(|sender| {
+            crate::conn::BackgroundNavigationBodyCompletionSink::new(
+                sender,
+                self.token.clone(),
+                self.state.clone(),
+            )
+        });
+        let (navigation, _early_result_sent) = self.job.run(sink).await;
         CompletedNavigateLoadCommand {
             prefix_events: self.prefix_events,
             token: self.token,
@@ -2884,10 +2896,9 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         ));
     }
 
-    if allow_background_navigation
-        && let Some(sender) =
-            conn.background_navigation_completion_sender(&navigation_state.target_owner)
-    {
+    let completion_sender =
+        conn.background_navigation_completion_sender(&navigation_state.target_owner);
+    if allow_background_navigation && let Some(sender) = completion_sender {
         let body_progress_source = if navigation_state.request_id.is_some() {
             let request_cookie_report = navigation_cookie_access_report_for_owner(
                 conn,
@@ -2997,6 +3008,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         token: document_navigation_token,
         state: navigation_state,
         job,
+        body_completion_sender: completion_sender,
     }))
 }
 
