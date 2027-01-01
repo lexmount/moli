@@ -453,3 +453,24 @@ fn dom_parser_detached_event_handler_properties_dispatch_through_local_events() 
         "true|function|first:true:click:true|second|listener|true|listener"
     );
 }
+
+#[test]
+fn fractional_page_coordinates_survive_mouse_event_dispatch() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const mouse = new MouseEvent('mousemove', {clientX: 1.25, clientY: -2.75});
+  const page = e => [e.pageX, e.pageY].join(',');
+  const points = [page(mouse)];
+  document.body.addEventListener('mousemove', e => points.push(page(e)));
+  document.body.dispatchEvent(mouse);
+  points.push(page(mouse));
+  return points.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "1.25,-2.75|1.25,-2.75|1.25,-2.75");
+}
