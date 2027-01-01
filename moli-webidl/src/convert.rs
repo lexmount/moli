@@ -1259,6 +1259,14 @@ fn number_value<'s>(
     context: Context,
     kind: &'static str,
 ) -> Result<f64, WebIdlError> {
+    // Primitive numbers have already undergone ToNumber. Reading one cannot
+    // invoke JavaScript. Keep the stop check and use the normal exception
+    // boundary for boxed numbers and all other conversions.
+    if let Ok(number) = v8::Local::<v8::Number>::try_from(value)
+        && !js::is_stopping(scope)
+    {
+        return Ok(number.value());
+    }
     let result = js::capture(scope, |scope| value.number_value(scope));
     convert_js_result(scope, context, result)?
         .ok_or_else(|| WebIdlError::new(context, WebIdlErrorKind::CannotConvert(kind)))
