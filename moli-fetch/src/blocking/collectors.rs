@@ -521,7 +521,8 @@ impl StreamingResponseCollector {
             self.callback_error = Some(error);
             return false;
         }
-        let declared_body_length = identity_encoded_content_length(&self.headers);
+        let declared_body_length = crate::identity_encoded_content_length(&self.headers)
+            .and_then(|length| usize::try_from(length).ok());
         self.declared_identity_body_length = declared_body_length.and_then(NonZeroUsize::new);
         // Create the cache writer only after final response headers prove the
         // response is cacheable.
@@ -922,7 +923,8 @@ impl RawStreamingResponseCollector {
             self.callback_error = Some(error);
             return false;
         }
-        let declared_body_length = identity_encoded_content_length(&self.headers);
+        let declared_body_length = crate::identity_encoded_content_length(&self.headers)
+            .and_then(|length| usize::try_from(length).ok());
         self.declared_identity_body_length = declared_body_length.and_then(NonZeroUsize::new);
         if declared_body_length == Some(0) {
             self.response_progress.commit();
@@ -1337,28 +1339,6 @@ impl Handler for RawStreamingResponseCollector {
     fn progress(&mut self, _: f64, _: f64, _: f64, _: f64) -> bool {
         !self.cancel_handle.is_cancelled()
     }
-}
-
-fn identity_encoded_content_length(headers: &[(String, Vec<u8>)]) -> Option<usize> {
-    let headers = crate::headers_to_byte_strings(headers);
-    let cannot_compare_delivered_body_length = headers.iter().any(|(name, value)| {
-        (name.eq_ignore_ascii_case("content-encoding")
-            && !value.trim().eq_ignore_ascii_case("identity"))
-            || name.eq_ignore_ascii_case("transfer-encoding")
-    });
-    if cannot_compare_delivered_body_length {
-        return None;
-    }
-
-    let mut values = headers
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .flat_map(|(_, value)| value.split(','))
-        .map(|value| value.trim().parse::<usize>());
-    let first = values.next()?.ok()?;
-    values
-        .all(|value| value.ok() == Some(first))
-        .then_some(first)
 }
 
 #[cfg(test)]
