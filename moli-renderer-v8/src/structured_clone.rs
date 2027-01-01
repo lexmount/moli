@@ -64,6 +64,7 @@ const HOST_OBJECT_TAG_ENCODED_AUDIO_CHUNK: u32 = 25;
 pub(crate) const HOST_OBJECT_TAG_WEB_TRANSPORT_ERROR: u32 = 14;
 pub(crate) const HOST_OBJECT_TAG_GEOMETRY: u32 = 11;
 const HOST_OBJECT_TAG_TRANSFERRED_MESSAGE_PORT: u32 = 22;
+const HOST_OBJECT_TAG_TRANSFERRED_IMAGE_BITMAP: u32 = 28;
 const HOST_OBJECT_TAG_RTC_ENCODED_AUDIO_FRAME: u32 = 16;
 const HOST_OBJECT_TAG_RTC_ENCODED_VIDEO_FRAME: u32 = 17;
 const HOST_OBJECT_TAG_VIDEO_FRAME: u32 = 15;
@@ -82,6 +83,7 @@ const GEOMETRY_KIND_DOM_QUAD_REFERENCES: u32 = 7;
 pub(crate) struct V8StructuredClonePayload {
     pub(crate) base: StructuredCloneWireBytes<TransferredMessagePort>,
     shared_array_buffers: Option<ClonedSharedArrayBuffers>,
+    image_bitmaps: Vec<TransferredImageBitmap>,
     wasm_modules: Vec<ClonedWasmModule>,
     #[cfg(feature = "webgpu")]
     canvases: Vec<crate::context_bootstrap::webgpu::canvas::Transfer>,
@@ -253,6 +255,53 @@ struct SharedArrayBufferBackingStore(v8::SharedRef<v8::BackingStore>);
 // the buffer bytes through this wrapper.
 unsafe impl Send for SharedArrayBufferBackingStore {}
 unsafe impl Sync for SharedArrayBufferBackingStore {}
+
+#[derive(Clone, Debug)]
+struct TransferredImageBitmap {
+    width: u32,
+    height: u32,
+    pixels: v8::SharedRef<v8::BackingStore>,
+}
+
+// SAFETY: Only fixed-size, private ImageBitmap pixels enter this wrapper.
+// Snapshots can share the allocation, but never write to it or expose its
+// ArrayBuffer to script. close() drops a reference. The V8 shared pointer
+// keeps the pixels alive across isolates, including after the sender exits.
+unsafe impl Send for TransferredImageBitmap {}
+unsafe impl Sync for TransferredImageBitmap {}
+
+impl TransferredImageBitmap {
+    fn capture<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+    ) -> Option<Self> {
+        let (width, height, rgba) = image_bitmap_payload(scope, object)?;
+        let pixels = rgba.get_backing_store();
+        if pixels.is_shared()
+            || pixels.is_resizable_by_user_javascript()
+            || moli_canvas::byte_len(width, height) != Some(pixels.byte_length())
+        {
+            throw_data_clone_exception(scope, "Invalid ImageBitmap storage.");
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    fn restore<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
+        if !crate::context_bootstrap::exposed_interfaces::is_realm_interface_exposed(
+            scope,
+            "ImageBitmap",
+        ) {
+            return None;
+        }
+        let rgba = v8::ArrayBuffer::with_backing_store(scope, &self.pixels);
+        image_bitmap::build_image_bitmap_from_rgba(scope, self.width, self.height, rgba, true)
+    }
+}
 
 #[derive(Clone, Debug)]
 struct ClonedReadableStream {
@@ -485,7 +534,9 @@ pub(crate) struct StructuredCloneMetadata {
     pub(crate) sender_opaque_origin: Option<Arc<RuntimeMessageOpaqueOrigin>>,
 }
 
-struct WireSerializer {
+struct WireSerializer<'a> {
+    image_bitmap_transfers: &'a [v8::Local<'a, v8::Object>],
+    image_bitmaps: &'a RefCell<Vec<TransferredImageBitmap>>,
     transferred_message_ports: Vec<v8::Global<v8::Object>>,
     #[cfg(feature = "webgpu")]
     allowed_canvases: Vec<v8::Global<v8::Object>>,
@@ -517,7 +568,7 @@ struct ClonedFileSystemHandleStore {
     handles: Vec<ClonedFileSystemHandle>,
 }
 
-impl v8::ValueSerializerImpl for WireSerializer {
+impl v8::ValueSerializerImpl for WireSerializer<'_> {
     fn throw_data_clone_error<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -577,6 +628,14 @@ impl v8::ValueSerializerImpl for WireSerializer {
                 | "DOMMatrix" | "DOMMatrixReadOnly",
             ) => {
                 return write_geometry_clone_object(scope, instance?, serializer);
+            }
+            Some("ImageBitmap") if self.image_bitmap_transfers.contains(&instance?.target()) => {
+                let bitmap = TransferredImageBitmap::capture(scope, object)?;
+                let mut bitmaps = self.image_bitmaps.borrow_mut();
+                serializer.write_uint32(HOST_OBJECT_TAG_TRANSFERRED_IMAGE_BITMAP);
+                serializer.write_uint32(bitmaps.len() as u32);
+                bitmaps.push(bitmap);
+                return Some(true);
             }
             Some("ImageData") => {
                 if let Some(payload) = image_data_clone_payload_from_object(scope, object) {
@@ -870,7 +929,8 @@ impl v8::ValueSerializerImpl for WireSerializer {
     }
 }
 
-struct WireDeserializer {
+struct WireDeserializer<'a> {
+    image_bitmaps: &'a [TransferredImageBitmap],
     transferred_message_ports: Vec<TransferredMessagePort>,
     closed_message_ports: Option<ClosedMessagePortObjects>,
     shared_array_buffers: Vec<SharedArrayBufferBackingStore>,
@@ -885,7 +945,7 @@ struct WireDeserializer {
     file_system_handles: HashMap<u32, FileSystemHandleClonePayload>,
 }
 
-impl v8::ValueDeserializerImpl for WireDeserializer {
+impl v8::ValueDeserializerImpl for WireDeserializer<'_> {
     fn read_host_object<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -924,6 +984,16 @@ impl v8::ValueDeserializerImpl for WireDeserializer {
                         None
                     })
             }
+            HOST_OBJECT_TAG_TRANSFERRED_IMAGE_BITMAP => read_u32(deserializer)
+                .and_then(|index| self.image_bitmaps.get(index as usize))
+                .and_then(|bitmap| bitmap.restore(scope))
+                .or_else(|| {
+                    throw_data_clone_exception(
+                        scope,
+                        "Failed to deserialize transferred ImageBitmap.",
+                    );
+                    None
+                }),
             HOST_OBJECT_TAG_MESSAGE_PORT => {
                 let mut port_id = 0;
                 if !deserializer.read_uint64(&mut port_id) {
@@ -2020,9 +2090,12 @@ fn prepare_for_wire_with_policy<'s>(
     let wasm_modules = Rc::new(RefCell::new(ClonedWasmModuleStore::default()));
     let blobs = Rc::new(RefCell::new(ClonedBlobStore::default()));
     let file_system_handles = Rc::new(RefCell::new(ClonedFileSystemHandleStore::default()));
+    let image_bitmaps = RefCell::new(Vec::new());
     let serializer = v8::ValueSerializer::new(
         scope,
         Box::new(WireSerializer {
+            image_bitmap_transfers: &image_bitmap_transfers,
+            image_bitmaps: &image_bitmaps,
             transferred_message_ports: message_port_transfers
                 .iter()
                 .map(|port| v8::Global::new(scope, *port))
@@ -2101,6 +2174,7 @@ fn prepare_for_wire_with_policy<'s>(
                 transferred_message_ports: Vec::with_capacity(message_port_transfers.len()),
             },
             shared_array_buffers: shared_array_buffers.borrow_mut().take(),
+            image_bitmaps: image_bitmaps.take(),
             wasm_modules,
             #[cfg(feature = "webgpu")]
             canvases: Vec::with_capacity(canvas_transfers.len()),
@@ -2118,7 +2192,7 @@ fn prepare_for_wire_with_policy<'s>(
         return None;
     }
     // Finalize media-frame senders after the fallible buffer and stream steps.
-    for bitmap in image_bitmap_transfers {
+    for &bitmap in &image_bitmap_transfers {
         image_bitmap::close_object(scope, bitmap);
     }
     for frame in video_frame_transfers {
@@ -2263,6 +2337,7 @@ fn deserialize_from_wire_impl<'s>(
     let deserializer = v8::ValueDeserializer::new(
         scope,
         Box::new(WireDeserializer {
+            image_bitmaps: &payload.image_bitmaps,
             transferred_message_ports: payload.base.transferred_message_ports.clone(),
             closed_message_ports,
             shared_array_buffers,
