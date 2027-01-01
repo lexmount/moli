@@ -5,14 +5,11 @@ use std::{
 };
 
 use axum::{
-    extract::{
-        Path, State,
-        ws::{Message, WebSocket, WebSocketUpgrade},
-    },
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use futures_util::SinkExt;
+use axum_tws::{Message, WebSocket, WebSocketError, WebSocketUpgrade};
 use moli_core::{RendererOutputTransportMessage, runtime::NavigationRuntimeConfig};
 use moli_protocol::{
     BackgroundCommandResponsePayload, BackgroundProtocolEvent, CdpInitialStoragePartition,
@@ -58,6 +55,7 @@ use crate::cdp_scheduler::{
 use super::webdriver_files::selected_files_from_paths;
 use super::{
     BrowserInstanceControl, SharedAppState, protocol_local_executor::spawn_protocol_local_task,
+    websocket,
 };
 
 pub(super) async fn ws_bidi_session_upgrade_handler(
@@ -69,7 +67,7 @@ pub(super) async fn ws_bidi_session_upgrade_handler(
     let session_registry = state.bidi_session_registry.clone();
     let control = state.control.clone();
     let navigation_runtime_config = state.navigation_runtime_config.as_ref().clone();
-    ws.on_upgrade(move |socket| {
+    websocket::configure(ws).on_upgrade(move |socket| {
         handle_bidi_session_socket(
             socket,
             web_socket_url,
@@ -108,7 +106,7 @@ pub(super) async fn ws_bidi_existing_session_upgrade_handler(
     let web_socket_url = format!("{}/{}", state.bidi_ws_url.trim_end_matches('/'), session_id);
     let control = state.control.clone();
     let session_registry = state.bidi_session_registry.clone();
-    ws.on_upgrade(move |socket| async move {
+    websocket::configure(ws).on_upgrade(move |socket| async move {
         let Some(_connection) = control.connection() else {
             return;
         };
@@ -281,7 +279,7 @@ pub(in crate::protocol_server) struct BidiSocketActor {
 }
 
 pub(in crate::protocol_server) enum BidiSocketActorInput {
-    Socket(Option<Result<Message, axum::Error>>),
+    Socket(Option<Result<Message, WebSocketError>>),
     AdapterScheduler(ProtocolAdapterSchedulerInput),
     RuntimeResponseReady(Option<Box<RuntimeInspectorResponseReady>>),
     AutomationWorkflowReady(Option<Box<AutomationWorkflowReady>>),
@@ -420,7 +418,7 @@ impl BidiSocketActor {
         scheduler: &mut CdpScheduler,
         receivers: &mut CdpSchedulerEventReceivers,
         session_registry: &SharedBidiSessionRegistry,
-        message: Result<Message, axum::Error>,
+        message: Result<Message, WebSocketError>,
     ) -> bool {
         if !handle_bidi_socket_message(
             &mut self.socket,
@@ -876,13 +874,17 @@ async fn handle_bidi_socket_message(
     pending_navigation_responses: &mut Vec<BidiPendingNavigationResponse>,
     pending_commands: &mut VecDeque<BidiPendingCommand>,
     runtime_response_ready_tx: &mpsc::UnboundedSender<AutomationWorkflowReady>,
-    message: Result<Message, axum::Error>,
+    message: Result<Message, WebSocketError>,
 ) -> bool {
     let payload: Result<serde_json::Value, _> = match message {
-        Ok(Message::Text(text)) => serde_json::from_str(&text),
-        Ok(Message::Binary(bytes)) => serde_json::from_slice(&bytes),
-        Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => return true,
-        Ok(Message::Close(_)) => return false,
+        Ok(message) if message.is_text() || message.is_binary() => {
+            serde_json::from_slice(message.as_payload())
+        }
+        Ok(message) if message.is_close() => {
+            websocket::flush_close_reply(socket).await;
+            return false;
+        }
+        Ok(_) => return true,
         Err(error) => {
             warn!(?error, "BiDi WebSocket receive failed");
             return false;
@@ -1225,7 +1227,7 @@ async fn handle_bidi_socket_message(
     }
     if !defer_current_response
         && socket
-            .send(Message::Text(command_output.response.to_string().into()))
+            .send(Message::text(command_output.response.to_string()))
             .await
             .is_err()
     {
@@ -1241,7 +1243,8 @@ async fn handle_bidi_socket_message(
         return false;
     }
     if close_connection || renderer_output_transport_terminal {
-        let _ = socket.close().await;
+        // The session is over. Send the close frame without waiting for the peer.
+        let _ = socket.send(Message::close(None, "")).await;
         return false;
     }
     true
@@ -1265,11 +1268,7 @@ fn apply_bidi_dialog_handler_lifecycle(
 
 async fn send_bidi_json_events(socket: &mut WebSocket, events: Vec<serde_json::Value>) -> bool {
     for event in events {
-        if socket
-            .send(Message::Text(event.to_string().into()))
-            .await
-            .is_err()
-        {
+        if socket.send(Message::text(event.to_string())).await.is_err() {
             return false;
         }
     }
@@ -1358,7 +1357,7 @@ async fn send_completed_bidi_command(
     }
     if !defer_current_response
         && socket
-            .send(Message::Text(command_output.response.to_string().into()))
+            .send(Message::text(command_output.response.to_string()))
             .await
             .is_err()
     {

@@ -249,3 +249,71 @@ mod parser_replacement_and_debugger;
 mod profiles_cache_and_interrupts;
 
 mod bar_prop_visibility;
+
+#[tokio::test]
+async fn websocket_cdp_accepts_large_commands_and_replies_to_control_frames() {
+    let (addr, server) = spawn_test_protocol_server().await;
+    let endpoint = discover_browser_websocket_url(addr).await.unwrap();
+    let (mut socket, _) = connect_async(&endpoint).await.unwrap();
+
+    // A single frame can exceed the former 16 MiB frame cap. Whitespace
+    // exercises the transport without creating a large protocol value.
+    let mut command = " ".repeat(16 * 1024 * 1024);
+    command.push_str(r#"{"id":1,"method":"Browser.getVersion"}"#);
+    socket.send(WsMessage::Text(command.into())).await.unwrap();
+    let response = recv_ws_json(&mut socket).await;
+    assert_eq!(response["id"], 1);
+    assert!(response["result"]["product"].is_string());
+
+    socket
+        .send(WsMessage::Ping(b"hello".to_vec().into()))
+        .await
+        .unwrap();
+    let pong = timeout(Duration::from_secs(2), socket.next())
+        .await
+        .unwrap();
+    assert_eq!(
+        pong.unwrap().unwrap(),
+        WsMessage::Pong(b"hello".to_vec().into())
+    );
+    socket.close(None).await.unwrap();
+    let close = timeout(Duration::from_secs(2), socket.next())
+        .await
+        .unwrap();
+    assert!(matches!(close, Some(Ok(WsMessage::Close(_)))), "{close:?}");
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test]
+async fn websocket_cdp_rejects_oversized_input_before_reading_the_payload() {
+    use tokio_tungstenite::tungstenite::protocol::frame::{
+        FrameHeader,
+        coding::{Data, OpCode},
+    };
+
+    let (addr, server) = spawn_test_protocol_server().await;
+    let endpoint = discover_browser_websocket_url(addr).await.unwrap();
+    let (mut socket, _) = connect_async(&endpoint).await.unwrap();
+    // A length check at the frame header avoids allocating a 64 MiB test body.
+    let header = FrameHeader {
+        opcode: OpCode::Data(Data::Text),
+        mask: Some([1, 2, 3, 4]),
+        ..Default::default()
+    };
+    let mut bytes = Vec::new();
+    header
+        .format(MAX_INBOUND_MESSAGE_BYTES as u64 + 1, &mut bytes)
+        .unwrap();
+    socket.get_mut().write_all(&bytes).await.unwrap();
+    let response = timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("oversized frame rejected at the header");
+    assert!(
+        matches!(
+            response,
+            None | Some(Err(_)) | Some(Ok(WsMessage::Close(_)))
+        ),
+        "{response:?}"
+    );
+    abort_test_cdp_server(server).await;
+}

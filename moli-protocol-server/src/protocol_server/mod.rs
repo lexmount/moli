@@ -50,6 +50,7 @@ mod trailing_slash;
 mod webdriver_bidi;
 mod webdriver_classic;
 mod webdriver_files;
+mod websocket;
 
 use cdp_agent_host::SharedCdpAgentHostDirectory;
 use cdp_owner::SharedCdpOwnerRegistry;
