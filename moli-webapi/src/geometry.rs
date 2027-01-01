@@ -588,7 +588,9 @@ pub fn dom_point_constructor_callback<'s>(
     let Some(init) = dom_point_constructor_init(scope, &args, "DOMPoint") else {
         return;
     };
-    initialize_dom_point_object(scope, args.this(), init.x, init.y, init.z, init.w);
+    // The constructor adapter commits the native identity after success.
+    init.initialize_snapshot(scope, args.this())
+        .expect("DOMPoint state");
     rv.set(args.this().into());
 }
 
@@ -607,7 +609,9 @@ pub fn dom_point_readonly_constructor_callback<'s>(
     let Some(init) = dom_point_constructor_init(scope, &args, "DOMPointReadOnly") else {
         return;
     };
-    initialize_dom_point_readonly_object(scope, args.this(), init.x, init.y, init.z, init.w);
+    // The constructor adapter commits the native identity after success.
+    init.initialize_snapshot(scope, args.this())
+        .expect("DOMPointReadOnly state");
     rv.set(args.this().into());
 }
 
@@ -740,22 +744,6 @@ pub fn initialize_dom_point_object<'s>(
     DomPointObjectDeclaration::new()
         .initialize(scope, object)
         .expect("DOMPoint declaration should initialize object");
-}
-
-fn initialize_dom_point_readonly_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    x: f64,
-    y: f64,
-    z: f64,
-    w: f64,
-) {
-    DomPointInit { x, y, z, w }
-        .initialize_snapshot(scope, object)
-        .expect("DOMPointReadOnly state");
-    DomPointReadOnlyObjectDeclaration::new()
-        .initialize(scope, object)
-        .expect("DOMPointReadOnly declaration should initialize object");
 }
 
 pub fn build_dom_point_object<'s>(

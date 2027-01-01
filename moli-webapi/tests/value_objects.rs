@@ -35,9 +35,20 @@ fn install_values(
     realm: geometry::GeometryRealm,
 ) -> Rc<CallbackState> {
     support::install_errors(scope);
-    let point_readonly =
-        v8::FunctionTemplate::new(scope, geometry::dom_point_readonly_constructor_callback);
-    let point = v8::FunctionTemplate::new(scope, geometry::dom_point_constructor_callback);
+    let point_readonly = v8::FunctionTemplate::new(
+        scope,
+        moli_webapi_declare::web_api_constructor!(
+            interfaces::DOMPointReadOnly,
+            geometry::dom_point_readonly_constructor_callback
+        ),
+    );
+    let point = v8::FunctionTemplate::new(
+        scope,
+        moli_webapi_declare::web_api_constructor!(
+            interfaces::DOMPoint,
+            geometry::dom_point_constructor_callback
+        ),
+    );
     point.inherit(point_readonly);
     let (matrix_readonly, matrix) = match realm {
         geometry::GeometryRealm::Window => (
