@@ -1,8 +1,8 @@
 use super::{AppState, BrowserInstanceControl, InstanceCommand, ProtocolServer, SHUTDOWN_BUDGET};
 use crate::{cdp_frontend::CdpFrontendEndpoint, cdp_writer::spawn_socket_sink};
 use anyhow::{Context, Result};
-use axum::{body::Bytes, extract::ws::Message};
-use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use axum::body::Bytes;
+use futures_util::{Sink, Stream, StreamExt};
 use moli_protocol_cdp::CdpFrontendRequest;
 
 /// Match the WebSocket and Chromium pipe inbound message limit.
@@ -60,13 +60,7 @@ pub(super) async fn run_messages(
     endpoint: CdpFrontendEndpoint,
     control: BrowserInstanceControl,
 ) -> Result<()> {
-    let writer = futures_util::sink::unfold(Box::pin(output), |mut output, message| async move {
-        if let Message::Text(text) = message {
-            output.send(Bytes::from(text)).await.map_err(|_| ())?;
-        }
-        Ok::<_, ()>(output)
-    });
-    let (sink, mut finished) = spawn_socket_sink(Box::pin(writer));
+    let (sink, mut finished) = spawn_socket_sink(Box::pin(output));
     let frontend_id = endpoint.attach_browser(sink.clone()).await?;
     tokio::pin!(input);
     let result = tokio::select! {

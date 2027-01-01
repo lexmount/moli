@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use axum::{Router, extract::ws::WebSocketUpgrade, routing::get};
+use axum::{Router, routing::get};
 use futures_util::{SinkExt, StreamExt};
 use moli_protocol_cdp::CdpFrontendRequest;
 use tokio::{net::TcpListener, sync::Notify, time::timeout};
@@ -11,7 +11,7 @@ use tokio_tungstenite::{
 
 use super::{
     BrowserInstanceControl,
-    cdp_socket::{CdpFrontendSocketKind, run_cdp_frontend_socket},
+    cdp_socket::{CdpFrontendSocketKind, WebSocketUpgrade, run_cdp_frontend_socket},
 };
 use crate::{
     cdp_frontend::{
