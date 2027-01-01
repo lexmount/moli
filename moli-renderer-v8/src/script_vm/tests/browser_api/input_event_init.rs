@@ -116,3 +116,25 @@ async fn input_event_dictionary_ranges_and_prototypes_use_native_conversion_and_
     assert_eq!(vm.eval(&source).unwrap(), "true", "{}",
         vm.eval("JSON.stringify({errors:__uiEventResults.errors,failures:__uiEventResults.rows.filter(row=>Object.values(row.checks).some(value=>value!==true))})").unwrap());
 }
+
+#[test]
+fn input_event_target_ranges_are_copied_on_input_and_readback() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm.eval(
+        r#"
+(() => {
+  const text = document.createTextNode('ok');
+  const range = new StaticRange({startContainer: text, startOffset: 0, endContainer: text, endOffset: 2});
+  const source = [range];
+  const e = new InputEvent('beforeinput', {targetRanges: source});
+  source.length = 0;
+  const first = e.getTargetRanges();
+  const second = e.getTargetRanges();
+  first.pop();
+  return [first !== second, second[0].startContainer === text, second[0].startOffset,
+          second[0].endOffset, e.getTargetRanges().length === 1].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "true|true|0|2|true");
+}
