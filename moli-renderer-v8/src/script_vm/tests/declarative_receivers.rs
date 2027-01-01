@@ -895,6 +895,53 @@ fn webrtc_declarations_validate_foreign_receivers_before_converting_arguments() 
 }
 
 #[test]
+fn window_mixins_check_the_owning_node_interface_across_realms() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {getters} = receiverChecks;
+        const doc = other.document;
+        for (const [owner, parent] of [
+          ['Document', doc.implementation.createHTMLDocument('title')],
+          ['DocumentFragment', doc.createDocumentFragment()],
+          ['DocumentFragment', doc.createElement('div').attachShadow({mode:'open'})],
+          ['Element', doc.createElement('form')],
+          ['Element', doc.createElement('div')],
+        ]) {
+          const api = realm[owner].prototype;
+          const child = doc.createElement('span');
+          const text = doc.createTextNode('test');
+          for (const fn of [api.append, api.querySelector, api.querySelectorAll]) check(realm, parent, fn);
+          if (owner !== 'Document') api.append.call(parent, text, child);
+          const first = parent.firstElementChild;
+          getters(realm, owner, parent, ['children', 'childElementCount', 'firstElementChild', 'lastElementChild']);
+          if (owner !== 'Document') {
+            getters(realm, 'CharacterData', text, ['nextElementSibling']);
+            getters(realm, 'Element', child, ['previousElementSibling']);
+            const before = realm.Element.prototype.before;
+            check(realm, child, before);
+            before.call(child, doc.createElement('b'));
+            assert(text.nextElementSibling.localName === 'b', 'inserted sibling');
+            realm.CharacterData.prototype.remove.call(text);
+            assert(!text.parentNode, 'removed text');
+          } else {
+            realm.DocumentType.prototype.remove.call(parent.doctype);
+            assert(!parent.doctype, 'removed doctype');
+          }
+          Object.setPrototypeOf(parent, null);
+          assert(api.querySelector.call(parent, first.localName) === first, owner + ' query');
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn window_element_reflection_survives_adoption_and_public_prototype_changes() {
     let mut vm = receiver_test_vm();
     vm.eval(
