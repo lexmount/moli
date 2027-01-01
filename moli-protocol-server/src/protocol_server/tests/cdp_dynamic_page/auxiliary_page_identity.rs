@@ -147,6 +147,41 @@ async fn borrowed_window_event_methods_use_the_receiver_page_for_listeners_and_d
         .await,
         json!([true, [true, true], true, [true, true]])
     );
+    // Both the event name and the listener options can run script. The
+    // destination Page owns the node by the time registration takes place.
+    assert_eq!(
+        evaluate_window_name_probe(
+            &mut opener,
+            4,
+            r#"
+            (() => {
+                const results = [];
+                for (const [home, other] of [[window, p], [p, window]]) {
+                    const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} =
+                        other.EventTarget.prototype;
+                    const target = home.document.createElement('button');
+                    home.document.body.append(target);
+                    const seen = [];
+                    function listener(event) {
+                        seen.push(this === target && event.currentTarget === target && event.target === target);
+                    }
+                    add.call(target, 'move', listener, {
+                        get capture() { other.document.body.append(target); return false; }
+                    });
+                    dispatch.call(target, new home.Event('move'));
+                    remove.call(target, {
+                        toString() { home.document.body.append(target); return 'move'; }
+                    }, listener);
+                    dispatch.call(target, new other.Event('move'));
+                    results.push(seen, target.ownerDocument === home.document);
+                }
+                return results;
+            })()
+            "#,
+        )
+        .await,
+        json!([[true], true, [true], true])
+    );
     abort_test_cdp_server(server).await;
 }
 

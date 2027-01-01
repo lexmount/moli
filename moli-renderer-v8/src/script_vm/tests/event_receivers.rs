@@ -1,6 +1,80 @@
 use super::*;
 
 #[test]
+fn borrowed_event_target_dispatch_uses_indexed_db_state_only_on_real_event_targets() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://idb-events.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(
+        r#"(() => {
+      const child = document.querySelector('iframe').contentWindow;
+      const assert = (ok, message) => { if (!ok) throw Error(message); };
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} =
+            realm.EventTarget.prototype;
+        const request = other.indexedDB.open('borrowed');
+        Object.setPrototypeOf(request, null);
+        let calls = 0;
+        function record(event) {
+          assert(this === request && event.target === request, 'request identity');
+          ++calls;
+        }
+        add.call(request, 'probe', record);
+        dispatch.call(request, new other.Event('probe'));
+        remove.call(request, 'probe', record);
+        dispatch.call(request, new other.Event('probe'));
+        assert(calls === 1, 'borrowed request dispatch');
+        for (const receiver of [other.indexedDB, Object.create(request), new Proxy(request, {})]) {
+          let error;
+          try { dispatch.call(receiver, new other.Event('probe')); } catch (e) { error = e; }
+          assert(error instanceof realm.TypeError, 'invalid IndexedDB receiver');
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn node_listeners_resolve_the_live_target_after_options_conversion() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://node-listeners.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(
+        r#"(() => {
+      const child = document.querySelector('iframe').contentWindow;
+      const assert = (ok, message) => { if (!ok) throw Error(message); };
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const doc = other.document;
+        const target = doc.createElement('div');
+        const otherDoc = doc.implementation.createHTMLDocument('second');
+        const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} =
+            realm.EventTarget.prototype;
+        let calls = 0;
+        function record(e) {
+          assert(this === target && e.target === target, 'adopted target');
+          ++calls;
+        }
+        add.call(target, 'check', record, {
+          get capture() { otherDoc.adoptNode(target); return false; }
+        });
+        assert(target.ownerDocument === otherDoc, 'add conversion');
+        dispatch.call(target, new other.Event('check'));
+        remove.call(target, 'check', record, {
+          get capture() { doc.adoptNode(target); return false; }
+        });
+        assert(target.ownerDocument === doc, 'remove conversion');
+        dispatch.call(target, new other.Event('check'));
+        assert(calls === 1, 'listener on live target');
+      }
+    })()"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn derived_event_dictionaries_convert_ancestors_before_own_members() {
     let mut vm = new_storage_page_task_executor_test_vm("https://event-dictionary-order.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")

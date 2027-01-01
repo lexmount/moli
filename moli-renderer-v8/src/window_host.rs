@@ -145,19 +145,17 @@ impl<'s> webidl::WebIdlArguments<'s> for WindowPostMessageArgs<'s> {
 
 pub(super) fn event_target_add_event_listener_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let owner = shared_target_owner(scope, receiver.target());
+    let owner = shared_target_owner(scope, args.this());
     if let Some(registry) = SimpleEventListenerRegistry::from_owner(scope, owner) {
         registry.add_event_listener(scope, &args);
         return;
     }
-    let Some(host_ptr) = event_target_host(scope, owner, receiver) else {
+    let Some(receiver) = PageEventReceiver::check(scope, owner, args.this()) else {
         return;
     };
-    let host = unsafe { &mut *host_ptr };
     let parsed = parse_listener_args::<AddEventListenerArgs>(scope, &args, "addEventListener");
     let Some(call) = parsed else {
         return;
@@ -165,6 +163,10 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     let Some(listener) = call.listener else {
         return;
     };
+    let Some((host_ptr, node)) = receiver.resolve(scope) else {
+        return;
+    };
+    let host = unsafe { &mut *host_ptr };
     let options = call.options.options;
     let capture = options.capture;
     let once = options.once;
@@ -174,7 +176,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     {
         return;
     }
-    let child_window_target = event_child_window_handle(scope, owner, receiver);
+    let child_window_target = event_child_window_handle(scope, owner, node.is_some());
     let target = if let Some(handle) = child_window_target {
         let Some(target) = host.current_child_window_event_target(handle) else {
             // Detachment clears the Window's listeners and execution context,
@@ -183,7 +185,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
         };
         Some(EventTargetHandle::ChildWindow(target))
     } else {
-        event_target_handle_from_receiver(scope, owner, host_ptr, host)
+        event_target_handle_from_receiver(scope, owner, host_ptr, host, node)
     };
     let Some(target) = target else {
         throw_type_error(scope, "Illegal invocation");
@@ -270,19 +272,17 @@ fn default_passive_value(
 
 pub(super) fn event_target_remove_event_listener_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let owner = shared_target_owner(scope, receiver.target());
+    let owner = shared_target_owner(scope, args.this());
     if let Some(registry) = SimpleEventListenerRegistry::from_owner(scope, owner) {
         registry.remove_event_listener(scope, &args);
         return;
     }
-    let Some(host_ptr) = event_target_host(scope, owner, receiver) else {
+    let Some(receiver) = PageEventReceiver::check(scope, owner, args.this()) else {
         return;
     };
-    let host = unsafe { &mut *host_ptr };
     let Some(call) =
         parse_listener_args::<RemoveEventListenerArgs>(scope, &args, "removeEventListener")
     else {
@@ -291,15 +291,19 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
     let Some(listener) = call.listener else {
         return;
     };
+    let Some((host_ptr, node)) = receiver.resolve(scope) else {
+        return;
+    };
+    let host = unsafe { &mut *host_ptr };
     let capture = call.options.capture;
-    let target = if let Some(handle) = event_child_window_handle(scope, owner, receiver) {
+    let target = if let Some(handle) = event_child_window_handle(scope, owner, node.is_some()) {
         let Some(target) = host.current_child_window_event_target(handle) else {
             // The listeners were already removed when this Window detached.
             return;
         };
         Some(EventTargetHandle::ChildWindow(target))
     } else {
-        event_target_handle_from_receiver(scope, owner, host_ptr, host)
+        event_target_handle_from_receiver(scope, owner, host_ptr, host, node)
     };
     let Some(target) = target else {
         if crate::context_bootstrap::is_window_receiver(scope, args.this()) {
@@ -321,16 +325,12 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
 
 pub(super) fn event_target_dispatch_event_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    // IndexedDB retains its transaction-owner dispatch scope while sharing the
-    // public EventTarget operation with every other interface.
-    if receiver.implements(scope, crate::web_api_interfaces::IDBDatabase::DESCRIPTOR)
-        || receiver.implements(scope, crate::web_api_interfaces::IDBRequest::DESCRIPTOR)
-        || receiver.implements(scope, crate::web_api_interfaces::IDBTransaction::DESCRIPTOR)
-    {
+    // The member binding already excluded non-EventTargets such as IDBFactory.
+    // Only IndexedDB wrappers need the transaction owner's dispatch scope.
+    if crate::context_bootstrap::has_indexed_db_wrapper_state(scope, args.this()) {
         crate::context_bootstrap::dispatch_indexed_db_event_callback(scope, args, rv);
         return;
     }
@@ -342,14 +342,19 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         target.dispatch_event(scope, &args, &mut rv);
         return;
     }
-    let Some(host_ptr) = event_target_host(scope, identity.listener_owner, receiver) else {
+    let Some(receiver) = PageEventReceiver::check(scope, identity.listener_owner, args.this())
+    else {
+        return;
+    };
+    let Some((host_ptr, node)) = receiver.resolve(scope) else {
         rv.set_bool(false);
         return;
     };
     let host = unsafe { &mut *host_ptr };
-    let child_window_target = event_child_window_handle(scope, identity.listener_owner, receiver);
+    let child_window_target =
+        event_child_window_handle(scope, identity.listener_owner, node.is_some());
     let target = if child_window_target.is_none() {
-        event_target_handle_from_receiver(scope, identity.listener_owner, host_ptr, host)
+        event_target_handle_from_receiver(scope, identity.listener_owner, host_ptr, host, node)
     } else {
         None
     };
@@ -447,7 +452,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     // Window event paths project their target through the current global.
     // Enter the receiver realm only for dispatch, after argument validation.
     let result = if target == EventTargetHandle::Window
-        && let Some(context) = foreign_window_event_context(scope, identity.listener_owner)
+        && let Some(context) = receiver.foreign_window
     {
         dispatch(&mut v8::ContextScope::new(scope, context))
     } else {
@@ -1980,44 +1985,59 @@ fn dom_handle_from_marker_value(
         .map(|value| crate::document_runtime::DomHandle::new(value as usize))
 }
 
-// DOM and Window targets use their own handle for propagation and retargeting.
-// Fixed dispatch targets apply only to object-backed event targets.
-// A wrapper retained by an opener may now represent a node in a popup.
-fn event_target_host<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    verified: moli_webapi_declare::WebApiInstance<'s>,
-) -> Option<*mut PageScriptHost> {
-    // Shared wrappers can store listeners on another object. Only reuse the
-    // callback's native type for the exact object that passed its brand check.
-    let is_node = if receiver == verified.target() {
-        verified.implements(scope, web_api_interfaces::Node::DESCRIPTOR)
-    } else {
-        web_api_interfaces::Node::is_instance(scope, receiver)
-    };
-    if is_node
-        && let Ok((host, _)) = node_runtime_and_handle_from_object_or_detached(scope, receiver)
-    {
-        return Some(host);
-    }
-    // A borrowed operation runs in its function's realm. A same-origin
-    // auxiliary global can belong to a different Page from that realm.
-    if let Some(context) = foreign_window_event_context(scope, receiver) {
-        if !crate::context_bootstrap::require_same_origin_window_receiver(scope, receiver) {
-            return None;
-        }
-        return crate::util::context_host_ptr_from_context_slot(context);
-    }
-    context_host_ptr_from_global_bridge(scope)
+// Keep only local handles across argument conversion. A getter can move a
+// node between Pages, changing both its host and its host-local handle.
+struct PageEventReceiver<'s> {
+    owner: v8::Local<'s, v8::Object>,
+    foreign_window: Option<v8::Local<'s, v8::Context>>,
+    shared: bool,
 }
 
-fn foreign_window_event_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Context>> {
-    let context = receiver.get_creation_context(scope)?;
-    (context != scope.get_current_context() && receiver.strict_equals(context.global(scope).into()))
-        .then_some(context)
+impl<'s> PageEventReceiver<'s> {
+    // Borrowed methods run in the callee's realm. Authorize a foreign
+    // global before converting any listener arguments.
+    fn check(
+        scope: &mut v8::PinScope<'s, '_>,
+        owner: v8::Local<'s, v8::Object>,
+        receiver: v8::Local<'s, v8::Object>,
+    ) -> Option<Self> {
+        let foreign_window = owner.get_creation_context(scope).filter(|&context| {
+            context != scope.get_current_context()
+                && owner.strict_equals(context.global(scope).into())
+        });
+        if foreign_window.is_some()
+            && !crate::context_bootstrap::require_same_origin_window_receiver(scope, owner)
+        {
+            return None;
+        }
+        Some(Self {
+            owner,
+            foreign_window,
+            shared: owner != receiver,
+        })
+    }
+
+    fn resolve(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Option<(*mut PageScriptHost, Option<DomHandle>)> {
+        if let Some(context) = self.foreign_window {
+            return crate::util::context_host_ptr_from_context_slot(context)
+                .map(|host| (host, None));
+        }
+        // A shared listener owner did not pass the member's receiver check.
+        // The live delegate takes precedence over cached detached indices.
+        if !self
+            .owner
+            .strict_equals(scope.get_current_context().global(scope).into())
+            && (!self.shared || web_api_interfaces::Node::is_instance(scope, self.owner))
+            && let Ok((host, handle)) =
+                node_runtime_and_handle_from_object_or_detached(scope, self.owner)
+        {
+            return Some((host, Some(handle)));
+        }
+        context_host_ptr_from_global_bridge(scope).map(|host| (host, None))
+    }
 }
 
 fn event_target_handle_from_receiver<'s>(
@@ -2025,40 +2045,30 @@ fn event_target_handle_from_receiver<'s>(
     this: v8::Local<'s, v8::Object>,
     host_ptr: *mut PageScriptHost,
     host: &PageScriptHost,
+    node: Option<DomHandle>,
 ) -> Option<EventTargetHandle> {
-    let global = scope.get_current_context().global(scope);
-    if this.strict_equals(global.into()) {
-        return Some(EventTargetHandle::Window);
-    }
-    if context_host_ptr_from_window_object(scope, this) == Some(host_ptr) {
-        return Some(EventTargetHandle::Window);
-    }
-
-    // World projection can cache a detached handle on a live wrapper. After
-    // adoption that index belongs to the old Page. Resolve the live delegate
-    // first and keep its host and handle together.
-    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, this)
-        && runtime_ptr == host_ptr
-        && host.dom_host().node(handle).is_some()
-    {
+    if let Some(handle) = node {
+        host.dom_host().node(handle)?;
         return Some(EventTargetHandle::Node(handle));
     }
-
-    None
+    let global = scope.get_current_context().global(scope);
+    (this.strict_equals(global.into())
+        || context_host_ptr_from_window_object(scope, this) == Some(host_ptr))
+    .then_some(EventTargetHandle::Window)
 }
 
 fn event_child_window_handle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
-    verified: moli_webapi_declare::WebApiInstance<'s>,
+    is_node: bool,
 ) -> Option<crate::document_runtime::DomHandle> {
-    if owner != verified.target() {
-        return child_window_handle(scope, owner);
-    }
-    if !verified.implements(scope, web_api_interfaces::Window::DESCRIPTOR) {
+    if is_node {
         return None;
     }
-    object_child_window_handle(scope, owner)
+    // Only a child wrapper can have this private handle. Check its Window
+    // identity before using it, including when the listener owner differs.
+    let handle = object_child_window_handle(scope, owner)?;
+    web_api_interfaces::Window::is_instance(scope, owner).then_some(handle)
 }
 
 fn child_window_handle<'s>(

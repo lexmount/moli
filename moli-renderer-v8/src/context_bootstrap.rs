@@ -81,7 +81,6 @@ pub(crate) use exposed_interfaces::{
     realm_interface_is_materialized,
     storage_interface_materialization_count as lazy_storage_constructor_materialization_count,
 };
-pub(crate) use indexed_db::dispatch_indexed_db_event_callback;
 #[cfg(test)]
 pub(crate) use indexed_db::{
     IndexedDbMetadataSharingProbe, IndexedDbTaskKind, create_sql_database_for_test,
@@ -91,6 +90,7 @@ pub(crate) use indexed_db::{
     indexed_db_transaction_commit_submitted_for_test, indexed_db_transaction_resources_for_test,
     serialize_indexed_db_value_for_test, sql_transaction_handle_for_test,
 };
+pub(crate) use indexed_db::{dispatch_indexed_db_event_callback, has_indexed_db_wrapper_state};
 mod location_history_storage;
 mod location_navigation;
 mod location_runtime;
