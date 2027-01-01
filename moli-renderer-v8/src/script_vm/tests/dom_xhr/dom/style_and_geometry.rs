@@ -804,3 +804,25 @@ fn borrowed_computed_style_reads_from_the_receiver_document() {
         .unwrap();
     assert_eq!(result, "true|rgb(1, 2, 3)|rgb(4, 5, 6)");
 }
+
+#[test]
+fn background_longhand_priority_survives_css_text_round_trip() {
+    let mut vm = new_parsed_test_vm("https://cssom.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.createElement('div').style;
+  style.cssText = 'background: red !important; background-color: blue';
+  const before = [style.getPropertyPriority('background-color'), style.backgroundColor];
+  style.setProperty('background-color', 'blue');
+  const copy = document.createElement('div').style;
+  copy.cssText = style.cssText;
+  return [...before, copy.getPropertyPriority('background-color'),
+          copy.backgroundColor, copy.getPropertyPriority('background-image')].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "important|red||blue|important");
+}
