@@ -4,6 +4,21 @@
     if (!Object.is(actual, expected)) throw new Error(`${label}: ${actual} !== ${expected}`);
   };
   const other = document.getElementById('child').contentWindow;
+  for (const [owner, caller] of [[globalThis, other], [other, globalThis]]) {
+    const sheet = new owner.CSSStyleSheet();
+    sheet.replaceSync('@media all { .a {} } .parent { & .child {} }');
+    for (const [index, type] of [caller.CSSGroupingRule, caller.CSSStyleRule].entries()) {
+      const rule = sheet.cssRules[index];
+      const get = Object.getOwnPropertyDescriptor(type.prototype, 'cssRules').get;
+      const list = get.call(rule);
+      const child = caller.CSSRuleList.prototype.item.call(list, 0);
+      equal(Object.getPrototypeOf(list), owner.CSSRuleList.prototype, 'borrowed getter list realm');
+      equal(Object.getPrototypeOf(child), owner.CSSStyleRule.prototype, 'borrowed item rule realm');
+      equal(rule.cssRules, list, 'owner reuses list');
+      equal(list[0], child, 'indexed access reuses child');
+      equal(child.parentRule, rule, 'child keeps its parent');
+    }
+  }
   const sheet = new CSSStyleSheet();
   sheet.replaceSync('@namespace url("urn:test"); @media all { .a {} } .parent { & .child {} }');
   const namespace = sheet.cssRules[0], media = sheet.cssRules[1], style = sheet.cssRules[2];
