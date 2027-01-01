@@ -6399,6 +6399,55 @@ fn indexed_db_key_path_reads_iterator_once() {
 }
 
 #[test]
+fn indexed_db_snapshots_image_bitmap_pixels_without_transferring_the_source() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://indexeddb-image-bitmap.test/");
+    vm.eval(
+        r#"
+(() => {
+  globalThis.bitmapResult = 'pending';
+  const open = indexedDB.open(`image-bitmap-${Math.random()}`, 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('values');
+  open.onsuccess = () => {
+    const db = open.result;
+    const canvas = new OffscreenCanvas(2, 1);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#123456';
+    ctx.fillRect(0, 0, 1, 1);
+    const bitmap = canvas.transferToImageBitmap();
+    bitmap.expando = true;
+    const write = db.transaction('values', 'readwrite');
+    const store = write.objectStore('values');
+    store.put({bitmap, alias: bitmap}, 1);
+    const originalWidth = bitmap.width;
+    bitmap.close();
+    let closedError;
+    try { store.put(bitmap, 1); } catch (error) { closedError = error.name; }
+    write.oncomplete = () => {
+      const read = db.transaction('values').objectStore('values').get(1);
+      read.onsuccess = () => {
+        const {bitmap: copy, alias} = read.result;
+        ctx.drawImage(copy, 0, 0);
+        bitmapResult = JSON.stringify([
+          originalWidth, closedError, copy !== bitmap, copy === alias,
+          Object.getPrototypeOf(copy) === ImageBitmap.prototype,
+          copy.width, copy.height, copy.expando === undefined,
+          Array.from(ctx.getImageData(0, 0, 2, 1).data)
+        ]);
+        db.close();
+      };
+    };
+  };
+})()
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("bitmapResult").unwrap(),
+        r#"[2,"DataCloneError",true,true,true,2,1,true,[18,52,86,255,0,0,0,0]]"#
+    );
+}
+
+#[test]
 fn indexed_db_roundtrips_image_data_with_graph_identity() {
     let mut vm = new_storage_page_task_executor_test_vm("https://indexeddb-image-data.test/");
     vm.eval(
