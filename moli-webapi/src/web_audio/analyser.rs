@@ -23,7 +23,7 @@ struct ObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::AnalyserNode, enumerable)]
+#[webapi(interface = web_api_interfaces::AnalyserNode, enumerable, signature)]
 struct PrototypeDeclaration {
     #[webapi(accessor_property = "fftSize", resolved_getter = get_number, resolved_setter = set_fft_size, data = v8str(scope, FFT_SIZE))]
     fft_size: (),

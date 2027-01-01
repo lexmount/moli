@@ -83,3 +83,48 @@ fn interrupted_location_initialization_can_retry_without_publishing_partial_iden
         get_private_value(scope, backing, CROSS_ORIGIN_LOCATION_PROXY_SELF_SLOT).unwrap();
     assert!(identity.strict_equals(location.into()));
 }
+
+#[test]
+fn location_own_keys_follow_the_target_across_realms_without_exposing_private_slots() {
+    crate::ensure_v8_for_test();
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    let first = v8::Context::new(scope, Default::default());
+    let second = v8::Context::new(scope, Default::default());
+    let location = {
+        let scope = &mut v8::ContextScope::new(scope, first);
+        build_detached_cross_origin_location_proxy(scope).unwrap()
+    };
+    for context in [first, second] {
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let global = context.global(scope);
+        assert!(
+            global
+                .set(scope, v8str(scope, "remote").into(), location.into())
+                .unwrap()
+        );
+        let source = v8str(
+            scope,
+            r#"(() => {
+            const expected = ['href', 'replace', 'then', Symbol.toStringTag,
+                Symbol.hasInstance, Symbol.isConcatSpreadable];
+            Object.defineProperty(Object.prototype, 'ownKeys', {
+                get() { throw new Error('inherited ownKeys'); }
+            });
+            const keys = Reflect.ownKeys(remote);
+            keys.length = 0;
+            const again = Reflect.ownKeys(remote);
+            return again.length === expected.length &&
+                again.every((key, i) => key === expected[i]) &&
+                Object.getOwnPropertyNames(remote).join() === 'href,replace,then' &&
+                Object.getOwnPropertySymbols(remote).every((key, i) => key === expected[i+3]);
+        })()"#,
+        );
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        assert!(
+            crate::script_execution::execute_compiled_script(scope, script)
+                .unwrap()
+                .is_true()
+        );
+    }
+}

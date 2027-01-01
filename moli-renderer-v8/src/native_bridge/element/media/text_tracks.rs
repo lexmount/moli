@@ -53,7 +53,7 @@ const TRACK_READY_STATE_LOADED: u32 = 2;
 const TRACK_READY_STATE_ERROR: u32 = 3;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TextTrackCueList, enumerable)]
+#[webapi(interface = web_api_interfaces::TextTrackCueList, enumerable, signature)]
 struct TextTrackCueListTemplateDeclaration {
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
@@ -74,7 +74,7 @@ struct TextTrackCueListTemplateDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TextTrackList, enumerable)]
+#[webapi(interface = web_api_interfaces::TextTrackList, enumerable, signature)]
 struct TextTrackListTemplateDeclaration {
     #[webapi(
         intrinsic_data_property = v8::Intrinsic::ArrayProtoValues,
@@ -144,7 +144,7 @@ struct TextTrackObjectDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::TextTrack, enumerable)]
+#[webapi(interface = web_api_interfaces::TextTrack, enumerable, signature)]
 struct TextTrackTemplateDeclaration {
     #[webapi(accessor_property, resolved_getter = text_track_kind_getter)]
     kind: (),

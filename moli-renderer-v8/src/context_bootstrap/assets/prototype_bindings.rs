@@ -93,7 +93,7 @@ struct HtmlDocumentTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Animation, enumerable)]
+#[webapi(interface = web_api_interfaces::Animation, enumerable, signature)]
 struct AnimationTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "playState", resolved_getter = animation_play_state_getter)]
     play_state: (),
@@ -130,7 +130,7 @@ struct AnimationTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLCanvasElement, enumerable)]
+#[webapi(interface = web_api_interfaces::HTMLCanvasElement, enumerable, signature)]
 struct HtmlCanvasElementTemplateMethodsDeclaration {
     #[webapi(
         method,
@@ -175,7 +175,7 @@ struct WorkerTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DataTransfer, enumerable)]
+#[webapi(interface = web_api_interfaces::DataTransfer, enumerable, signature)]
 struct DataTransferTemplateMethodsDeclaration {
     #[webapi(
         method = "getData",
@@ -200,7 +200,7 @@ struct DataTransferTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::DataTransferItem, enumerable)]
+#[webapi(interface = web_api_interfaces::DataTransferItem, enumerable, signature)]
 struct DataTransferItemTemplateMethodsDeclaration {
     #[webapi(
         method = "getAsFile",

@@ -59,7 +59,7 @@ struct ObjectDeclaration<'s> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::RTCError, enumerable)]
+#[webapi(interface = web_api_interfaces::RTCError, enumerable, signature)]
 struct PrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, ERROR_DETAIL))]
     error_detail: (),

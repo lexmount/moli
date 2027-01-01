@@ -64,7 +64,6 @@ IndexedDB/idb-explicit-commit-throw.any.js?moli-wpt-any=window
 IndexedDB/idb-explicit-commit.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idb-explicit-commit.any.js?moli-wpt-any=window
 IndexedDB/idb-partitioned-basic.sub.html
-IndexedDB/idb-partitioned-coverage.sub.html
 IndexedDB/idb-partitioned-persistence.sub.html
 IndexedDB/idb_binary_key_conversion.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idb_binary_key_conversion.any.js?moli-wpt-any=window
@@ -4826,6 +4825,7 @@ css/cssom-view/scrollingElement-quirks-dynamic-001.html
 css/cssom-view/scrollingElement-quirks-dynamic-002.html
 css/cssom-view/scrollintoview-zero-height-item.html
 css/cssom-view/smooth-scroll-nonstop.html
+css/cssom-view/smooth-scrollIntoView-with-smooth-fragment-scroll.html
 css/cssom-view/table-border-separate-client-width-height.html
 css/cssom-view/table-offset-props.html
 css/cssom-view/ttwf-js-cssomview-getclientrects-length.html
@@ -5654,9 +5654,6 @@ dom/nodes/Node-removeChild.html
 dom/nodes/Node-replaceChild.html
 dom/nodes/Node-textContent.html
 dom/nodes/NodeList-Iterable.html
-dom/nodes/NodeList-static-length-getter-tampered-1.html
-dom/nodes/NodeList-static-length-getter-tampered-2.html
-dom/nodes/NodeList-static-length-getter-tampered-3.html
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-1.html
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-2.html
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-3.html
@@ -7368,6 +7365,8 @@ html/browsers/browsing-the-web/history-traversal/hashchange_event.html
 html/browsers/browsing-the-web/history-traversal/history-traversal-navigate-parent-while-child-loading.html
 html/browsers/browsing-the-web/history-traversal/history-traversal-navigates-multiple-frames.html
 html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-basic.html
+html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-fragment-scrolling-cross-origin.html
+html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-fragment-scrolling-samedoc.html
 html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-navigation-cross-origin.html
 html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-navigation-samedoc.html
 html/browsers/browsing-the-web/history-traversal/popstate_event.html
@@ -7535,6 +7534,7 @@ html/browsers/history/the-location-interface/location-tojson.html
 html/browsers/history/the-location-interface/location-valueof.html
 html/browsers/history/the-location-interface/location_assign.html
 html/browsers/history/the-location-interface/location_assign_about_blank.html
+html/browsers/history/the-location-interface/location_hash.html
 html/browsers/history/the-location-interface/location_hash_set_empty_string.html
 html/browsers/history/the-location-interface/location_hashchange_infinite_loop.html
 html/browsers/history/the-location-interface/location_host.html
@@ -7550,6 +7550,7 @@ html/browsers/history/the-location-interface/location_replace.html
 html/browsers/history/the-location-interface/reload_document_open_write.html
 html/browsers/history/the-location-interface/reload_document_write.html
 html/browsers/history/the-location-interface/replace-with-nested-iframe.html
+html/browsers/history/the-location-interface/same-hash.html
 html/browsers/history/the-location-interface/scripted_click_location_assign_during_load.html
 html/browsers/history/the-location-interface/security_location_0.htm
 html/browsers/origin/cross-origin-objects/cross-origin-objects-function-caching.html
@@ -7649,7 +7650,9 @@ html/browsers/windows/browsing-context-names/choose-existing-001.html
 html/browsers/windows/browsing-context-window.html
 html/browsers/windows/browsing-context.html
 html/browsers/windows/embedded-opener-a-form.html
+html/browsers/windows/nested-browsing-contexts/window-parent-null.html
 html/browsers/windows/nested-browsing-contexts/window-parent.html
+html/browsers/windows/nested-browsing-contexts/window-top-null.html
 html/browsers/windows/nested-browsing-contexts/window-top.html
 html/browsers/windows/noreferrer-null-opener.html
 html/browsers/windows/targeting-cross-origin-nested-browsing-contexts.html
@@ -7690,6 +7693,7 @@ html/dom/documents/dom-tree-accessors/document.title-08.html
 html/dom/documents/dom-tree-accessors/document.title-09.html
 html/dom/documents/dom-tree-accessors/document.title-not-in-html-svg.html
 html/dom/documents/dom-tree-accessors/nameditem-01.html
+html/dom/documents/dom-tree-accessors/nameditem-02.html
 html/dom/documents/dom-tree-accessors/nameditem-03.html
 html/dom/documents/dom-tree-accessors/nameditem-04.html
 html/dom/documents/dom-tree-accessors/nameditem-05.html
@@ -7970,6 +7974,7 @@ html/semantics/embedded-content/the-frame-element/document-getters-return-null-f
 html/semantics/embedded-content/the-iframe-element/content_document_changes_only_after_load_matures.html
 html/semantics/embedded-content/the-iframe-element/document-getters-return-null-for-cross-origin.html
 html/semantics/embedded-content/the-iframe-element/hittest-detached-iframe-crash.html
+html/semantics/embedded-content/the-iframe-element/iframe-append-to-child-document.html
 html/semantics/embedded-content/the-iframe-element/iframe-display-none-with-object.html
 html/semantics/embedded-content/the-iframe-element/iframe-document-move-crash.html
 html/semantics/embedded-content/the-iframe-element/iframe-first-load-canceled-second-load-blank.html
@@ -7998,6 +8003,7 @@ html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-reload-na
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-simple-crash.html
 html/semantics/embedded-content/the-iframe-element/iframe-nosrc.html
 html/semantics/embedded-content/the-iframe-element/iframe-src-encoding.html
+html/semantics/embedded-content/the-iframe-element/iframe-synchronously-discard.html
 html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_01.htm
 html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_form_submission.html
 html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_in_src.htm
@@ -8482,6 +8488,7 @@ html/semantics/interactive-elements/the-dialog-element/dialog-closewatcher-crash
 html/semantics/interactive-elements/the-dialog-element/dialog-enabled.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focus-shadow-double-nested.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-disconnected.html
+html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-inert.html
 html/semantics/interactive-elements/the-dialog-element/dialog-form-submission-unusual.html
 html/semantics/interactive-elements/the-dialog-element/dialog-inert.html
 html/semantics/interactive-elements/the-dialog-element/dialog-insert-disconnected-node-crash.html
@@ -8801,8 +8808,11 @@ html/semantics/scripting-1/the-script-element/module/inline-defer-onload.html
 html/semantics/scripting-1/the-script-element/module/inline-no-async-onload.html
 html/semantics/scripting-1/the-script-element/module/instantiation-error-1.html
 html/semantics/scripting-1/the-script-element/module/instantiation-error-2.html
+html/semantics/scripting-1/the-script-element/module/instantiation-error-3.html
 html/semantics/scripting-1/the-script-element/module/instantiation-error-4.html
 html/semantics/scripting-1/the-script-element/module/instantiation-error-5.html
+html/semantics/scripting-1/the-script-element/module/instantiation-error-6.html
+html/semantics/scripting-1/the-script-element/module/instantiation-error-7.html
 html/semantics/scripting-1/the-script-element/module/instantiation-error-8.html
 html/semantics/scripting-1/the-script-element/module/integrity.html
 html/semantics/scripting-1/the-script-element/module/late-namespace-request.html
@@ -8817,6 +8827,7 @@ html/semantics/scripting-1/the-script-element/module/script-for-event.html
 html/semantics/scripting-1/the-script-element/module/single-evaluation-1.html
 html/semantics/scripting-1/the-script-element/module/single-evaluation-2.html
 html/semantics/scripting-1/the-script-element/module/slow-cycle.html
+html/semantics/scripting-1/the-script-element/module/specifier-error.html
 html/semantics/scripting-1/the-script-element/module/type.html
 html/semantics/scripting-1/the-script-element/moving-between-documents-during-evaluation.html
 html/semantics/scripting-1/the-script-element/nomodule-reflect.html
@@ -9884,7 +9895,6 @@ navigation-api/scroll-behavior/manual-basic.html
 navigation-api/scroll-behavior/manual-immediate-scroll.html
 navigation-api/scroll-behavior/manual-scroll-after-dispatch.html
 navigation-api/scroll-behavior/manual-scroll-after-resolve.html
-navigation-api/scroll-behavior/manual-scroll-fragment-does-not-exist.html
 navigation-api/scroll-behavior/manual-scroll-in-precommit-handler.html
 navigation-api/scroll-behavior/manual-scroll-push.html
 navigation-api/scroll-behavior/manual-scroll-reload-no-scroll-anchoring.html
@@ -10235,6 +10245,7 @@ service-workers/service-worker/claim-shared-worker-fetch.https.html
 service-workers/service-worker/claim-worker-fetch.https.html
 service-workers/service-worker/client-id.https.html
 service-workers/service-worker/client-url-of-blob-url-worker.https.html
+service-workers/service-worker/clients-get-cross-origin.https.html
 service-workers/service-worker/clients-get-resultingClientId.https.html
 service-workers/service-worker/clients-matchall-blob-url-worker.https.html
 service-workers/service-worker/controller-on-disconnect.https.html
@@ -10934,8 +10945,7 @@ trusted-types/trusted-types-eval-reporting-no-unsafe-eval.html
 trusted-types/trusted-types-eval-reporting-report-only.html
 trusted-types/trusted-types-navigation.html?01-05
 trusted-types/trusted-types-navigation.html?06-10
-trusted-types/trusted-types-navigation.html?11-15
-trusted-types/trusted-types-navigation.html?21-25
+trusted-types/trusted-types-navigation.html?16-20
 trusted-types/trusted-types-reporting-for-DOMParser-parseFromString.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-DedicatedWorker-constructor.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-eval.html

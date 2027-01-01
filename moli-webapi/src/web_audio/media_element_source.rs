@@ -14,7 +14,7 @@ struct MediaElementSourceObjectDeclaration<'scope> {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaElementAudioSourceNode, enumerable)]
+#[webapi(interface = web_api_interfaces::MediaElementAudioSourceNode, enumerable, signature)]
 struct MediaElementSourcePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = media_element)]
     media_element: (),

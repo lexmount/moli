@@ -24,7 +24,7 @@ use style::{context::QuirksMode, media_queries::MediaList};
 use style_traits::ToCss;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::MediaQueryList)]
+#[webapi(interface = web_api_interfaces::MediaQueryList, signature)]
 struct MediaQueryListPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,

@@ -14,7 +14,7 @@ pub(crate) use moli_webapi::canvas_context_values::{
 };
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::HTMLCanvasElement)]
+#[webapi(interface = web_api_interfaces::HTMLCanvasElement, signature)]
 struct HtmlCanvasElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,

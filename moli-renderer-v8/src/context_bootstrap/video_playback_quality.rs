@@ -26,7 +26,7 @@ struct QualitySnapshot {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::VideoPlaybackQuality, enumerable)]
+#[webapi(interface = web_api_interfaces::VideoPlaybackQuality, enumerable, signature)]
 struct QualityPrototype {
     #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, CREATION_TIME))]
     creation_time: (),

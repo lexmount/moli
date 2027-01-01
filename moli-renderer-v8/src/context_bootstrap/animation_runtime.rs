@@ -21,7 +21,7 @@ pub(super) use wrappers::animation_target_in_realm;
 pub(crate) use wrappers::dispatch_animation_playback;
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Animation, enumerable)]
+#[webapi(interface = web_api_interfaces::Animation, enumerable, signature)]
 struct AnimationPrototypeMethodsDeclaration {
     #[webapi(
         accessor_property,
@@ -44,7 +44,7 @@ struct AnimationPrototypeMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Animation, enumerable)]
+#[webapi(interface = web_api_interfaces::Animation, enumerable, signature)]
 struct AnimationEventHandlersDeclaration {
     #[webapi(accessor_property,
         getter = simple_event_target_handler_getter_callback,
@@ -96,7 +96,7 @@ fn animation_id_setter_callback<'s>(
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::KeyframeEffect, enumerable)]
+#[webapi(interface = web_api_interfaces::KeyframeEffect, enumerable, signature)]
 struct KeyframeEffectPrototypeDeclaration {
     #[webapi(method, length = 1, resolved_callback = keyframe_effect_set_keyframes_callback)]
     set_keyframes: (),
@@ -122,7 +122,7 @@ struct ElementAnimationPrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface=web_api_interfaces::Animation,enumerable)]
+#[webapi(interface=web_api_interfaces::Animation,enumerable, signature)]
 struct AnimationTimeAccessors {
     #[webapi(accessor_property="currentTime",resolved_getter=animation_current_time_getter,resolved_setter=animation_current_time_setter)]
     current_time: (),
@@ -130,19 +130,19 @@ struct AnimationTimeAccessors {
     playback_rate: (),
 }
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface=web_api_interfaces::CSSAnimation,enumerable)]
+#[webapi(interface=web_api_interfaces::CSSAnimation,enumerable, signature)]
 struct CssAnimationAccessors {
     #[webapi(accessor_property="animationName",resolved_getter=css_animation_name_getter)]
     animation_name: (),
 }
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface=web_api_interfaces::CSSTransition,enumerable)]
+#[webapi(interface=web_api_interfaces::CSSTransition,enumerable, signature)]
 struct CssTransitionAccessors {
     #[webapi(accessor_property="transitionProperty",resolved_getter=css_animation_name_getter)]
     transition_property: (),
 }
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::Document, enumerable)]
+#[webapi(interface = web_api_interfaces::Document, enumerable, signature)]
 struct DocumentAnimationAccessors {
     #[webapi(method, length = 0, callback = root_get_animations_callback)]
     get_animations: (),
@@ -150,7 +150,7 @@ struct DocumentAnimationAccessors {
     timeline: (),
 }
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::ShadowRoot, enumerable)]
+#[webapi(interface = web_api_interfaces::ShadowRoot, enumerable, signature)]
 struct ShadowRootAnimationMethods {
     #[webapi(method, length = 0, callback = root_get_animations_callback)]
     get_animations: (),
