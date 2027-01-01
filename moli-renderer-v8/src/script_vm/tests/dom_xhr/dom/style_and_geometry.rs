@@ -783,3 +783,24 @@ yield; // Publish this scene before reading its geometry.
 
     assert_eq!(result, "host|host,body,html|inside|inside,host,body,html");
 }
+
+#[test]
+fn borrowed_computed_style_reads_from_the_receiver_document() {
+    let mut vm = new_parsed_test_vm("https://cssom.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+  const node = child.document.body.appendChild(child.document.createElement('div'));
+  node.style.color = 'rgb(1, 2, 3)';
+  const style = getComputedStyle.call(child, node);
+  const first = style.color;
+  node.style.color = 'rgb(4, 5, 6)';
+  return [style instanceof child.CSSStyleDeclaration, first, style.color].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|rgb(1, 2, 3)|rgb(4, 5, 6)");
+}
