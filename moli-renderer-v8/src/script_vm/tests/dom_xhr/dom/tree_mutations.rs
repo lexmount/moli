@@ -1877,3 +1877,26 @@ document.body.innerHTML = '<iframe id=child></iframe>';
         .expect("node normalize keeps comments and cdata as text run boundaries");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn windowless_replace_child_adopts_a_fragment_and_records_both_nodes() {
+    let mut vm = new_parsed_test_vm("https://dom.test/", "<!doctype html><body>");
+    let result = vm.eval(
+        r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument('');
+  const old = doc.body.appendChild(doc.createTextNode('before'));
+  const fragment = document.createDocumentFragment();
+  const first = fragment.appendChild(document.createElement('span'));
+  fragment.append('text');
+  const observer = new MutationObserver(() => {});
+  observer.observe(doc.body, {childList: true});
+  const removed = doc.body.replaceChild(fragment, old);
+  const [record] = observer.takeRecords();
+  return [removed === old, first.ownerDocument === doc, fragment.firstChild === null,
+          record.addedNodes.length, record.addedNodes[0] === first, record.removedNodes[0] === old].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "true|true|true|2|true|true");
+}
