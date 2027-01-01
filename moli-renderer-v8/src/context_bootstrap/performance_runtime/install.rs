@@ -319,6 +319,17 @@ fn performance_navigation_entry_name<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
 ) -> String {
+    // History can change the live URL before the first read of performance.
+    // The navigation entry still describes the document created by the loader.
+    if let Some(host) = super::super::window_accessors::window_host_ptr(scope, window) {
+        let host = unsafe { &*host };
+        if let Some(dispatch) =
+            super::super::window_accessors::window_current_dispatch_scope(scope, window, host)
+            && let Some(loader) = host.document_resource_loader_for_dispatch_scope(dispatch)
+        {
+            return loader.creation_url().to_string();
+        }
+    }
     super::super::location_runtime::window_location_href(scope, window)
         .unwrap_or_else(|| "document".to_owned())
 }

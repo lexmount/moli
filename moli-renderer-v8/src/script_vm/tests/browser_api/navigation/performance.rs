@@ -131,6 +131,40 @@ fn document_readiness_events_precede_domcontentloaded_and_window_load() {
 }
 
 #[test]
+fn lazy_navigation_timing_keeps_the_initial_url_after_push_state() {
+    let mut vm = new_storage_test_vm("https://navigation-timing.test/start?q=1#original");
+    let result = vm.eval(
+        r#"
+        history.replaceState(null, "", "/middle");
+        history.pushState(null, "", "/later");
+        const entry = performance.getEntriesByType("navigation")[0];
+        JSON.stringify([document.URL, entry.name, performance.getEntriesByName(document.URL, "navigation").length])
+        "#,
+    ).unwrap();
+    assert_eq!(
+        result,
+        r#"["https://navigation-timing.test/later","https://navigation-timing.test/start?q=1#original",0]"#,
+    );
+}
+
+#[test]
+fn lazy_navigation_timing_keeps_the_child_creation_url_after_a_fragment_change() {
+    let mut vm = new_parsed_test_vm("https://navigation-timing.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+        const frame = document.body.appendChild(document.createElement("iframe"));
+        const child = frame.contentWindow;
+        child.location.hash = "updated";
+        const entries = child.performance.getEntriesByType("navigation");
+        JSON.stringify([child.location.href, entries.map(entry => entry.name)])
+        "#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"["about:blank#updated",["about:blank"]]"#);
+}
+
+#[test]
 fn performance_navigation_timing_constructor_matches_navigation_entries() {
     let mut vm = new_storage_test_vm("https://performance-navigation-timing.test/");
 
