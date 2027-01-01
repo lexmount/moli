@@ -6,6 +6,18 @@ pub(in crate::network_host) const URL_SEARCH_PARAMS_CONTENT_TYPE: &str =
     "application/x-www-form-urlencoded;charset=UTF-8";
 pub(in crate::network_host) const TEXT_CONTENT_TYPE: &str = "text/plain;charset=UTF-8";
 
+/// Text exposed alongside the original upload bytes in network events.
+pub(crate) fn request_body_text(body: &Option<bytes::Bytes>) -> Option<String> {
+    body.as_deref().map(|bytes| {
+        // Validate whole UTF-8 uploads in bulk. Preserve a leading BOM and
+        // keep the same replacement boundaries for arbitrary binary data.
+        encoding_rs::UTF_8
+            .decode_without_bom_handling_and_without_replacement(bytes)
+            .unwrap_or_else(|| String::from_utf8_lossy(bytes))
+            .into_owned()
+    })
+}
+
 pub(in crate::network_host) fn body_stream_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -183,4 +195,30 @@ pub(crate) fn append_default_body_content_type(
         return;
     }
     headers.push(("Content-Type".to_owned(), content_type.to_owned()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::request_body_text;
+
+    #[test]
+    fn request_body_text_preserves_bom_empty_and_malformed_uploads() {
+        assert_eq!(request_body_text(&None), None);
+        for bytes in [
+            b"".as_slice(),
+            b"\xef\xbb\xbfhello",
+            "送信 \0 ☕🙂".as_bytes(),
+            b"\xff\xfeX\0",
+            b"a\xffz",
+            b"ab\xe1\x9a",
+            b"\xed\xa0\x80",
+            b"\xf4\x94\xa0\x80",
+        ] {
+            let body = Some(bytes::Bytes::from_static(bytes));
+            assert_eq!(
+                request_body_text(&body).as_deref(),
+                Some(String::from_utf8_lossy(bytes).as_ref())
+            );
+        }
+    }
 }

@@ -2295,6 +2295,32 @@ mod producer_tests {
             })]
         );
         assert!(finish_file_chooser_work(&ctx).await.is_empty());
+        ctx.with_fixture(|conn| {
+            let state = conn
+                .target_page_session_state_for_owner(&command_owner)
+                .unwrap();
+            let cdp = std::sync::Arc::downgrade(state.cdp_file_chooser_owner.get().unwrap());
+            let bidi = std::sync::Arc::downgrade(state.bidi_file_chooser_owner.get().unwrap());
+            let session = Some("SID-typed");
+            assert!(
+                conn.set_page_intercept_file_chooser_dialog_enabled_for_session_owner(
+                    session, true
+                )
+            );
+            assert!(
+                conn.set_page_file_chooser_opened_event_enabled_for_session_owner(session, false)
+            );
+            assert!(cdp.upgrade().is_some());
+            assert!(
+                conn.set_page_intercept_file_chooser_dialog_enabled_for_session_owner(
+                    session, false
+                )
+            );
+            assert!(cdp.upgrade().is_none());
+            assert!(bidi.upgrade().is_some());
+            assert!(conn.disable_file_dialog_opened_listener_for_target("TID-typed"));
+            assert!(bidi.upgrade().is_none());
+        });
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -42,6 +42,11 @@ fn detached_native_node_list_handle_at<'s>(
     handles: v8::Local<'s, v8::Array>,
     index: u32,
 ) -> Option<DomHandle> {
+    // Missing indices fall through to the public NodeList prototype.
+    // Never consult inherited properties of the private backing array.
+    if index >= handles.length() {
+        return None;
+    }
     let value = handles.get_index(scope, index)?;
     let big = v8::Local::<v8::BigInt>::try_from(value).ok()?;
     let (raw, lossless) = big.u64_value();
@@ -220,7 +225,12 @@ pub(in crate::native_bridge::document) fn build_detached_node_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: &[v8::Local<'s, v8::Object>],
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let wrapper = DetachedNodeListDeclaration::new().bind(scope).ok()?;
+    // Detached eager lists store actual own indexed properties, separate
+    // from the traced selector template's immutable indexed interceptor.
+    let wrapper = moli_webapi_declare::web_api_object(scope);
+    DetachedNodeListDeclaration::new()
+        .bind_into(scope, wrapper)
+        .ok()?;
     install_detached_collection_state(scope, wrapper, CollectionKind::NodeList, values.len());
     install_detached_collection_members(scope, wrapper, values, None)?;
     Some(wrapper)
@@ -238,6 +248,24 @@ pub(in crate::native_bridge::document) fn build_detached_native_node_list<'s>(
             .enumerator(detached_native_node_list_indexed_enumerator),
     );
     let wrapper = object_template.new_instance(scope)?;
+    if let Some(host) = crate::util::context_host_ptr_from_context_slot(scope.get_current_context())
+    {
+        // The indexed interceptor stores numeric IDs. Let this fresh wrapper
+        // own their snapshot, just like the ordinary static NodeList. A list
+        // may outlive any of the original subtrees after an adoption.
+        let host = unsafe { &mut *host };
+        let main = host.is_page_default_context(scope.get_current_context());
+        if !handles.is_empty()
+            && !host
+                .native_bridge()
+                .identity
+                .bind_static_list(scope, wrapper, handles, main)
+        {
+            host.native_bridge_mut()
+                .identity
+                .retain_snapshot_nodes(handles);
+        }
+    }
     let length = handles.len();
     let handle_values = handles
         .iter()

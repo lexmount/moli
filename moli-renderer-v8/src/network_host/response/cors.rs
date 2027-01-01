@@ -431,15 +431,43 @@ pub(crate) fn filter_cors_exposed_response_headers(
     credentials_mode: RequestCredentialsMode,
     web_security_disabled: bool,
 ) -> Vec<(String, Vec<u8>)> {
-    let request_origin = request_origin.into();
-    let response_headers = &head.headers;
-    if web_security_disabled || !head.url_list().has_cross_origin_url(&request_origin) {
-        return response_headers.to_vec();
+    if needs_cors_header_filter(&request_origin.into(), head, web_security_disabled) {
+        exposed_headers(&head.headers, credentials_mode)
+    } else {
+        head.headers.clone()
     }
-    if !matches!(head.final_url.scheme(), "http" | "https") {
-        return response_headers.to_vec();
-    }
+}
 
+/// Keep the original transport head for observers and reuse it for
+/// script only when no CORS filtering is required.
+pub(crate) fn cors_response_head<'a>(
+    request_origin: &WebOrigin,
+    head: &'a moli_fetch::ResponseHead,
+    credentials_mode: RequestCredentialsMode,
+    web_security_disabled: bool,
+) -> std::borrow::Cow<'a, moli_fetch::ResponseHead> {
+    if !needs_cors_header_filter(request_origin, head, web_security_disabled) {
+        return std::borrow::Cow::Borrowed(head);
+    }
+    let mut visible = head.clone();
+    visible.headers = exposed_headers(&head.headers, credentials_mode);
+    std::borrow::Cow::Owned(visible)
+}
+
+fn needs_cors_header_filter(
+    origin: &WebOrigin,
+    head: &moli_fetch::ResponseHead,
+    web_security_disabled: bool,
+) -> bool {
+    !web_security_disabled
+        && head.url_list().has_cross_origin_url(origin)
+        && matches!(head.final_url.scheme(), "http" | "https")
+}
+
+fn exposed_headers(
+    response_headers: &[(String, Vec<u8>)],
+    credentials_mode: RequestCredentialsMode,
+) -> Vec<(String, Vec<u8>)> {
     let mut exposed_names = CORS_SAFELISTED_RESPONSE_HEADER_NAMES
         .iter()
         .map(|name| (*name).to_owned())
@@ -993,6 +1021,42 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn script_view_borrows_only_unfiltered_heads_and_preserves_the_transport() {
+        let response = header_response(
+            url("https://a.test/data"),
+            vec![
+                ("Content-Type".into(), b"text/plain".to_vec()),
+                ("X-Hidden".into(), b"private".to_vec()),
+                ("Set-Cookie".into(), b"id=1".to_vec()),
+            ],
+        );
+        let original = response.headers.clone();
+        for (origin, disabled, filtered) in [
+            ("https://a.test:443/page", false, false),
+            ("https://b.test/page", false, true),
+            ("https://a.test:444/page", false, true),
+            ("https://b.test/page", true, false),
+        ] {
+            let visible = cors_response_head(
+                &WebOrigin::from_url(&url(origin)),
+                &response,
+                RequestCredentialsMode::Include,
+                disabled,
+            );
+            assert_eq!(matches!(visible, std::borrow::Cow::Owned(_)), filtered);
+            assert_eq!(
+                visible.headers,
+                if filtered {
+                    &original[..1]
+                } else {
+                    &original[..]
+                }
+            );
+            assert_eq!(response.headers, original);
         }
     }
 

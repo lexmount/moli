@@ -2,7 +2,7 @@ use super::super::details::DetailsInsertionPlan;
 use super::{insertion_plan::TreeInsertionPlan, removal::TreeRemovalPlan};
 use crate::{
     document_runtime::{DocumentRuntime, DomHandle},
-    dom::native::Node,
+    dom::native::{Node, NodeRef},
     native_bridge::PageScriptHost,
 };
 
@@ -10,10 +10,6 @@ fn push_unique_handle(handles: &mut Vec<DomHandle>, handle: DomHandle) {
     if !handles.contains(&handle) {
         handles.push(handle);
     }
-}
-
-fn preorder_stack(roots: &[DomHandle]) -> Vec<DomHandle> {
-    roots.iter().rev().copied().collect()
 }
 
 #[derive(Default)]
@@ -38,7 +34,19 @@ pub(super) struct InsertionSubtreePlan {
     pub(super) may_have_text_tracks: bool,
     pub(super) may_have_options: bool,
     pub(super) may_have_nonce: bool,
+    pub(super) may_have_frame_owners: bool,
     pub(super) details: DetailsInsertionPlan,
+}
+
+impl InsertionSubtreePlan {
+    pub(super) fn from_parser_fragment(children: moli_dom::native::ParsedFragmentChildren) -> Self {
+        // The synchronous grammar has no resource, details or select tags.
+        Self {
+            node_count: children.node_count as usize,
+            may_have_nonce: children.has_nonce,
+            ..Self::default()
+        }
+    }
 }
 
 impl DocumentRuntime {
@@ -92,6 +100,19 @@ impl DocumentRuntime {
         }
     }
 
+    // A fragment normally contributes a contiguous run of siblings. Treat
+    // the supplied roots as authoritative, including for individual nodes
+    // moved from different parents. Descendants stay inside each light tree.
+    fn subtree_nodes<'a>(
+        &'a self,
+        roots: &'a [DomHandle],
+    ) -> impl Iterator<Item = NodeRef<'a>> + 'a {
+        self.dom_host
+            .dom()
+            .root_refs(roots)
+            .flat_map(|root| std::iter::once(root).chain(root.descendants()))
+    }
+
     fn queue_inserted_image_loads(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -100,7 +121,11 @@ impl DocumentRuntime {
         request_initiator_type: crate::types::SubresourceRequestInitiatorType,
     ) {
         if let [root] = roots
-            && self.dom_host.first_child(*root).is_none()
+            && self
+                .dom_host
+                .node_ref(*root)
+                .and_then(NodeRef::first_child)
+                .is_none()
         {
             if self
                 .dom_host
@@ -117,19 +142,16 @@ impl DocumentRuntime {
             }
             return;
         }
-        let mut stack = preorder_stack(roots);
-        let mut images = Vec::new();
-        while let Some(handle) = stack.pop() {
-            if self
-                .dom_host
-                .node(handle)
-                .and_then(Node::as_element)
-                .is_some_and(|element| element.is_image_resource_element())
-            {
-                images.push(handle);
-            }
-            self.push_child_handles(&mut stack, handle);
-        }
+        // Queueing can run script. Finish the borrow before the first callback.
+        let images: Vec<_> = self
+            .subtree_nodes(roots)
+            .filter(|node| {
+                node.data()
+                    .as_element()
+                    .is_some_and(|element| element.is_image_resource_element())
+            })
+            .map(NodeRef::id)
+            .collect();
         for image in images {
             crate::native_bridge::element::queue_image_load_event_if_needed_with_initiator(
                 scope,
@@ -142,55 +164,62 @@ impl DocumentRuntime {
 
     pub(super) fn insertion_subtree_plan(&self, roots: &[DomHandle]) -> InsertionSubtreePlan {
         let mut plan = InsertionSubtreePlan::default();
-        let mut stack = preorder_stack(roots);
-        while let Some(handle) = stack.pop() {
+        let inspect_shadow_uses = self.dom_host.has_svg_use_candidates();
+        for node in self.subtree_nodes(roots) {
             plan.node_count += 1;
-            if let Some(element) = self.dom_host.node(handle).and_then(Node::as_element) {
-                plan.details.observe_element(handle, element);
-                if element.is_svg_element("use") && element.svg_href().is_some() {
-                    plan.svg_uses.push(handle);
-                }
-                if element.is_image_resource_element() {
-                    plan.may_have_images = true;
-                }
-                match element.local_name() {
-                    "img" => {
-                        plan.may_have_image_relevant_picture_source = true;
-                    }
-                    "source" => {
-                        plan.may_have_image_relevant_picture_source = true;
-                        plan.may_have_media_sources = true;
-                    }
-                    "audio" | "video" => {
-                        plan.may_have_lazy_media = true;
-                    }
-                    "track" => {
-                        plan.may_have_text_tracks = true;
-                    }
-                    "option" => {
-                        plan.may_have_options = true;
-                    }
-                    _ => {}
-                }
-                if element.attribute("nonce").is_some() {
-                    plan.may_have_nonce = true;
-                }
+            let Some(element) = node.data().as_element() else {
+                continue;
+            };
+            // Only plain parser elements can lack an ID. They have no
+            // resource, details, or shadow registration to notify.
+            let Some(handle) = node.existing_id() else {
+                continue;
+            };
+            plan.details.observe_element(handle, element);
+            plan.may_have_frame_owners |=
+                PageScriptHost::is_child_browsing_context_host_element(element);
+            if element.is_svg_element("use") && element.svg_href().is_some() {
+                plan.svg_uses.push(handle);
             }
-            if self.dom_host.has_svg_use_candidates()
+            if element.is_image_resource_element() {
+                plan.may_have_images = true;
+            }
+            match element.local_name() {
+                "img" => {
+                    plan.may_have_image_relevant_picture_source = true;
+                }
+                "source" => {
+                    plan.may_have_image_relevant_picture_source = true;
+                    plan.may_have_media_sources = true;
+                }
+                "audio" | "video" => {
+                    plan.may_have_lazy_media = true;
+                }
+                "track" => {
+                    plan.may_have_text_tracks = true;
+                }
+                "option" => {
+                    plan.may_have_options = true;
+                }
+                _ => {}
+            }
+            if element.attribute("nonce").is_some() {
+                plan.may_have_nonce = true;
+            }
+            if inspect_shadow_uses
                 && let Some(shadow) = self.dom_host.author_shadow_root_handle(handle)
             {
-                plan.svg_uses
-                    .extend(
-                        self.dom_host
-                            .shadow_including_subtree(shadow)
-                            .filter(|&node| {
-                                self.dom_host.element(node).is_some_and(|element| {
-                                    element.is_svg_element("use") && element.svg_href().is_some()
-                                })
-                            }),
-                    );
+                plan.svg_uses.extend(
+                    self.dom_host
+                        .shadow_including_subtree_refs(shadow)
+                        .filter(|node| {
+                            node.data().as_element().is_some_and(|element| {
+                                element.is_svg_element("use") && element.svg_href().is_some()
+                            })
+                        })
+                        .map(NodeRef::id),
+                );
             }
-            self.push_child_handles(&mut stack, handle);
         }
         plan
     }
@@ -319,33 +348,23 @@ impl DocumentRuntime {
         roots: &[DomHandle],
         mutation_plan: &MediaRelevantMutationPlan,
     ) {
-        let mut stack = preorder_stack(roots);
         let mut media = Vec::new();
-        while let Some(handle) = stack.pop() {
-            if self
-                .dom_host
-                .node(handle)
-                .and_then(Node::as_element)
-                .is_some_and(|element| {
-                    element.is_html_element("audio") || element.is_html_element("video")
+        for node in self.subtree_nodes(roots) {
+            let Some(element) = node.data().as_element() else {
+                continue;
+            };
+            if element.is_html_element("audio") || element.is_html_element("video") {
+                push_unique_handle(&mut media, node.id());
+            } else if element.is_html_element("source")
+                && let Some(parent) = node.parent()
+                && parent.data().as_element().is_some_and(|element| {
+                    (element.is_html_element("audio") || element.is_html_element("video"))
+                        && !element.has_attribute("src")
+                        && element.media_network_state() == 0
                 })
             {
-                push_unique_handle(&mut media, handle);
-            } else if self.dom_host.is_html_element_named(handle, "source")
-                && let Some(parent) = self.dom_host.parent_node(handle)
-                && self
-                    .dom_host
-                    .node(parent)
-                    .and_then(Node::as_element)
-                    .is_some_and(|element| {
-                        (element.is_html_element("audio") || element.is_html_element("video"))
-                            && !element.has_attribute("src")
-                            && element.media_network_state() == 0
-                    })
-            {
-                push_unique_handle(&mut media, parent);
+                push_unique_handle(&mut media, parent.id());
             }
-            self.push_child_handles(&mut stack, handle);
         }
         for &handle in &mutation_plan.media {
             push_unique_handle(&mut media, handle);
@@ -359,6 +378,19 @@ impl DocumentRuntime {
                 crate::native_bridge::element::queue_media_load_if_needed(scope, host_ptr, handle);
             }
         }
+    }
+
+    // Images and tracks need per-node work. A direct source can also
+    // affect later picture siblings or the parent media element. This
+    // light-tree check is only conclusive for a removal without shadow DOM.
+    pub(super) fn removal_needs_resource_followups(&self, roots: &[DomHandle]) -> bool {
+        self.subtree_nodes(roots).any(|node| {
+            node.data().as_element().is_some_and(|element| {
+                element.is_image_resource_element()
+                    || element.is_html_element("track")
+                    || element.is_html_element("source")
+            })
+        })
     }
 
     pub(super) fn queue_tree_removal_resource_followups(
@@ -414,7 +446,11 @@ impl DocumentRuntime {
         roots: &[DomHandle],
     ) {
         if let [root] = roots
-            && self.dom_host.first_child(*root).is_none()
+            && self
+                .dom_host
+                .node_ref(*root)
+                .and_then(NodeRef::first_child)
+                .is_none()
         {
             if self.dom_host.is_html_element_named(*root, "track") {
                 crate::native_bridge::element::queue_default_text_track_mode_if_needed(
@@ -426,14 +462,15 @@ impl DocumentRuntime {
             }
             return;
         }
-        let mut stack = preorder_stack(roots);
-        let mut tracks = Vec::new();
-        while let Some(handle) = stack.pop() {
-            if self.dom_host.is_html_element_named(handle, "track") {
-                tracks.push(handle);
-            }
-            self.push_child_handles(&mut stack, handle);
-        }
+        let tracks: Vec<_> = self
+            .subtree_nodes(roots)
+            .filter(|node| {
+                node.data()
+                    .as_element()
+                    .is_some_and(|element| element.is_html_element("track"))
+            })
+            .map(NodeRef::id)
+            .collect();
         for track in tracks {
             crate::native_bridge::element::queue_default_text_track_mode_if_needed(
                 scope, host_ptr, track,
@@ -443,6 +480,16 @@ impl DocumentRuntime {
     }
 
     pub(super) fn push_child_handles(&self, stack: &mut Vec<DomHandle>, handle: DomHandle) {
-        stack.extend(self.dom_host.child_handles_reversed(handle));
+        // Some followups dispatch callbacks that can mutate the subtree.
+        // Keep only pending IDs across those callbacks, in tree order.
+        let mut child = self
+            .dom_host
+            .dom()
+            .node_ref(handle)
+            .and_then(NodeRef::last_child);
+        while let Some(node) = child {
+            stack.push(node.id());
+            child = node.previous_sibling();
+        }
     }
 }

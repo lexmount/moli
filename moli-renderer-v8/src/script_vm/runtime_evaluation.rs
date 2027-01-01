@@ -79,11 +79,7 @@ impl ScriptVm {
         // Page-state publication only needs these counts. Building the heap
         // diagnostics here would scan attributes and allocate tag summaries
         // on every interactive turn.
-        let frame_count = dom
-            .nodes()
-            .filter_map(|node| node.as_element())
-            .filter(|element| element.is_html_element("iframe") || element.is_html_element("frame"))
-            .count();
+        let frame_count = dom.count_html_elements(&["iframe", "frame"]);
         RendererPerformanceMetricSnapshot {
             time_origin_ms: Some(timestamp_ms(started_micros)),
             now_ms: Some(
@@ -99,7 +95,7 @@ impl ScriptVm {
                 .map(|stamp| timestamp_ms(stamp.timestamp_micros)),
             document_count: Some(1.0),
             frame_count: Some((1 + frame_count) as f64),
-            node_count: Some(dom.len() as f64),
+            node_count: Some(dom.nodes().len() as f64),
             resource_count: Some(resource_count as f64),
         }
     }

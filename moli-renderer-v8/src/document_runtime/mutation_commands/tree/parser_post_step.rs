@@ -260,32 +260,4 @@ impl DocumentRuntime {
         }
         enqueued
     }
-
-    pub(super) fn enqueue_parser_form_state_custom_element_reactions(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        roots: &[DomHandle],
-    ) -> bool {
-        if roots.is_empty() || unsafe { &*host_ptr }.custom_elements_subtree_lifecycle_quiescent() {
-            return false;
-        }
-        let mut visited_roots = HashSet::new();
-        let mut enqueued = false;
-        for &root in roots {
-            if visited_roots.insert(root) {
-                if self.enqueue_custom_element_form_association_callbacks_in_subtree(
-                    scope, host_ptr, root,
-                ) {
-                    enqueued = true;
-                }
-                if self.enqueue_custom_element_form_disabled_callbacks_in_subtree(
-                    scope, host_ptr, root,
-                ) {
-                    enqueued = true;
-                }
-            }
-        }
-        enqueued
-    }
 }

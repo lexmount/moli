@@ -1496,7 +1496,11 @@ fn parser_nonce_hiding_queues_attribute_reaction_after_connected() {
         .expect("current-thread runtime should build");
 
     runtime.block_on(tokio::task::LocalSet::new().run_until(async move {
-        let page_vm = parse_phase_one_html_into_page_vm_for_test(
+        let env = default_test_page_vm_env_config_with(|env| {
+            env.document_policy_container
+                .response_content_security_policies = vec!["img-src https:".into()];
+        });
+        let page_vm = parse_phase_one_html_into_page_vm_for_test_with_env(
             r#"<!doctype html><html><body>
 <script>
 window.nonceEvents = [];
@@ -1519,6 +1523,7 @@ document.body.setAttribute('data-content-nonce', element.getAttribute('nonce'));
 document.body.setAttribute('data-idl-nonce', element.nonce);
 </script>
 </body></html>"#,
+            env,
         )
         .await;
 

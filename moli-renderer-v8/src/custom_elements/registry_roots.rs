@@ -8,17 +8,17 @@ pub(super) fn shadow_including_root_document_handle(
     host: &DomHost,
     handle: DomHandle,
 ) -> Option<DomHandle> {
-    let mut current = Some(handle);
-    while let Some(candidate) = current {
-        let node = host.node(candidate)?;
-        if node.is_document() {
-            return Some(candidate);
+    let dom = host.dom();
+    let mut current = dom.node_ref(handle)?;
+    loop {
+        if current.value().is_document() {
+            return Some(current.id());
         }
-        current = node
-            .parent_node()
-            .or_else(|| host.shadow_root_host(candidate));
+        current = match current.parent() {
+            Some(parent) => parent,
+            None => dom.node_ref(host.shadow_root_host(current.id())?)?,
+        };
     }
-    None
 }
 
 pub(crate) fn is_shadow_including_rooted_in_browsing_context_document(

@@ -1329,7 +1329,37 @@ fn frame_owner_content_document<'s>(
     {
         return None;
     }
-    unsafe { &mut *runtime_ptr }.frame_owner_content_document_wrapper(scope, handle)
+    let document =
+        unsafe { &mut *runtime_ptr }.frame_owner_content_document_wrapper(scope, handle)?;
+    let caller = scope.get_current_context();
+    if crate::native_bridge::isolated_window_world_for_context(caller).is_none() {
+        return Some(document);
+    }
+
+    // Keep the frame's cached Document in its default world. As with
+    // contentWindow, a caller in an isolated world needs its own wrapper.
+    // Projection can bootstrap the child, so hold no host borrow across it.
+    let target = document.get_creation_context(scope)?;
+    let view =
+        crate::native_bridge::window_context_in_wrapper_world(scope, target, caller).ok()??;
+    let host = crate::util::active_document_host_from_context_slot(view)?;
+    if host != runtime_ptr {
+        return None;
+    }
+    let scope = &mut v8::ContextScope::new(scope, view);
+    let current = crate::native_bridge::WindowEnvironmentSettings::for_current_realm(scope)?
+        .document_handle();
+    // SAFETY: The active child Context retains this host. Recheck the
+    // exact Document and the container's access after realm creation.
+    let runtime = unsafe { &mut *host };
+    if runtime.child_browsing_context_document_handle(handle) != Some(current)
+        || !runtime.frame_owner_can_access_content_document(handle)
+    {
+        return None;
+    }
+    runtime
+        .native_bridge_mut()
+        .wrap_handle(scope, host, current)
 }
 
 pub(super) fn frame_owner_content_window_getter_function<'s>(

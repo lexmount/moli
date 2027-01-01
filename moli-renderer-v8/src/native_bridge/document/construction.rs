@@ -117,13 +117,56 @@ enum DetachedDocumentReceiverKind {
     Xml,
 }
 
+enum ConstructionReceiver {
+    Live(*mut PageScriptHost, crate::document_runtime::DomHandle),
+    Detached(DetachedDocumentReceiverKind),
+    Invalid,
+}
+
+impl ConstructionReceiver {
+    fn resolve(scope: &mut v8::PinScope<'_, '_>, args: &v8::FunctionCallbackArguments<'_>) -> Self {
+        if let Ok((host, document)) = node_runtime_and_handle_from_args(scope, args) {
+            Self::Live(host, document)
+        } else if let Some(kind) = detached_receiver_after_live_miss(scope, args) {
+            Self::Detached(kind)
+        } else {
+            Self::Invalid
+        }
+    }
+
+    // Primitive DOMStrings cannot execute script. Conversions of objects
+    // and dictionary options may re-enter JS and change the receiver's realm.
+    fn after_string_conversion(
+        self,
+        scope: &mut v8::PinScope<'_, '_>,
+        args: &v8::FunctionCallbackArguments<'_>,
+        arity: i32,
+    ) -> Option<(*mut PageScriptHost, crate::document_runtime::DomHandle)> {
+        if let Self::Live(host, document) = self
+            && args.length() == arity
+            && (0..arity).all(|i| args.get(i).is_string())
+        {
+            Some((host, document))
+        } else {
+            node_runtime_and_handle_from_args(scope, args).ok()
+        }
+    }
+}
+
 fn detached_document_receiver_kind(
     scope: &mut v8::PinScope<'_, '_>,
     args: &v8::FunctionCallbackArguments<'_>,
 ) -> Option<DetachedDocumentReceiverKind> {
-    if node_runtime_and_handle_from_args(scope, args).is_ok() {
-        return None;
+    match ConstructionReceiver::resolve(scope, args) {
+        ConstructionReceiver::Detached(kind) => Some(kind),
+        _ => None,
     }
+}
+
+fn detached_receiver_after_live_miss(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: &v8::FunctionCallbackArguments<'_>,
+) -> Option<DetachedDocumentReceiverKind> {
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args_or_detached(scope, args)
     else {
         return None;

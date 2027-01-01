@@ -2,35 +2,128 @@ use super::*;
 use crate::forms::InputType;
 use crate::native::{CustomElementState, DomStringValue, SelectedFile};
 
+fn is_checked_radio(element: &Element) -> bool {
+    element.is_html_input() && element.input_type() == InputType::Radio && element.checked()
+}
+
 #[derive(Default)]
-pub(super) struct FormInsertionSnapshot {
-    parser_controls: Vec<DomHandle>,
+pub(super) struct TreeMutationSnapshot {
+    pub(super) may_have_id_bindings: bool,
+    pub(super) style_free: bool,
+    pub(super) check_candidates: bool,
+    pub(super) relink: super::owner_lifecycle::Relink,
+    internal_controls: Vec<DomHandle>,
     external_controls: Vec<DomHandle>,
-    checked_radios: Vec<(DomHandle, Option<DomHandle>)>,
-    selected_options: Vec<(DomHandle, Option<DomHandle>)>,
+    pub(super) checked_radios: Vec<(DomHandle, Option<DomHandle>)>,
+    pub(super) options: Vec<(DomHandle, Option<DomHandle>, bool)>,
+}
+
+impl TreeMutationSnapshot {
+    pub(super) fn from_parser_fragment(children: crate::native::ParsedFragmentChildren) -> Self {
+        // The literal grammar excludes form owners, inputs and options.
+        Self {
+            may_have_id_bindings: children.has_ids,
+            // Ordinary HTML grammar excludes meta, link and style elements.
+            style_free: !children.has_style,
+            ..Self::default()
+        }
+    }
 }
 
 impl DomHost {
-    // The HTML parser can associate a control with its form-element pointer
-    // even when that form is not an ancestor. That exception survives moves
-    // which keep the control and form in one subtree, but the reset-the-form-
-    // owner algorithm must discard it as soon as a mutation separates them.
-    pub(super) fn parser_form_owner_resets_for_removed_subtrees(
+    // Collect the pre-mutation facts in light-tree order. The splice does
+    // not change parser associations or run script. The same internal
+    // controls can therefore be checked against their new roots afterward.
+    pub(super) fn tree_mutation_snapshot(
         &self,
         roots: &[DomHandle],
-    ) -> Vec<DomHandle> {
-        let removed_forms = roots
-            .iter()
-            .flat_map(|root| {
-                self.collect_matching_elements(*root, true, |handle| {
-                    self.is_html_element_named(handle, "form")
-                })
-            })
-            .collect::<Vec<_>>();
-        self.external_parser_controls(roots, &removed_forms)
+        inserting: bool,
+        mut removal: Option<&mut document::SubtreeRemovalContext>,
+    ) -> TreeMutationSnapshot {
+        // The ordinary traversal below excludes shadow trees. Always keep
+        // the scope-aware scan when a shadow root might contribute IDs.
+        let mut snapshot = TreeMutationSnapshot {
+            may_have_id_bindings: self.has_shadow_roots(),
+            style_free: inserting && !self.has_shadow_roots(),
+            // A materialized named index may need to forget an earlier value
+            // even if the element no longer has an id or a name.
+            check_candidates: inserting
+                && (self.has_shadow_roots()
+                    || self.id_index.borrow().is_some()
+                    || self.name_index.borrow().is_some()),
+            ..Default::default()
+        };
+        let mut forms = Vec::new();
+        let moving = inserting && removal.is_some();
+        for root in self.dom.root_refs(roots) {
+            for node in std::iter::once(root).chain(root.descendants()) {
+                if moving {
+                    snapshot.relink.observe(node);
+                }
+                let Some(element) = node.data().as_element() else {
+                    continue;
+                };
+                // Unpublished parser elements carry neither attributes
+                // nor registrations and cannot already be shadow hosts.
+                let Some(handle) = node.existing_id() else {
+                    continue;
+                };
+                if let Some(context) = removal.as_deref_mut() {
+                    self.record_removal_context(context, handle, element);
+                }
+                if !snapshot.may_have_id_bindings && element.id().is_some() {
+                    snapshot.may_have_id_bindings = true;
+                }
+                if snapshot.style_free
+                    && (element.attribute("style").is_some()
+                        || element.is_inline_style_element()
+                        // Manifest invalidation matches mixed-case link
+                        // names even in XML documents.
+                        || element.local_name().eq_ignore_ascii_case("link")
+                        || element.local_name().eq_ignore_ascii_case("meta"))
+                {
+                    snapshot.style_free = false;
+                }
+                if element.is_html_element("form") {
+                    snapshot.check_candidates |= inserting && element.is_declarative_tool_form();
+                    forms.push(handle);
+                }
+                if element.parser_associated_form_owner().is_some() {
+                    snapshot.internal_controls.push(handle);
+                }
+                if inserting {
+                    // The post-splice walk also reports inserted meta elements
+                    // for refresh and policy processing, even with cold indexes.
+                    if !snapshot.check_candidates
+                        && (element.is_html_element("meta")
+                            || is_html_frame_owner_candidate(
+                                element.local_name(),
+                                element.namespace(),
+                            )
+                            || self.element_query_index.borrow().records_element(element))
+                    {
+                        snapshot.check_candidates = true;
+                    }
+                    if element.is_html_option() {
+                        snapshot.options.push((
+                            handle,
+                            self.option_nearest_ancestor_select(handle),
+                            element.selected(),
+                        ));
+                    } else if is_checked_radio(element) {
+                        snapshot
+                            .checked_radios
+                            .push((handle, self.form_control_owner(handle)));
+                    }
+                }
+            }
+        }
+        snapshot.external_controls = self.external_controls_for_removed_forms(roots, &forms);
+        snapshot
     }
 
-    fn external_parser_controls(
+    // A parser-associated form can have controls outside the moved subtree.
+    fn external_controls_for_removed_forms(
         &self,
         roots: &[DomHandle],
         removed_forms: &[DomHandle],
@@ -59,15 +152,12 @@ impl DomHost {
 
     pub(super) fn reset_parser_form_owners_after_subtree_removal(
         &mut self,
-        removed_root: DomHandle,
-        controls_outside_removed_subtree: &[DomHandle],
+        snapshot: &TreeMutationSnapshot,
     ) {
-        let controls_in_removed_subtree =
-            self.parser_associated_form_controls_in_subtrees(&[removed_root]);
-        for &control in controls_outside_removed_subtree {
+        for &control in &snapshot.external_controls {
             self.clear_parser_associated_form_owner(control);
         }
-        for control in controls_in_removed_subtree {
+        for &control in &snapshot.internal_controls {
             let Some(owner) = self.parser_associated_form_owner(control) else {
                 continue;
             };
@@ -77,50 +167,17 @@ impl DomHost {
         }
     }
 
-    // No script runs during the splice. Membership and the order of controls
-    // within each inserted root are stable until we apply the owner changes.
-    pub(super) fn form_insertion_snapshot(&self, roots: &[DomHandle]) -> FormInsertionSnapshot {
-        let mut snapshot = FormInsertionSnapshot::default();
-        let mut forms = Vec::new();
-        for &root in roots {
-            for handle in self.dom.light_subtree_handles(root, true) {
-                let Some(element) = self.element(handle) else {
-                    continue;
-                };
-                if element.parser_associated_form_owner().is_some() {
-                    snapshot.parser_controls.push(handle);
-                }
-                if element.is_html_form() {
-                    forms.push(handle);
-                } else if element.is_html_option() && element.selected() {
-                    snapshot
-                        .selected_options
-                        .push((handle, self.option_nearest_ancestor_select(handle)));
-                } else if element.is_html_input()
-                    && element.input_type() == InputType::Radio
-                    && element.checked()
-                {
-                    snapshot
-                        .checked_radios
-                        .push((handle, self.form_control_owner(handle)));
-                }
-            }
-        }
-        snapshot.external_controls = self.external_parser_controls(roots, &forms);
-        snapshot
-    }
-
-    pub(super) fn finish_form_insertion(
+    pub(super) fn reset_parser_form_owners_after_subtree_insertion(
         &mut self,
         inserted_roots: &[DomHandle],
         had_implicit_removal: bool,
-        snapshot: FormInsertionSnapshot,
+        snapshot: &TreeMutationSnapshot,
     ) {
-        for control in snapshot.external_controls {
+        for &control in &snapshot.external_controls {
             self.clear_parser_associated_form_owner(control);
         }
 
-        for control in snapshot.parser_controls {
+        for &control in &snapshot.internal_controls {
             let Some(owner) = self.parser_associated_form_owner(control) else {
                 continue;
             };
@@ -135,8 +192,6 @@ impl DomHost {
                 self.clear_parser_associated_form_owner(control);
             }
         }
-        self.normalize_selected_options_after_owner_select_changes(&snapshot.selected_options);
-        self.normalize_checked_radio_groups_after_form_owner_changes(&snapshot.checked_radios);
     }
 
     pub(super) fn reset_parser_form_owner_for_form_attribute_mutation(
@@ -151,17 +206,6 @@ impl DomHost {
             return;
         }
         self.clear_parser_associated_form_owner(handle);
-    }
-
-    fn parser_associated_form_controls_in_subtrees(&self, roots: &[DomHandle]) -> Vec<DomHandle> {
-        roots
-            .iter()
-            .flat_map(|root| {
-                self.collect_matching_elements(*root, true, |handle| {
-                    self.parser_associated_form_owner(handle).is_some()
-                })
-            })
-            .collect()
     }
 
     fn parser_associated_form_owner(&self, handle: DomHandle) -> Option<DomHandle> {
@@ -930,13 +974,7 @@ impl DomHost {
     }
 
     fn is_checked_radio(&self, handle: DomHandle) -> bool {
-        self.node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| {
-                element.is_html_input()
-                    && element.input_type() == InputType::Radio
-                    && element.checked()
-            })
+        self.element(handle).is_some_and(is_checked_radio)
     }
 
     pub(super) fn checked_radio_form_owner_snapshot(
@@ -1255,7 +1293,19 @@ impl DomHost {
     }
 
     pub fn set_subtree_script_already_started(&mut self, root: DomHandle, already_started: bool) {
-        for script in self.script_handles_in_light_subtree(root) {
+        // Only changed scripts need mutable access. Keep the light-tree
+        // borrow separate from COW writes. Script-free fragments allocate
+        // no worklist and resolve their root just once.
+        let scripts: Vec<_> = self
+            .dom
+            .light_subtree_refs(root, true)
+            .filter_map(|node| {
+                let element = node.data().as_element()?;
+                (element.is_script_element() && element.script_already_started() != already_started)
+                    .then_some(node.id())
+            })
+            .collect();
+        for script in scripts {
             let _ = self.set_script_already_started(script, already_started);
         }
     }

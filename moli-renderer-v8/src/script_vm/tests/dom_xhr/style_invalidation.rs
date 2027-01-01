@@ -2437,6 +2437,43 @@ body:has(form:invalid) #outside { color: rgb(40, 50, 60) }
 }
 
 #[test]
+fn relative_validity_selectors_track_form_and_fieldset_through_wrappers() {
+    let mut vm = new_parsed_test_vm(
+        "https://nested-validity.test/",
+        r#"<!doctype html>
+<style>
+#forForm, #forGroup { color: rgb(10, 20, 30) }
+body:has(form:invalid) #forForm, body:has(fieldset:invalid) #forGroup { color: rgb(40, 50, 60) }
+</style>
+<div id="forForm"></div><div id="forGroup"></div>
+<form><fieldset><section><div id="target"></div></section></fieldset></form>"#,
+    );
+    let states = vm
+        .eval(
+            r#"(() => {
+  const target = document.getElementById('target');
+  const input = document.createElement('input');
+  input.required = true;
+  const colors = () => ['forForm', 'forGroup'].map(id =>
+    getComputedStyle(document.getElementById(id)).color === 'rgb(40, 50, 60)' ? 1 : 0
+  ).join('');
+  const states = [colors()];
+  target.appendChild(input);
+  states.push(colors());
+  input.value = 'x';
+  states.push(colors());
+  input.value = '';
+  states.push(colors());
+  input.remove();
+  states.push(colors());
+  return states.join('|');
+})()"#,
+        )
+        .unwrap();
+    assert_eq!(states, "00|11|00|11|00");
+}
+
+#[test]
 fn relative_adjacent_selector_detects_a_fragment_inserted_at_its_boundary() {
     let mut vm = new_parsed_test_vm(
         "https://relative-fragment-adjacency.test/",

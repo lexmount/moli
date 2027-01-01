@@ -15,6 +15,6 @@ pub use self::entries::{
 pub use self::entries::{normalized_header_name_or_throw, validated_header_name_or_throw};
 pub use self::init::headers_entries_from_init;
 pub use self::projection::{
-    build_headers_object, build_headers_object_with_state, get_header_prop,
-    initialize_headers_object,
+    build_headers_object, build_headers_object_with_state, build_immutable_response_headers,
+    get_header_prop, initialize_headers_object,
 };

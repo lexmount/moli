@@ -2,6 +2,7 @@ use super::devtools_session::DevToolsNetworkSessionState;
 use super::page_target_host::PageTargetHost;
 use crate::domains::audits_output_state::TargetAuditsSessionState;
 use moli_core::page::{RendererScreencastPaintSession, V8InspectorSessionState};
+use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum PerformanceTimeDomain {
@@ -440,6 +441,10 @@ pub(crate) struct TargetPageSessionState {
     pub(crate) page_file_chooser_opened_event_enabled: bool,
     pub(crate) bidi_file_dialog_subscription: Option<u64>,
     pub(crate) page_intercept_file_chooser_dialog_enabled: bool,
+    // The renderer holds weak references only. Allocate one token per
+    // subscriber on its first delivery, independent of the event count.
+    pub(crate) cdp_file_chooser_owner: OnceLock<Arc<()>>,
+    pub(crate) bidi_file_chooser_owner: OnceLock<Arc<()>>,
     pub(crate) page_screencast: PageScreencastSessionState,
 }
 
@@ -460,6 +465,8 @@ impl Default for TargetPageSessionState {
             page_file_chooser_opened_event_enabled: false,
             bidi_file_dialog_subscription: None,
             page_intercept_file_chooser_dialog_enabled: false,
+            cdp_file_chooser_owner: OnceLock::new(),
+            bidi_file_chooser_owner: OnceLock::new(),
             page_screencast: PageScreencastSessionState::default(),
         }
     }

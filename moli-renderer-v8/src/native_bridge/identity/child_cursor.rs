@@ -21,17 +21,20 @@ impl ChildCursor {
         }
     }
 
-    pub(super) fn iter<'a>(&self, dom: &'a NativeDom) -> impl Iterator<Item = DomHandle> + 'a {
-        let elements_only = self.elements_only;
-        dom.child_ids(self.root)
-            .filter(move |&node| !elements_only || dom.element(node).is_some())
+    pub(super) fn resume(&mut self, index: u32, node: Option<DomHandle>) {
+        self.position = node.map(|node| (index, node));
     }
 
     pub(super) fn len(&mut self, dom: &NativeDom) -> usize {
         if let Some(length) = self.length {
             return length as usize;
         }
-        let length = self.iter(dom).count();
+        let length = dom
+            .node_ref(self.root)
+            .into_iter()
+            .flat_map(|root| root.children())
+            .filter(|node| !self.elements_only || node.is_element())
+            .count();
         self.length = Some(length as u32);
         length
     }
@@ -50,22 +53,22 @@ impl ChildCursor {
         let distance = self.position.map_or(u32::MAX, |(at, _)| at.abs_diff(index));
         let (mut at, mut current, backwards) = match (self.length, self.position) {
             (Some(len), _) if len - 1 - index < distance.min(index) => {
-                (len - 1, dom.last_child(self.root), true)
+                (len - 1, dom.node_ref(self.root)?.last_child(), true)
             }
-            (_, Some((at, node))) if distance <= index => (at, Some(node), at > index),
-            _ => (0, dom.first_child(self.root), false),
+            (_, Some((at, node))) if distance <= index => (at, dom.node_ref(node), at > index),
+            _ => (0, dom.node_ref(self.root)?.first_child(), false),
         };
-        while let Some(handle) = current {
-            let node = dom.node(handle)?;
+        while let Some(node) = current {
             if !self.elements_only || node.is_element() {
                 if at == index {
+                    let handle = node.id();
                     self.position = Some((at, handle));
                     return Some(handle);
                 }
                 at = if backwards { at - 1 } else { at + 1 };
             }
             current = if backwards {
-                node.prev_sibling()
+                node.previous_sibling()
             } else {
                 node.next_sibling()
             };

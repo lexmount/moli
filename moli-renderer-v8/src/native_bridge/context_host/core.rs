@@ -202,12 +202,16 @@ impl PageScriptHost {
         self.window_identity.name()
     }
 
+    pub(in crate::native_bridge) fn captures_node_creation_stacks(&self) -> bool {
+        self.dom_agent_state.has_node_stack_trace_capture_interest()
+    }
+
     pub(crate) fn capture_node_creation_stack_trace(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         handle: DomHandle,
     ) {
-        if !self.dom_agent_state.has_node_stack_trace_capture_interest() {
+        if !self.captures_node_creation_stacks() {
             return;
         }
         let Some(document_id) = self.document_id_for_backend_node_identity_handle(handle) else {
@@ -259,9 +263,17 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         first_node_index: usize,
     ) {
-        let node_count = self.dom_host().dom().len();
-        for index in first_node_index..node_count {
-            self.capture_node_creation_stack_trace(scope, DomHandle::new(index));
+        if !self.captures_node_creation_stacks() {
+            return;
+        }
+        // Creation-stack capture forces eager numbering for new nodes.
+        // A preexisting lazy text can still surface in a nested callback.
+        let dom = self.dom_host().dom();
+        let created = dom
+            .created_in(first_node_index..dom.len())
+            .collect::<Vec<_>>();
+        for id in created {
+            self.capture_node_creation_stack_trace(scope, id);
         }
     }
 
@@ -272,6 +284,19 @@ impl PageScriptHost {
     ) {
         self.page_default_context = Some(v8::Weak::new(scope, context));
         context.set_slot(std::rc::Rc::new(crate::util::MainDefaultWindowContext));
+        crate::util::remember_window_slots(scope, context);
+    }
+
+    /// Compare against an already rooted context. A cleared weak handle
+    /// never matches; no second Local needs to be created for the check.
+    #[inline]
+    pub(in crate::native_bridge) fn is_page_default_context(
+        &self,
+        context: v8::Local<'_, v8::Context>,
+    ) -> bool {
+        self.page_default_context
+            .as_ref()
+            .is_some_and(|default| *default == context)
     }
 
     pub(crate) fn page_default_context<'s>(
@@ -473,6 +498,7 @@ impl PageScriptHost {
             #[cfg(test)]
             force_reused_isolated_proxy_bootstrap_failure: std::cell::Cell::new(false),
             child_browsing_context_document_handles: HashMap::new(),
+            traced_child_documents: HashMap::new(),
             document_domain_override: Rc::new(RefCell::new(None)),
             next_child_document_load_id: 0,
             next_child_classic_script_load_id: 0,
@@ -485,7 +511,7 @@ impl PageScriptHost {
             storage_bucket_store,
             stored_document_start_scripts: Vec::new(),
             stored_runtime_bindings: Vec::new(),
-            app_manifest_link_change_epoch: 0,
+            app_manifest_link_change_epoch: Default::default(),
             extra_http_headers: Default::default(),
             permission_overrides: Vec::new(),
             idle_override: None,
@@ -1542,47 +1568,6 @@ impl PageScriptHost {
         }
     }
 
-    pub(in crate::native_bridge) fn character_data_utf16_override(
-        &self,
-        handle: DomHandle,
-    ) -> Option<&[u16]> {
-        self.character_data_utf16_overrides
-            .get(&handle)
-            .map(|value| value.as_slice())
-    }
-
-    pub(crate) fn character_data_utf16_units(&self, handle: DomHandle) -> Option<Vec<u16>> {
-        self.character_data_utf16_override(handle)
-            .map(<[u16]>::to_vec)
-            .or_else(|| {
-                self.dom_host()
-                    .node(handle)
-                    .and_then(moli_dom::native::Node::data_value)
-                    .map(utf16_units)
-            })
-    }
-
-    pub(crate) fn text_content_utf16_units(&self, handle: DomHandle) -> Vec<u16> {
-        if let Some(units) = self.character_data_utf16_units(handle) {
-            return units;
-        }
-        let host = self.dom_host();
-        let mut units = Vec::new();
-        for child in host.light_subtree_handles(handle, false) {
-            let Some(node) = host.node(child) else {
-                continue;
-            };
-            if node.is_text() || node.is_cdata_section() {
-                if let Some(original) = self.character_data_utf16_override(child) {
-                    units.extend_from_slice(original);
-                } else if let Some(data) = node.data_value() {
-                    units.extend(data.encode_utf16());
-                }
-            }
-        }
-        units
-    }
-
     pub(crate) fn remember_unpaired_character_data(&mut self, handle: DomHandle, units: Vec<u16>) {
         self.character_data_utf16_overrides
             .insert(handle, U16String::from_vec(units));
@@ -2293,23 +2278,31 @@ impl PageScriptHost {
         &self,
         handle: DomHandle,
     ) -> CustomElementRegistryAssociation {
-        if let Some(association) = self.inherited_custom_element_registry_association(handle) {
-            return association;
-        }
-        let Some(document_handle) = self.dom_host().owner_document_handle(handle) else {
+        let dom = self.dom_host();
+        let Some(node) = dom.dom().node_ref(handle) else {
             return CustomElementRegistryAssociation::Null;
         };
-        if let Some(child_handle) =
-            self.child_browsing_context_host_for_document_handle(document_handle)
-        {
-            return CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::Child(
-                child_handle,
-            ));
+        let mut current = Some(node);
+        while let Some(candidate) = current {
+            if candidate.id() != handle
+                && let Some(association) = self.custom_element_registry_association(candidate.id())
+            {
+                return association;
+            }
+            if dom
+                .shadow_root_uses_null_custom_element_registry(candidate.id())
+                .unwrap_or(false)
+            {
+                return CustomElementRegistryAssociation::Null;
+            }
+            current = candidate
+                .parent()
+                .or_else(|| dom.dom().node_ref(dom.shadow_root_host(candidate.id())?));
         }
-        if document_handle == self.dom_host().document_handle() {
-            return CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::Global);
-        }
-        CustomElementRegistryAssociation::Null
+        node.node_document()
+            .map_or(CustomElementRegistryAssociation::Null, |document| {
+                self.default_custom_element_registry_association_for_document(document.id())
+            })
     }
 
     fn normalize_explicit_custom_element_registry_association(
@@ -2354,33 +2347,6 @@ impl PageScriptHost {
             return CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::Global);
         }
         CustomElementRegistryAssociation::Null
-    }
-
-    fn inherited_custom_element_registry_association(
-        &self,
-        handle: DomHandle,
-    ) -> Option<CustomElementRegistryAssociation> {
-        let mut current = Some(handle);
-        while let Some(candidate) = current {
-            if candidate != handle
-                && let Some(association) = self.custom_element_registry_association(candidate)
-            {
-                return Some(association);
-            }
-            if self
-                .dom_host()
-                .shadow_root_uses_null_custom_element_registry(candidate)
-                .unwrap_or(false)
-            {
-                return Some(CustomElementRegistryAssociation::Null);
-            }
-            current = self
-                .dom_host()
-                .node(candidate)
-                .and_then(|node| node.parent_node())
-                .or_else(|| self.dom_host().shadow_root_host(candidate));
-        }
-        None
     }
 
     pub(crate) fn custom_element_registry_value_for_handle<'s>(

@@ -101,5 +101,18 @@ pub(crate) fn window_opener_value<'s>(
             .and_then(context_host_ptr_from_context_slot)?;
         (!unsafe { &*host }.browsing_context_is_closed()).then_some(opener)
     })();
+    // Reopening a named Page can update its stored opener from a different
+    // world. Return the caller's Window view without changing that stored
+    // association or reviving a closed browsing context.
+    let accessing = scope.get_current_context();
+    let opener = opener.and_then(|target| {
+        let origin = target.get_creation_context(scope)?;
+        if crate::native_bridge::isolated_window_world_for_context(origin)
+            == crate::native_bridge::isolated_window_world_for_context(accessing)
+        {
+            return Some(target);
+        }
+        super::super::shared_event_targets::window_target_in_realm(scope, target, accessing)
+    });
     Some(opener.map(Into::into).unwrap_or(null))
 }

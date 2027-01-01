@@ -502,31 +502,24 @@ impl PageVm {
             return;
         }
 
-        let target_backend_node_id = self.renderer_backend_node_id_for_live_handle(target);
-        let Some(parent) = parent else {
-            if !new_visible && let Some(target_backend_node_id) = target_backend_node_id {
-                self.dom_agent_state
-                    .remove_frontend_bindings_for_backend_node_ids(
-                        inspector_session_id,
-                        document_id,
-                        [target_backend_node_id],
-                    );
-            }
-            return;
+        let target_backend_node_id = if new_visible {
+            None
+        } else {
+            self.existing_mutation_backend_id(target)
         };
-        let Some(parent_backend_node_id) = self.renderer_backend_node_id_for_live_handle(parent)
-        else {
-            return;
-        };
-        let Some(parent_node_id) = self
-            .dom_agent_state
-            .published_frontend_node_id_for_backend_node_id(
-                inspector_session_id,
-                document_id,
-                parent_backend_node_id,
-            )
-        else {
-            if !new_visible && let Some(target_backend_node_id) = target_backend_node_id {
+        let published_parent = parent.and_then(|parent| {
+            let backend = self.existing_mutation_backend_id(parent)?;
+            let frontend = self
+                .dom_agent_state
+                .published_frontend_node_id_for_backend_node_id(
+                    inspector_session_id,
+                    document_id,
+                    backend,
+                )?;
+            Some((parent, backend, frontend))
+        });
+        let Some((parent, parent_backend_node_id, parent_node_id)) = published_parent else {
+            if let Some(target_backend_node_id) = target_backend_node_id {
                 self.dom_agent_state
                     .remove_frontend_bindings_for_backend_node_ids(
                         inspector_session_id,
@@ -666,8 +659,7 @@ impl PageVm {
         mutation: &DevToolsDomChildListMutationFact,
         events: &mut Vec<RendererDomMutationEvent>,
     ) -> bool {
-        let Some(parent_backend_node_id) =
-            self.renderer_backend_node_id_for_live_handle(mutation.target)
+        let Some(parent_backend_node_id) = self.existing_mutation_backend_id(mutation.target)
         else {
             return false;
         };
@@ -732,7 +724,7 @@ impl PageVm {
                 let backend_node_ids = removed_subtree
                     .handles
                     .iter()
-                    .filter_map(|handle| self.renderer_backend_node_id_for_live_handle(*handle))
+                    .filter_map(|handle| self.existing_mutation_backend_id(*handle))
                     .collect::<Vec<_>>();
                 self.dom_agent_state
                     .remove_frontend_bindings_for_backend_node_ids(
@@ -776,7 +768,7 @@ impl PageVm {
             let backend_node_ids = removed_subtree
                 .handles
                 .iter()
-                .filter_map(|handle| self.renderer_backend_node_id_for_live_handle(*handle))
+                .filter_map(|handle| self.existing_mutation_backend_id(*handle))
                 .collect::<Vec<_>>();
             self.dom_agent_state
                 .remove_frontend_bindings_for_backend_node_ids(
@@ -880,7 +872,7 @@ impl PageVm {
             let backend_node_ids = removed_subtree
                 .handles
                 .iter()
-                .filter_map(|handle| self.renderer_backend_node_id_for_live_handle(*handle))
+                .filter_map(|handle| self.existing_mutation_backend_id(*handle))
                 .collect::<Vec<_>>();
             self.dom_agent_state
                 .remove_frontend_bindings_for_backend_node_ids(
@@ -920,13 +912,26 @@ impl PageVm {
         true
     }
 
+    // A mutation can affect a disconnected node that no inspector has
+    // seen. Probing a binding must never export a new backend handle.
+    // Existing backend records participate in the native roots. Actual
+    // insertions still assign IDs when their snapshots are published.
+    fn existing_mutation_backend_id(
+        &self,
+        handle: crate::dom::native::NativeNodeId,
+    ) -> Option<u32> {
+        let document_id = self.vm().document_id_for_live_node_handle(handle)?;
+        self.dom_agent_state
+            .existing_backend_node_id_for_node(document_id, handle)
+    }
+
     fn published_frontend_node_id_for_handle(
-        &mut self,
+        &self,
         inspector_session_id: Option<&str>,
         document_id: Option<crate::frame_owner_model::DocumentId>,
         handle: crate::dom::native::NativeNodeId,
     ) -> Option<u32> {
-        let backend_node_id = self.renderer_backend_node_id_for_live_handle(handle)?;
+        let backend_node_id = self.existing_mutation_backend_id(handle)?;
         self.dom_agent_state
             .published_frontend_node_id_for_backend_node_id(
                 inspector_session_id,
@@ -939,6 +944,65 @@ impl PageVm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projecting_unpublished_mutations_does_not_root_detached_nodes() {
+        let mut page = super::super::tests::test_page_vm();
+        page.document_node_snapshot_for_document(Some("session"), -1, false)
+            .expect("publish document");
+        page.vm_mut()
+            .eval(
+                r#"
+            globalThis.detached = document.createElement("section");
+            detached.innerHTML = "<article>before</article>";
+            detached.setAttribute("data-stage", "new");
+            detached.firstChild.firstChild.data = " ";
+            detached.firstChild.firstChild.data = "after";
+            detached.appendChild(document.createElement("b"));
+            detached.lastChild.remove();
+        "#,
+            )
+            .unwrap();
+        let facts = page
+            .vm_mut()
+            .document_runtime
+            .take_pending_devtools_dom_mutations();
+        let targets = facts
+            .iter()
+            .map(|fact| match fact {
+                DevToolsDomMutationFact::Attribute { target, .. }
+                | DevToolsDomMutationFact::CharacterData { target, .. } => *target,
+                DevToolsDomMutationFact::ChildList(change) => change.target,
+            })
+            .collect::<HashSet<_>>();
+        assert!(!targets.is_empty());
+        assert!(
+            targets
+                .iter()
+                .all(|&h| page.existing_mutation_backend_id(h).is_none())
+        );
+        assert!(
+            page.project_dom_mutation_facts_for_session(Some("session"), &facts)
+                .is_empty()
+        );
+        assert!(
+            targets
+                .iter()
+                .all(|&h| page.existing_mutation_backend_id(h).is_none())
+        );
+
+        // Explicit publication must continue to export stable identities.
+        page.vm_mut()
+            .eval("document.body.appendChild(detached);")
+            .unwrap();
+        page.document_node_snapshot_for_document(Some("session"), -1, false)
+            .expect("publish inserted subtree");
+        assert!(
+            targets
+                .iter()
+                .any(|&h| page.existing_mutation_backend_id(h).is_some())
+        );
+    }
 
     #[test]
     fn missing_previous_sibling_binding_resynchronizes_children_without_zero_ids() {

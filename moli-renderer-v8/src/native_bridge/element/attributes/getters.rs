@@ -1,11 +1,12 @@
-use crate::dom::native::{Element, Node};
+use crate::dom::native::{Attribute, Element, Node};
 use crate::util::v8_string;
 use crate::webidl;
 
 use super::super::super::{
     document,
     node::{
-        node_runtime_and_handle_from_args_or_detached, require_element_method_receiver,
+        node_runtime_and_handle_from_args_or_detached,
+        node_runtime_and_handle_from_object_or_detached, require_element_method_receiver,
         throw_incompatible_method_receiver,
     },
 };
@@ -51,11 +52,51 @@ fn parse_attribute_lookup<'s, T: webidl::WebIdlArguments<'s>>(
     Some((runtime, handle, parsed))
 }
 
+// A primitive string cannot reenter JS during conversion. Keep brand checks
+// before coercion on the general path, where script can also move the receiver.
+// The outer Option signals whether the direct read handled this call, even
+// when the attribute itself is missing.
+fn read_string_attribute<'s, R>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    read: impl FnOnce(&v8::PinScope<'s, '_>, Option<&Attribute>) -> R,
+) -> Option<R> {
+    if !args.get(0).is_string() {
+        return None;
+    }
+    let receiver = args.this();
+    let (runtime, handle) =
+        node_runtime_and_handle_from_object_or_detached(scope, receiver).ok()?;
+    if document::detached_native_handle_for_runtime(scope, runtime, receiver).is_some() {
+        return None;
+    }
+    let AttributeNameArgs { name } =
+        webidl::try_parse_args::<AttributeNameArgs>(scope, args).ok()?;
+    let host = unsafe { &*runtime };
+    host.with_receiver(scope, receiver, handle, |node, scope, _| {
+        let element = node.value().as_element()?;
+        // Only ASCII uppercase requires the owner document's HTML folding
+        // rules. Both lookups preserve qualified names and attribute order.
+        let attribute = if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            host.dom_host()
+                .dom()
+                .find_attribute_by_qualified_name(handle, &name)
+        } else {
+            element.find_attribute_by_qualified_name(&name)
+        };
+        Some(read(scope, attribute))
+    })?
+}
+
 pub(in crate::native_bridge) fn node_has_attribute_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if let Some(present) = read_string_attribute(scope, &args, |_, attr| attr.is_some()) {
+        rv.set_bool(present);
+        return;
+    }
     let Some((runtime_ptr, handle)) = element_method_receiver(scope, &args, "hasAttribute") else {
         rv.set_bool(false);
         return;
@@ -153,6 +194,16 @@ pub(in crate::native_bridge) fn node_get_attribute_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if let Some(value) = read_string_attribute(scope, &args, |scope, attr| {
+        attr.and_then(|attr| v8_string(scope, attr.value()))
+    }) {
+        if let Some(value) = value {
+            rv.set(value.into());
+        } else {
+            rv.set_null();
+        }
+        return;
+    }
     let Some((runtime_ptr, handle)) = element_method_receiver(scope, &args, "getAttribute") else {
         rv.set_null();
         return;

@@ -113,13 +113,7 @@ impl DomHost {
 }
 
 fn parse_tag_name_ns_query(query: &str) -> Option<(Option<&str>, &str)> {
-    let (namespace, local_name) = query.split_once('\u{0}')?;
-    let namespace = if namespace == "*" {
-        Some("*")
-    } else if namespace.is_empty() {
-        None
-    } else {
-        Some(namespace)
-    };
-    Some((namespace, local_name))
+    let (length, names) = query.split_once(':')?;
+    let (namespace, local_name) = names.split_at_checked(length.parse().ok()?)?;
+    Some(((!namespace.is_empty()).then_some(namespace), local_name))
 }

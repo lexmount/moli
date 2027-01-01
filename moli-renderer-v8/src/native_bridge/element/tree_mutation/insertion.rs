@@ -98,6 +98,7 @@ pub(super) fn insert_adjacent_html_fragment_handle(
                 runtime_ptr,
                 target,
                 node,
+                None,
             ),
         InsertAdjacentPosition::AfterEnd => {
             let Some(parent) = unsafe { &*runtime_ptr }

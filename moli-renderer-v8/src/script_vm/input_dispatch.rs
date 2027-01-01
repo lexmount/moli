@@ -3019,12 +3019,17 @@ impl ScriptVm {
     ) -> Result<bool> {
         let result = self.with_default_context_scope(|scope, runtime_ptr| {
             let runtime = unsafe { &mut *runtime_ptr };
-            let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
+            let Some(element) = runtime
+                .dom_host()
+                .node(handle)
+                .and_then(Node::as_element)
+                .filter(|element| {
+                    element.is_html_input() && element.input_type() == InputType::File
+                })
+            else {
+                runtime.finish_file_chooser(handle);
                 return Ok(false);
             };
-            if !element.is_html_input() || element.input_type() != InputType::File {
-                return Ok(false);
-            }
             let multiple =
                 element.has_attribute("multiple") || element.has_attribute("webkitdirectory");
             if (append || files.len() > 1) && !multiple {
@@ -3038,6 +3043,9 @@ impl ScriptVm {
             };
             selected_files.extend(files);
             let changed = runtime.set_input_files(handle, selected_files.clone());
+            // Both the object-ID and backend-ID commands resolve here. A
+            // change/cancel listener can open a new chooser for the same input.
+            runtime.finish_file_chooser(handle);
             if let Some(input) = node_wrapper_from_handle(scope, handle) {
                 let _ = cache_input_files_from_selected_files(scope, input, &selected_files);
             }

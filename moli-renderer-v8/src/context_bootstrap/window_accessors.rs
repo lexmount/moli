@@ -24,7 +24,8 @@ pub(super) use child_context::{
 };
 pub(super) use document::{WINDOW_DOCUMENT_SLOT, window_document_getter_template};
 pub(crate) use document::{
-    bind_current_child_window_document, retain_window_document_in_retired_realm,
+    bind_current_child_window_document, rebind_initial_window_document,
+    retain_window_document_in_retired_realm,
 };
 pub(super) use helpers::{observable_window_scroll_axis, realtime_scroll_root};
 pub(super) use helpers::{

@@ -116,7 +116,10 @@ pub(in crate::native_bridge) fn build_node_iterator_wrapper<'s>(
         .new_instance(scope)
         .expect("failed to instantiate NodeIterator wrapper");
     let filter = filter.map(|filter| TraversalFilter::new(scope, runtime_ptr, wrapper, filter));
-    let id = bridge.register_node_iterator(root, what_to_show, filter);
+    let weak = v8::Weak::new(scope, wrapper);
+    let owner = bridge.identity.bind_positions(scope, wrapper, weak);
+    owner.update([root]);
+    let id = bridge.register_node_iterator(root, what_to_show, filter, owner);
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
         wrapper.set_internal_field(
@@ -149,7 +152,10 @@ pub(in crate::native_bridge) fn build_tree_walker_wrapper<'s>(
         .new_instance(scope)
         .expect("failed to instantiate TreeWalker wrapper");
     let filter = filter.map(|filter| TraversalFilter::new(scope, runtime_ptr, wrapper, filter));
-    let id = bridge.register_tree_walker(root, what_to_show, filter);
+    let weak = v8::Weak::new(scope, wrapper);
+    let owner = bridge.identity.bind_positions(scope, wrapper, weak);
+    owner.update([root]);
+    let id = bridge.register_tree_walker(root, what_to_show, filter, owner);
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
         wrapper.set_internal_field(

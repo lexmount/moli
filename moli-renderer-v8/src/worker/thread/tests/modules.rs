@@ -1947,17 +1947,9 @@ async fn spawn_classic_worker_dynamic_import_referrer_policy_server()
 #[tokio::test]
 async fn worker_dynamic_import_root_joins_inflight_fetch() {
     ensure_v8();
-    let (base_url, request_paths_rx, server) =
-        spawn_worker_dynamic_import_duplicate_root_server_with_response(
-            "HTTP/1.1 200 OK",
-            r#"export const value = "joined-root";"#,
-        )
-        .await;
-    let loader =
-        ResourceRequestClient::new(&FetchConfig::default()).expect("worker dynamic join loader");
-    let mut handle = spawn_test_worker_with_options(
-        WorkerSpawnOptions::new(
-            r#"
+    let mut server = source_phase::ModuleSourceServer::start().await;
+    let mut handle = server.worker(
+        r#"
         const events = [];
         const first = import("./dynamic.js").then((ns) => events.push("first:" + ns.value));
         const second = import("./dynamic.js").then((ns) => events.push("second:" + ns.value));
@@ -1969,11 +1961,18 @@ async fn worker_dynamic_import_root_joins_inflight_fetch() {
           close();
         });
         "#
-            .into(),
-            format!("{base_url}/worker/main.js"),
-        )
-        .with_request_client(loader),
+        .into(),
+        WorkerScriptKind::Classic,
     );
+    server
+        .respond_to_joined_imports(
+            &handle,
+            "/worker/dynamic.js",
+            "200 OK",
+            "application/javascript",
+            r#"export const value = "joined-root";"#,
+        )
+        .await;
 
     let msg = timeout(TIMEOUT, handle.recv())
         .await
@@ -1983,14 +1982,8 @@ async fn worker_dynamic_import_root_joins_inflight_fetch() {
         expect_post_json(msg),
         r#""first:joined-root|second:joined-root""#
     );
-    let request_paths = request_paths_rx
-        .await
-        .expect("worker dynamic join server should report paths");
-    assert_eq!(request_paths, ["/worker/dynamic.js"]);
     handle.terminate_and_join();
-    server
-        .await
-        .expect("worker dynamic join server should finish");
+    server.assert_no_more_requests();
 }
 
 #[tokio::test]
@@ -2038,17 +2031,9 @@ async fn worker_dynamic_import_root_join_waits_for_descendant_graph() {
 #[tokio::test]
 async fn worker_dynamic_import_root_failure_fans_out_to_joined_import() {
     ensure_v8();
-    let (base_url, request_paths_rx, server) =
-        spawn_worker_dynamic_import_duplicate_root_server_with_response(
-            "HTTP/1.1 500 Internal Server Error",
-            "server-error",
-        )
-        .await;
-    let loader =
-        ResourceRequestClient::new(&FetchConfig::default()).expect("worker dynamic failure loader");
-    let mut handle = spawn_test_worker_with_options(
-        WorkerSpawnOptions::new(
-            r#"
+    let mut server = source_phase::ModuleSourceServer::start().await;
+    let mut handle = server.worker(
+        r#"
         const events = [];
         const first = import("./dynamic.js").then(
           () => events.push("first:resolved"),
@@ -2063,87 +2048,26 @@ async fn worker_dynamic_import_root_failure_fans_out_to_joined_import() {
           close();
         });
         "#
-            .into(),
-            format!("{base_url}/worker/main.js"),
-        )
-        .with_request_client(loader),
+        .into(),
+        WorkerScriptKind::Classic,
     );
+    server
+        .respond_to_joined_imports(
+            &handle,
+            "/worker/dynamic.js",
+            "500 Internal Server Error",
+            "application/javascript",
+            "server-error",
+        )
+        .await;
 
     let msg = timeout(TIMEOUT, handle.recv())
         .await
         .expect("timed out waiting for worker dynamic root failure result")
         .expect("channel closed");
     assert_eq!(expect_post_json(msg), r#""first:true|second:true""#);
-    let request_paths = request_paths_rx
-        .await
-        .expect("worker dynamic failure server should report paths");
-    assert_eq!(request_paths, ["/worker/dynamic.js"]);
     handle.terminate_and_join();
-    server
-        .await
-        .expect("worker dynamic failure server should finish");
-}
-
-async fn spawn_worker_dynamic_import_duplicate_root_server_with_response(
-    status_line: &'static str,
-    body: &'static str,
-) -> (String, oneshot::Receiver<Vec<String>>, JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind worker dynamic duplicate root server");
-    let addr = listener
-        .local_addr()
-        .expect("worker dynamic duplicate root server addr");
-    let (paths_tx, paths_rx) = oneshot::channel();
-    let server = tokio::spawn(async move {
-        let mut request_paths = Vec::new();
-        let (mut stream, _) = listener
-            .accept()
-            .await
-            .expect("accept first worker dynamic root request");
-        let request = read_http_request_head(&mut stream)
-            .await
-            .expect("read first worker dynamic root request");
-        let path = request
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .expect("first worker dynamic root request path")
-            .to_owned();
-        request_paths.push(path);
-        let response = format!(
-            "{status_line}\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        stream
-            .write_all(response.as_bytes())
-            .await
-            .expect("write first worker dynamic root response");
-
-        let duplicate_deadline = tokio::time::Instant::now() + Duration::from_millis(250);
-        tokio::select! {
-            accept = listener.accept() => {
-                let (mut duplicate_stream, _) =
-                    accept.expect("accept duplicate worker dynamic root request");
-                let duplicate_request = read_http_request_head(&mut duplicate_stream)
-                    .await
-                    .expect("read duplicate worker dynamic root request");
-                let duplicate_path = duplicate_request
-                    .lines()
-                    .next()
-                    .and_then(|line| line.split_whitespace().nth(1))
-                    .expect("duplicate worker dynamic root request path")
-                    .to_owned();
-                request_paths.push(duplicate_path);
-                let _ = duplicate_stream.write_all(response.as_bytes()).await;
-            }
-            _ = tokio::time::sleep_until(duplicate_deadline) => {
-            }
-        }
-        let _ = paths_tx.send(request_paths);
-    });
-    (format!("http://{addr}"), paths_rx, server)
+    server.assert_no_more_requests();
 }
 
 async fn spawn_worker_dynamic_import_duplicate_root_with_dependency_server()

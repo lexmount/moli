@@ -44,6 +44,7 @@ use crate::context_bootstrap::{
     simple_object_event_set_handler,
 };
 use crate::network::loads::{ResourceLoadDisposition, ResourceLoadKind, ResourceLoadLease};
+pub(in crate::worker) use crate::network_host::request_body_text;
 use crate::network_host::{
     BLOCKED_BY_CLIENT_ERROR_TEXT, PreparedXhrSendBody, XHR_ABORTED_SLOT,
     XHR_ACTIVE_INTERNAL_ID_SLOT, XHR_ASYNC_SLOT, XHR_METHOD_SLOT, XHR_OPEN_GENERATION_SLOT,

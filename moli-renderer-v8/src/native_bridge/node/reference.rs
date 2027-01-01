@@ -74,12 +74,53 @@ impl<'s> NativeNodeReference<'s> {
         })
     }
 
+    pub fn receiver(
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        method: &str,
+    ) -> Option<Self> {
+        let node = Self::from_object(scope, object);
+        Self::require_receiver(scope, node, method)
+    }
+
+    /// Web IDL has already checked the brand. Split Attr from tree nodes
+    /// before opening a native borrow. Attribute access may call into V8.
+    pub(super) fn read<R>(
+        scope: &mut v8::PinScope<'s, '_>,
+        instance: WebApiInstance<'s>,
+        method: &str,
+        attribute: impl FnOnce(&mut v8::PinScope<'s, '_>, AttrReference<'s>) -> R,
+        tree: impl FnOnce(&PageScriptHost, &v8::PinScope<'s, '_>, moli_dom::native::NodeRef<'_>) -> R,
+    ) -> Option<R> {
+        if instance.ty().name() == web_api_interfaces::Attr::NAME {
+            if let Some(attr) = AttrReference::from_instance(scope, instance) {
+                return Some(attribute(scope, attr));
+            }
+        } else if let Ok((_, value)) =
+            PageScriptHost::read_node_target(scope, instance.target(), |host, scope, node, _| {
+                tree(host, scope, node)
+            })
+        {
+            return value;
+        }
+        throw_incompatible_method_receiver(scope, "Node", method);
+        None
+    }
+
     pub(super) fn resolved_receiver(
         scope: &mut v8::PinScope<'s, '_>,
         instance: WebApiInstance<'s>,
         method: &str,
     ) -> Option<Self> {
         let node = Self::from_instance(scope, instance);
+        Self::require_receiver(scope, node, method)
+    }
+
+    fn require_receiver(
+        scope: &mut v8::PinScope<'s, '_>,
+        node: Option<Self>,
+        method: &str,
+    ) -> Option<Self> {
         if node.is_none() {
             throw_incompatible_method_receiver(scope, "Node", method);
         }

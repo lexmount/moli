@@ -51,7 +51,17 @@ pub(crate) fn wrapped_handle_value_for_receiver<'s>(
     handle: DomHandle,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let receiver = v8::Local::new(scope, receiver);
-    let context = receiver.get_creation_context(scope)?;
+    let mut context = receiver.get_creation_context(scope)?;
+    // For an adopted facade, resolve relatives in the same native world
+    // as its children. The generic cross-Page bridge uses the main world.
+    if crate::dom_parser::ForeignNodeKey::exists(scope)
+        && crate::util::context_host_ptr_from_context_slot(context) != Some(runtime_ptr)
+        && crate::web_api_interfaces::Node::is_instance(scope, receiver)
+    {
+        context =
+            crate::native_bridge::node::node_collection_context(scope, runtime_ptr, receiver)?
+                .owner;
+    }
     if context == scope.get_current_context() {
         return wrapped_handle_value(scope, runtime_ptr, handle);
     }
@@ -70,6 +80,12 @@ pub(crate) fn wrapped_handle_value<'s>(
             .native_bridge_mut()
             .wrap_handle(scope, runtime_ptr, handle)?
     };
+    // Both a direct foreign alias and the owner document's association
+    // are installed through the same key. Until it exists there is no
+    // detached owner to resolve and no second ID or wrapper lookup.
+    if !crate::dom_parser::ForeignNodeKey::exists(scope) {
+        return Some(live.into());
+    }
     if let Some(foreign) = get_private_object(scope, live, DOM_PARSER_FOREIGN_NODE_SLOT) {
         return Some(foreign.into());
     }

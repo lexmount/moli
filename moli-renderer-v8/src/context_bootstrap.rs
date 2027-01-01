@@ -533,8 +533,7 @@ pub(crate) use self::performance_runtime::{
 };
 use self::range_live::{
     update_live_ranges_for_character_data_edit, update_live_ranges_for_character_data_reset,
-    update_live_ranges_for_child_insertion, update_live_ranges_for_child_removal,
-    update_live_ranges_for_detached_character_data_edit,
+    update_live_ranges_for_child_removal, update_live_ranges_for_detached_character_data_edit,
     update_live_ranges_for_detached_character_data_reset,
     update_live_ranges_for_detached_child_insertion, update_live_ranges_for_detached_text_split,
     update_live_ranges_for_text_split,
@@ -1201,15 +1200,6 @@ pub(crate) fn live_ranges_detached_character_data_reset<'s>(
     );
 }
 
-pub(crate) fn live_ranges_child_insertion(
-    scope: &mut v8::PinScope<'_, '_>,
-    parent: super::document_runtime::DomHandle,
-    index: u32,
-    inserted_child: super::document_runtime::DomHandle,
-) {
-    update_live_ranges_for_child_insertion(scope, parent, index, inserted_child);
-}
-
 pub(crate) fn live_ranges_child_removal(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
@@ -1258,7 +1248,8 @@ pub(crate) fn live_ranges_detached_text_split<'s>(
 }
 
 pub(crate) use self::window_accessors::{
-    bind_current_child_window_document, retain_window_document_in_retired_realm,
+    bind_current_child_window_document, rebind_initial_window_document,
+    retain_window_document_in_retired_realm,
 };
 
 pub(crate) use session_history::{

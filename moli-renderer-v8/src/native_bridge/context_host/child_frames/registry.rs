@@ -180,6 +180,10 @@ impl PageScriptHost {
         self.detach_child_contexts_for_retired_document(document_handle);
         self.cancel_child_document_script_work_for_owner(handle, retired_owner);
         self.retire_child_frame_realm_materialization_request(handle, retired_owner);
+        self.disconnect_child_document(document_handle);
+    }
+
+    fn disconnect_child_document(&mut self, document_handle: DomHandle) {
         self.note_style_subtree_context_change(document_handle);
         self.dom_host_mut()
             .mark_subtree_disconnected_preserving_owner_document(document_handle);
@@ -194,6 +198,11 @@ impl PageScriptHost {
             .latest_layout
             .embedded
             .remove(&document_handle);
+        // Only after resource cancellation and style teardown may static
+        // document metadata be traced like a windowless document's.
+        if let Some(state) = self.traced_child_documents.get_mut(&document_handle) {
+            *state = super::super::TracedChildDocument::Retired;
+        }
     }
 
     fn remove_child_browsing_context_current_document_storage(
@@ -213,16 +222,7 @@ impl PageScriptHost {
         self.cancel_pending_text_track_loads_for_document(document_handle);
         self.detach_child_contexts_for_retired_document(document_handle);
         self.cancel_child_classic_document_script_work(handle);
-        self.note_style_subtree_context_change(document_handle);
-        self.dom_host_mut()
-            .mark_subtree_disconnected_preserving_owner_document(document_handle);
-        self.style_engine
-            .retire_document_style_world(document_handle);
-        self.document_layout_state
-            .borrow_mut()
-            .latest_layout
-            .embedded
-            .remove(&document_handle);
+        self.disconnect_child_document(document_handle);
         Some(document_handle)
     }
 

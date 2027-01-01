@@ -49,11 +49,11 @@ pub(crate) use self::async_fetch::{
 };
 pub(crate) use self::beacon::{navigator_send_beacon_callback, send_link_audit_ping};
 pub(super) use self::bindings::install_window_network_bindings;
-pub(crate) use self::body::append_default_body_content_type;
 pub(in crate::network_host) use self::body::{
     PreparedBodyInit, PreparedBodySource, body_init, body_stream_object,
     readable_body_stream_unusable,
 };
+pub(crate) use self::body::{append_default_body_content_type, request_body_text};
 pub(crate) use self::body_source::consume_response_body_into_sink;
 #[cfg(test)]
 pub(crate) use self::body_source::pending_network_body_source_buffered_len_for_test;
@@ -160,7 +160,7 @@ pub(crate) use self::response::{
     build_fetch_response_object_from_body_source_with_metadata,
     build_fetch_response_object_from_stream_with_metadata, build_filtered_cached_response_object,
     build_navigation_preload_response_object_from_stream_with_metadata,
-    cors_preflight_request_headers, filter_cors_exposed_response_headers,
+    cors_preflight_request_headers, cors_response_head, filter_cors_exposed_response_headers,
     is_cors_policy_failure_message, materialize_response_object_body_with_chunk_sink,
     materialize_response_object_head,
     materialize_response_object_head_for_service_worker_respond_with,

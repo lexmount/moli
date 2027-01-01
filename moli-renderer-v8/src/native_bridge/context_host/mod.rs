@@ -1,6 +1,8 @@
 use super::{bridge::NativeDomBridge, history_queue::HistoryQueueState};
 use crate::SharedWebStorageStore;
+mod detached;
 mod session_history;
+mod text;
 use crate::{
     network::context::DocumentResourceLoaderRegistry,
     {
@@ -38,9 +40,7 @@ use crate::{
             RunningSubresourceFetchState, ScriptErrorConstructorKind,
             StreamingSubresourceFetchState,
         },
-        util::{
-            string_from_utf16_units_lossy, utf16_units, utf16_units_contain_unpaired_surrogate,
-        },
+        util::{string_from_utf16_units_lossy, utf16_units_contain_unpaired_surrogate},
     },
 };
 #[cfg(test)]
@@ -306,10 +306,11 @@ use window_execution_context::{
 #[cfg(test)]
 pub(crate) use window_world::install_isolated_window_world_for_context;
 pub(crate) use window_world::{
-    IsolatedWindowWorld, IsolatedWindowWorldId, PrebootstrappedIsolatedWindowContext,
-    PrebootstrappedWindowContexts, WindowEventAccess, install_isolated_window_world_definition,
-    isolated_window_world_for_context, remember_isolated_window_context,
-    window_context_in_wrapper_world, window_event_access, window_in_wrapper_world,
+    DetachedPageWindowProxy, IsolatedWindowWorld, IsolatedWindowWorldId,
+    PrebootstrappedIsolatedWindowContext, PrebootstrappedWindowContexts, WindowEventAccess,
+    install_isolated_window_world_definition, isolated_window_world_for_context,
+    remember_isolated_window_context, window_context_in_wrapper_world, window_event_access,
+    window_in_wrapper_world,
 };
 use workers::WorkerConnectionState;
 pub(crate) use workers::WorkerOwnerScope;
@@ -934,6 +935,12 @@ impl PendingImageLoadEvent {
 pub(crate) type PageScriptHostTaskCapabilities =
     crate::page_task_queue::RendererPageJsContextTaskSenders;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TracedChildDocument {
+    Active,
+    Retired,
+}
+
 /// Native DOM and Web API host shared by the Window realms of a page's
 /// document execution instance.
 ///
@@ -1015,6 +1022,9 @@ pub(crate) struct PageScriptHost {
     #[cfg(test)]
     force_reused_isolated_proxy_bootstrap_failure: std::cell::Cell<bool>,
     child_browsing_context_document_handles: HashMap<DomHandle, DomHandle>,
+    // Eligibility only. A retained child can still refer to its document
+    // after the frame navigates or is removed from the browsing context map.
+    traced_child_documents: HashMap<DomHandle, TracedChildDocument>,
     document_domain_override: Rc<RefCell<Option<String>>>,
     next_child_document_load_id: u64,
     next_child_classic_script_load_id: u64,
@@ -1027,7 +1037,7 @@ pub(crate) struct PageScriptHost {
     storage_bucket_store: Option<SharedStorageBucketStore>,
     stored_document_start_scripts: Vec<crate::DocumentStartScript>,
     stored_runtime_bindings: Vec<crate::protocol_types::RuntimeBindingRegistration>,
-    app_manifest_link_change_epoch: u64,
+    app_manifest_link_change_epoch: OnceCell<Cell<u64>>,
     extra_http_headers: moli_fetch::RequestHeaders,
     permission_overrides: Vec<crate::protocol_types::PermissionOverrideRegistration>,
     idle_override: Option<crate::protocol_types::EmulatedIdleOverride>,
@@ -1466,12 +1476,20 @@ impl PageScriptHost {
         &self.animation_service
     }
 
-    pub(crate) fn advance_app_manifest_link_change_epoch(&mut self) {
-        self.app_manifest_link_change_epoch = self.app_manifest_link_change_epoch.wrapping_add(1);
+    pub(crate) fn advance_app_manifest_link_change_epoch_if(&self, changed: impl FnOnce() -> bool) {
+        // The first lookup reads the live DOM. Only an identity already
+        // issued to a load or cache needs to observe transient changes.
+        if let Some(epoch) = self.app_manifest_link_change_epoch.get()
+            && changed()
+        {
+            epoch.set(epoch.get().wrapping_add(1));
+        }
     }
 
     pub(crate) fn app_manifest_link_change_epoch(&self) -> u64 {
         self.app_manifest_link_change_epoch
+            .get_or_init(Cell::default)
+            .get()
     }
 
     pub(crate) fn document_host_is_published(&self) -> bool {
@@ -1531,6 +1549,7 @@ impl PageScriptHost {
             return;
         }
         self.page_context_resources_closed = true;
+        self.release_oilpan_graph();
         #[cfg(all(
             feature = "media-ext",
             any(target_os = "linux", target_os = "macos"),

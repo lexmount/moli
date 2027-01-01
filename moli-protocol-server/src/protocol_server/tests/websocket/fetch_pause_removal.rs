@@ -92,6 +92,15 @@ async fn verify_response_pause_removal(body: PausedBody) {
     )
     .await;
     assert_eq!(enabled.last().unwrap()["result"], json!({}));
+    let page_enabled = send_cdp_command(
+        &mut driver,
+        5,
+        "Page.enable",
+        Some(&target.session_id),
+        json!({}),
+    )
+    .await;
+    assert_eq!(page_enabled.last().unwrap()["result"], json!({}));
     let (mut interceptor, handler) = attach_fetch_handler(
         &endpoint,
         &target.target_id,
@@ -255,13 +264,18 @@ async fn verify_response_pause_removal(body: PausedBody) {
 
     let mut replied = false;
     let mut finished = false;
+    // Network.loadingFinished can precede the parser consuming the tail.
+    // A cancelled navigation has no successful document to wait for.
+    let mut parsed = matches!(body, PausedBody::StreamTaken);
     let observed = recv_until_match(&mut driver, |message| {
         replied |= message["id"] == 6;
         finished |= matches!(
             message["method"].as_str(),
             Some("Network.loadingFinished" | "Network.loadingFailed")
         ) && message["params"]["requestId"] == *network_id;
-        replied && finished
+        parsed |= message["method"] == "Page.domContentEventFired"
+            && message["sessionId"] == target.session_id;
+        replied && finished && parsed
     })
     .await;
     let reply = observed.iter().find(|message| message["id"] == 6).unwrap();

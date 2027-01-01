@@ -379,24 +379,37 @@ fn structured_header_string_value(value: &str) -> String {
 }
 
 fn format_brand_list(brands: &[BrowserBrandVersion]) -> Option<String> {
-    (!brands.is_empty()).then(|| {
-        brands
-            .iter()
-            .map(|entry| {
-                format!(
-                    "{};v={}",
-                    quoted_structured_header_string(&entry.brand),
-                    quoted_structured_header_string(&entry.version)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    })
+    if brands.is_empty() {
+        return None;
+    }
+    // Write the structured field into a single buffer. Each pair needs
+    // four quotes, ";v=" and, except for the first, a separator.
+    let capacity: usize = brands
+        .iter()
+        .map(|entry| entry.brand.len() + entry.version.len() + 9)
+        .sum();
+    let mut output = String::with_capacity(capacity - 2);
+    for entry in brands {
+        if !output.is_empty() {
+            output.push_str(", ");
+        }
+        append_quoted(&mut output, &entry.brand);
+        output.push_str(";v=");
+        append_quoted(&mut output, &entry.version);
+    }
+    Some(output)
 }
 
-fn quoted_structured_header_string(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
+fn append_quoted(out: &mut String, value: &str) {
+    out.push('"');
+    let mut start = 0;
+    for (index, _) in value.match_indices(['"', '\\']) {
+        out.push_str(&value[start..index]);
+        out.push('\\');
+        start = index;
+    }
+    out.push_str(&value[start..]);
+    out.push('"');
 }
 
 fn preferred_brand_version(brands: &[BrowserBrandVersion]) -> Option<String> {
@@ -413,6 +426,25 @@ fn preferred_brand_version(brands: &[BrowserBrandVersion]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structured_brand_pairs_escape_each_component() {
+        assert_eq!(format_brand_list(&[]), None);
+        let entries = [
+            BrowserBrandVersion {
+                brand: r#"a"中\b"#.into(),
+                version: r#"\1""#.into(),
+            },
+            BrowserBrandVersion {
+                brand: String::new(),
+                version: r#"\\""#.into(),
+            },
+        ];
+        assert_eq!(
+            format_brand_list(&entries).as_deref(),
+            Some(r#""a\"中\\b";v="\\1\"", "";v="\\\\\"""#)
+        );
+    }
 
     #[test]
     fn default_identity_keeps_network_and_js_brand_order_together() {

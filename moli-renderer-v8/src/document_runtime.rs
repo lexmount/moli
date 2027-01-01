@@ -1188,9 +1188,13 @@ impl DocumentRuntime {
         &mut self,
         parent: DomHandle,
         child: DomHandle,
+        roots: Option<&moli_dom::native::FragmentInsertionRoots>,
     ) -> DomMutationEffects {
         let _guard = self.enter_structural_mutation();
-        self.dom_host.append_child_effects(parent, child)
+        match roots {
+            Some(roots) => self.dom_host.append_fragment_effects(parent, child, roots),
+            None => self.dom_host.append_child_effects(parent, child),
+        }
     }
 
     #[track_caller]
@@ -1269,7 +1273,7 @@ impl DocumentRuntime {
         child: DomHandle,
     ) -> DomMutationEffects {
         self.assert_active_parser_document_incarnation();
-        self.append_child_effects_in_structural_scope(parent, child)
+        self.append_child_effects_in_structural_scope(parent, child, None)
     }
 
     #[track_caller]
@@ -1780,7 +1784,7 @@ mod tests {
             .document_body_handle()
             .expect("body handle");
         let child = runtime.dom_host_mut().create_element("div");
-        let effects = runtime.append_child_effects_in_structural_scope(body, child);
+        let effects = runtime.append_child_effects_in_structural_scope(body, child, None);
         assert!(effects.did_change());
         assert!(!runtime.is_structural_mutation_active());
     }

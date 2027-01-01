@@ -2,7 +2,6 @@ use std::sync::{Arc, LazyLock};
 
 use super::svg::SvgDomState;
 use super::{Attribute, CustomElementState, ElementControlState, Prefix};
-use crate::forms::{InputType, InputValueSanitizationContext};
 use crate::native::NativeNodeId;
 
 static EMPTY_CONTROL_STATE: LazyLock<ElementControlState> =
@@ -218,48 +217,17 @@ impl ElementRareData {
         self.release_empty_payload();
     }
 
-    pub(super) fn sync_control_state_from_attribute(
-        &mut self,
-        namespace: &str,
-        local_name: &str,
-        input_type: InputType,
-        input_context: InputValueSanitizationContext<'_>,
-        attribute_name: &str,
-        attribute_value: Option<&str>,
-    ) {
-        if let Some(control_state) = self
-            .payload
-            .as_deref_mut()
-            .and_then(|payload| payload.control_state.as_mut())
-        {
-            Arc::make_mut(control_state).sync_from_attribute_parts(
-                namespace,
-                local_name,
-                input_type,
-                input_context,
-                attribute_name,
-                attribute_value,
-            );
-            return;
-        }
-
+    pub(super) fn needs_attribute_sync(&self, name: &str, present: bool) -> bool {
         // A nonce has an observable distinction between null and the empty
         // string. Other attribute-backed control state belongs to element
         // kinds whose state is materialized during construction. Setting or
         // removing an unrelated attribute must leave an ordinary element
         // allocation-free.
-        if attribute_name != "nonce" || attribute_value.is_none() {
-            return;
-        }
-
-        self.control_state_mut().sync_from_attribute_parts(
-            namespace,
-            local_name,
-            input_type,
-            input_context,
-            attribute_name,
-            attribute_value,
-        );
+        (present && name == "nonce")
+            || self
+                .payload
+                .as_deref()
+                .is_some_and(|data| data.control_state.is_some())
     }
 
     #[cfg(test)]

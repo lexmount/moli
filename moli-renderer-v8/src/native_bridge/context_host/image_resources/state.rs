@@ -941,6 +941,26 @@ impl ImageResourceStore {
         }
     }
 
+    /// A loaded image can be the last reference to decoded pixels. Retire
+    /// the whole batch before pruning the per-request weak index once.
+    pub(in crate::native_bridge::context_host) fn retire_nodes(
+        &mut self,
+        dead: &moli_dom::native::oilpan::RetiredNodes,
+    ) {
+        let before = self.slots.len();
+        self.slots.retain(|handle, _| !dead.contains(*handle));
+        if self.slots.len() != before {
+            self.prune_dead_ready_requests();
+        }
+        self.bindings
+            .get_mut()
+            .retain(|handle, _| !dead.contains(*handle));
+        self.removed_bindings.get_mut().retain(|_, handles| {
+            handles.retain(|handle| !dead.contains(*handle));
+            !handles.is_empty()
+        });
+    }
+
     pub(super) fn retire_document(&mut self, document: DomHandle) -> usize {
         self.removed_bindings.get_mut().remove(&document);
         let before = self.slots.len();

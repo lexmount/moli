@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -78,11 +79,17 @@ enum V8ExecutionWatchdogRegistrationState {
 struct V8ExecutionWatchdogRegistration {
     kind: V8ExecutionWatchdogKind,
     isolate: v8::IsolateHandle,
+    expiry_started: AtomicBool,
     state: Mutex<V8ExecutionWatchdogRegistrationState>,
 }
 
 impl V8ExecutionWatchdogRegistration {
     fn has_timed_out(&self) -> bool {
+        // Every native entry polls the current dispatch. Only an expiry
+        // attempt needs to synchronize with delivery and disarm below.
+        if !self.expiry_started.load(Ordering::Acquire) {
+            return false;
+        }
         matches!(
             *self.state.lock(),
             V8ExecutionWatchdogRegistrationState::TimedOut { .. }
@@ -99,6 +106,9 @@ impl V8ExecutionWatchdogRegistration {
         // concurrent disarm therefore either wins before this call and makes
         // it unreachable, or observes TimedOut only after termination has
         // already been delivered and can safely cancel it.
+        // Publish before requesting termination. A poll that observes this
+        // bit waits for the outcome under the lock, including after disarm.
+        self.expiry_started.store(true, Ordering::Release);
         let target_was_live = self.isolate.terminate_execution();
         if matches!(*state, V8ExecutionWatchdogRegistrationState::Armed) {
             tracing::warn!(
@@ -287,6 +297,7 @@ impl V8ExecutionWatchdog {
         let registration = Arc::new(V8ExecutionWatchdogRegistration {
             kind,
             isolate,
+            expiry_started: AtomicBool::new(false),
             state: Mutex::new(V8ExecutionWatchdogRegistrationState::Armed),
         });
         Self {
@@ -375,10 +386,6 @@ impl V8ExecutionWatchdog {
             .get_slot::<CallbackDispatchWatchdogs>()
             .cloned()
             .unwrap_or_else(|| {
-                moli_v8_util::js::install_isolate_termination_check(
-                    scope,
-                    Self::callback_dispatch_has_timed_out,
-                );
                 let slot = CallbackDispatchWatchdogs::default();
                 scope.set_slot(slot.clone());
                 slot
@@ -389,7 +396,11 @@ impl V8ExecutionWatchdog {
             cleanup: Vec::new(),
         });
         let pop = PopCallbackDispatchWatchdog(slot);
-        let result = dispatch(scope);
+        let result = moli_v8_util::js::with_isolate_termination_check(
+            scope,
+            Self::callback_dispatch_has_timed_out,
+            dispatch,
+        );
         let mut stack = pop.0.borrow_mut();
         let budget = stack.last_mut().expect("dispatch owns its budget");
         (result, std::mem::take(&mut budget.cleanup))
@@ -572,7 +583,9 @@ mod tests {
             Duration::from_secs(30),
         );
         let registration = watchdog.registration.as_ref().unwrap().clone();
+        assert!(!registration.has_timed_out());
         registration.expire_if_armed();
+        assert!(registration.has_timed_out());
         isolate.cancel_terminate_execution();
         assert!(
             evaluate_script(
@@ -584,6 +597,7 @@ mod tests {
         assert_eq!(watchdog.disarm(), V8ExecutionWatchdogOutcome::TimedOut);
         // Even a retry already removed from the service queue is now stale.
         registration.expire_if_armed();
+        assert!(!registration.has_timed_out());
         assert_eq!(
             evaluate_script(&mut isolate, "6 * 7").as_deref(),
             Some("42")

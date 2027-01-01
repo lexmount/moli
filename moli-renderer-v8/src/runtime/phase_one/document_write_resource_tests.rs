@@ -1936,6 +1936,11 @@ globalThis.__documentWriteEvents.push('inline-after');
             );
             let first_pending =
                 start_standalone_document_write_page(html, document_url).await;
+            let preloads = first_pending
+                .runtime
+                .state
+                .buffered_document_preloads
+                .document_script_preload_store();
             let first_target = first_pending
                 .runtime
                 .page_vm
@@ -1997,15 +2002,31 @@ globalThis.__documentWriteEvents.push('inline-after');
                 .await
                 .expect("two-script document.write server should finish");
             assert_eq!(first_requests, 1, "the first blocking script loads once");
+            assert_eq!(second_requests, 1, "the second blocking script loads once");
+            // A redundant scan can enqueue requests that outlive the server.
+            // Check scheduling itself, regardless of when the network replies.
             assert!(
-                second_requests >= 1,
-                "the second blocking script must perform or join a real fetch"
+                preloads.is_empty(),
+                "both script sources were already claimed by document.write"
             );
             let network_output = page_vm.vm_mut().take_network_output();
             let mut report = crate::types::ScriptExecutionReport::default();
             report.extend_network_output(network_output);
             let network_records = report.take_subresource_network_records();
-            assert_eq!(network_records.len(), 2);
+            assert_eq!(
+                network_records.len(),
+                2,
+                "requests served ({first_requests}, {second_requests}), records: {:?}",
+                network_records
+                    .iter()
+                    .map(|record| (
+                        record.url().path(),
+                        record.request_handle(),
+                        record.resource_type(),
+                        matches!(record.outcome(), SubresourceNetworkOutcome::Success { .. }),
+                    ))
+                    .collect::<Vec<_>>()
+            );
             assert_eq!(network_records[0].url(), &first_url);
             assert_eq!(network_records[1].url(), &second_url);
             assert!(matches!(

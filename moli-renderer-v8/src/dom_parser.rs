@@ -18,6 +18,53 @@ use super::{
 };
 
 pub(crate) const DOM_PARSER_FOREIGN_NODE_SLOT: &str = "__moliDomParserForeignNode";
+
+// The isolate shares a key, but only an individual paired wrapper needs
+// foreign identity resolution. V8 owns the object-to-object edges.
+pub(crate) struct ForeignNodeKey(v8::Global<v8::Private>);
+
+impl ForeignNodeKey {
+    pub(crate) fn set(
+        scope: &mut v8::PinScope<'_, '_>,
+        wrapper: v8::Local<'_, v8::Object>,
+        foreign: v8::Local<'_, v8::Value>,
+    ) {
+        let key = if let Some(key) = scope.get_slot::<Self>() {
+            v8::Local::new(scope, &key.0)
+        } else {
+            if foreign.is_undefined() {
+                return;
+            }
+            let Some(key) = crate::util::private_key(scope, DOM_PARSER_FOREIGN_NODE_SLOT) else {
+                return;
+            };
+            let cached = Self(v8::Global::new(scope, key));
+            scope.set_slot(cached);
+            key
+        };
+        let _ = wrapper.set_private(scope, key, foreign);
+    }
+
+    // Call only on native wrappers in the primary document. Inert
+    // documents can require a facade through the owner document alone.
+    #[inline]
+    pub(crate) fn is_paired(
+        scope: &v8::PinScope<'_, '_>,
+        wrapper: v8::Local<'_, v8::Object>,
+    ) -> bool {
+        let Some(key) = scope.get_slot::<Self>() else {
+            return false;
+        };
+        let key = v8::Local::new(scope, &key.0);
+        wrapper
+            .get_private(scope, key)
+            .is_none_or(|value| !value.is_undefined())
+    }
+
+    pub(crate) fn exists(scope: &v8::PinScope<'_, '_>) -> bool {
+        scope.get_slot::<Self>().is_some()
+    }
+}
 use moli_webapi::dom_parser_values::{DOM_PARSER_CONSTRUCTION_REALM_SLOT, DomParserSupportedType};
 const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
 const PARSER_ERROR_STYLE: &str = "display: block; white-space: pre; border: 2px solid #c77; padding: 0 1em 0 1em; margin: 1em; background-color: #fdd; color: black";

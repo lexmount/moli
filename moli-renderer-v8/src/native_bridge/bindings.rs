@@ -1,5 +1,10 @@
 use crate::web_api_interfaces;
-use std::{cell::OnceCell, collections::HashMap, ffi::c_void, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::HashMap,
+    ffi::c_void,
+    rc::Rc,
+};
 
 use moli_webapi_declare::WebApiObjectTemplate;
 
@@ -88,7 +93,9 @@ impl std::ops::DerefMut for NativeBridgeBindings {
 // Node templates install native callbacks only. Pages in one isolate can
 // share them, while prototypes and instances stay in their own contexts.
 struct NodeWrapperTemplates {
-    entries: HashMap<&'static str, NodeWrapperTemplate>,
+    by_name: HashMap<&'static str, usize>,
+    entries: Box<[NodeWrapperTemplate]>,
+    inline_hints: [Cell<Option<(&'static str, usize)>>; 8],
 }
 
 impl NodeWrapperTemplates {
@@ -96,25 +103,59 @@ impl NodeWrapperTemplates {
         if let Some(templates) = scope.get_slot::<Rc<Self>>() {
             return templates.clone();
         }
-        let entries = node_bridge_descriptors()
+        let entries: Box<[_]> = node_bridge_descriptors()
             .iter()
-            .map(|descriptor| {
-                (
-                    descriptor.interface.name(),
-                    NodeWrapperTemplate {
-                        descriptor,
-                        factory: OnceCell::new(),
-                    },
-                )
+            .enumerate()
+            .map(|(index, descriptor)| NodeWrapperTemplate {
+                index,
+                descriptor,
+                factory: OnceCell::new(),
             })
             .collect();
-        let templates = Rc::new(Self { entries });
+        let by_name = entries
+            .iter()
+            .map(|entry| (entry.descriptor.interface.name(), entry.index))
+            .collect();
+        let templates = Rc::new(Self {
+            by_name,
+            entries,
+            inline_hints: [const { Cell::new(None) }; 8],
+        });
         scope.set_slot(templates.clone());
         templates
     }
+
+    fn get(&self, name: &str) -> Option<&NodeWrapperTemplate> {
+        Some(&self.entries[*self.by_name.get(name)?])
+    }
+
+    /// Nested elements often alternate between a few interfaces.
+    /// Only store successful template choices, never a realm or instance.
+    #[inline]
+    fn inline(&self, name: &'static str) -> Option<&NodeWrapperTemplate> {
+        use crate::context_bootstrap::bridge_descriptor::InstanceCleanup;
+        // Length just selects a bucket. Only the exact same static string
+        // hits. Other names and equal strings at different addresses take
+        // the ordinary lookup and eligibility checks below.
+        let hint = &self.inline_hints[name.len() % self.inline_hints.len()];
+        if let Some((cached, index)) = hint.get()
+            && std::ptr::eq(cached, name)
+        {
+            return Some(&self.entries[index]);
+        }
+        let entry = self.get(name)?;
+        if entry.has_interceptors()
+            || !matches!(entry.descriptor.instance_cleanup, InstanceCleanup::None)
+        {
+            return None;
+        }
+        hint.set(Some((name, entry.index)));
+        Some(entry)
+    }
 }
 
-struct NodeWrapperTemplate {
+pub(super) struct NodeWrapperTemplate {
+    index: usize,
     descriptor: &'static BridgeDescriptor,
     factory: OnceCell<NodeFactory>,
 }
@@ -132,7 +173,7 @@ pub(crate) fn prepare_node_instance_template<'s>(
     name: &str,
 ) {
     let templates = NodeWrapperTemplates::for_isolate(scope);
-    if let Some(slot) = templates.entries.get(name) {
+    if let Some(slot) = templates.get(name) {
         let template = constructor.instance_template(scope);
         assert!(template.set_internal_field_count(2));
         install_node_wrapper_template(scope, template, slot.descriptor);
@@ -140,6 +181,15 @@ pub(crate) fn prepare_node_instance_template<'s>(
 }
 
 impl NodeWrapperTemplate {
+    // Interceptors use the intrinsic template too, but their wrappers
+    // still need the full factory instead of cloning a plain instance.
+    fn has_interceptors(&self) -> bool {
+        matches!(
+            self.descriptor.interface.name(),
+            "HTMLDocument" | "HTMLFormElement" | "HTMLSelectElement"
+        )
+    }
+
     fn factory(&self, scope: &mut v8::PinScope<'_, '_>) -> &NodeFactory {
         self.factory.get_or_init(|| {
             v8::scope!(let scope, scope);
@@ -156,15 +206,27 @@ impl NodeWrapperTemplate {
         })
     }
 
+    fn allocate<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+        self.try_allocate(scope)
+            .expect("native node wrapper should initialize")
+    }
+
+    fn try_allocate<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> anyhow::Result<v8::Local<'s, v8::Object>> {
+        let factory = self.factory(scope);
+        factory.interface.ensure_ready(scope)?;
+        factory.objects.new_instance(scope).map_err(Into::into)
+    }
+
     fn instantiate<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         reflector_id: Option<ReflectorId>,
     ) -> anyhow::Result<v8::Local<'s, v8::Object>> {
         let prototype_name = self.descriptor.interface.name();
-        let factory = self.factory(scope);
-        factory.interface.ensure_ready(scope)?;
-        let wrapper = factory.objects.new_instance(scope)?;
+        let wrapper = self.try_allocate(scope)?;
         if let Some(id) = reflector_id {
             set_reflector_id(scope, wrapper, id);
         }
@@ -189,11 +251,7 @@ pub(super) fn new_detached_node_object<'s>(
     interface: &'static str,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let templates = NodeWrapperTemplates::for_isolate(scope);
-    templates
-        .entries
-        .get(interface)?
-        .instantiate(scope, None)
-        .ok()
+    templates.get(interface)?.instantiate(scope, None).ok()
 }
 
 // The owning host is already installed in every live V8 context. Only
@@ -209,7 +267,24 @@ fn set_reflector_id(
     );
 }
 
+unsafe extern "C" {
+    fn moli_clone_node_wrapper(
+        isolate: v8::UnsafeRawIsolatePtr,
+        boilerplate: &v8::Object,
+    ) -> v8::SealedLocal<v8::Object>;
+}
+
+// The realm owns its unbound objects through V8 context slots. Rust keeps
+// a graph ID, readiness bits and a weak realm identity. Retiring a realm does
+// not leave its prototype chain rooted by the bridge.
+struct ReadyNodeInterfaces {
+    graph: u64,
+    realm: v8::Weak<v8::Context>,
+    entries: Box<[Cell<bool>]>,
+}
+
 pub(crate) struct NativeBridgeTemplates {
+    ready_nodes: OnceCell<ReadyNodeInterfaces>,
     isolate_ptr: v8::UnsafeRawIsolatePtr,
     window_global_template: v8::Global<v8::ObjectTemplate>,
     cross_origin_window_global_template: v8::Global<v8::ObjectTemplate>,
@@ -251,32 +326,105 @@ fn prototype_name_for_handle(host_ptr: *mut PageScriptHost, handle: &BridgeHandl
         BridgeHandle::ClassList(_, _) => "DOMTokenList",
         BridgeHandle::Dataset(_) => "DOMStringMap",
         BridgeHandle::Style(_) | BridgeHandle::ComputedStyle(_, _) => "CSSStyleProperties",
-        BridgeHandle::Node(node_handle) => {
-            use crate::dom::native::NodeData;
+        BridgeHandle::Node(id) => {
             let runtime = unsafe { &*host_ptr };
-            let dom = runtime.dom_host();
-            let Some(node) = dom.node(*node_handle) else {
-                return "Node";
-            };
-            match node.data() {
-                NodeData::Document(document) => document.interface_name(),
-                NodeData::DocumentFragment(_) if dom.is_shadow_root(*node_handle) => "ShadowRoot",
-                NodeData::Element(element)
-                    if crate::custom_elements::is_valid_custom_element_name(
-                        element.local_name(),
-                    ) && runtime
-                        .custom_elements_for_node_handle(*node_handle)
-                        .is_some_and(|store| store.is_failed_construction_handle(*node_handle)) =>
-                {
-                    "HTMLUnknownElement"
-                }
-                _ => node.wrapper_prototype_name(),
-            }
+            runtime
+                .dom_host()
+                .node(*id)
+                .map(|node| node_prototype_name(runtime, node))
+                .unwrap_or("Node")
         }
     }
 }
 
+fn node_prototype_name(host: &PageScriptHost, node: &crate::dom::native::Node) -> &'static str {
+    match node.data() {
+        crate::dom::native::NodeData::Document(document) => document.interface_name(),
+        _ if node.is_document_fragment() && host.dom_host().is_shadow_root(node.id()) => {
+            "ShadowRoot"
+        }
+        _ if node
+            .local_name()
+            .is_some_and(crate::custom_elements::is_valid_custom_element_name)
+            && host
+                .custom_elements_for_node_handle(node.id())
+                .is_some_and(|store| store.is_failed_construction_handle(node.id())) =>
+        {
+            "HTMLUnknownElement"
+        }
+        _ => node.wrapper_prototype_name(),
+    }
+}
+
 impl NativeBridgeTemplates {
+    pub(super) fn allocate_primary_node<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'_, v8::Context>,
+        template: &NodeWrapperTemplate,
+        graph: u64,
+        marker: impl FnOnce(&mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Symbol>,
+    ) -> v8::Local<'s, v8::Object> {
+        debug_assert_eq!(scope.get_current_context(), context);
+        let ready = self.ready_nodes.get_or_init(|| ReadyNodeInterfaces {
+            graph,
+            realm: v8::Weak::new(scope, context),
+            entries: vec![Cell::new(false); node_bridge_descriptors().len()].into_boxed_slice(),
+        });
+        // Clone the immutable type and the private graph marker together.
+        // The marker selects a graph, never a node. The source stays unbound
+        // and every clone gets a new traced edge before publication.
+        let allocate = |scope: &mut v8::PinScope<'s, '_>| {
+            let object = template.allocate(scope);
+            assert!(object.set_internal_field(1, marker(scope).into()));
+            object
+        };
+        if ready.graph != graph || ready.realm != context {
+            return allocate(scope);
+        }
+        let initialized = &ready.entries[template.index];
+        let slot = moli_v8_util::context_slots::node_wrapper_template(template.index);
+        let boilerplate = if initialized.get() {
+            let object = context
+                .get_embedder_data(scope, slot)
+                .expect("initialized Node template");
+            v8::Local::<v8::Object>::try_from(object).expect("Node template is an object")
+        } else {
+            // Never expose the source to script or bind it to a native record.
+            let object = allocate(scope);
+            context.set_embedder_data(slot, object.into());
+            initialized.set(true);
+            object
+        };
+        // SAFETY: The caller verified this host and the active main realm.
+        // The source and clone are rooted in the current handle scope.
+        // Only plain interface templates with no instance cleanup reach
+        // here. Each clone receives its own native binding after return.
+        unsafe { scope.unseal(moli_clone_node_wrapper(self.isolate_ptr, &boilerplate)) }
+    }
+
+    /// Resolve the template during the native borrow. Only ordinary
+    /// interface instances can be published directly after allocation.
+    /// Documents, interceptors and instance cleanup use the full factory.
+    pub(super) fn inline_node_template(
+        &self,
+        host: &PageScriptHost,
+        node: crate::dom::native::NodeRef<'_>,
+    ) -> Option<&NodeWrapperTemplate> {
+        use crate::dom::native::NodeData;
+        let prototype = match node.data() {
+            NodeData::Document(_) => return None,
+            NodeData::Text(_) => "Text",
+            // Fresh parser elements with no handle have never run custom
+            // construction. Other kinds keep document and registry checks.
+            NodeData::Element(element) if node.existing_id().is_none() => {
+                element.wrapper_prototype_name()
+            }
+            _ => node_prototype_name(host, node.value()),
+        };
+        self.node_wrapper_templates.inline(prototype)
+    }
+
     pub(crate) fn build_peer_in_scope(&self, scope: &mut v8::PinScope<'_, '_>) -> Self {
         let window_template = v8::Local::new(scope, &self.window_global_template);
         let cross_origin_template =
@@ -308,6 +456,7 @@ impl NativeBridgeTemplates {
             document::build_named_node_map_wrapper_template(scope);
 
         Self {
+            ready_nodes: OnceCell::new(),
             isolate_ptr,
             window_global_template: v8::Global::new(scope, window_global_template),
             cross_origin_window_global_template: v8::Global::new(
@@ -357,7 +506,6 @@ impl NativeBridgeTemplates {
             WrapperKind::Node => {
                 let template = self
                     .node_wrapper_templates
-                    .entries
                     .get(prototype_name)
                     .unwrap_or_else(|| {
                         panic!("missing native wrapper template for `{prototype_name}`")
@@ -497,11 +645,13 @@ impl NativeBridgeTemplates {
         open_object_template(&mut self.isolate_ptr, &self.collection_wrapper_template)
     }
 
-    pub(super) fn static_handle_node_list_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        open_object_template(
-            &mut self.isolate_ptr,
-            &self.static_handle_node_list_wrapper_template,
-        )
+    pub(super) fn new_static_node_list<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> v8::Local<'s, v8::Object> {
+        v8::Local::new(scope, &self.static_handle_node_list_wrapper_template)
+            .new_instance(scope)
+            .expect("static NodeList template must produce an API wrapper")
     }
 
     pub(super) fn live_collection_wrapper_template(&mut self) -> &v8::ObjectTemplate {
@@ -566,9 +716,33 @@ mod tests {
         assert!(
             templates
                 .entries
-                .values()
+                .iter()
                 .all(|slot| slot.factory.get().is_none())
         );
+        // Span and head share a bucket with body (instance cleanup)
+        // and form (interceptors), both excluded from inline allocation.
+        // Replacements must preserve both identity and eligibility.
+        for name in [
+            "HTMLElement",
+            "HTMLElement",
+            "Text",
+            "HTMLSpanElement",
+            "HTMLHeadElement",
+            "HTMLSpanElement",
+            "HTMLElement",
+        ] {
+            let template = templates.inline(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(std::ptr::eq(template, templates.get(name).unwrap()));
+            for excluded in [
+                "HTMLBodyElement",
+                "HTMLFormElement",
+                "HTMLSelectElement",
+                "HTMLDocument",
+                "Unknown",
+            ] {
+                assert!(templates.inline(excluded).is_none(), "{excluded}");
+            }
+        }
         for _ in 0..2 {
             let context = v8::Context::new(scope, Default::default());
             let scope = &mut v8::ContextScope::new(scope, context);
@@ -576,7 +750,7 @@ mod tests {
             assert!(Rc::ptr_eq(&templates, &peer));
             let (owner, _) =
                 IntrinsicInterface::constructor_template(scope, "HTMLFormElement").unwrap();
-            let factory = peer.entries["HTMLFormElement"].factory(scope);
+            let factory = peer.get("HTMLFormElement").unwrap().factory(scope);
             let raw = v8::Local::new(scope, factory.objects.template())
                 .new_instance(scope)
                 .unwrap();
@@ -591,7 +765,7 @@ mod tests {
         assert_eq!(
             templates
                 .entries
-                .values()
+                .iter()
                 .filter(|slot| slot.factory.get().is_some())
                 .count(),
             1

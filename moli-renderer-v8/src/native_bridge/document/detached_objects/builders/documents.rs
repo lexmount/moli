@@ -21,11 +21,18 @@ fn detached_document_url(parsed: &DomHost) -> Url {
         .unwrap_or_else(|| Url::parse("about:blank").expect("static about:blank parses"))
 }
 
+#[derive(Clone, Copy)]
+enum DocumentSource {
+    Other,
+    WindowlessHtml,
+}
+
 fn new_detached_document_shell<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     kind: &str,
     content_type: &str,
     url: Url,
+    source: DocumentSource,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
     let runtime = unsafe { &mut *runtime_ptr };
@@ -34,7 +41,7 @@ fn new_detached_document_shell<'s>(
     } else {
         runtime.create_detached_xml_document_with_url(url)
     };
-    wrap_detached_document(scope, kind, content_type, handle)
+    wrap_detached_document(scope, kind, content_type, handle, source)
 }
 
 fn wrap_detached_document<'s>(
@@ -42,6 +49,7 @@ fn wrap_detached_document<'s>(
     kind: &str,
     content_type: &str,
     handle: DomHandle,
+    source: DocumentSource,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let document = new_detached_node_object(scope, detached_document_constructor_name(kind))?;
     let state = new_detached_state_object(scope, "document", 9, "#document")?;
@@ -53,8 +61,11 @@ fn wrap_detached_document<'s>(
     define_detached_state(scope, document, state);
     let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
     let runtime = unsafe { &mut *runtime_ptr };
-    let source = runtime.current_realm_document_execution_context(scope);
-    runtime.set_inert_document_execution_context(handle, source);
+    let context = runtime.current_realm_document_execution_context(scope);
+    runtime.set_inert_document_execution_context(handle, context);
+    if matches!(source, DocumentSource::WindowlessHtml) {
+        runtime.register_inert_html_document(scope, handle);
+    }
     define_detached_native_handle(scope, document, handle);
     set_detached_document_content_type(scope, document, content_type)?;
     let _ = ensure_detached_document_implementation(scope, document);
@@ -88,6 +99,7 @@ pub(in crate::native_bridge::document) fn build_detached_document_clone_shell<'s
         &kind,
         metadata.content_type(),
         metadata.url().clone(),
+        DocumentSource::Other,
     )?;
     let (clone_runtime, clone_handle) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, cloned)
@@ -110,11 +122,8 @@ fn import_detached_document_children_from_host<'s>(
 ) -> Option<()> {
     let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
     let document_handle = detached_native_handle(scope, document)?;
-    let children = parsed
-        .child_handles(parsed.document_handle())
-        .collect::<Vec<_>>();
     let lazy_native_import = parsed.dom().len() > EAGER_DOCUMENT_WRAPPER_LIMIT;
-    for child in children {
+    for child in parsed.child_handles(parsed.document_handle()) {
         let imported = unsafe { &mut *runtime_ptr }
             .dom_host_mut()
             .import_foreign_node_with_shadow_roots(document_handle, parsed, child, true)?;
@@ -159,11 +168,19 @@ pub(crate) fn build_inert_document<'s>(
     };
     let host = unsafe { &mut *runtime_ptr }.dom_host_mut();
     let handle = host.parse_inert_document(metadata, parse)?;
-    let lazy = host.dom().len() - handle.index() > EAGER_DOCUMENT_WRAPPER_LIMIT;
+    // A parsed HTML document already owns the native tree. Give it the
+    // same traced lifetime and on-demand wrappers as createHTMLDocument.
+    let source = if kind == "html" {
+        DocumentSource::WindowlessHtml
+    } else {
+        DocumentSource::Other
+    };
+    let project = matches!(source, DocumentSource::Other)
+        && host.dom().len() - handle.index() <= EAGER_DOCUMENT_WRAPPER_LIMIT;
     let roots = host.child_handles(handle).collect::<Vec<_>>();
-    let document = wrap_detached_document(scope, kind, content_type, handle)?;
+    let document = wrap_detached_document(scope, kind, content_type, handle, source)?;
     unsafe { &mut *runtime_ptr }.finish_inert_document_parse(scope, runtime_ptr, handle, &roots);
-    if !lazy {
+    if project {
         for root in roots {
             let object = detached_native_object_for_handle(scope, runtime_ptr, root)?;
             adopt_attached_imported_node_as_detached(scope, document, object, document)?;
@@ -184,7 +201,8 @@ pub(crate) fn build_detached_document_object_from_dom_host_with_content_type<'s>
     let quirks_mode = parsed.dom().document()?.quirks_mode();
     let content_type = content_type.unwrap_or(parsed.dom().document()?.content_type());
     let character_set = character_set.unwrap_or(parsed.dom().document()?.character_set());
-    let document = new_detached_document_shell(scope, kind, content_type, url)?;
+    let document =
+        new_detached_document_shell(scope, kind, content_type, url, DocumentSource::Other)?;
     if let Some(document_handle) = detached_native_handle(scope, document)
         && let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
     {
@@ -287,6 +305,7 @@ pub(in crate::native_bridge::document) fn build_detached_html_document_object<'s
         "html",
         "text/html",
         Url::parse("about:blank").expect("static about:blank parses"),
+        DocumentSource::WindowlessHtml,
     )?;
     populate_native_html_document_shell(scope, document, title)?;
     Some(document)
@@ -312,6 +331,7 @@ pub(in crate::native_bridge::document) fn build_detached_document_object<'s>(
         kind,
         content_type,
         Url::parse("about:blank").expect("static about:blank parses"),
+        DocumentSource::Other,
     )?;
     if let Some(doctype) = doctype {
         let doctype = if detached_is_node(scope, doctype) {

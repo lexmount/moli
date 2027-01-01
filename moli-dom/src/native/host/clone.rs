@@ -366,8 +366,7 @@ impl DomHost {
                     declarative,
                     available_to_element_internals,
                 } => {
-                    self.dom.register_stylesheet_candidate_tree_scope(clone);
-                    self.dom.set_document_fragment_host(clone, host);
+                    self.bind_author_fragment(host, clone);
                     self.shadow_roots_by_host.borrow_mut().insert(
                         host,
                         ShadowRootState {
@@ -524,8 +523,7 @@ impl DomHost {
                     declarative,
                     available_to_element_internals,
                 } => {
-                    self.dom.register_stylesheet_candidate_tree_scope(clone);
-                    self.dom.set_document_fragment_host(clone, host);
+                    self.bind_author_fragment(host, clone);
                     self.shadow_roots_by_host.borrow_mut().insert(
                         host,
                         ShadowRootState {
@@ -575,6 +573,8 @@ impl DomHost {
                     .node(clone)
                     .and_then(Node::as_element)
                     .and_then(Element::template_contents)?;
+                // The inert fragment itself also has a public identity.
+                cloned_handles.insert(template_contents, cloned_contents);
                 let contents_document = self
                     .node(cloned_contents)
                     .and_then(Node::owner_document)

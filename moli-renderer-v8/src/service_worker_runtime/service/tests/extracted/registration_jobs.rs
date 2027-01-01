@@ -1873,6 +1873,9 @@ fn update_job_rejects_when_intervening_register_changes_script_url() {
 
 #[test]
 fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_register() {
+    // The intervening registration can start a real worker before the
+    // test delivers its synthetic start and install completions.
+    ensure_v8_for_test();
     let service = new_service_worker_runtime_service();
     // Drive the queued registration explicitly. A real worker would race
     // the simulated install and could wake the lane before its store reply.
@@ -1971,6 +1974,8 @@ fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_regis
             .expect("second version should exist");
         version.main_script_resource = Some(test_script_resource(&script_url));
     }
+    // Exercise an already-ready service lane ahead of the install reply.
+    service.enqueue_service_lane_completion(|_| {});
     finish_persisted_lifecycle(
         &service,
         ServiceWorkerLifecycleCompletion {

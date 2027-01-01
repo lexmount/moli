@@ -93,6 +93,47 @@ by a `DOMPoint`, and `URLSearchParams.has()`. Each loop does 262,144
 operations. Writes also check the final value of every point. Cases ending
 in `Worker` exclude startup and message delivery.
 
+## Field reads
+
+```sh
+uv run python scripts/dom-oilpan/run.py \
+  --moli before /path/to/before --moli after /path/to/after \
+  --chromium /path/to/chromium --groups field_access field_clear field \
+  --trials 6 --warmups 4 --samples 9 --out results/field-reads
+```
+
+Most `field_access` cases time individual reads on detached, 400-row lists.
+The runner builds the markup, materializes rows and prepares inputs before
+timing. It checks the final values after timing. Warm cases read four
+lists 16 times after priming. The runner can repeat this block to reach
+`--minimum-ms`. Cases ending in `Cold` read 16 fresh lists
+once each. Use `ns_per_op` to compare the costs per row.
+
+Compare `fieldChildren`, `fieldIndex` and `fieldItem` to separate the cost
+of obtaining a collection from selecting its second element. `fieldSecond`
+combines the getter and indexed read. `fieldSecondText` also reads the
+text. `fieldJsControl` reads a prepared JS array with the same result loop.
+The `field` group measures the complete operation and its phases, including
+tree construction and row selection.
+
+`fieldAttachedInventory` and `fieldDetachedInventory` replay the 12,000-row
+DOM task on identical markup. Both time building the tree, selecting rows,
+reading values, JSON serialization and clearing the root. The runner verifies
+the entire JSON result outside the clock. These cases exclude network I/O.
+
+The `field_clear` group isolates `innerHTML = ''` on 4,000 rows. The cases
+vary attachment, retained row wrappers and observer registration. Checks
+cover the empty tree, live collection identity, detached rows and the order
+of the nodes in the single removal record.
+
+Use `--groups field_fanout` to vary the number of direct children removed
+by one clear. Each case uses the same 4,096 rows and 20,480 nodes under an
+attached container. The first row of each group contains the other rows
+after its two cells, giving 1, 64, 512 or 4,096 direct children. Only the
+clear is timed. The `Held` variants retain every row and verify the parent
+links and row order after removal. Compare total milliseconds across
+shapes to distinguish per-child work from work proportional to tree size.
+
 ## Turn boundaries and detached trees
 
 ```sh
@@ -115,3 +156,27 @@ Their explicit collections run after each workload. A weak reference
 samples a wrapper and cannot measure the total number of native nodes.
 Only use `--require-collected` with a build expected to reclaim the
 unowned wrappers. Losing a held owner always fails the check.
+
+## Reachability after releasing Field roots
+
+```sh
+for variant in plain img loaded svg custom shadow template describe snapshot mixed; do
+  uv run python scripts/dom-oilpan/retention.py \
+    --moli stock ../target/release/moli --case "$variant" --native-stats \
+    --batches 2 --trials 1 --require-collected --out "results/retention-$variant"
+done
+```
+
+Each case runs with and without a retained array of roots. Held trees must
+survive the first collection. After the array is cleared, four more requests
+give the engine time to retire the nodes. Compare `wrappers_remaining` in
+`retention.csv` with the final `live` count in `native.csv`. The optional
+`--require-collected` checks wrapper reachability on every trial.
+
+The image cases cover a missing source and a completed 1×1 PNG load.
+The custom element is undefined. The protocol cases describe each root
+and release the object group, or capture the attached trees in a snapshot.
+The mixed case waits for the PNG in each tree, which also contains an SVG,
+then snapshots the batch. Use `--case mixed --batches 25` to replace 100
+trees in one page.
+The script detaches these trees before measuring collection.

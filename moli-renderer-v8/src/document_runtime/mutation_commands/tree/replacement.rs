@@ -1,6 +1,6 @@
+use super::super::PostConnectionSteps;
 use super::{
     insertion_plan::{TreeInsertionPlan, TreeInsertionPlanOptions},
-    live_ranges::apply_live_ranges_child_insertion,
     policy::{TreeMutationSourceProfile, TreeNoncePolicy, TreeReactionDispatchPolicy},
     removal::TreeRemovalPlan,
 };
@@ -57,7 +57,7 @@ impl DocumentRuntime {
             let live_range_plan = if unsafe { &mut *host_ptr }.live_ranges_is_empty() {
                 None
             } else {
-                self.live_range_replace_plan(parent, &insertion_roots, old_child)
+                Some(self.live_range_pre_insert_plan(&insertion_roots, None, Some(old_child)))
             };
             let effects =
                 self.replace_child_with_self_effects_in_structural_scope(parent, old_child);
@@ -68,12 +68,6 @@ impl DocumentRuntime {
             }
             if let Some(plan) = live_range_plan.as_ref() {
                 self.apply_live_range_pre_insert_plan(scope, host_ptr, plan);
-                apply_live_ranges_child_insertion(
-                    scope,
-                    parent,
-                    plan.insertion_index,
-                    &insertion_roots,
-                );
             }
             return true;
         }
@@ -83,13 +77,14 @@ impl DocumentRuntime {
             Some(handles) => handles,
             None => std::slice::from_ref(&new_child),
         };
-        let insertion_plan = self.tree_insertion_plan(
+        let mut insertion_plan = self.tree_insertion_plan(
             parent,
             insertion_roots,
             host_ptr,
             TreeInsertionPlanOptions::replacement(
                 old_child,
-                fragment_children.is_some() && !self.dom_host.is_shadow_root(new_child),
+                (fragment_children.is_some() && !self.dom_host.is_shadow_root(new_child))
+                    .then_some(new_child),
             ),
         );
         let inserted_was_connected = insertion_plan.was_lifecycle_connected_before_insert();
@@ -214,16 +209,24 @@ impl DocumentRuntime {
                 next_sibling,
             );
         }
-        let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
+        self.apply_insertion_nonce_steps(
+            host_ptr,
+            &mut insertion_plan,
+            &mut effects,
+            TreeMutationSourceProfile::js_dom_api_with(
+                reaction_policy,
+                TreeNoncePolicy::HideInsertedContentAttributes,
+            ),
+        );
+        let Some(steps) = self.apply_runtime_mutation_effects_before_scripts(
             scope,
             host_ptr,
             effects,
             mutation_options,
             prepublished_removals,
-        );
-        if !changed {
+        ) else {
             return false;
-        }
+        };
         let replacement_plan = TreeReplacementPlan {
             insertion: insertion_plan,
             removal: removal_plan,
@@ -233,6 +236,7 @@ impl DocumentRuntime {
             host_ptr,
             &replacement_plan,
             reaction_policy,
+            steps,
         );
         true
     }
@@ -243,33 +247,37 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         replacement_plan: &TreeReplacementPlan<'_>,
         reaction_policy: TreeReactionDispatchPolicy,
+        steps: PostConnectionSteps,
     ) {
         let insertion_plan = &replacement_plan.insertion;
-        let mut dispatch_reactions = |scope: &mut v8::PinScope<'_, '_>| {
+        let dispatch_reactions = |scope: &mut v8::PinScope<'_, '_>| {
+            // Both halves of the replacement share the same reaction queue.
+            let profile = TreeMutationSourceProfile::js_dom_api_with(
+                TreeReactionDispatchPolicy::AppendToCurrentQueue,
+                TreeNoncePolicy::HideInsertedContentAttributes,
+            );
             self.dispatch_tree_insertion_immediate_side_effects_after_change(
                 scope,
                 host_ptr,
                 insertion_plan,
-                TreeMutationSourceProfile::js_dom_api_with(
-                    reaction_policy,
-                    TreeNoncePolicy::HideInsertedContentAttributes,
-                ),
+                profile,
+                None,
             );
             self.dispatch_tree_removal_custom_element_reactions(
                 scope,
                 host_ptr,
                 &replacement_plan.removal,
-                TreeMutationSourceProfile::js_dom_api_with(
-                    reaction_policy,
-                    TreeNoncePolicy::HideInsertedContentAttributes,
-                ),
+                profile,
             );
+            steps.run(self, scope, host_ptr);
         };
         match reaction_policy {
             TreeReactionDispatchPolicy::DispatchNow => {
-                custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-                    dispatch_reactions(scope);
-                });
+                custom_elements::with_custom_element_reaction_scope(
+                    scope,
+                    host_ptr,
+                    dispatch_reactions,
+                );
             }
             TreeReactionDispatchPolicy::AppendToCurrentQueue => {
                 dispatch_reactions(scope);

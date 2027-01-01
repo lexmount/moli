@@ -17,7 +17,7 @@ use html5ever::tree_builder::QuirksMode;
 use moli_parser::{
     HtmlFragmentContext, ParserDomMutation, ParserDomMutationConsumer, ParserDomReadConsumer,
     ParserElementCreationConsumer, ParserElementCreationRequest, ParserMutationEffectConsumer,
-    ParserPumpOutcome,
+    ParserPumpOutcome, ParserTextTarget,
 };
 use std::collections::HashSet;
 use tracing::debug;
@@ -111,6 +111,35 @@ impl ParserDomReadConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
         self.runtime.parser_runtime_dom_last_child(node_id)
     }
 
+    fn fragment_context_in_form(&mut self, context: DomHandle) -> bool {
+        let host = self.runtime.dom_host_mut_for_active_parser_step();
+        // ShadowRoot.innerHTML uses its host as the context element. A
+        // descendant's own parent walk stops at the shadow boundary.
+        let context = host.shadow_root_host(context).unwrap_or(context);
+        let Some(node) = host.dom().node_ref(context) else {
+            return false;
+        };
+        if node.owner_document().is_some_and(|owner| {
+            owner
+                .value()
+                .as_document()
+                .is_some_and(|document| document.is_inert_template_document())
+        }) {
+            return false;
+        }
+        std::iter::successors(Some(node), |node| node.parent())
+            .any(|node| node.value().is_html_element_named("form"))
+    }
+
+    fn text_insertion_target(
+        &mut self,
+        parent: DomHandle,
+        reference: Option<DomHandle>,
+    ) -> Option<ParserTextTarget> {
+        let host = self.runtime.dom_host_mut_for_active_parser_step();
+        ParserTextTarget::from_dom(host.dom(), parent, reference)
+    }
+
     fn child_handles(&mut self, node_id: DomHandle) -> Vec<DomHandle> {
         self.runtime.parser_runtime_dom_child_handles(node_id)
     }
@@ -184,6 +213,21 @@ impl ParserDomReadConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
 }
 
 impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> {
+    fn detached_fragment_host(&mut self) -> Option<&mut crate::dom::native::DomHost> {
+        if self.publishes_dom_mutations() {
+            return None;
+        }
+        Some(self.runtime.dom_host_mut_for_active_parser_step())
+    }
+
+    fn try_append_detached_parser_child(&mut self, parent: DomHandle, child: DomHandle) -> bool {
+        !self.publishes_dom_mutations()
+            && self
+                .runtime
+                .dom_host_mut_for_active_parser_step()
+                .try_append_detached_parser_child(parent, child)
+    }
+
     fn apply_parser_dom_mutation(&mut self, mutation: ParserDomMutation) {
         if !self.publishes_dom_mutations() {
             let _ = mutation
@@ -248,7 +292,7 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
     ) {
         let handlers = self
             .runtime
-            .add_attrs_if_missing_for_parser_in_live_dom_host(node_id, attrs);
+            .add_attrs_if_missing_for_parser_in_live_dom_host(self.host_ptr, node_id, attrs);
         for name in handlers {
             unsafe { &mut *self.host_ptr }.update_inline_handler(node_id, &name);
         }
@@ -671,6 +715,7 @@ impl DocumentRuntime {
                 .default_custom_element_registry_association_for_document(document_handle),
         };
         let fragment = self.create_document_fragment_for_document(document_handle);
+        let nodes = unsafe { &*host_ptr }.fragment_nodes(document_handle);
         let finish_signals = self.with_dom_host_parse_step(|runtime| {
             let mut mutation_owner = DocumentWriteParserMutationOwner {
                 runtime,
@@ -678,39 +723,58 @@ impl DocumentRuntime {
                 host_ptr,
                 target: DocumentWriteParserMutationTarget::DetachedFragment,
             };
-            parser.parse_fragment_into_live_dom(
-                mutation_owner.runtime.document_url().clone(),
-                fragment,
-                document_handle,
-                context,
-                html,
-                &mut mutation_owner,
-                allow_declarative_shadow_roots,
-            )
+            nodes.parse(|| {
+                parser.parse_fragment_into_live_dom_with_lazy_url(
+                    |owner| owner.runtime.document_url().clone(),
+                    fragment,
+                    document_handle,
+                    context,
+                    html,
+                    &mut mutation_owner,
+                    allow_declarative_shadow_roots,
+                )
+            })
         });
-        // The parser already linked the final roots into this detached
-        // fragment. Save the next sibling before filtering a frameset child.
-        let mut next = self.dom_host().first_child(fragment);
-        while let Some(child) = next {
-            next = self.dom_host().next_sibling(child);
-            if is_frameset_context && self.dom_host().is_html_element_named(child, "template") {
-                let _ = self.dom_host_mut().remove_child(fragment, child);
-                continue;
+        let ordinary = self
+            .dom_host()
+            .dom()
+            .parsed_fragment_children(fragment)
+            .is_some();
+        // Ordinary roots inherit the document registry from this fresh
+        // fragment. A scoped or null context can require explicit bindings.
+        // Scripts and framesets always use the full tree builder.
+        if !ordinary
+            || registry_association
+                != unsafe { &*host_ptr }
+                    .default_custom_element_registry_association_for_document(document_handle)
+        {
+            // The parser already linked the final roots into this detached
+            // fragment. Save the next sibling before filtering a frameset child.
+            let mut next = self.dom_host().first_child(fragment);
+            while let Some(child) = next {
+                next = self.dom_host().next_sibling(child);
+                if is_frameset_context && self.dom_host().is_html_element_named(child, "template") {
+                    let _ = self.dom_host_mut().remove_child(fragment, child);
+                    continue;
+                }
+                self.set_fragment_root_custom_element_registry_association(
+                    host_ptr,
+                    child,
+                    registry_association,
+                );
+                if !ordinary {
+                    self.dom_host_mut()
+                        .set_subtree_script_already_started(child, scripts_already_started);
+                }
             }
-            self.set_fragment_root_custom_element_registry_association(
-                host_ptr,
-                child,
-                registry_association,
-            );
-            self.dom_host_mut()
-                .set_subtree_script_already_started(child, scripts_already_started);
         }
         custom_elements::apply_parser_created_null_registry_associations(
             host_ptr,
             &finish_signals.parser_created_null_registry_elements,
         );
-        if custom_element_upgrade_timing
-            == HtmlFragmentCustomElementUpgradeTiming::InReturnedFragment
+        if !ordinary
+            && custom_element_upgrade_timing
+                == HtmlFragmentCustomElementUpgradeTiming::InReturnedFragment
         {
             // Constructors can move siblings. Snapshot the upgrade order
             // only for callers that upgrade before returning the fragment.
@@ -867,6 +931,46 @@ impl DocumentRuntime {
         {
             return false;
         }
+        // An empty container has no old tree to remove. Publish
+        // the parent change through the same runtime coordinator. Keep
+        // the complete fragment path whenever a callback or an observer
+        // may need to see individual additions.
+        if existing_children.is_empty()
+            && !html.is_empty()
+            && target == context
+            && document_handle == self.dom_host().document_handle()
+            && !self.dom_host().mutation_records_enabled()
+            && !unsafe { &*host_ptr }.has_dom_debugger_dom_breakpoints()
+            && (!self.dom_host().is_connected(target)
+                || (unsafe { &*host_ptr }.custom_elements_subtree_lifecycle_quiescent()
+                    && !unsafe { &*host_ptr }.has_explicit_custom_element_registry_associations()
+                    && unsafe { &*host_ptr }.node_iterators_is_empty()
+                    && unsafe { &mut *host_ptr }.live_ranges_is_empty()))
+            && self.fragment_context_custom_element_registry_association(host_ptr, target)
+                == unsafe { &*host_ptr }
+                    .default_custom_element_registry_association_for_document(document_handle)
+            && let Some(nodes) = unsafe { &*host_ptr }
+                .fragment_nodes(document_handle)
+                .for_initial_contents()
+        {
+            let result = self.with_dom_host_parse_step(|runtime| {
+                nodes.parse(|| {
+                    HtmlParser::try_initial_contents(
+                        runtime.dom_host_mut_for_active_parser_step(),
+                        target,
+                        html,
+                    )
+                })
+            });
+            if let Some(effects) = result {
+                return self.apply_runtime_mutation_effects(
+                    scope,
+                    host_ptr,
+                    effects,
+                    RuntimeMutationOptions::js_dom_api(),
+                );
+            }
+        }
         let Some(fragment) = self.build_fragment_from_html(
             scope,
             host_ptr,
@@ -878,32 +982,33 @@ impl DocumentRuntime {
         ) else {
             return false;
         };
-        let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
+        let added_children = self.dom_host_mut().fragment_insertion_roots(fragment);
         let records_enabled = self.dom_host().mutation_records_enabled();
-        let removes_existing_children = !existing_children.is_empty();
-        self.remove_children_for_replacement(scope, host_ptr, target, &existing_children);
-        let changed = self.append_html_fragment_child_appending_to_current_reaction_queue(
-            scope, host_ptr, target, fragment,
-        ) || removes_existing_children;
+        let changed = crate::observer_runtime::with_child_list_scope(
+            scope,
+            host_ptr,
+            target,
+            records_enabled,
+            |scope| {
+                self.remove_children_for_replacement(scope, host_ptr, target, &existing_children);
+                self.append_html_fragment_child_appending_to_current_reaction_queue(
+                    scope,
+                    host_ptr,
+                    target,
+                    fragment,
+                    added_children.as_ref(),
+                ) || !existing_children.is_empty()
+            },
+        );
         if changed
             && !self.upgrade_inserted_html_fragment_custom_elements(
                 scope,
                 host_ptr,
                 target,
-                &added_children,
+                added_children.as_ref().map_or(&[], |roots| roots.roots()),
             )
         {
             return false;
-        }
-        if changed && records_enabled {
-            crate::observer_runtime::coalesce_child_list_replacement_records(
-                host_ptr,
-                target,
-                &added_children,
-                &existing_children,
-                None,
-                None,
-            );
         }
         changed
     }
@@ -935,7 +1040,7 @@ impl DocumentRuntime {
         ) else {
             return false;
         };
-        let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
+        let added_children = self.dom_host_mut().fragment_insertion_roots(fragment);
         let existing_children = self
             .dom_host()
             .node(target)
@@ -946,14 +1051,18 @@ impl DocumentRuntime {
                 .remove_child_appending_to_current_reaction_queue(scope, host_ptr, target, child);
         }
         let changed = self.append_html_fragment_child_appending_to_current_reaction_queue(
-            scope, host_ptr, target, fragment,
+            scope,
+            host_ptr,
+            target,
+            fragment,
+            added_children.as_ref(),
         );
         if changed
             && !self.upgrade_inserted_html_fragment_custom_elements(
                 scope,
                 host_ptr,
                 target,
-                &added_children,
+                added_children.as_ref().map_or(&[], |roots| roots.roots()),
             )
         {
             return false;
@@ -974,57 +1083,54 @@ impl DocumentRuntime {
         let Some(document_handle) = self.inner_html_document_handle(handle) else {
             return false;
         };
-        let previous_sibling = self.dom_host().node(handle).and_then(Node::prev_sibling);
         let next_sibling = self.dom_host().node(handle).and_then(Node::next_sibling);
-        let records_enabled = self.dom_host().mutation_records_enabled();
-        let removed =
-            self.remove_child_appending_to_current_reaction_queue(scope, host_ptr, parent, handle);
-        if !removed {
-            return false;
-        }
-        if html.is_empty() {
-            return true;
-        }
-        let Some(fragment) = self.build_fragment_from_html(
-            scope,
-            host_ptr,
-            document_handle,
-            parent,
-            html,
-            true,
-            HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
-        ) else {
-            return false;
-        };
-        let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
-        let changed = self.insert_html_fragment_child_appending_to_current_reaction_queue(
+        crate::observer_runtime::with_child_list_scope(
             scope,
             host_ptr,
             parent,
-            fragment,
-            next_sibling,
-        );
-        if changed
-            && !self.upgrade_inserted_html_fragment_custom_elements(
-                scope,
-                host_ptr,
-                parent,
-                &added_children,
-            )
-        {
-            return false;
-        }
-        if changed && records_enabled {
-            crate::observer_runtime::coalesce_child_list_replacement_records(
-                host_ptr,
-                parent,
-                &added_children,
-                std::slice::from_ref(&handle),
-                previous_sibling,
-                next_sibling,
-            );
-        }
-        changed
+            self.dom_host().mutation_records_enabled(),
+            |scope| {
+                let removed = self.remove_child_appending_to_current_reaction_queue(
+                    scope, host_ptr, parent, handle,
+                );
+                if !removed {
+                    return false;
+                }
+                if html.is_empty() {
+                    return true;
+                }
+                let Some(fragment) = self.build_fragment_from_html(
+                    scope,
+                    host_ptr,
+                    document_handle,
+                    parent,
+                    html,
+                    true,
+                    HtmlFragmentCustomElementUpgradeTiming::AfterInsertion,
+                ) else {
+                    return false;
+                };
+                let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
+                let changed = self.insert_html_fragment_child_appending_to_current_reaction_queue(
+                    scope,
+                    host_ptr,
+                    parent,
+                    fragment,
+                    next_sibling,
+                );
+                if changed
+                    && !self.upgrade_inserted_html_fragment_custom_elements(
+                        scope,
+                        host_ptr,
+                        parent,
+                        &added_children,
+                    )
+                {
+                    return false;
+                }
+                changed
+            },
+        )
     }
 
     pub(crate) fn insert_adjacent_html(
@@ -1314,6 +1420,10 @@ impl DocumentRuntime {
         );
         let script_for_load = start.script.clone();
         let source_ready = ready_completion.is_some();
+        if self.main_parser_continuation_producer().is_some() {
+            self.main_document_script_preloads
+                .claim_document_write_script(&start.script);
+        }
         self.install_pending_parser_insertion(PendingParserInsertion {
             insertion,
             blocking_signatures: blocking_signatures_before,

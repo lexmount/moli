@@ -641,7 +641,7 @@ fn dom_parser_preserves_element_properties_on_both_sides_of_the_eager_limit() {
 }
 
 #[test]
-fn dom_parser_import_uses_native_attributes_after_attribute_method_tamper() {
+fn dom_parser_import_and_adoption_preserve_native_attributes_after_method_tamper() {
     let mut vm = new_storage_test_vm("https://dom-parser-import-native-attributes.test/");
 
     let result = vm
@@ -661,26 +661,35 @@ fn dom_parser_import_uses_native_attributes_after_attribute_method_tamper() {
     '<!doctype html><html><head></head><body></body></html>',
     'text/html'
   );
-  const imported = target.body.appendChild(section);
+  const imported = target.importNode(section, true);
+  const adopted = target.body.appendChild(section);
+  // Moving a node preserves its object and own properties. Use the IDL
+  // methods to check native attributes on both the copy and the original.
+  const inspect = node => [
+    Element.prototype.getAttribute.call(node, 'id'),
+    Element.prototype.getAttribute.call(node, 'data-real'),
+    Element.prototype.getAttribute.call(node, 'data-fake'),
+    node.getAttributeNS('urn:attr', 'flag'),
+    node.hasAttributeNS('urn:attr', 'flag'),
+    Element.prototype.getAttributeNames.call(node).join(',')
+  ].join('|');
   return [
-    imported === section,
-    imported.getAttribute('id'),
-    imported.getAttributeNames().join(','),
-    Element.prototype.getAttribute.call(imported, 'id'),
-    Element.prototype.getAttribute.call(imported, 'data-real'),
-    Element.prototype.getAttribute.call(imported, 'data-fake'),
-    Element.prototype.getAttributeNS.call(imported, 'urn:attr', 'flag'),
-    Element.prototype.hasAttributeNS.call(imported, 'urn:attr', 'flag'),
-    Element.prototype.getAttributeNames.call(imported).join(',')
+    imported !== section && imported.ownerDocument === target,
+    !Object.hasOwn(imported, 'getAttribute') && !Object.hasOwn(imported, 'getAttributeNames'),
+    adopted === section && target.body.firstChild === section && adopted.ownerDocument === target,
+    adopted.getAttribute('id'),
+    adopted.getAttributeNames().join(','),
+    inspect(imported), inspect(adopted)
   ].join('|');
 })()
 "#,
         )
         .expect("DOMParser import should use native source attributes after method tamper");
 
+    let attrs = "source|native||value|true|id,data-real,a:flag";
     assert_eq!(
         result,
-        "true|tampered|data-fake|source|native||value|true|id,data-real,a:flag"
+        format!("true|true|true|tampered|data-fake|{attrs}|{attrs}")
     );
 }
 
@@ -1480,6 +1489,60 @@ fn detached_html_image_decode_uses_prototype_method() {
     assert_eq!(
         result,
         "function|true|decode|0|true|true|true|true|false|false|function"
+    );
+}
+
+#[test]
+fn html_fragment_form_context_respects_tree_and_template_boundaries() {
+    let mut vm = new_storage_html_test_vm("https://fragment-form.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = '<form id="nested"><output>hi</output></form>';
+  const outer = document.body.appendChild(document.createElement('form'));
+  outer.id = 'outer';
+  const other = document.body.appendChild(document.createElement('form'));
+  other.id = 'other';
+  const descriptions = [];
+  function record(root) {
+    const output = root.querySelector('output');
+    descriptions.push((root.querySelector('form') ? 'nested' : 'flat') +
+                      ':' + (output.form ? output.form.id : '-'));
+  }
+  outer.innerHTML = source;
+  record(outer);
+  const box = outer.appendChild(document.createElement('div'));
+  const range = document.createRange();
+  range.selectNodeContents(box);
+  const fragment = range.createContextualFragment(source);
+  record(fragment);
+  box.appendChild(fragment);
+  record(box);
+  box.innerHTML = source.replace('<output>', '<output form="other">');
+  record(box);
+  const shadow = box.attachShadow({mode: 'open'});
+  shadow.innerHTML = source;
+  record(shadow);
+  const inside = shadow.appendChild(document.createElement('div'));
+  inside.innerHTML = source;
+  record(inside);
+  const template = outer.appendChild(document.createElement('template'));
+  template.innerHTML = source;
+  record(template.content);
+  const inertForm = template.content.ownerDocument.createElement('form');
+  inertForm.innerHTML = source;
+  record(inertForm);
+  box.innerHTML = '</form>' + source;
+  record(box);
+  return descriptions.join('|');
+})()
+"#,
+        )
+        .expect("fragment parsing with an inclusive form ancestor");
+    assert_eq!(
+        result,
+        "flat:outer|flat:-|flat:outer|flat:other|flat:-|nested:nested|flat:-|nested:nested|nested:nested"
     );
 }
 

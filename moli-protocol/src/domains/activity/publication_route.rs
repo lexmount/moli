@@ -205,13 +205,13 @@ impl RendererPublicationOwner {
                                 // source usable for other sessions during that wait.
                                 let session_id = session_id.filter(|session_id| {
                                     matches!(
-                                        conn.session_route(Some(session_id)),
+                                        conn.session_route_ref(session_id),
                                         Some(CdpSessionRoute::PageTarget {
                                             browser_context_id,
                                             target_id,
                                             session_key: moli_page_types::DevToolsSessionKey::Primary,
-                                        }) if browser_context_id == browser_context.id
-                                            && target_id == route_target_id
+                                        }) if browser_context_id == &browser_context.id
+                                            && target_id == &route_target_id
                                     )
                                 });
                                 RendererPublicationRoute::for_target(

@@ -3,7 +3,7 @@ mod request;
 
 use self::paths::{
     dispatch_service_worker_xhr, queue_local_xhr_response, record_compatibility_intercepted_xhr,
-    record_xhr_response_success, request_body_text, spawn_network_xhr_fetch,
+    record_xhr_response_success, spawn_network_xhr_fetch,
 };
 #[cfg(test)]
 pub(crate) use self::request::prepare_xhr_send_body;

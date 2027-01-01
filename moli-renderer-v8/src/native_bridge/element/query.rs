@@ -9,7 +9,8 @@ use super::super::{
     },
 };
 use super::forms::control_matches_validity_pseudo;
-use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
+use crate::document_runtime::DomHandle;
+use crate::native_bridge::{PageScriptHost, set_wrapped_handle_or_null_for_receiver};
 use crate::webidl;
 
 pub(super) fn map_areas_getter_function<'s>(
@@ -22,14 +23,10 @@ pub(super) fn map_areas_getter_function<'s>(
     else {
         return;
     };
-    let Some(context) = args.this().get_creation_context(scope) else {
-        return;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let areas = collections::build_live_collection_for_node(
+    let Some(areas) = collections::build_live_collection_for_receiver(
         scope,
-        runtime_ptr,
-        handle,
+        args.this(),
+        (runtime_ptr, handle),
         CollectionKind::HtmlCollection,
         LiveCollectionQueryKind::TagNameNs,
         Some(encode_tag_name_ns_query(
@@ -37,7 +34,10 @@ pub(super) fn map_areas_getter_function<'s>(
             "area",
         )),
         false,
-    );
+    ) else {
+        rv.set_null();
+        return;
+    };
     rv.set(areas.into());
 }
 
@@ -99,6 +99,19 @@ struct DocumentGetElementsByNameArgs {
     element_name: String,
 }
 
+/// DOMString conversion may have run script and moved the receiver to
+/// a related Page. Primitive strings cannot change the validated binding.
+fn query_target_after_conversion<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    target: (*mut PageScriptHost, DomHandle),
+) -> Option<(*mut PageScriptHost, DomHandle)> {
+    if args.get(0).is_object() || args.get(1).is_object() {
+        return node_runtime_and_handle_from_object_or_detached(scope, args.this()).ok();
+    }
+    Some(target)
+}
+
 pub(in crate::native_bridge) fn node_query_selector_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -143,14 +156,19 @@ pub(in crate::native_bridge) fn node_query_selector_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ElementQuerySelectorArgs>(scope, &args) else {
         return;
     };
-    match unsafe { &*runtime_ptr }.query_selector(Some(handle), &parsed.selectors) {
-        Ok(handle) => set_wrapped_handle_or_null_for_receiver(
-            scope,
-            &mut rv,
-            runtime_ptr,
-            args.this(),
-            handle,
-        ),
+    let Some((runtime_ptr, handle)) =
+        query_target_after_conversion(scope, &args, (runtime_ptr, handle))
+    else {
+        rv.set_null();
+        return;
+    };
+    match unsafe { &*runtime_ptr }.query_selector_result(
+        scope,
+        args.this(),
+        handle,
+        &parsed.selectors,
+    ) {
+        Ok(node) => node.set(scope, &mut rv, runtime_ptr, args.this()),
         Err(error) => throw_native_selector_error_for_selector(scope, &parsed.selectors, &error),
     }
 }
@@ -199,16 +217,15 @@ pub(in crate::native_bridge) fn node_query_selector_all_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ElementQuerySelectorAllArgs>(scope, &args) else {
         return;
     };
-    match unsafe { &*runtime_ptr }.query_selector_all(Some(handle), &parsed.selectors) {
-        Ok(handles) => {
-            let Some(context) = args.this().get_creation_context(scope) else {
-                rv.set_null();
-                return;
-            };
-            let scope = &mut v8::ContextScope::new(scope, context);
-            let list = collections::build_node_list_from_handles(scope, runtime_ptr, &handles);
-            rv.set(list.into());
-        }
+    let Some((runtime_ptr, handle)) =
+        query_target_after_conversion(scope, &args, (runtime_ptr, handle))
+    else {
+        rv.set_null();
+        return;
+    };
+    match collections::query_node_list(scope, runtime_ptr, args.this(), handle, &parsed.selectors) {
+        Ok(Some(list)) => rv.set(list.into()),
+        Ok(None) => rv.set_null(),
         Err(error) => throw_native_selector_error_for_selector(scope, &parsed.selectors, &error),
     }
 }
@@ -343,21 +360,25 @@ pub(in crate::native_bridge) fn node_get_elements_by_tag_name_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ElementGetElementsByTagNameArgs>(scope, &args) else {
         return;
     };
-    let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let Some((runtime_ptr, handle)) =
+        query_target_after_conversion(scope, &args, (runtime_ptr, handle))
+    else {
         rv.set_null();
         return;
     };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let collection = collections::build_live_collection_for_node(
+    let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
+    let Some(collection) = collections::build_live_collection_for_receiver(
         scope,
-        runtime_ptr,
-        handle,
+        args.this(),
+        (runtime_ptr, handle),
         CollectionKind::HtmlCollection,
         LiveCollectionQueryKind::TagName,
         Some(parsed.qualified_name),
         include_root,
-    );
+    ) else {
+        rv.set_null();
+        return;
+    };
     rv.set(collection.into());
 }
 
@@ -397,16 +418,17 @@ pub(in crate::native_bridge) fn node_get_elements_by_tag_name_ns_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ElementGetElementsByTagNameNsArgs>(scope, &args) else {
         return;
     };
-    let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let Some((runtime_ptr, handle)) =
+        query_target_after_conversion(scope, &args, (runtime_ptr, handle))
+    else {
         rv.set_null();
         return;
     };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let collection = collections::build_live_collection_for_node(
+    let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
+    let Some(collection) = collections::build_live_collection_for_receiver(
         scope,
-        runtime_ptr,
-        handle,
+        args.this(),
+        (runtime_ptr, handle),
         CollectionKind::HtmlCollection,
         LiveCollectionQueryKind::TagNameNs,
         Some(encode_tag_name_ns_query(
@@ -414,7 +436,10 @@ pub(in crate::native_bridge) fn node_get_elements_by_tag_name_ns_callback<'s>(
             &parsed.local_name,
         )),
         include_root,
-    );
+    ) else {
+        rv.set_null();
+        return;
+    };
     rv.set(collection.into());
 }
 
@@ -454,21 +479,25 @@ pub(in crate::native_bridge) fn node_get_elements_by_class_name_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ElementGetElementsByClassNameArgs>(scope, &args) else {
         return;
     };
-    let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let Some((runtime_ptr, handle)) =
+        query_target_after_conversion(scope, &args, (runtime_ptr, handle))
+    else {
         rv.set_null();
         return;
     };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let collection = collections::build_live_collection_for_node(
+    let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
+    let Some(collection) = collections::build_live_collection_for_receiver(
         scope,
-        runtime_ptr,
-        handle,
+        args.this(),
+        (runtime_ptr, handle),
         CollectionKind::HtmlCollection,
         LiveCollectionQueryKind::ClassName,
         Some(parsed.class_names),
         include_root,
-    );
+    ) else {
+        rv.set_null();
+        return;
+    };
     rv.set(collection.into());
 }
 
@@ -498,20 +527,24 @@ pub(in crate::native_bridge) fn node_get_elements_by_name_callback<'s>(
     let Some(parsed) = webidl::parse_args::<DocumentGetElementsByNameArgs>(scope, &args) else {
         return;
     };
-    let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let Some((runtime_ptr, handle)) =
+        query_target_after_conversion(scope, &args, (runtime_ptr, handle))
+    else {
         rv.set_null();
         return;
     };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let collection = collections::build_live_collection_for_node(
+    let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
+    let Some(collection) = collections::build_live_collection_for_receiver(
         scope,
-        runtime_ptr,
-        handle,
+        args.this(),
+        (runtime_ptr, handle),
         CollectionKind::NodeList,
         LiveCollectionQueryKind::Name,
         Some(parsed.element_name),
         include_root,
-    );
+    ) else {
+        rv.set_null();
+        return;
+    };
     rv.set(collection.into());
 }

@@ -175,7 +175,7 @@ pub(crate) fn outgoing_request_headers_for_url(
         prepared.to_mut().prepare_accept_header(config);
     }
     outgoing_request_header_bytes_for_url(config, &prepared, request_url, cookie_header)
-        .to_byte_strings()
+        .into_byte_strings()
 }
 
 // Header emission and cache eligibility must select the same literal data,
@@ -325,14 +325,18 @@ fn outgoing_request_header_bytes_for_url(
 pub(crate) fn finalized_request_headers(
     config: &FetchConfig,
     request: &Request,
-    outgoing_headers: &crate::RequestHeaders,
+    outgoing_headers: crate::RequestHeaders,
 ) -> Vec<(String, String)> {
-    let mut headers = outgoing_headers.to_byte_strings();
-    append_header_if_missing(
-        &mut headers,
-        "User-Agent",
-        request.browser_identity(config).user_agent().to_owned(),
-    );
+    // Curl has its own list at this point. Keep the dispatched fields for
+    // redirects and observers, including the effective default User-Agent.
+    let mut headers = outgoing_headers.into_byte_strings();
+    if !header_present(&headers, "User-Agent") {
+        let value = request.browser_identity(config).user_agent();
+        headers.push((
+            "User-Agent".to_owned(),
+            crate::headers::decode_http_header_bytes(value.as_bytes()).into_owned(),
+        ));
+    }
     headers
 }
 
@@ -340,16 +344,6 @@ fn header_present<V>(headers: &[(String, V)], name: &str) -> bool {
     headers
         .iter()
         .any(|(header_name, _)| header_name.eq_ignore_ascii_case(name))
-}
-
-fn header_utf8_byte_string(value: &str) -> String {
-    crate::headers::decode_http_header_bytes(value.as_bytes()).into_owned()
-}
-
-fn append_header_if_missing(headers: &mut Vec<(String, String)>, name: &str, value: String) {
-    if !header_present(headers, name) {
-        headers.push((name.to_owned(), header_utf8_byte_string(&value)));
-    }
 }
 
 fn append_encoded_header_if_missing(
@@ -670,10 +664,13 @@ pub(crate) fn configure_easy<H: Handler>(
         outgoing_headers = crate::RequestHeaders::from_byte_strings(&signed_headers)?;
     }
 
+    // List copies each field into its own storage. Reuse the scratch
+    // line across both outgoing headers and cache validators.
+    let mut line = Vec::new();
     let mut has_content_type_header = false;
     for (name, value) in outgoing_headers.iter() {
         has_content_type_header |= name.eq_ignore_ascii_case("content-type");
-        append_curl_request_header(&mut headers, name, value)
+        append_curl_request_header(&mut headers, &mut line, name, value)
             .context("failed to build request header")?;
     }
     if let Some(validation_headers) = validation_headers {
@@ -681,14 +678,15 @@ pub(crate) fn configure_easy<H: Handler>(
         let validation_headers = crate::RequestHeaders::from_bytes(validation_headers);
         for (name, value) in validation_headers.iter() {
             has_content_type_header |= name.eq_ignore_ascii_case("content-type");
-            append_curl_request_header(&mut headers, name, value)
+            append_curl_request_header(&mut headers, &mut line, name, value)
                 .context("failed to build cache validation request header")?;
         }
     }
     if !has_content_type_header {
         // BodyInit and caller headers determine whether Content-Type is present.
         // Suppress libcurl's upload default when neither supplies one.
-        suppress_curl_generated_header(&mut headers, "Content-Type")
+        headers
+            .append("Content-Type:")
             .context("failed to suppress curl default content-type")?;
     }
 
@@ -745,8 +743,15 @@ pub(crate) fn request_sends_body(request: &Request) -> bool {
     }
 }
 
-fn append_curl_request_header(headers: &mut List, name: &str, value: &[u8]) -> Result<()> {
-    let mut line = name.as_bytes().to_vec();
+fn append_curl_request_header(
+    headers: &mut List,
+    line: &mut Vec<u8>,
+    name: &str,
+    value: &[u8],
+) -> Result<()> {
+    line.clear();
+    line.reserve(name.len() + 2 + value.len());
+    line.extend_from_slice(name.as_bytes());
     if value.is_empty() {
         // CURLOPT_HTTPHEADER interprets `Name:` as header removal.
         // `Name;` is libcurl's syntax for sending an explicit empty value.
@@ -755,12 +760,7 @@ fn append_curl_request_header(headers: &mut List, name: &str, value: &[u8]) -> R
         line.extend_from_slice(b": ");
         line.extend_from_slice(value);
     }
-    headers.append_bytes(&line)?;
-    Ok(())
-}
-
-fn suppress_curl_generated_header(headers: &mut List, name: &str) -> Result<()> {
-    headers.append(&format!("{name}:"))?;
+    headers.append_bytes(line)?;
     Ok(())
 }
 
@@ -870,6 +870,26 @@ mod tests {
 
     fn url(value: &str) -> Url {
         Url::parse(value).expect("valid URL")
+    }
+
+    #[test]
+    fn curl_header_lines_preserve_order_empty_values_and_non_utf8() {
+        let mut headers = List::new();
+        let mut line = Vec::new();
+        append_curl_request_header(&mut headers, &mut line, "X-Raw", b"long\xffvalue").unwrap();
+        append_curl_request_header(&mut headers, &mut line, "X-Raw", b"").unwrap();
+        assert!(
+            append_curl_request_header(&mut headers, &mut line, "X-Test", b"bad\0value").is_err()
+        );
+        append_curl_request_header(&mut headers, &mut line, "X-Raw", b"\xe9").unwrap();
+        assert_eq!(
+            headers.iter().collect::<Vec<_>>(),
+            [
+                b"X-Raw: long\xffvalue".as_slice(),
+                b"X-Raw;",
+                b"X-Raw: \xe9"
+            ]
+        );
     }
 
     fn header_value(headers: &[(String, String)], name: &str) -> Option<String> {

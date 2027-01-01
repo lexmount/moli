@@ -5,6 +5,8 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+# Compile per-thread Oilpan access counters into diagnostic builds only.
+dom-access-stats = []
 audio-ext = ["dep:moli-audio", "moli-webapi/audio-ext"]
 webgl = ["dep:moli-webgl"]
 webgpu = ["dep:moli-webgpu", "moli-webgpu/webgpu"]
@@ -25,6 +27,9 @@ wpt-extensions = []
 
 [target.'cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))'.dependencies]
 moli-video = { path = "../multi-media/moli-video", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [dependencies]
 moli-audio = { path = "../multi-media/moli-audio", optional = true, features = ["audio-ext"] }
@@ -50,6 +55,7 @@ futures-util = "0.3.31"
 precomputed-hash = "0.1"
 read-fonts = "0.41.0"
 percent-encoding = "2.3"
+scoped-tls = "1.0.1"
 selectors = "0.41"
 stylo = "0.22"
 moli-action-window = { path = "../moli-action-window" }
@@ -129,7 +135,9 @@ httpdate = "1.0.3"
 html5ever = "0.40"
 hashlink = "0.12.2"
 indexmap = "2.14.2"
+lock_api = "0.4.14"
 parking_lot = "0.13.0"
+spin = { version = "0.10.1", default-features = false, features = ["lock_api", "spin_mutex", "std"] }
 fastrand = "2.3.0"
 markup5ever = "0.40"
 serde = { version = "1.0.228", features = ["derive"] }
@@ -156,6 +164,11 @@ style_traits = { package = "stylo_traits", version = "0.22" }
 xmlparser = "0.13.6"
 typed-num = { version = "0.3.0", default-features = false, features = ["serde"] }
 wasm_dep_analyzer = { git = "https://github.com/ldm0/wasm_dep_analyzer", branch = "moli0" }
+
+[build-dependencies]
+cc = "1"
+serde_json = "1"
+toml = "1.1"
 
 [dev-dependencies]
 moli-indexeddb = { path = "../moli-indexeddb", features = ["test-support"] }

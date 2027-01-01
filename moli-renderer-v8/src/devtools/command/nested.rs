@@ -105,7 +105,8 @@ impl RendererPageCommand {
             | Self::WakeViewportFrames => OwnerOnly,
 
             #[cfg(test)]
-            Self::ObserveRealtimeOpportunityForTesting { .. }
+            Self::CollectAtTurnBoundaryForTesting
+            | Self::ObserveRealtimeOpportunityForTesting { .. }
             | Self::ObserveStylesheetTimingForTesting { .. } => OwnerOnly,
             #[cfg(test)]
             Self::SetStoredDocumentStartScripts(..) | Self::TakeDocumentLifecycleEvents => {

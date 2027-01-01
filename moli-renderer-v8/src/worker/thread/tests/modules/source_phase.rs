@@ -88,6 +88,36 @@ impl ModuleSourceServer {
         Self::write(self.request(path).await, status, mime, body).await;
     }
 
+    pub(super) async fn respond_to_joined_imports(
+        &mut self,
+        handle: &WorkerHandle,
+        path: &str,
+        status: &str,
+        mime: &str,
+        body: &str,
+    ) {
+        let stream = self.request(path).await;
+        // Each import runs in its own worker task. A fast error response
+        // can retire the fetch before the second task runs, turning that
+        // import into a legitimate retry. Hold the response until both
+        // tasks have dequeued and the worker is waiting for the fetch.
+        timeout(TIMEOUT, async {
+            loop {
+                let state = handle.module_runtime_diagnostics().await;
+                if state.queued_imports == 0 {
+                    assert!(state.pending);
+                    assert!(!state.runnable);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("imports must join the outstanding module fetch");
+        self.assert_no_more_requests();
+        Self::write(stream, status, mime, body).await;
+    }
+
     pub(super) async fn respond_bytes(
         &mut self,
         path: &str,
@@ -504,7 +534,13 @@ async fn worker_source_and_evaluation_imports_retry_load_failures_but_cache_pars
                 WorkerScriptKind::Module,
             );
             server
-                .respond("/worker/worker.wasm", status, "application/wasm", body)
+                .respond_to_joined_imports(
+                    &handle,
+                    "/worker/worker.wasm",
+                    status,
+                    "application/wasm",
+                    body,
+                )
                 .await;
             assert_eq!(
                 recv_post_json(&mut handle).await,

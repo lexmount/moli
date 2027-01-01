@@ -47,6 +47,131 @@ fn required_tree_insertion_node_arg(
     Some(TreeInsertionNodeArgument::TreeNode(handle))
 }
 
+struct PreparedInsertion {
+    runtime_ptr: *mut PageScriptHost,
+    parent: DomHandle,
+    child: DomHandle,
+    reference_child: Option<DomHandle>,
+    detached: bool,
+}
+
+fn prepare_insertion<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: &NativeNodeReference<'s>,
+    node: v8::Local<'s, v8::Object>,
+    reference: Option<v8::Local<'s, v8::Object>>,
+    invalid_type_message: &'static str,
+) -> Option<PreparedInsertion> {
+    let Some(parent) = receiver.tree_node() else {
+        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
+        return None;
+    };
+    let (runtime_ptr, parent) = (parent.runtime_ptr, parent.handle);
+    let runtime = unsafe { &*runtime_ptr };
+    // For ordinary tree parents, validation needs only the positions already
+    // held by the wrappers. Documents require a whole child-sequence check.
+    // Run the existing slow path on any mismatch to preserve exception order.
+    if let Some((child, reference_child)) = runtime.inline_tree_insertion(
+        scope,
+        receiver.object(),
+        node,
+        reference,
+        |destination, child, before| {
+            let parent_node = destination.value();
+            let kind = child.value().node_type();
+            destination.id() == parent
+                && parent_node.can_have_children()
+                && !parent_node.is_document()
+                && node_type_is_insertable(kind)
+                && kind != NodeType::DocumentType
+                && before.is_none_or(|reference| reference.value().parent_node() == Some(parent))
+                && !runtime
+                    .dom_host()
+                    .dom()
+                    .is_host_including_inclusive_ancestor_ref(child, destination)
+        },
+    ) {
+        return Some(PreparedInsertion {
+            runtime_ptr,
+            parent,
+            child,
+            reference_child,
+            detached: false,
+        });
+    }
+    let detached = live_node_from_target(scope, receiver.object()).is_err();
+    let document_handle = insertion_document_handle(runtime, parent);
+    let child = required_tree_insertion_node_arg(
+        scope,
+        runtime_ptr,
+        document_handle,
+        node.into(),
+        invalid_type_message,
+    )?;
+    let runtime = unsafe { &*runtime_ptr };
+    if !validate_pre_insert_parent_and_ancestor(scope, runtime, parent, child.native_handle()) {
+        return None;
+    }
+    let reference_child = if let Some(reference_child) = reference {
+        match existing_node_arg(scope, runtime_ptr, reference_child.into()) {
+            ExistingNodeArgument::Handle(reference_child) => Some(reference_child),
+            ExistingNodeArgument::ForeignNode => {
+                throw_dom_exception(
+                    scope,
+                    "NotFoundError",
+                    8,
+                    "The node before which the new node is to be inserted is not a child of this node.",
+                );
+                return None;
+            }
+            ExistingNodeArgument::Invalid => {
+                throw_type_error(
+                    scope,
+                    "Failed to execute 'insertBefore' on 'Node': parameter 2 is not of type 'Node'.",
+                );
+                return None;
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(reference_child) = reference_child {
+        let is_child_of_parent = unsafe { &*runtime_ptr }
+            .dom_host()
+            .node(reference_child)
+            .and_then(Node::parent_node)
+            .is_some_and(|current_parent| current_parent == parent);
+        if !is_child_of_parent {
+            throw_dom_exception(
+                scope,
+                "NotFoundError",
+                8,
+                "The node before which the new node is to be inserted is not a child of this node.",
+            );
+            return None;
+        }
+    }
+    let child = child.require_tree_handle(scope)?;
+    let runtime = unsafe { &*runtime_ptr };
+    if !validate_pre_insert_node_type_and_document(
+        scope,
+        runtime,
+        parent,
+        child,
+        reference_child,
+        &[],
+    ) {
+        return None;
+    }
+    Some(PreparedInsertion {
+        runtime_ptr,
+        parent,
+        child,
+        reference_child,
+        detached,
+    })
+}
+
 pub(in crate::native_bridge) fn node_append_child_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
@@ -60,28 +185,22 @@ pub(in crate::native_bridge) fn node_append_child_callback<'s>(
     let Some(parsed) = webidl::parse_args::<AppendChildArgs>(scope, &args) else {
         return;
     };
-    let Some(parent) = receiver.tree_node() else {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
-        return;
-    };
-    let detached = node_runtime_and_handle_from_object(scope, receiver.object()).is_err();
-    let (runtime_ptr, parent) = (parent.runtime_ptr, parent.handle);
-    let document_handle = insertion_document_handle(unsafe { &*runtime_ptr }, parent);
-    let Some(child) = required_tree_insertion_node_arg(
-        scope,
+    let Some(PreparedInsertion {
         runtime_ptr,
-        document_handle,
-        parsed.node.into(),
+        parent,
+        child,
+        reference_child: _,
+        detached,
+    }) = prepare_insertion(
+        scope,
+        &receiver,
+        parsed.node,
+        None,
         "Failed to execute 'appendChild' on 'Node': parameter 1 is not of type 'Node'.",
-    ) else {
+    )
+    else {
         return;
     };
-    let Some(child) = child.require_tree_handle(scope) else {
-        return;
-    };
-    if !validate_pre_insert_handles(scope, unsafe { &*runtime_ptr }, parent, child, None, &[]) {
-        return;
-    }
     let inserted =
         custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
             let runtime = unsafe { &mut *runtime_ptr };
@@ -122,79 +241,22 @@ pub(in crate::native_bridge) fn node_insert_before_callback<'s>(
     let Some(parsed) = webidl::parse_args::<InsertBeforeArgs>(scope, &args) else {
         return;
     };
-    let Some(parent) = receiver.tree_node() else {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
-        return;
-    };
-    let detached = node_runtime_and_handle_from_object(scope, receiver.object()).is_err();
-    let (runtime_ptr, parent) = (parent.runtime_ptr, parent.handle);
-    let document_handle = insertion_document_handle(unsafe { &*runtime_ptr }, parent);
-    let Some(child) = required_tree_insertion_node_arg(
-        scope,
+    let Some(PreparedInsertion {
         runtime_ptr,
-        document_handle,
-        parsed.node.into(),
-        "Failed to execute 'insertBefore' on 'Node': parameter 1 is not of type 'Node'.",
-    ) else {
-        return;
-    };
-    let runtime = unsafe { &*runtime_ptr };
-    if !validate_pre_insert_parent_and_ancestor(scope, runtime, parent, child.native_handle()) {
-        return;
-    }
-    let reference_child = if let Some(reference_child) = parsed.child {
-        match existing_node_arg(scope, runtime_ptr, reference_child.into()) {
-            ExistingNodeArgument::Handle(reference_child) => Some(reference_child),
-            ExistingNodeArgument::ForeignNode => {
-                throw_dom_exception(
-                    scope,
-                    "NotFoundError",
-                    8,
-                    "The node before which the new node is to be inserted is not a child of this node.",
-                );
-                return;
-            }
-            ExistingNodeArgument::Invalid => {
-                throw_type_error(
-                    scope,
-                    "Failed to execute 'insertBefore' on 'Node': parameter 2 is not of type 'Node'.",
-                );
-                return;
-            }
-        }
-    } else {
-        None
-    };
-    if let Some(reference_child) = reference_child {
-        let is_child_of_parent = unsafe { &*runtime_ptr }
-            .dom_host()
-            .node(reference_child)
-            .and_then(Node::parent_node)
-            .is_some_and(|current_parent| current_parent == parent);
-        if !is_child_of_parent {
-            throw_dom_exception(
-                scope,
-                "NotFoundError",
-                8,
-                "The node before which the new node is to be inserted is not a child of this node.",
-            );
-            return;
-        }
-    }
-    let Some(child) = child.require_tree_handle(scope) else {
-        return;
-    };
-    let runtime = unsafe { &*runtime_ptr };
-    if !validate_pre_insert_node_type_and_document(
-        scope,
-        runtime,
         parent,
         child,
         reference_child,
-        &[],
-    ) {
+        detached,
+    }) = prepare_insertion(
+        scope,
+        &receiver,
+        parsed.node,
+        parsed.child,
+        "Failed to execute 'insertBefore' on 'Node': parameter 1 is not of type 'Node'.",
+    )
+    else {
         return;
-    }
+    };
     let inserted =
         custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
             let runtime = unsafe { &mut *runtime_ptr };
@@ -591,7 +653,7 @@ pub(in crate::native_bridge) fn node_replace_child_callback<'s>(
         throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
         return;
     };
-    let detached = node_runtime_and_handle_from_object(scope, receiver.object()).is_err();
+    let detached = live_node_from_target(scope, receiver.object()).is_err();
     if replace_node_child(
         scope,
         parent.runtime_ptr,

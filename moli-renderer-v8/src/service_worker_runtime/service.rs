@@ -1610,16 +1610,31 @@ mod tests {
         service: &ServiceWorkerRuntimeService,
         event: ServiceWorkerLifecycleCompletion,
     ) {
+        let version_id = event.owner.version_id();
+        let event_id = event.event_id;
         service.finish_lifecycle_event_completed(event);
+        // Worker startup and storage share the lane. A ready batch can
+        // contain unrelated completions while SQLite is still writing.
+        let pending = || {
+            service
+                .inner
+                .state
+                .lock()
+                .versions
+                .get(&version_id)
+                .and_then(|version| version.pending_commit)
+        };
+        assert_eq!(pending(), Some(event_id), "expected a lifecycle write");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while service.pending_service_lane_event_count() == 0 {
+        while pending() == Some(event_id) {
             assert!(
                 std::time::Instant::now() < deadline,
-                "missing lifecycle write reply"
+                "missing lifecycle write reply for {version_id:?} / {event_id:?}"
             );
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            if service.drain_service_lane() == 0 {
+                std::thread::yield_now();
+            }
         }
-        service.drain_service_lane();
     }
 
     struct RegisterCompletion {

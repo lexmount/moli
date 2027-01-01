@@ -35,6 +35,21 @@ impl RendererDomAgentState {
         }
     }
 
+    #[cfg(feature = "devtools")]
+    pub(super) fn existing_backend_node_id_for_node(
+        &self,
+        document_id: DocumentId,
+        handle: DomHandle,
+    ) -> Option<u32> {
+        self.backend_nodes
+            .borrow()
+            .existing_id_for_key(RendererBackendNodeKey {
+                document_id,
+                handle,
+                inspector_identity: None,
+            })
+    }
+
     pub(crate) fn backend_node_id_for_node(
         &self,
         document_id: DocumentId,
@@ -85,7 +100,10 @@ impl RendererDomAgentState {
     }
 
     #[cfg(feature = "devtools")]
-    pub(crate) fn retain_detached_backend_node_resolution(&self, backend_node_id: u32) -> bool {
+    pub(crate) fn retain_detached_backend_node_resolution(
+        &self,
+        backend_node_id: u32,
+    ) -> Option<super::backend_node_registry::FileChooserLease> {
         self.backend_nodes
             .borrow_mut()
             .retain_detached_resolution(backend_node_id)

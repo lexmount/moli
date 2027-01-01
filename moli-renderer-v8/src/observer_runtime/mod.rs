@@ -6,6 +6,7 @@ use moli_webapi::intersection_observer_entry::options::IntersectionObserverInitM
 use moli_webapi::mutation_record::{MutationObserverInit, MutationObserverOptions};
 
 mod callback;
+mod child_list;
 mod dom_access;
 mod intersection;
 mod mutation_record;
@@ -20,9 +21,9 @@ pub(crate) use dom_access::{
 pub(crate) use mutation_record::install_template_bindings as install_mutation_record_template_bindings;
 
 pub(crate) use dom_access::{
-    ObserverStoreAccessToken, coalesce_child_list_replacement_records, flush_slotchange_microtask,
-    observes_attribute_old_value, queue_intersection_checks, queue_mutation_records,
-    retire_context_token, retire_execution_context_owner,
+    ObserverStoreAccessToken, flush_slotchange_microtask, observes_attribute_old_value,
+    queue_intersection_checks, queue_mutation_records, retire_context_token,
+    retire_execution_context_owner, sync_observed_documents_after_adoption, with_child_list_scope,
 };
 pub(crate) use dom_access::{
     activate_resize_observer, begin_realtime_resize_observer_sampling, deactivate_resize_observer,
@@ -39,7 +40,7 @@ pub(crate) use dom_access::{
 use crate::web_api_interfaces;
 use std::{
     cmp::Ordering,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     mem,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -102,6 +103,8 @@ pub(super) struct ObserverStore {
     next_mutation_observer_id: u32,
     mutation_observers: HashMap<u32, MutationObserverState>,
     mutation_delivery_scheduled: bool,
+    observed_child_list: bool,
+    child_list_scopes: Vec<child_list::ChildListScope>,
     next_intersection_observer_id: u32,
     intersection_observers: HashMap<u32, IntersectionObserverState>,
     intersection_check_scheduled: bool,
@@ -214,16 +217,25 @@ impl RootlessIntersectionGeometryCache {
 }
 
 struct MutationObserverState {
-    observer: v8::Global<v8::Object>,
+    // Oilpan targets own their registration. Only hosts without a live
+    // graph need a fallback root. The pending set also owns an observer
+    // until it is copied into the delivery snapshot.
+    registration_root: Option<v8::Global<v8::Object>>,
+    pending_root: Option<v8::Global<v8::Object>>,
     callback: callback::ObserverCallback,
     registrations: Vec<MutationObserverRegistration>,
     queued_records: Vec<QueuedMutationRecord>,
+    pending: bool,
 }
 
 #[derive(Clone)]
 struct MutationObserverRegistration {
     target: NativeNodeId,
+    traced: bool,
     options: MutationObserverOptions,
+    // One subtree registration may follow several removed roots until
+    // its observer's next turn. Empty sets have no heap allocation.
+    transient_roots: HashSet<NativeNodeId>,
 }
 
 #[derive(Clone)]
@@ -264,7 +276,9 @@ enum QueuedMutationRecordKind {
 }
 
 struct IntersectionObserverState {
-    observer: v8::Global<v8::Object>,
+    // The observer's private slots trace its callback and explicit root.
+    // Native scheduling needs a strong handle only while there is work.
+    active: Option<v8::Global<v8::Object>>,
     callback: callback::ObserverCallback,
     // Preserve observation order; duplicate observe() leaves the position unchanged.
     observed_targets: IndexSet<NativeNodeId>,
@@ -272,6 +286,20 @@ struct IntersectionObserverState {
     last_reported_entries: HashMap<NativeNodeId, LastReportedIntersection>,
     options: IntersectionObserverOptions,
     realtime_timing: Option<Box<intersection::RealtimeIntersectionTiming>>,
+}
+
+impl IntersectionObserverState {
+    fn release_if_idle(&mut self) {
+        if self.observed_targets.is_empty() && self.queued_entries.is_empty() {
+            self.active = None;
+        }
+    }
+
+    fn take_entries(&mut self) -> Vec<QueuedIntersectionEntry> {
+        let entries = mem::take(&mut self.queued_entries);
+        self.release_if_idle();
+        entries
+    }
 }
 
 #[derive(Clone)]
@@ -361,20 +389,67 @@ pub(crate) fn install_intersection_observer_template_accessors<'s>(
 }
 
 impl ObserverStore {
+    pub(crate) fn extend_detached_node_roots(
+        &self,
+        roots: &mut std::collections::HashSet<NativeNodeId>,
+    ) {
+        for observer in self.mutation_observers.values() {
+            for registration in &observer.registrations {
+                if !registration.traced {
+                    roots.insert(registration.target);
+                }
+                roots.extend(registration.transient_roots.iter().copied());
+            }
+            for record in &observer.queued_records {
+                roots.insert(record.target);
+                if let QueuedMutationRecordKind::ChildList {
+                    added_nodes,
+                    removed_nodes,
+                    previous_sibling,
+                    next_sibling,
+                } = &record.kind
+                {
+                    roots.extend(added_nodes.iter().chain(removed_nodes.iter()).copied());
+                    roots.extend(*previous_sibling);
+                    roots.extend(*next_sibling);
+                }
+            }
+        }
+        for scope in &self.child_list_scopes {
+            scope.extend_detached_node_roots(roots);
+        }
+        for observer in self.intersection_observers.values() {
+            if observer.active.is_none() {
+                continue;
+            }
+            roots.extend(observer.options.root);
+            roots.extend(observer.observed_targets.iter().copied());
+            roots.extend(observer.queued_entries.iter().map(|entry| entry.target));
+        }
+    }
+
     fn init_mutation_observer(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         observer: v8::Local<'_, v8::Object>,
         callback: callback::ObserverCallback,
     ) {
+        // Sweep cleared handles before growing the table. This is
+        // amortized over all creations, never a scan per observation.
+        if self.mutation_observers.len() == self.mutation_observers.capacity() {
+            self.mutation_observers
+                .retain(|_, state| !state.callback.is_dead());
+        }
         let id = self.alloc_mutation_observer_id();
         self.mutation_observers.insert(
             id,
             MutationObserverState {
-                observer: v8::Global::new(scope, observer),
+                registration_root: None,
+                pending_root: None,
                 callback,
                 registrations: Vec::new(),
                 queued_records: Vec::new(),
+                pending: false,
             },
         );
         set_private_value(
@@ -385,16 +460,54 @@ impl ObserverStore {
         );
     }
 
+    /// Drop weak references to retired targets. Report a registration
+    /// change so the caller only refreshes mutation recording when needed.
+    pub(crate) fn prune_observations(
+        &mut self,
+        dead: &moli_dom::native::oilpan::RetiredNodes,
+    ) -> bool {
+        self.intersection_observers
+            .retain(|_, state| !state.callback.is_dead());
+        let mut changed = false;
+        self.mutation_observers.retain(|_, state| {
+            let count = state.registrations.len();
+            if state.callback.is_dead() {
+                changed |= count != 0;
+                return false;
+            }
+            state
+                .registrations
+                .retain(|item| !dead.contains(item.target));
+            if count != state.registrations.len() {
+                changed = true;
+                if state.registrations.iter().all(|item| item.traced) {
+                    state.registration_root = None;
+                }
+            }
+            true
+        });
+        changed
+    }
+
+    fn retain_pending_observers(&mut self, scope: &mut v8::PinScope<'_, '_>) {
+        for state in self.mutation_observers.values_mut() {
+            if state.pending
+                && state.pending_root.is_none()
+                && let Some(observer) = state.callback.owner(scope)
+            {
+                state.pending_root = Some(v8::Global::new(scope, observer));
+            }
+        }
+    }
+
     pub(super) fn observe_mutation_target(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
-        observer: v8::Local<'_, v8::Object>,
+        id: u32,
         target: NativeNodeId,
         options: MutationObserverOptions,
+        traced: bool,
     ) -> bool {
-        let Some(id) = mutation_observer_id_from_object(scope, observer) else {
-            return false;
-        };
         let Some(state) = self.mutation_observers.get_mut(&id) else {
             return false;
         };
@@ -403,19 +516,35 @@ impl ObserverStore {
             .iter_mut()
             .find(|registration| registration.target == target)
         {
+            existing.transient_roots = HashSet::new();
             existing.options = options;
         } else {
-            state
-                .registrations
-                .push(MutationObserverRegistration { target, options });
+            if !traced && state.registration_root.is_none() {
+                let Some(owner) = state.callback.owner(scope) else {
+                    return false;
+                };
+                state.registration_root = Some(v8::Global::new(scope, owner));
+            }
+            state.registrations.push(MutationObserverRegistration {
+                target,
+                traced,
+                options,
+                transient_roots: HashSet::new(),
+            });
         }
         true
     }
 
     pub(crate) fn has_active_mutation_observation(&self) -> bool {
-        self.mutation_observers
-            .values()
-            .any(|state| !state.registrations.is_empty())
+        // A reentrant disconnect clears registrations and previously queued
+        // records, but an open accumulator keeps its original recipients.
+        self.child_list_scopes
+            .iter()
+            .any(child_list::ChildListScope::has_recipients)
+            || self
+                .mutation_observers
+                .values()
+                .any(|state| !state.registrations.is_empty())
     }
 
     fn observes_attribute_old_value(
@@ -441,15 +570,22 @@ impl ObserverStore {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         observer: v8::Local<'_, v8::Object>,
-    ) {
+    ) -> Vec<(NativeNodeId, u32)> {
         let Some(id) = mutation_observer_id_from_object(scope, observer) else {
-            return;
+            return Vec::new();
         };
         let Some(state) = self.mutation_observers.get_mut(&id) else {
-            return;
+            return Vec::new();
         };
-        state.registrations.clear();
+
         state.queued_records.clear();
+        state.registration_root = None;
+        state
+            .registrations
+            .drain(..)
+            .filter(|r| r.traced)
+            .map(|r| (r.target, id))
+            .collect()
     }
 
     fn take_mutation_records(
@@ -477,9 +613,37 @@ impl ObserverStore {
         let records = effects.observer_records().records();
         let mut queued_any = false;
         for record in records {
+            // The committed source record carries the old parent even
+            // after a move. Preserve its subtree registrations before
+            // processing any insertion-time mutations or publishing a
+            // destination batch. Attributes-only observers also need a
+            // delivery checkpoint to retire these transient registrations.
+            if let DomMutationRecordKind::ChildList(change) = record.kind()
+                && !change.removed_nodes().is_empty()
+            {
+                for state in self.mutation_observers.values_mut() {
+                    for registration in &mut state.registrations {
+                        if registration.options.subtree
+                            && registration.matches_target(dom_host, record.target())
+                        {
+                            registration
+                                .transient_roots
+                                .extend(change.removed_nodes().iter().copied());
+                            state.pending = true;
+                            queued_any = true;
+                        }
+                    }
+                }
+            }
+            if !self.child_list_scopes.is_empty()
+                && let Some(queued) = self.accumulate_child_list(record)
+            {
+                queued_any |= queued;
+                continue;
+            }
             for state in self.mutation_observers.values_mut() {
                 if let Some(queued) = state.matching_record(dom_host, record) {
-                    state.queued_records.push(queued);
+                    state.enqueue_record(queued);
                     queued_any = true;
                 }
             }
@@ -545,25 +709,6 @@ impl ObserverStore {
                 })
     }
 
-    pub(super) fn coalesce_child_list_replacement_records(
-        &mut self,
-        target: NativeNodeId,
-        added_nodes: &[NativeNodeId],
-        removed_nodes: &[NativeNodeId],
-        previous_sibling: Option<NativeNodeId>,
-        next_sibling: Option<NativeNodeId>,
-    ) {
-        for state in self.mutation_observers.values_mut() {
-            state.coalesce_child_list_replacement_records(
-                target,
-                added_nodes,
-                removed_nodes,
-                previous_sibling,
-                next_sibling,
-            );
-        }
-    }
-
     fn init_intersection_observer(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -572,10 +717,14 @@ impl ObserverStore {
         options: IntersectionObserverOptions,
     ) {
         let id = self.alloc_intersection_observer_id();
+        if self.intersection_observers.len() == self.intersection_observers.capacity() {
+            self.intersection_observers
+                .retain(|_, state| !state.callback.is_dead());
+        }
         self.intersection_observers.insert(
             id,
             IntersectionObserverState {
-                observer: v8::Global::new(scope, observer),
+                active: None,
                 callback,
                 observed_targets: IndexSet::new(),
                 queued_entries: Vec::new(),
@@ -603,6 +752,9 @@ impl ObserverStore {
         if !state.observed_targets.insert(target) {
             return None;
         }
+        state
+            .active
+            .get_or_insert_with(|| v8::Global::new(scope, observer));
         Some(state.options.clone())
     }
 
@@ -619,6 +771,7 @@ impl ObserverStore {
             return false;
         };
         state.observed_targets.shift_remove(&target);
+        state.release_if_idle();
         // Removing a registration does not consume records already sampled.
         // They remain available to takeRecords() or the queued notification.
         state.last_reported_entries.remove(&target);
@@ -644,6 +797,7 @@ impl ObserverStore {
             return false;
         };
         state.observed_targets.clear();
+        state.release_if_idle();
         state.last_reported_entries.clear();
         state
             .realtime_timing
@@ -659,7 +813,7 @@ impl ObserverStore {
         let id = intersection_observer_id_from_object(scope, observer)?;
         self.intersection_observers
             .get_mut(&id)
-            .map(|state| (mem::take(&mut state.queued_entries), state.options.clone()))
+            .map(|state| (state.take_entries(), state.options.clone()))
     }
 
     fn alloc_mutation_observer_id(&mut self) -> u32 {
@@ -678,33 +832,55 @@ impl ObserverStore {
         self.next_intersection_observer_id
     }
 
-    fn collect_mutation_deliveries<'s>(
+    // Snapshot the observer list, leaving every observer's records and
+    // registrations in the store until its turn. Earlier callbacks can
+    // enqueue more records, takeRecords() or disconnect a later observer.
+    fn pending_mutation_observers<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Vec<(u32, v8::Local<'s, v8::Object>)> {
+        let mut pending = Vec::new();
+        for (&id, state) in &mut self.mutation_observers {
+            if mem::take(&mut state.pending) {
+                if let Some(observer) = state.callback.owner(scope) {
+                    pending.push((id, observer));
+                }
+                state.pending_root = None;
+            }
+        }
+        pending.sort_unstable_by_key(|&(id, _)| id);
+        pending
+    }
+
+    fn take_mutation_delivery<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         host_ptr: *mut PageScriptHost,
-    ) -> Vec<MutationObserverDelivery<'s>> {
-        let mut deliveries = Vec::new();
-        let mut ids: Vec<_> = self.mutation_observers.keys().copied().collect();
-        ids.sort_unstable();
-        for id in ids {
-            let Some(state) = self.mutation_observers.get_mut(&id) else {
-                continue;
-            };
-            if state.queued_records.is_empty() {
-                continue;
-            }
-            let records = mem::take(&mut state.queued_records);
-            let Some(callback) = state.callback.prepare(scope, host_ptr) else {
-                continue;
-            };
-            let observer = v8::Local::new(scope, &state.observer);
-            deliveries.push(MutationObserverDelivery {
-                observer,
-                callback,
-                records,
-            });
+        id: u32,
+        observer: v8::Local<'s, v8::Object>,
+    ) -> Option<MutationObserverDelivery<'s>> {
+        let state = self.mutation_observers.get_mut(&id)?;
+        // A callback may have discarded the store or replaced the context.
+        if !observer.strict_equals(state.callback.owner(scope)?.into()) {
+            return None;
         }
-        deliveries
+        // takeRecords() drains records but cannot shorten this interval.
+        // Earlier callbacks can still mutate one of these detached subtrees.
+        for registration in &mut state.registrations {
+            if !registration.transient_roots.is_empty() {
+                registration.transient_roots = HashSet::new();
+            }
+        }
+        if state.queued_records.is_empty() {
+            return None;
+        }
+        let records = mem::take(&mut state.queued_records);
+        let callback = state.callback.prepare(scope, host_ptr)?;
+        Some(MutationObserverDelivery {
+            observer,
+            callback,
+            records,
+        })
     }
 
     fn collect_intersection_deliveries<'s>(
@@ -717,11 +893,14 @@ impl ObserverStore {
             if state.queued_entries.is_empty() {
                 continue;
             }
-            let entries = mem::take(&mut state.queued_entries);
+            let observer = state.callback.owner(scope);
+            let entries = state.take_entries();
+            let Some(observer) = observer else {
+                continue;
+            };
             let Some(callback) = state.callback.prepare(scope, host_ptr) else {
                 continue;
             };
-            let observer = v8::Local::new(scope, &state.observer);
             deliveries.push(IntersectionObserverDelivery {
                 observer,
                 callback,
@@ -735,24 +914,41 @@ impl ObserverStore {
     fn retire_execution_context_owner(
         &mut self,
         owner: crate::native_bridge::WindowExecutionContextOwner,
+        unlinks: &mut Vec<(NativeNodeId, u32)>,
     ) -> usize {
-        self.retain_callbacks(|callback| !callback.is_owned_by(owner))
+        self.retain_callbacks(|callback| !callback.is_owned_by(owner), unlinks)
     }
 
     fn retire_context_token(
         &mut self,
         context_token: crate::native_bridge::RuntimeObservableContextToken,
+        unlinks: &mut Vec<(NativeNodeId, u32)>,
     ) -> usize {
-        self.retain_callbacks(|callback| !callback.belongs_to_context_token(context_token))
+        self.retain_callbacks(
+            |callback| !callback.belongs_to_context_token(context_token),
+            unlinks,
+        )
     }
 
     fn retain_callbacks(
         &mut self,
         mut retain: impl FnMut(&callback::ObserverCallback) -> bool,
+        unlinks: &mut Vec<(NativeNodeId, u32)>,
     ) -> usize {
         let previous_count = self.mutation_observers.len() + self.intersection_observers.len();
-        self.mutation_observers
-            .retain(|_, state| retain(&state.callback));
+        self.mutation_observers.retain(|&id, state| {
+            if retain(&state.callback) {
+                return true;
+            }
+            unlinks.extend(
+                state
+                    .registrations
+                    .iter()
+                    .filter(|r| r.traced)
+                    .map(|r| (r.target, id)),
+            );
+            false
+        });
         self.intersection_observers
             .retain(|_, state| retain(&state.callback));
         previous_count
@@ -773,29 +969,27 @@ struct IntersectionObserverDelivery<'s> {
     options: IntersectionObserverOptions,
 }
 
-fn invoke_mutation_deliveries<'s>(
+fn invoke_mutation_delivery<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    deliveries: Vec<MutationObserverDelivery<'s>>,
+    delivery: MutationObserverDelivery<'s>,
 ) {
-    for delivery in deliveries {
-        if !delivery.callback.is_current(scope) {
-            continue;
-        }
-        let callback_context = delivery.callback.relevant_context(scope);
-        let records_array = {
-            let scope = &mut v8::ContextScope::new(scope, callback_context);
-            build_mutation_records_array(scope, host_ptr, &delivery.records)
-        };
-        let observer_value: v8::Local<'_, v8::Value> = delivery.observer.into();
-        delivery.callback.invoke_and_report(
-            scope,
-            "mutationobserver",
-            "MutationObserver callback",
-            observer_value,
-            &[records_array.into(), observer_value],
-        );
+    if !delivery.callback.is_current(scope) {
+        return;
     }
+    let callback_context = delivery.callback.relevant_context(scope);
+    let records_array = {
+        let scope = &mut v8::ContextScope::new(scope, callback_context);
+        build_mutation_records_array(scope, host_ptr, &delivery.records)
+    };
+    let observer_value: v8::Local<'_, v8::Value> = delivery.observer.into();
+    delivery.callback.invoke_and_report(
+        scope,
+        "mutationobserver",
+        "MutationObserver callback",
+        observer_value,
+        &[records_array.into(), observer_value],
+    );
 }
 
 fn invoke_intersection_deliveries<'s>(
@@ -827,90 +1021,57 @@ fn invoke_intersection_deliveries<'s>(
 }
 
 impl MutationObserverState {
+    fn enqueue_record(&mut self, record: QueuedMutationRecord) {
+        self.queued_records.push(record);
+        self.pending = true;
+    }
+
     fn matching_record(
         &self,
         dom_host: &DomHost,
         record: &DomMutationRecord,
     ) -> Option<QueuedMutationRecord> {
-        let registration = self
-            .registrations
-            .iter()
-            .rev()
-            .find(|registration| registration.matches(dom_host, record))?;
-        Some(registration.project_record(record))
-    }
-
-    fn coalesce_child_list_replacement_records(
-        &mut self,
-        target: NativeNodeId,
-        added_nodes: &[NativeNodeId],
-        removed_nodes: &[NativeNodeId],
-        previous_sibling: Option<NativeNodeId>,
-        next_sibling: Option<NativeNodeId>,
-    ) {
-        let mut next_records = Vec::with_capacity(self.queued_records.len());
-        let mut replacement_index = None;
-        for record in self.queued_records.drain(..) {
-            if child_list_record_belongs_to_replacement(&record, target, added_nodes, removed_nodes)
-            {
-                replacement_index.get_or_insert(next_records.len());
+        // Multiple overlapping registrations of a single observer produce
+        // one record. Any matching request for an old value takes precedence.
+        let mut candidate = None;
+        for registration in &self.registrations {
+            if !registration.matches(dom_host, record) {
                 continue;
             }
-            next_records.push(record);
+            candidate = Some(registration);
+            if match record.kind() {
+                DomMutationRecordKind::Attributes(_) => registration.options.attribute_old_value,
+                DomMutationRecordKind::CharacterData { .. } => {
+                    registration.options.character_data_old_value
+                }
+                DomMutationRecordKind::ChildList(_) => true,
+            } {
+                break;
+            }
         }
-        if let Some(index) = replacement_index {
-            next_records.insert(
-                index,
-                QueuedMutationRecord {
-                    target,
-                    kind: QueuedMutationRecordKind::ChildList {
-                        added_nodes: Arc::from(added_nodes),
-                        removed_nodes: Arc::from(removed_nodes),
-                        previous_sibling,
-                        next_sibling,
-                    },
-                },
-            );
-        }
-        self.queued_records = next_records;
+        candidate.map(|registration| registration.project_record(record))
     }
-}
-
-fn child_list_record_belongs_to_replacement(
-    record: &QueuedMutationRecord,
-    target: NativeNodeId,
-    added_nodes: &[NativeNodeId],
-    removed_nodes: &[NativeNodeId],
-) -> bool {
-    if record.target != target {
-        return false;
-    }
-    let QueuedMutationRecordKind::ChildList {
-        added_nodes: record_added_nodes,
-        removed_nodes: record_removed_nodes,
-        ..
-    } = &record.kind
-    else {
-        return false;
-    };
-    if !added_nodes.is_empty()
-        && record_added_nodes.as_ref() == added_nodes
-        && record_removed_nodes.is_empty()
-    {
-        return true;
-    }
-    record_added_nodes.is_empty()
-        && !record_removed_nodes.is_empty()
-        && (record_removed_nodes.as_ref() == removed_nodes
-            || record_removed_nodes
-                .iter()
-                .all(|node| removed_nodes.contains(node)))
 }
 
 impl MutationObserverRegistration {
     fn matches_target(&self, dom_host: &DomHost, target: NativeNodeId) -> bool {
-        self.target == target
-            || (self.options.subtree && is_ancestor_or_self(dom_host, self.target, target))
+        if self.target == target {
+            return true;
+        }
+        if !self.options.subtree {
+            return false;
+        }
+        // Walk the light-tree lineage once, including the target itself.
+        // No node references survive a script callback or a tree edit.
+        let mut current = dom_host.dom().node_ref(target);
+        while let Some(node) = current {
+            let id = node.id();
+            if id == self.target || self.transient_roots.contains(&id) {
+                return true;
+            }
+            current = node.parent();
+        }
+        false
     }
 
     fn matches_attribute(&self, namespace: Option<&str>, name: &str) -> bool {

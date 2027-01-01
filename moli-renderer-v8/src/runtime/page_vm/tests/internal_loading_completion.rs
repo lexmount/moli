@@ -428,6 +428,44 @@ document.querySelector('meta[http-equiv="refresh"]')
 }
 
 #[test]
+fn post_load_meta_refresh_through_a_cached_head_survives_gc() {
+    run_page_vm_large_stack_async_test("post-gc-meta-refresh", || async move {
+        crate::script_vm::ScriptVm::initialize_for_dom_lifetime_tests();
+        let mut page_vm = loaded_page_without_meta_refresh().await;
+        page_vm
+            .vm_mut()
+            .eval(
+                r#"
+                const headForRefresh = document.head;
+                const refresh = document.createElement('meta');
+                refresh.httpEquiv = 'refresh';
+                refresh.content = '0;after-gc.html';
+                const discarded = new WeakRef(document.createElement('div'));
+                "#,
+            )
+            .unwrap();
+        page_vm.vm_mut().collect_at_turn_boundary_for_test();
+        page_vm.vm_mut().collect_at_turn_boundary_for_test();
+        // Looking up document.head again can repopulate the named indexes.
+        assert_eq!(
+            page_vm
+                .vm_mut()
+                .eval("headForRefresh.appendChild(refresh); !discarded.deref()")
+                .unwrap(),
+            "true"
+        );
+        page_vm
+            .run_internal_loading_body_for_test()
+            .expect("inserting the meta should post a refresh after load");
+        let pending = page_vm
+            .vm_mut()
+            .take_pending_location_navigation_with_seed()
+            .expect("the refresh should activate navigation");
+        assert_eq!(pending.url.as_str(), "https://example.com/after-gc.html");
+    });
+}
+
+#[test]
 fn equal_meta_declarations_do_not_activate_an_already_claimed_refresh() {
     run_page_vm_large_stack_async_test("equivalent-meta-refresh-mutation", || async move {
         for mutation in [

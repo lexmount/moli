@@ -1,6 +1,48 @@
 use super::super::*;
 use crate::util::call_script_visible_function;
 
+/// A JavaScript expando must not determine the node kind used for an
+/// adoption or change the type check that pairs the result. Trust only a
+/// native binding in its own live, script-accessible source context.
+pub(super) fn bound_node(
+    scope: &mut v8::PinScope<'_, '_>,
+    object: v8::Local<'_, v8::Object>,
+) -> Option<(*mut PageScriptHost, DomHandle)> {
+    let object = v8::Local::new(scope, object);
+    let backing = node_backing_object(object)?;
+    let producer = backing.get_creation_context(scope)?;
+    let current = scope.get_current_context();
+    if !crate::native_bridge::window_contexts_allow_access(scope, current, producer) {
+        return None;
+    }
+    // A second adoption keeps the first Page's public wrapper. Only its
+    // private delegate belongs to the Page that now owns the node.
+    let target = live_delegate(scope, backing).unwrap_or(backing);
+    let context = target.get_creation_context(scope)?;
+    if context != producer
+        && !crate::native_bridge::window_contexts_allow_access(scope, current, context)
+    {
+        return None;
+    }
+    let owner = crate::util::context_host_ptr_from_context_slot(context)?;
+    let (host, handle) = node_runtime_and_handle_from_object_or_detached(scope, target).ok()?;
+    (owner == host).then_some((host, handle))
+}
+
+pub(super) fn bound_node_type(
+    scope: &mut v8::PinScope<'_, '_>,
+    object: v8::Local<'_, v8::Object>,
+) -> Option<i32> {
+    let (host, handle) = bound_node(scope, object)?;
+    // SAFETY: the target's context owns this handle. Copy only its type before
+    // querying any other properties or entering script.
+    unsafe { &*host }
+        .dom_host()
+        .dom()
+        .node_ref(handle)
+        .map(|node| node.value().node_type() as i32)
+}
+
 pub(super) fn js_node_type(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,

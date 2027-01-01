@@ -662,7 +662,11 @@ impl ScriptVm {
     ) {
         let handlers = self
             .document_runtime
-            .add_attrs_if_missing_for_parser_in_live_dom_host(node_id, attrs);
+            .add_attrs_if_missing_for_parser_in_live_dom_host(
+                (*self._context_host).as_ptr(),
+                node_id,
+                attrs,
+            );
         for name in handlers {
             self._context_host
                 .borrow_mut()

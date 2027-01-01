@@ -557,6 +557,78 @@ fn inline_style_csp_checks_inert_documents_before_cssom_mutation() {
 }
 
 #[test]
+fn iframe_meta_csp_starts_in_the_document_head_and_survives_removal() {
+    let mut vm = new_storage_html_test_vm("https://meta-csp-child.test/");
+    let result = vm
+        .eval(r#"(() => {
+            const runScript = (realm) => {
+                realm.__cspScriptRan = false;
+                const script = realm.document.createElement("script");
+                script.textContent = "window.__cspScriptRan = true";
+                realm.document.body.appendChild(script);
+                script.remove();
+                return realm.__cspScriptRan;
+            };
+            const frame = document.createElement('iframe');
+            document.body.appendChild(frame);
+            const owner = frame.contentWindow;
+            const doc = owner.document;
+            const meta = doc.createElement('meta');
+            meta.httpEquiv = 'Content-Security-Policy';
+            meta.content = "script-src 'none'";
+            const host = doc.createElement('div');
+            doc.body.appendChild(host);
+            const shadow = host.attachShadow({mode: 'open'});
+            const results = [];
+            for (const parent of [doc.createDocumentFragment(), doc.createElement('head'), doc.body, shadow.appendChild(doc.createElement('head'))]) {
+                parent.appendChild(meta);
+                results.push(runScript(owner));
+            }
+            const container = doc.createElement('span');
+            container.appendChild(meta);
+            doc.head.appendChild(container);
+            results.push(runScript(owner));
+            meta.remove();
+            results.push(runScript(owner));
+            results.push(runScript(window));
+            return JSON.stringify(results);
+        })()"#)
+        .unwrap();
+    assert_eq!(result, "[true,true,true,true,false,false,true]");
+}
+
+#[test]
+fn inserted_meta_policy_precedes_inline_style_checks_for_the_whole_batch() {
+    let mut vm = new_parsed_test_vm(
+        "https://inserted-meta-policy.test/",
+        "<!doctype html><head></head><body></body>",
+    );
+    vm.eval(
+        r#"
+        document.head.innerHTML =
+            '<title style="color:red">title</title>' +
+            '<meta http-equiv="Content-Security-Policy" content="style-src \'none\'">';
+    "#,
+    )
+    .unwrap();
+    let host = vm._context_host.borrow();
+    let title = host
+        .dom_host()
+        .dom()
+        .nodes()
+        .find(|node| node.is_html_element_named("title"))
+        .unwrap();
+    assert!(
+        title
+            .as_element()
+            .unwrap()
+            .find_attribute("style")
+            .unwrap()
+            .style_is_blocked()
+    );
+}
+
+#[test]
 fn inline_style_csp_blocks_cascade_preserves_text_and_targets_source_elements() {
     let mut vm = new_storage_test_vm("https://inline-style-csp.test/page.html");
     let policies = [
@@ -1909,5 +1981,83 @@ async fn dedicated_worker_csp_error_is_asynchronous_and_cancelable() {
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn script_nonce_visibility_during_and_after_insertion_depends_on_header_delivery() {
+    let mut vm = new_storage_html_test_vm("https://nonce-visibility.test/");
+    let read = r#"(() => {
+        globalThis.atExecution = null;
+        const script = document.createElement("script");
+        script.setAttribute("nonce", "abc");
+        script.text = 'globalThis.atExecution = [document.currentScript.getAttribute("nonce"), document.currentScript.nonce]';
+        document.body.appendChild(script);
+        return [...atExecution, script.getAttribute("nonce"), script.nonce].join("|");
+    })()"#;
+    assert_eq!(vm.eval(read).unwrap(), "abc|abc|abc|abc");
+    vm.eval(r#"document.head.innerHTML = '<meta http-equiv="Content-Security-Policy" content="img-src https:">'"#).unwrap();
+    assert_eq!(vm.eval(read).unwrap(), "abc|abc|abc|abc");
+    vm.set_response_content_security_report_only_policies(&["img-src https:".to_owned()]);
+    assert_eq!(vm.eval(read).unwrap(), "|abc||abc");
+}
+
+#[test]
+fn nonce_insertion_records_follow_source_removal_and_precede_target_change() {
+    let mut vm = new_storage_test_vm("https://nonce-record-order.test/");
+    vm.document_runtime
+        .dom_host_mut()
+        .reset_html_document_shell();
+    vm.set_response_content_security_policies(&["script-src 'unsafe-inline'".to_owned()]);
+    assert_eq!(
+        vm.eval(r#"(() => {
+            const p = document.body.appendChild(document.createElement("div"));
+            const old = p.appendChild(document.createElement("i"));
+            const template = document.createElement("template");
+            template.innerHTML = '<div nonce="a"><i nonce="b"></i></div><span nonce="c"></span>';
+            const f = template.content;
+            const observer = new MutationObserver(() => {});
+            observer.observe(f, {childList:true});
+            observer.observe(p, {childList:true, subtree:true, attributes:true, attributeOldValue:true});
+            p.replaceChild(f,old);
+            const records = observer.takeRecords().map(m =>
+                m.target === f ? "source" : m.target === p ? "target" : m.oldValue);
+            return [records.join(","),p.lastChild.getAttribute("nonce"),p.lastChild.nonce].join("|");
+        })()"#).unwrap(),
+        "source,a,b,c,target||c"
+    );
+}
+
+#[test]
+fn nonce_is_hidden_before_connected_callbacks_can_read_mutations() {
+    let mut vm = new_storage_test_vm("https://nonce-connected-order.test/");
+    vm.document_runtime
+        .dom_host_mut()
+        .reset_html_document_shell();
+    vm.set_response_content_security_policies(&["script-src 'unsafe-inline'".to_owned()]);
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const log = [];
+            const observer = new MutationObserver(() => {});
+            observer.observe(document.body, {childList:true, attributes:true, subtree:true});
+            customElements.define("x-check-nonce", class extends HTMLElement {
+                static observedAttributes = ["nonce"];
+                connectedCallback() {
+                    log.push("connected",this.getAttribute("nonce"),this.nonce);
+                    for (const r of observer.takeRecords()) log.push(r.type);
+                }
+                attributeChangedCallback(name,old,value) {
+                    log.push([name,old,value].join(":"));
+                }
+            });
+            const node = document.createElement("x-check-nonce");
+            node.setAttribute("nonce","x");
+            document.body.appendChild(node);
+            return log.join("|");
+        })()"#
+        )
+        .unwrap(),
+        "nonce::x|connected||x|attributes|childList|nonce:x:"
     );
 }

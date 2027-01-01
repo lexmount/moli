@@ -235,6 +235,7 @@ pub struct RendererPendingFileChooserActivation {
     pub node_id: Option<moli_dom::NodeId>,
     pub allow_multiple: bool,
     source_node: Option<RendererPendingFileChooserNodeSource>,
+    pub(crate) lease: Option<super::page_vm::backend_node_registry::FileChooserLease>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +264,7 @@ impl RendererPendingFileChooserActivation {
             node_id: None,
             allow_multiple,
             source_node: None,
+            lease: None,
         }
     }
 
@@ -283,6 +285,7 @@ impl RendererPendingFileChooserActivation {
                 handle,
                 document_id,
             }),
+            lease: None,
         }
     }
 
@@ -310,6 +313,14 @@ impl RendererPendingFileChooserActivation {
 
     pub fn allow_multiple(&self) -> bool {
         self.allow_multiple
+    }
+
+    /// Retain this event's detached input only for the lifetime of a
+    /// subscription which received it, or until the input is answered.
+    pub fn delivered_to(&self, subscription: &Arc<()>) {
+        if let Some(lease) = &self.lease {
+            lease.delivered_to(subscription);
+        }
     }
 }
 
@@ -2269,6 +2280,12 @@ pub(crate) struct RendererRuntimeObservableSourceQueue {
 }
 
 impl RendererRuntimeObservableSourceQueue {
+    /// Retained messages still need to be pruned when a context retires,
+    /// and pending ones may acquire an execution context on a later turn.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.source_items.is_empty() && self.pending_console_events.is_empty()
+    }
+
     pub(crate) fn record_lifecycle_error(&mut self, message: String) {
         let exception_index = source_item_next_lifecycle_error_index(&self.source_items);
         self.source_items
@@ -5135,6 +5152,8 @@ pub enum RendererPageCommand {
     SetBypassServiceWorker(bool),
     SetBlockedUrlPatterns(Vec<String>),
     MsToNextTimeout,
+    #[cfg(test)]
+    CollectAtTurnBoundaryForTesting,
     #[cfg(test)]
     ObserveStylesheetTimingForTesting {
         url: String,

@@ -65,6 +65,19 @@ impl QueryEngine {
         DomQuery::new(host).query_selector(root, selector)
     }
 
+    /// Read the first match during the selector's DOM borrow. The callback
+    /// returns owned state and cannot retain a cursor into the tree.
+    pub fn map_selector_in_host<R>(
+        &self,
+        host: &DomHost,
+        root: NodeId,
+        selector: &str,
+        map: impl FnOnce(moli_dom::native::NodeRef<'_>) -> R,
+    ) -> Result<Option<R>, SelectorError> {
+        let query = DomQuery::new(host);
+        Ok(query.first_match(root, selector)?.map(map))
+    }
+
     pub fn query_selector_all_in_host(
         &self,
         host: &DomHost,
@@ -72,6 +85,19 @@ impl QueryEngine {
         selector: &str,
     ) -> Result<Vec<NodeId>, SelectorError> {
         DomQuery::new(host).query_selector_all(root, selector)
+    }
+
+    /// Visit querySelectorAll matches in tree order during a synchronous
+    /// read. The callback may copy IDs or other owned state. It cannot
+    /// retain a borrowed node after the callback returns.
+    pub fn visit_selector_all_in_host(
+        &self,
+        host: &DomHost,
+        root: NodeId,
+        selector: &str,
+        visit: &mut dyn FnMut(moli_dom::native::NodeRef<'_>),
+    ) -> Result<(), SelectorError> {
+        DomQuery::new(host).visit_selector_all(root, selector, visit)
     }
 
     pub fn matches_host(

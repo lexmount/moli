@@ -391,25 +391,27 @@ impl DomHost {
         name: &str,
         value: Option<&str>,
     ) -> DomAttributeMutationOutcome {
-        let Some(AttributeBeforeMutation {
-            local_name,
-            namespace,
-            prior_value,
-        }) = self.qualified_attribute_before_mutation(handle, name)
-        else {
-            return DomAttributeMutationOutcome::default();
-        };
-        self.mutate_attribute(
-            handle,
-            namespace.as_deref(),
-            &local_name,
-            prior_value,
-            value,
-            |dom| match value {
-                Some(value) => dom.set_attribute(handle, name, value),
-                None => dom.remove_attribute(handle, name),
-            },
-        )
+        crate::native::oilpan::edit(self.dom.edit_owner(), || {
+            let Some(AttributeBeforeMutation {
+                local_name,
+                namespace,
+                prior_value,
+            }) = self.qualified_attribute_before_mutation(handle, name)
+            else {
+                return DomAttributeMutationOutcome::default();
+            };
+            self.mutate_attribute(
+                handle,
+                namespace.as_deref(),
+                &local_name,
+                prior_value,
+                value,
+                |dom| match value {
+                    Some(value) => dom.set_attribute(handle, name, value),
+                    None => dom.remove_attribute(handle, name),
+                },
+            )
+        })
     }
 
     // The lookup determines which attribute changes. Its resolved identity
@@ -713,29 +715,26 @@ impl DomHost {
         value: Option<&str>,
         replace_existing_prefix: bool,
     ) -> DomAttributeMutationOutcome {
-        let namespace = namespace.filter(|namespace| !namespace.is_empty());
-        let prior_value = self
-            .dom
-            .find_attribute_ns(handle, namespace, local_name)
-            .map(|attribute| Arc::from(attribute.value()));
-        self.mutate_attribute(
-            handle,
-            namespace,
-            local_name,
-            prior_value,
-            value,
-            |dom| match value {
-                Some(value) => dom.set_attribute_ns_with_prefix_mode(
-                    handle,
-                    namespace,
-                    prefix,
-                    local_name,
-                    value,
-                    replace_existing_prefix,
-                ),
-                None => dom.remove_attribute_ns(handle, namespace, local_name),
-            },
-        )
+        crate::native::oilpan::edit(self.dom.edit_owner(), || {
+            let namespace = namespace.filter(|namespace| !namespace.is_empty());
+            let prior_value = self
+                .dom
+                .find_attribute_ns(handle, namespace, local_name)
+                .map(|attribute| Arc::from(attribute.value()));
+            self.mutate_attribute(handle, namespace, local_name, prior_value, value, |dom| {
+                match value {
+                    Some(value) => dom.set_attribute_ns_with_prefix_mode(
+                        handle,
+                        namespace,
+                        prefix,
+                        local_name,
+                        value,
+                        replace_existing_prefix,
+                    ),
+                    None => dom.remove_attribute_ns(handle, namespace, local_name),
+                }
+            })
+        })
     }
 
     fn same_value_attribute_effects(

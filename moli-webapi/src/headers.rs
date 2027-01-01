@@ -9,8 +9,8 @@ pub use self::methods::install_headers_template_bindings;
 pub use self::store::headers_entries;
 pub use self::store::{HeadersGuard, combined_headers_entries, filter_headers_for_guard};
 pub use self::store::{
-    build_headers_object, build_headers_object_with_state, headers_entries_from_init, headers_list,
-    mark_headers_immutable, normalized_headers_entries,
+    build_headers_object, build_headers_object_with_state, build_immutable_response_headers,
+    headers_entries_from_init, headers_list, mark_headers_immutable, normalized_headers_entries,
 };
 
 pub fn clone_headers_object<'s>(

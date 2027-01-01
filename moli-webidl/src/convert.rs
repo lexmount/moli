@@ -263,12 +263,21 @@ impl<'s> WebIdlConverter<'s> for EnforceRangeLong {
 impl<'s> WebIdlConverter<'s> for UnsignedLong {
     type Options = ();
 
+    #[inline]
     fn convert(
         scope: &mut v8::PinScope<'s, '_>,
         value: v8::Local<'s, v8::Value>,
         context: Context,
         _options: &Self::Options,
     ) -> Result<Self, WebIdlError> {
+        // As in Blink's ToUInt32, primitive 32-bit integers need no coercion
+        // or exception scope. Only normal conversion wraps negative integers.
+        if let Ok(integer) = v8::Local::<v8::Uint32>::try_from(value) {
+            return Ok(Self(integer.value()));
+        }
+        if let Ok(integer) = v8::Local::<v8::Int32>::try_from(value) {
+            return Ok(Self(integer.value() as u32));
+        }
         number_value(scope, value, context, "unsigned long").map(|value| Self(unsigned_long(value)))
     }
 }

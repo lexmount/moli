@@ -278,6 +278,30 @@ impl DocumentPolicyContainer {
 }
 
 impl DocumentRuntime {
+    pub(super) fn should_hide_inserted_nonce(
+        &self,
+        host_ptr: *mut PageScriptHost,
+        parent: DomHandle,
+    ) -> bool {
+        if !self.dom_host.is_connected(parent) {
+            return false;
+        }
+        // Use the insertion document, which may differ from the caller's
+        // Window. An inherited container can include policies from <meta>.
+        let host = unsafe { &*host_ptr };
+        let Some(container) = host
+            .owner_dispatch_scope_for_node(parent)
+            .and_then(|owner| host.policy_container_for_owner(owner))
+        else {
+            return false;
+        };
+        container
+            .response_content_security_policies
+            .iter()
+            .chain(&container.response_content_security_report_only_policies)
+            .any(ContentSecurityPolicy::is_header_delivered)
+    }
+
     /// A completed inert tree has no per-insertion runtime callbacks. Install
     /// its meta policies before deciding on any style in the document.
     pub(super) fn initialize_inert_document_style_policy(
@@ -347,22 +371,31 @@ impl DocumentRuntime {
             }
         }
 
-        // Visit each root in insertion order, then its light children last to
-        // first, then its shadow tree (including newly reconciled SVG uses).
-        let mut roots = connected_roots.iter().copied();
-        let mut stack = Vec::new();
-        while let Some(handle) = stack.pop().or_else(|| roots.next()) {
-            if let Some(element) = self.dom_host.node(handle).and_then(Node::as_element) {
-                let is_sheet = element.is_inline_style_element() || element.is_html_element("link");
-                self.admit_inline_style_attribute(host_ptr, handle);
-                if is_sheet && !stylesheet_owners.contains(&handle) {
-                    stylesheet_owners.push(handle);
-                }
+        // Inspect pending attributes by reference. Admission can mutate the
+        // attribute, so perform it only after the borrowed walk has ended.
+        let mut pending_attributes = Vec::new();
+        for node in self
+            .dom_host
+            .shadow_including_subtrees_last_child_first(connected_roots)
+        {
+            let Some(element) = node.data().as_element() else {
+                continue;
+            };
+            if element
+                .find_attribute("style")
+                .is_some_and(moli_dom::native::Attribute::style_needs_admission)
+            {
+                pending_attributes.push(node.id());
             }
-            stack.extend(self.dom_host.shadow_root_handle(handle));
-            stack.extend(self.dom_host.child_handles(handle));
+            if (element.is_inline_style_element() || element.is_html_element("link"))
+                && !stylesheet_owners.contains(&node.id())
+            {
+                stylesheet_owners.push(node.id());
+            }
         }
-
+        for handle in pending_attributes {
+            self.admit_inline_style_attribute(host_ptr, handle);
+        }
         for owner in stylesheet_owners {
             if self.dom_host.is_inline_style_sheet_owner(owner) {
                 self.apply_inline_style_element_csp_check(host_ptr, owner);
@@ -1925,13 +1958,17 @@ impl MetaCspProcessing {
         if node.owner_document() != Some(document) || !element.is_meta_csp_candidate() {
             return;
         }
-        // A detached head also has an owner document. Wait until it enters
-        // that document's tree before consuming the meta's delivery.
-        let head_root =
-            std::iter::successors(node.parent_node(), |&parent| dom.parent_node(parent))
-                .find(|&parent| dom.is_html_element_named(parent, "head"))
-                .and_then(|head| dom.root_node_handle(head));
-        if head_root != Some(document) {
+        // Delivery is scoped to the owning document's head. A disconnected
+        // head, the body or a shadow tree cannot consume the element's turn.
+        let Some(mut current) = dom.dom().node_ref(handle) else {
+            return;
+        };
+        let mut in_head = false;
+        while let Some(parent) = current.parent() {
+            in_head |= parent.value().is_html_element_named("head");
+            current = parent;
+        }
+        if !in_head || current.id() != document || !current.value().is_document() {
             return;
         }
 
@@ -2674,6 +2711,48 @@ mod tests {
         assert_eq!(delivered.len(), 1);
         assert_eq!(delivered[0].as_str(), "style-src 'self'");
         assert_eq!(runtime.meta_csp_processing.borrow()[&document].scans, 2);
+    }
+
+    #[test]
+    fn meta_policy_is_first_delivered_under_a_document_head() {
+        let mut runtime = runtime_for_html("<!doctype html><head></head><body></body>");
+        let document = runtime.document_handle();
+        let head = runtime.dom_host().document_head_handle().unwrap();
+        let body = runtime.dom_host().document_body_handle().unwrap();
+        let detached = runtime.dom_host_mut().create_element("head");
+        let meta = runtime.dom_host_mut().create_element("meta");
+        assert!(runtime.dom_host_mut().set_attribute(
+            meta,
+            "http-equiv",
+            "Content-Security-Policy"
+        ));
+        assert!(
+            runtime
+                .dom_host_mut()
+                .set_attribute(meta, "content", "img-src 'none'")
+        );
+        for parent in [detached, body] {
+            assert!(runtime.dom_host_mut().append_child(parent, meta));
+            runtime.process_meta_content_security_policy_handle(document, meta);
+            assert!(
+                runtime
+                    .meta_content_security_policies_for_document(document)
+                    .is_empty()
+            );
+        }
+        assert!(
+            runtime
+                .dom_host_mut()
+                .set_attribute(meta, "content", "style-src 'none'")
+        );
+        let container = runtime.dom_host_mut().create_element("div");
+        assert!(runtime.dom_host_mut().append_child(container, meta));
+        assert!(runtime.dom_host_mut().append_child(head, container));
+        runtime.process_meta_content_security_policy_handle(document, meta);
+        assert!(runtime.dom_host_mut().append_child(body, meta));
+        let policies = runtime.meta_content_security_policies_for_document(document);
+        assert_eq!(policies.len(), 1);
+        assert_eq!(policies[0].as_str(), "style-src 'none'");
     }
 
     #[test]

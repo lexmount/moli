@@ -114,12 +114,22 @@ pub(crate) fn note_style_mutations(
     let host = runtime.dom_host();
     for effect in effects {
         if let StyleMutationEffect::DisconnectedSubtrees { roots } = effect {
-            for &root in roots.iter() {
-                runtime
-                    .animation_service()
-                    .note_disconnected_subtree(host.shadow_including_subtree(root));
-            }
+            // Resolve the roots lazily, after checking all documents for CSS
+            // state. A node without an issued handle cannot be in any index.
+            runtime.animation_service().note_disconnected_subtrees(
+                roots
+                    .iter()
+                    .flat_map(|&root| host.shadow_including_subtree_refs(root))
+                    .filter_map(|node| node.existing_id()),
+            );
         }
+    }
+    // The index is built from the current document on first use. Before
+    // then there is no incremental work and no need to look up a task owner
+    // for every inserted root. Detached effects above also track removals
+    // for running animations and have to run independently of this index.
+    if !runtime.animation_service().has_inline_source_cache() {
+        return;
     }
     for effect in effects {
         match effect {
@@ -129,14 +139,14 @@ pub(crate) fn note_style_mutations(
                 note_inline_style_change(runtime, *element);
             }
             StyleMutationEffect::ConnectedSubtrees { roots } => {
-                for &root in roots.iter() {
-                    if host.is_connected(root)
-                        && let Some(owner) = service::animation_owner_for_node(runtime, root)
+                for root in host.dom().root_refs(roots) {
+                    if root.value().is_connected()
+                        && let Some(owner) = service::animation_owner_for_node(runtime, root.id())
                         && let Some(sources) =
                             &mut runtime.animation_service().css_mut(owner).inline_sources
                     {
                         sources.extend(
-                            host.shadow_including_subtree(root).filter(|&handle| {
+                            host.shadow_including_subtree(root.id()).filter(|&handle| {
                                 element_has_inline_css_lifecycle(runtime, handle)
                             }),
                         );

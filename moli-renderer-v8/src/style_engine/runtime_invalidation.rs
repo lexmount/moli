@@ -453,72 +453,73 @@ fn style_mutation_effects_by_owner_document<'a>(
     host: &DomHost,
     effects: &'a [StyleMutationEffect],
 ) -> StyleMutationGroups<'a> {
-    // A single-node effect already belongs to one document. Subtree effects
-    // have no single owner here and continue through the batch grouping path.
-    if let [effect] = effects
-        && let Some(document) = owner_document_for_mutation_effect(host, effect)
-    {
-        // Borrowing also avoids the inner effect buffer and effect clones;
-        // the outer SmallVec only avoids the document-group allocation.
-        // A/B on fixed local WeChat HTML (2026-10-06, release, JS/CSS/subframes
-        // disabled, 200 balanced randomized pairs, identical outer SmallVec):
-        // owned Vec -> borrowed: 161.87 -> 156.24 ms; owned inner SmallVec ->
-        // borrowed: 159.61 -> 157.12 ms. Paired-saving 95% bootstrap CIs were
-        // [3.15, 6.58] and [0.19, 3.14] ms, respectively, for this workload.
-        return SmallVec::from_buf([(document, Cow::Borrowed(effects))]);
-    }
-    group_batched_style_mutation_effects_by_owner_document(host, effects)
-}
-
-fn group_batched_style_mutation_effects_by_owner_document<'a>(
-    host: &DomHost,
-    effects: &'a [StyleMutationEffect],
-) -> StyleMutationGroups<'a> {
+    // Keep the leading run intact. Most batches, including moves with
+    // separate removal and addition effects, belong to a single document.
+    // A missing handle or a split subtree ends the run just like adoption.
     let mut groups = SmallVec::new();
-    for effect in effects {
+    let mut prefix_owner = None;
+    for (index, effect) in effects.iter().enumerate() {
+        let owner = owner_document_for_mutation_effect(host, effect);
+        if index == 0 {
+            prefix_owner = owner;
+        }
+        if prefix_owner.is_some() && prefix_owner == owner {
+            continue;
+        }
+        if let Some(document) = prefix_owner.take() {
+            // A later effect for this document will copy only this prefix
+            // on the first call to to_mut(), preserving notification order.
+            groups.push((document, Cow::Borrowed(&effects[..index])));
+        }
+        if let Some(document) = owner {
+            push_document_effect(&mut groups, document, effect.clone());
+            continue;
+        }
         match effect {
             StyleMutationEffect::ConnectedSubtrees { roots } => {
                 push_subtree_effects_by_owner_document(host, &mut groups, roots, |roots| {
                     StyleMutationEffect::ConnectedSubtrees { roots }
                 });
-                continue;
             }
             StyleMutationEffect::DisconnectedSubtrees { roots } => {
                 push_subtree_effects_by_owner_document(host, &mut groups, roots, |roots| {
                     StyleMutationEffect::DisconnectedSubtrees { roots }
                 });
-                continue;
             }
             _ => {}
         }
-        let Some(document) = owner_document_for_mutation_effect(host, effect) else {
-            continue;
-        };
-        push_document_effect(&mut groups, document, effect.clone());
+    }
+    if let Some(document) = prefix_owner {
+        return SmallVec::from_buf([(document, Cow::Borrowed(effects))]);
     }
     groups
+}
+
+fn shared_subtree_document(host: &DomHost, roots: &[DomHandle]) -> Option<DomHandle> {
+    let mut documents = host.dom().root_refs(roots).map(|root| {
+        let node = root.value();
+        if node.is_document() {
+            Some(root.id())
+        } else {
+            node.owner_document()
+        }
+    });
+    let document = documents.next()??;
+    // Missing handles are skipped by root_refs. Compare lengths too before
+    // sharing the original slice, so retired nodes take the filtered path.
+    documents
+        .eq(std::iter::repeat_n(Some(document), roots.len() - 1))
+        .then_some(document)
 }
 
 fn push_subtree_effects_by_owner_document(
     host: &DomHost,
     groups: &mut StyleMutationGroups<'_>,
-    roots: &Arc<[DomHandle]>,
+    roots: &[DomHandle],
     make_effect: impl Fn(Arc<[DomHandle]>) -> StyleMutationEffect,
 ) {
-    let Some((&first_root, remaining_roots)) = roots.split_first() else {
-        return;
-    };
-    if let Some(document) = owner_document_for_handle(host, first_root)
-        && remaining_roots
-            .iter()
-            .all(|root| owner_document_for_handle(host, *root) == Some(document))
-    {
-        push_document_effect(groups, document, make_effect(Arc::clone(roots)));
-        return;
-    }
-
     let mut document_roots = Vec::<(DomHandle, Vec<DomHandle>)>::new();
-    for &root in roots.iter() {
+    for &root in roots {
         let Some(document) = owner_document_for_handle(host, root) else {
             continue;
         };
@@ -560,8 +561,10 @@ fn owner_document_for_mutation_effect(
         StyleMutationEffect::CharacterData { node } => owner_document_for_handle(host, *node),
         StyleMutationEffect::SlotAssignment { slot, .. } => owner_document_for_handle(host, *slot),
         StyleMutationEffect::ChildList { parent, .. } => owner_document_for_handle(host, *parent),
-        StyleMutationEffect::ConnectedSubtrees { .. }
-        | StyleMutationEffect::DisconnectedSubtrees { .. } => None,
+        StyleMutationEffect::ConnectedSubtrees { roots }
+        | StyleMutationEffect::DisconnectedSubtrees { roots } => {
+            shared_subtree_document(host, roots)
+        }
     }
 }
 
@@ -619,6 +622,76 @@ fn target_change_scope_for_document(
 mod tests {
     use super::*;
     use crate::dom::native::NativeDom;
+
+    #[test]
+    fn reparenting_in_one_document_borrows_the_complete_effect_slice() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        let left = host.create_element("section");
+        let right = host.create_element("section");
+        let child = host.create_element("span");
+        assert!(host.append_child(left, child));
+        let native = host.append_child_effects(right, child);
+        let effects = StyleMutationEffect::from_dom_mutation_effects(&native);
+        let groups = style_mutation_effects_by_owner_document(&host, &effects);
+        let [(owner, Cow::Borrowed(borrowed))] = groups.as_slice() else {
+            panic!("a move within one document should borrow a single group");
+        };
+        assert_eq!(*owner, host.document_handle());
+        assert!(std::ptr::eq(*borrowed, effects.as_slice()));
+    }
+
+    #[test]
+    fn splitting_a_mixed_batch_preserves_the_prefix_and_filters_retired_roots() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        let document = host.document_handle();
+        let other = host.create_detached_html_document();
+        let first = host.create_element("main");
+        let second = host.create_element("aside");
+        let gone = host.create_element("div");
+        assert!(host.append_child(document, first));
+        assert!(host.append_child(other, second));
+        host.retire_detached_element_leaves(&[gone]);
+        let effects = [
+            StyleMutationEffect::ConnectedSubtrees {
+                roots: Arc::from([first]),
+            },
+            StyleMutationEffect::DisconnectedSubtrees {
+                roots: Arc::from([gone, second, first]),
+            },
+            StyleMutationEffect::ConnectedSubtrees {
+                roots: Arc::from([gone]),
+            },
+            StyleMutationEffect::ConnectedSubtrees {
+                roots: Arc::from([second]),
+            },
+        ];
+        let groups = style_mutation_effects_by_owner_document(&host, &effects);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0, document);
+        assert_eq!(groups[1].0, other);
+        assert_eq!(
+            groups[0].1.as_ref(),
+            [
+                effects[0].clone(),
+                StyleMutationEffect::DisconnectedSubtrees {
+                    roots: Arc::from([first])
+                }
+            ]
+        );
+        assert_eq!(
+            groups[1].1.as_ref(),
+            [
+                StyleMutationEffect::DisconnectedSubtrees {
+                    roots: Arc::from([second])
+                },
+                effects[3].clone()
+            ]
+        );
+    }
 
     #[test]
     fn batched_subtrees_are_split_by_owner_document() {

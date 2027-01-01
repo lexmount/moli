@@ -119,6 +119,16 @@ impl NativeDomBridge {
         } else {
             None
         };
+        // Inline Node wrappers already have a host-local registration on
+        // the live heap. Only the numeric path needs a second entry.
+        if identity == BridgeWrapperIdentity::Canonical
+            && let BridgeHandle::Node(id) = handle
+            && let Some(wrapper) = self
+                .identity
+                .inline_wrapper(scope, host_ptr, &self.bindings, id)
+        {
+            return Some(wrapper);
+        }
         // A reflector describes the native read source. NewObject declarations
         // can share that descriptor while their JS objects remain independent.
         let (reflector_id, inserted) = self.identity.intern_reflector(&handle);
@@ -131,6 +141,9 @@ impl NativeDomBridge {
             return Some(wrapper);
         }
 
+        let main_realm = identity == BridgeWrapperIdentity::Canonical
+            && Some(scope.get_current_context())
+                == unsafe { &*host_ptr }.page_default_context(scope);
         let wrapper = self
             .bindings
             .instantiate_wrapper(scope, host_ptr, handle, reflector_id);
@@ -139,7 +152,10 @@ impl NativeDomBridge {
             assert!(wrapper.set_internal_field(super::super::WRAPPER_HOST_FIELD, owner.into()));
         }
         if identity == BridgeWrapperIdentity::Canonical {
-            self.identity.cache_wrapper(scope, reflector_id, wrapper);
+            // The default-world cache spans multiple realms. An Oilpan edge
+            // from a retained child Document would outlive its retired realm.
+            self.identity
+                .cache_wrapper(scope, reflector_id, wrapper, main_realm);
         }
         Some(wrapper)
     }
@@ -226,11 +242,13 @@ impl NativeDomBridge {
         handle: DomHandle,
         descriptor: ComputedStyleDescriptor,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        self.materialize_bridge_wrapper(
+        let wrapper = self.materialize_bridge_wrapper(
             scope,
             runtime_ptr,
             BridgeHandle::ComputedStyle(handle, std::rc::Rc::new(descriptor)),
             BridgeWrapperIdentity::NewObject,
-        )
+        )?;
+        self.identity.bind_computed_style(scope, handle, wrapper);
+        Some(wrapper)
     }
 }

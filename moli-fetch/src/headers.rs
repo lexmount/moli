@@ -43,6 +43,35 @@ pub(crate) fn decode_http_header_bytes(data: &[u8]) -> Cow<'_, str> {
     moli_header_field::decode_header_value(data)
 }
 
+/// A declared length describes delivered bytes only when neither transfer
+/// coding nor a content decoder can change the count. Repeated lengths,
+/// including comma-separated values, must all agree.
+pub fn identity_encoded_content_length(headers: &[(String, Vec<u8>)]) -> Option<u64> {
+    let mut length = None;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return None;
+        }
+        if name.eq_ignore_ascii_case("content-encoding")
+            && !decode_http_header_bytes(value)
+                .trim()
+                .eq_ignore_ascii_case("identity")
+        {
+            return None;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            for part in decode_http_header_bytes(value).split(',') {
+                let parsed = part.trim().parse::<u64>().ok()?;
+                if length.is_some_and(|previous| previous != parsed) {
+                    return None;
+                }
+                length = Some(parsed);
+            }
+        }
+    }
+    length
+}
+
 /// Preserve raw Location bytes before URL parsing, as Chromium does. Ordinary
 /// HTTP fields still use isomorphic decoding; interpreting these bytes as
 /// Unicode would re-encode UTF-8 and corrupt invalid byte sequences.
@@ -87,4 +116,46 @@ pub(crate) fn parse_http_header_line(line: &str) -> Option<(String, String)> {
     }
     // Only HTTP OWS is framing. NBSP and NEL are ordinary header bytes.
     Some((name.to_owned(), value.trim_matches([' ', '\t']).to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::identity_encoded_content_length;
+
+    #[test]
+    fn delivered_length_requires_consistent_values_and_identity_coding() {
+        let length = |fields: &[(&str, &[u8])]| {
+            let fields: Vec<_> = fields
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_vec()))
+                .collect();
+            identity_encoded_content_length(&fields)
+        };
+        assert_eq!(length(&[]), None);
+        assert_eq!(length(&[("Content-Length", b"0")]), Some(0));
+        assert_eq!(
+            length(&[("cOnTent-LeNgth", b"18446744073709551615")]),
+            Some(u64::MAX)
+        );
+        assert_eq!(
+            length(&[
+                ("X-Test", b"\xff"),
+                ("Content-Encoding", b" IdENTity\t"),
+                ("Content-Length", b" 012,12"),
+                ("content-length", b"\xa012\x85"),
+            ]),
+            Some(12)
+        );
+        for other in [
+            ("Content-Length", b"9".as_slice()),
+            ("CONTENT-LENGTH", b"12,"),
+            ("Content-Length", b"18446744073709551616"),
+            ("Content-Encoding", b"gzip"),
+            ("Transfer-Encoding", b"identity"),
+        ] {
+            let first = ("Content-Length", b"12".as_slice());
+            assert_eq!(length(&[first, other]), None);
+            assert_eq!(length(&[other, first]), None);
+        }
+    }
 }

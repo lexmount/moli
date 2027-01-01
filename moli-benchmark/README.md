@@ -621,6 +621,15 @@ resident mappings and private memory. The raw `smaps` categories distinguish
 binary-backed and anonymous pages. They do not identify which subsystem owns
 the remaining anonymous memory.
 
+## Detached DOM trees and isolated worlds
+
+Use the [DOM ownership probes](scripts/dom-oilpan.md) to check whether
+detached trees survive while a live collection owns them and are reclaimed
+after the last reference is released. The probes report JS wrapper
+reachability and native node counters separately.
+
+For timings, see the [DOM component probes](scripts/dom-oilpan/README.md).
+
 ## Sampling and failure evidence
 
 Resource samples retain process identities, read errors, and the raw observations

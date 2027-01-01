@@ -903,18 +903,19 @@ impl ScriptVm {
                 return Ok(AsyncSubresourceFetchBodyActivity::WindowRealmEntered);
             }
 
-            let mut observable_head = started.head.clone();
-            if matches!(
+            let observable_head = if matches!(
                 pending.info.resource_type,
                 SubresourceResourceType::Fetch | SubresourceResourceType::Xhr
             ) && !started.response_filter.as_ref().is_some_and(|filter| filter.is_readable()) {
-                observable_head.headers = crate::network_host::filter_cors_exposed_response_headers(
+                crate::network_host::cors_response_head(
                     &pending.request_origin,
-                    &observable_head,
+                    &started.head,
                     pending.credentials_mode,
                     pending.load.request_client().web_security_disabled(),
-                );
-            }
+                )
+            } else {
+                std::borrow::Cow::Borrowed(&started.head)
+            };
 
             if matches!(&pending.continuation, PendingSubresourceContinuation::Xhr { .. })
                 && let Some(handle) = pending.info.network_request_handle
@@ -1022,7 +1023,7 @@ impl ScriptVm {
                     let response_obj = crate::network_host::build_fetch_response_object_from_stream_with_metadata(
                         scope,
                         &started.request_method,
-                        observable_head,
+                        &observable_head,
                         started.body_source_id,
                         metadata,
                     );
@@ -1125,7 +1126,7 @@ impl ScriptVm {
                         last_event_id,
                         reconnect_delay_ms,
                     ));
-                    event_source_to_open = Some(event_source);
+                    event_source_to_open = Some((event_source, started.head.final_url.clone()));
                 }
                 PendingSubresourceContinuation::Beacon
                 | PendingSubresourceContinuation::CspReport { .. }
@@ -1138,25 +1139,25 @@ impl ScriptVm {
             let disk_pool = pending.load.request_client().disk_pool();
             self._context_host.borrow_mut().record_streaming_subresource_fetch(
                 StreamingSubresourceFetchState {
-                        response_filter: started.response_filter,
+                    response_filter: started.response_filter,
                     pending,
-                    request_url: started.request_url.clone(),
-                    request_method: started.request_method.clone(),
-                    request_headers: started.request_headers.clone(),
-                    request_body: started.request_body.clone(),
+                    request_url: started.request_url,
+                    request_method: started.request_method,
+                    request_headers: started.request_headers,
+                    request_body: started.request_body,
                     body_source_id: started.body_source_id,
-                    head: started.head.clone(),
-                    network_request_headers: started.network_request_headers.clone(),
+                    head: started.head,
+                    network_request_headers: started.network_request_headers,
                     body_capture: crate::types::StreamingSubresourceBody::new(disk_pool, native_body),
                     event_source_parser,
                     xhr_response: None,
                 },
             );
-            if let Some(event_source) = event_source_to_open {
+            if let Some((event_source, final_url)) = event_source_to_open {
                 crate::network_host::open_event_source_connection(
                     scope,
                     event_source,
-                    &started.head.final_url,
+                    &final_url,
                 );
             }
 
@@ -1750,8 +1751,8 @@ impl ScriptVm {
                                         streaming.pending.info.network_request_handle;
                                     let mut network_record =
                                         crate::types::SubresourceNetworkRecord::failure(
-                                            streaming.pending.info.frame_id.clone(),
-                                            streaming.pending.info.document_url.clone(),
+                                            streaming.pending.info.frame_id,
+                                            streaming.pending.info.document_url,
                                             streaming.request_url,
                                             streaming.request_method,
                                             streaming.request_headers,
@@ -1760,7 +1761,7 @@ impl ScriptVm {
                                             error_text,
                                         )
                                         .with_request_body_bytes(
-                                            streaming.pending.info.request_body_bytes.clone(),
+                                            streaming.pending.info.request_body_bytes,
                                         )
                                         .with_load_metadata(streaming.pending.info.load_metadata);
                                     if let Some(handle) = request_handle {
@@ -1826,8 +1827,8 @@ impl ScriptVm {
                         } else {
                             let mut network_record =
                                 crate::types::SubresourceNetworkRecord::success_with_body(
-                                    streaming.pending.info.frame_id.clone(),
-                                    streaming.pending.info.document_url.clone(),
+                                    streaming.pending.info.frame_id,
+                                    streaming.pending.info.document_url,
                                     streaming.request_url,
                                     streaming.request_method,
                                     streaming.request_headers,
@@ -1849,10 +1850,10 @@ impl ScriptVm {
                                     streaming.head.network_metadata.clone(),
                                 )
                                 .with_network_request_headers(
-                                    streaming.network_request_headers.clone(),
+                                    streaming.network_request_headers,
                                 )
                                 .with_request_body_bytes(
-                                    streaming.pending.info.request_body_bytes.clone(),
+                                    streaming.pending.info.request_body_bytes,
                                 )
                                 .with_load_metadata(streaming.pending.info.load_metadata);
                             if let Some(handle) = request_handle {
@@ -1969,7 +1970,7 @@ impl ScriptVm {
                                             streaming.head.network_metadata.clone(),
                                         )
                                         .with_network_request_extra_info(
-                                            streaming.network_request_headers.clone().map(|headers| {
+                                            streaming.network_request_headers.map(|headers| {
                                                 moli_fetch::NetworkRequestExtraInfo {
                                                     headers,
                                                     cookie_report: streaming
@@ -1992,8 +1993,8 @@ impl ScriptVm {
                         } else {
                             context_host.borrow_mut().record_subresource_network(
                                 crate::types::SubresourceNetworkRecord::failure(
-                                    streaming.pending.info.frame_id.clone(),
-                                    streaming.pending.info.document_url.clone(),
+                                    streaming.pending.info.frame_id,
+                                    streaming.pending.info.document_url,
                                     streaming.request_url,
                                     streaming.request_method,
                                     streaming.request_headers,
@@ -2002,7 +2003,7 @@ impl ScriptVm {
                                     network_error_text,
                                 )
                                 .with_request_body_bytes(
-                                    streaming.pending.info.request_body_bytes.clone(),
+                                    streaming.pending.info.request_body_bytes,
                                 )
                                 .with_load_metadata(streaming.pending.info.load_metadata),
                             );

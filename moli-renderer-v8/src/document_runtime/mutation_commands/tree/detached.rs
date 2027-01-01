@@ -1,4 +1,3 @@
-use super::insertion_plan::TreeInsertionPlan;
 use super::policy::{TreeMutationSourceProfile, TreeNoncePolicy, TreeReactionDispatchPolicy};
 use crate::{
     document_runtime::{DocumentRuntime, DomHandle},
@@ -17,20 +16,7 @@ impl DocumentRuntime {
         document: DomHandle,
         roots: &[DomHandle],
     ) {
-        let plan = TreeInsertionPlan {
-            parent: document,
-            insertion_roots: roots,
-            inserting_fragment_children: false,
-            lifecycle_connected_roots_before_insert: Vec::new(),
-            adoption: Default::default(),
-            focus_reset_handle_before_insert: None,
-            live_range_plan: None,
-            node_iterator_plan: Vec::new(),
-            subtree_plan: self.insertion_subtree_plan(roots),
-            image_relevant_mutation_plan: Default::default(),
-            media_relevant_mutation_plan: Default::default(),
-            option_selectedness_before_insert: None,
-        };
+        let plan = self.inert_document_insertion_plan(document, roots);
         if !plan.subtree_plan.details.is_empty() {
             crate::native_bridge::element::queue_parser_details_toggle_events_in_subtrees(
                 scope, host_ptr, roots,

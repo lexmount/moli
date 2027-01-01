@@ -14,7 +14,8 @@ pub(in crate::native_bridge) fn node_append_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime_ptr, parent)) = node_runtime_and_handle_from_args_or_detached(scope, &args)
+    let Some((runtime_ptr, parent)) = node_backing_object(args.this())
+        .and_then(|object| node_runtime_and_handle_from_target_or_detached(scope, object).ok())
     else {
         throw_incompatible_method_receiver(scope, "ParentNode", "append");
         return;
@@ -35,7 +36,8 @@ pub(in crate::native_bridge) fn node_prepend_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime_ptr, parent)) = node_runtime_and_handle_from_args_or_detached(scope, &args)
+    let Some((runtime_ptr, parent)) = node_backing_object(args.this())
+        .and_then(|object| node_runtime_and_handle_from_target_or_detached(scope, object).ok())
     else {
         throw_incompatible_method_receiver(scope, "ParentNode", "prepend");
         return;
@@ -191,7 +193,8 @@ pub(in crate::native_bridge) fn node_replace_children_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime_ptr, parent)) = node_runtime_and_handle_from_args_or_detached(scope, &args)
+    let Some((runtime_ptr, parent)) = node_backing_object(args.this())
+        .and_then(|object| node_runtime_and_handle_from_target_or_detached(scope, object).ok())
     else {
         throw_incompatible_method_receiver(scope, "ParentNode", "replaceChildren");
         return;
@@ -210,51 +213,54 @@ pub(in crate::native_bridge) fn node_replace_children_callback<'s>(
     else {
         return;
     };
-    let existing_children = unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(parent)
-        .map(|node| {
-            node.child_ids(unsafe { &*runtime_ptr }.dom_host().dom())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
     if !validate_parent_node_insertion(scope, unsafe { &*runtime_ptr }, parent, None, &inserted) {
         return;
     }
     let Some(()) =
         custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-            let fragment = build_insertion_fragment_from_handles(
-                scope,
-                runtime_ptr,
-                document_handle,
-                &inserted,
-            )?;
-            let added_children = unsafe { &*runtime_ptr }
-                .dom_host()
-                .child_handles(fragment)
-                .collect::<Vec<_>>();
-            let records_enabled = unsafe { &*runtime_ptr }
-                .dom_host()
-                .mutation_records_enabled();
-            let runtime = unsafe { &mut *runtime_ptr };
-            let removes_existing_children = !existing_children.is_empty();
-            runtime.remove_children_for_replacement(scope, runtime_ptr, parent, &existing_children);
-            let changed = runtime.append_child_appending_to_current_reaction_queue(
+            // Multiple arguments are converted to a fragment before
+            // replace-all begins. A single child of this parent belongs
+            // to the removal batch and must not be removed twice.
+            let incoming = if let [child] = inserted.as_slice()
+                && unsafe { &*runtime_ptr }
+                    .dom_host()
+                    .dom()
+                    .parent_node(*child)
+                    == Some(parent)
+            {
+                *child
+            } else {
+                build_insertion_fragment_from_handles(
+                    scope,
+                    runtime_ptr,
+                    document_handle,
+                    &inserted,
+                )?
+            };
+            let dom = unsafe { &*runtime_ptr }.dom_host();
+            let existing_children = dom.child_handles(parent).collect::<Vec<_>>();
+            let records_enabled = dom.mutation_records_enabled();
+            crate::observer_runtime::with_child_list_scope(
                 scope,
                 runtime_ptr,
                 parent,
-                fragment,
-            ) || removes_existing_children;
-            if changed && records_enabled {
-                crate::observer_runtime::coalesce_child_list_replacement_records(
-                    runtime_ptr,
-                    parent,
-                    &added_children,
-                    &existing_children,
-                    None,
-                    None,
-                );
-            }
+                records_enabled,
+                |scope| {
+                    let runtime = unsafe { &mut *runtime_ptr };
+                    runtime.remove_children_for_replacement(
+                        scope,
+                        runtime_ptr,
+                        parent,
+                        &existing_children,
+                    );
+                    runtime.append_child_appending_to_current_reaction_queue(
+                        scope,
+                        runtime_ptr,
+                        parent,
+                        incoming,
+                    );
+                },
+            );
             Some(())
         })
     else {

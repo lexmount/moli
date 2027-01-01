@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_bridge::identity::{BridgeIdentityStore, PositionOwner};
 use crate::range_boundary::RangeBoundaryPoint;
 
 thread_local! {
@@ -74,8 +75,7 @@ pub(super) struct RangeRecord {
 // invalidate existing wrappers; their weak finalizers retire individual records.
 pub(super) struct RangeRecordRegistry {
     lifetime_token: u64,
-    active_live_records: HashSet<RangeRecordId>,
-    live_record_wrappers: HashMap<RangeRecordId, v8::Weak<v8::Object>>,
+    live_record_wrappers: HashMap<RangeRecordId, PositionOwner>,
     next_id: u64,
     // An Attr-rooted Range keeps its identity here and its shared boundary
     // container on the V8 wrapper. Only tree boundaries enter the DOM indexes.
@@ -85,10 +85,22 @@ pub(super) struct RangeRecordRegistry {
 }
 
 impl RangeRecordRegistry {
+    pub(super) fn extend_detached_node_roots(&self, roots: &mut HashSet<DomHandle>) {
+        for (id, record) in &self.records {
+            if !self
+                .live_record_wrappers
+                .get(id)
+                .is_some_and(PositionOwner::traced)
+                && let Some(record) = record
+            {
+                roots.extend(record.boundary_index_keys().nodes());
+            }
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             lifetime_token: next_range_record_lifetime_token(),
-            active_live_records: HashSet::new(),
             live_record_wrappers: HashMap::new(),
             next_id: 1,
             records: HashMap::new(),
@@ -99,7 +111,7 @@ impl RangeRecordRegistry {
 
     pub(super) fn active_is_empty(&mut self) -> bool {
         self.drain_finalized_live_records();
-        self.active_live_records.is_empty()
+        self.live_record_wrappers.is_empty()
     }
 
     pub(super) fn register_live_record(
@@ -107,23 +119,30 @@ impl RangeRecordRegistry {
         scope: &mut v8::PinScope<'_, '_>,
         handle: RangeRecordHandle,
         wrapper: v8::Local<'_, v8::Object>,
+        identity: &BridgeIdentityStore,
     ) {
         self.drain_finalized_live_records();
         let Some(id) = self.id_for_handle(handle) else {
             return;
         };
+        // Reinitializing a Range resets the existing record and binding.
+        if self.live_record_wrappers.contains_key(&id) {
+            return;
+        }
         let lifetime_token = self.lifetime_token;
-        let wrapper = v8::Weak::with_guaranteed_finalizer(
+        let weak = v8::Weak::with_guaranteed_finalizer(
             scope,
             wrapper,
             Box::new(move || note_finalized_range_record(lifetime_token, id)),
         );
-        self.active_live_records.insert(id);
-        self.live_record_wrappers.insert(id, wrapper);
+        let owner = identity.bind_positions(scope, wrapper, weak);
+        if let Some(Some(record)) = self.records.get(&id) {
+            owner.update(record.boundary_index_keys().nodes());
+        }
+        self.live_record_wrappers.insert(id, owner);
     }
 
     fn remove_live_record(&mut self, id: RangeRecordId) {
-        self.active_live_records.remove(&id);
         self.live_record_wrappers.remove(&id);
     }
 
@@ -162,10 +181,15 @@ impl RangeRecordRegistry {
         let mut ids = HashSet::new();
         self.collect_live_record_ids_for_boundary_child_before(scope, removed_child, &mut ids);
 
-        let mut stack = vec![removed_child];
-        while let Some(handle) = stack.pop() {
-            self.collect_live_record_ids_for_boundary_container(scope, handle, &mut ids);
-            stack.extend(dom_host.child_handles(handle));
+        // Every registered boundary container already has a handle. Walk
+        // the light tree without issuing IDs to unrelated parser descendants.
+        self.collect_live_record_ids_for_boundary_container(scope, removed_child, &mut ids);
+        if let Some(root) = dom_host.dom().node_ref(removed_child) {
+            for node in root.descendants() {
+                if let Some(handle) = node.existing_id() {
+                    self.collect_live_record_ids_for_boundary_container(scope, handle, &mut ids);
+                }
+            }
         }
 
         ids.into_iter().collect()
@@ -250,7 +274,7 @@ impl RangeRecordRegistry {
         self.remove_record(id);
     }
 
-    fn drain_finalized_live_records(&mut self) {
+    pub(super) fn drain_finalized_live_records(&mut self) {
         let lifetime_token = self.lifetime_token;
         let mut finalized = Vec::new();
         FINALIZED_RANGE_RECORDS.with(|records| {
@@ -366,6 +390,9 @@ impl RangeRecordRegistry {
             return false;
         };
         if let Some(record) = slot.take() {
+            if let Some(owner) = self.live_record_wrappers.get(&id) {
+                owner.update([]);
+            }
             self.remove_record_boundary_index_for_keys(id, record.boundary_index_keys());
         }
         true
@@ -511,6 +538,9 @@ impl RangeRecordRegistry {
     }
 
     fn add_record_boundary_index(&mut self, id: RangeRecordId, keys: RangeRecordBoundaryIndexKeys) {
+        if let Some(owner) = self.live_record_wrappers.get(&id) {
+            owner.update(keys.nodes());
+        }
         for container in keys.containers {
             self.by_boundary_container
                 .entry(container)
@@ -583,12 +613,11 @@ impl RangeRecordRegistry {
     }
 
     fn live_record_is_alive(&self, scope: &mut v8::PinScope<'_, '_>, id: RangeRecordId) -> bool {
-        self.active_live_records.contains(&id)
-            && self.records.contains_key(&id)
+        self.records.contains_key(&id)
             && self
                 .live_record_wrappers
                 .get(&id)
-                .and_then(|weak| weak.to_local(scope))
+                .and_then(|owner| owner.wrapper.to_local(scope))
                 .is_some()
     }
 }
@@ -597,6 +626,14 @@ impl RangeRecordRegistry {
 struct RangeRecordBoundaryIndexKeys {
     containers: [DomHandle; 2],
     child_befores: [Option<DomHandle>; 2],
+}
+
+impl RangeRecordBoundaryIndexKeys {
+    fn nodes(self) -> impl Iterator<Item = DomHandle> {
+        self.containers
+            .into_iter()
+            .chain(self.child_befores.into_iter().flatten())
+    }
 }
 
 impl RangeRecord {

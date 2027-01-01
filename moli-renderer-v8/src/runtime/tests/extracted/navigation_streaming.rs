@@ -2989,3 +2989,173 @@ async fn live_page_replacement_stage_reply_drains_large_body_and_finishes_script
     producer.await.unwrap();
     page.close_async().await.unwrap();
 }
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn projected_popup_window_tracks_navigations_without_rebinding_the_saved_document() {
+    crate::script_vm::ScriptVm::initialize_for_dom_lifetime_tests();
+    let runtime = JsRuntime::initialize();
+    runtime
+        .browser_context_runtime()
+        .delegate_auxiliary_document_responses_to_browser();
+    let (tx, mut rx) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(tx);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut opener = create_test_html_page_with_navigation_dispatch(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/opener").unwrap(),
+        "<!doctype html><body>opener</body>",
+        RendererTopLevelNavigationDispatch::DelegateToBrowser,
+    )
+    .await;
+    let world = create_isolated_world_for_test(&opener, "popup-navigation")
+        .await
+        .unwrap();
+    let evaluate = |source: &str| RendererPageCommand::EvaluateExpressionInExecutionContext {
+        execution_context_id: world,
+        expression: source.to_owned(),
+        await_promise: false,
+    };
+    let (opened, _) = opener
+        .run_async_command(evaluate(
+            r#"
+        globalThis.popup = open("about:blank", "projected-window");
+        globalThis.saved = popup.document;
+        globalThis.oldBody = saved.body;
+        oldBody.id = "starter";
+        popup.localValue = "initial";
+        popup.opener === window
+    "#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(renderer_json_value(opened), Some(serde_json::json!(true)));
+    let publications = rx.drain();
+    let activations = popup_activations_for_page(&publications, &opener);
+    assert_eq!(activations.len(), 1);
+    let pending = activations[0].pending_auxiliary_page().unwrap();
+    let crate::RendererPopupActivationParts {
+        session_storage_store,
+        initial_empty_document_storage_key,
+        ..
+    } = activations[0].clone().into_parts();
+    let blank = url::Url::parse("about:blank").unwrap();
+    let (mut page, _, _, _, _) = runtime
+        .start_create_html_page_from_response(
+            pending.page_reservation(),
+            blank.clone(),
+            blank,
+            None,
+            false,
+            0,
+            200,
+            vec![("content-type".to_owned(), b"text/html".to_vec())],
+            &loader,
+            crate::RendererWebStorageHandles::new(
+                moli_web_storage::new_test_web_storage_store(),
+                session_storage_store.unwrap(),
+            ),
+            "<!doctype html><body></body>".to_owned(),
+            initial_empty_document_storage_key,
+            RendererTopLevelNavigationDispatch::DelegateToBrowser,
+            crate::RendererDocumentOptions::default(),
+        )
+        .unwrap()
+        .await_ready()
+        .await
+        .unwrap();
+
+    // The first same-origin commit keeps the popup's default Window and any
+    // wrappers already exposed in it, while replacing its Document.
+    let evaluate_popup = |source: &str| RendererPageCommand::EvaluateExpression {
+        expression: source.to_owned(),
+        await_promise: false,
+    };
+    let (initial, _) = page
+        .run_async_command(evaluate_popup(
+            r#"
+            globalThis.initialDoc = document;
+            globalThis.initialBodies = document.querySelectorAll('body');
+            initialBodies[0].id
+            "#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        renderer_json_value(initial),
+        Some(serde_json::json!("starter"))
+    );
+
+    for (url, body_id, expected) in [
+        ("https://example.test/first", "first", "first"),
+        ("https://other.test/second", "second", "SecurityError"),
+        ("https://example.test/third", "third", "third"),
+    ] {
+        let source = format!("<!doctype html><body id='{body_id}'><main>{body_id}</main></body>");
+        let body = completed_raw_body_for_replacement_test(source.as_bytes()).await;
+        let prepared = prepare_live_response_with_boundary_for_test(
+            &runtime,
+            &page,
+            &loader,
+            url::Url::parse(url).unwrap(),
+            "text/html",
+            body,
+            RendererReplyBoundary::Stage,
+        )
+        .await;
+        let permit = prepared.issue_commit_permit();
+        let replacement = prepared.commit_page_replacement(permit).await.unwrap();
+        page.adopt_document_replacement(replacement).unwrap();
+        page.run_async_command(RendererPageCommand::CollectAtTurnBoundaryForTesting)
+            .await
+            .unwrap();
+        let (selected, _) = page
+            .run_async_command(evaluate_popup(
+                r#"(() => {
+                    const matches = document.querySelectorAll('main');
+                    if (matches.length !== 1 || matches[0].ownerDocument !== document ||
+                        matches[0] !== document.body.firstElementChild) return 'wrong node';
+                    if (document.body.id === 'first' && (
+                        initialDoc === document || initialBodies[0] !== initialDoc.body ||
+                        initialBodies[0].id !== 'starter')) return 'wrong initial body';
+                    return matches[0].textContent;
+                })()"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            renderer_json_value(selected),
+            Some(serde_json::json!(body_id)),
+            "{url}"
+        );
+        let (reply, _) = opener
+            .run_async_command(evaluate(
+                r#"(() => {
+            if (saved.body !== oldBody || oldBody.id !== 'starter' || saved.URL !== 'about:blank') {
+                return 'rebound document';
+            }
+            let current, state;
+            try {
+                current = popup.document;
+            } catch (error) {
+                state = error.name;
+            }
+            if (current) {
+                if (current === saved || popup.localValue !== undefined) return 'old realm';
+                state = current.body.id;
+            }
+            return popup === open('', 'projected-window') ? state : 'new proxy';
+        })()"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            renderer_json_value(reply),
+            Some(serde_json::json!(expected)),
+            "{url}"
+        );
+    }
+    page.close_async().await.unwrap();
+    opener.close_async().await.unwrap();
+}

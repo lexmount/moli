@@ -122,8 +122,7 @@ impl DocumentRuntime {
         children: &[DomHandle],
     ) {
         // Preserve the per-child path if script or the debugger can observe a
-        // partially emptied tree. Otherwise publish one batch for replace-all,
-        // keeping the structural removal and ordered reactions for each child.
+        // partially emptied tree. Otherwise publish one batch for replace-all.
         if children.len() > 1
             && !unsafe { &*host_ptr }.has_dom_debugger_dom_breakpoints()
             && self
@@ -134,7 +133,9 @@ impl DocumentRuntime {
                 .child_browsing_context_host_candidate_handles_in_subtree_in_document_order(parent)
                 .is_empty()
         {
-            self.remove_children_with_combined_effects(scope, host_ptr, parent, children);
+            if !self.try_remove_all_children(scope, host_ptr, parent, children) {
+                self.remove_children_with_combined_effects(scope, host_ptr, parent, children);
+            }
         } else {
             for &child in children {
                 self.remove_child_appending_to_current_reaction_queue(
@@ -142,6 +143,45 @@ impl DocumentRuntime {
                 );
             }
         }
+    }
+
+    // Only enter from replace-all after ruling out focus, debugger and
+    // child browsing context work. Keep the sequential plans whenever
+    // something needs the old location or an ordered per-root followup.
+    fn try_remove_all_children(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        parent: DomHandle,
+        children: &[DomHandle],
+    ) -> bool {
+        let host = unsafe { &mut *host_ptr };
+        if !host.node_iterators_is_empty()
+            || !host.live_ranges_is_empty()
+            || !host.custom_elements_subtree_lifecycle_quiescent()
+            || host.has_explicit_custom_element_registry_associations()
+            || host.has_pending_pointer_capture_targets()
+            || self.removal_needs_resource_followups(children)
+        {
+            return false;
+        }
+        let effects = {
+            let _guard = self.enter_structural_mutation();
+            self.dom_host
+                .try_remove_all_children_effects(parent, children)
+        };
+        let Some(effects) = effects else {
+            return false;
+        };
+        if self.apply_runtime_mutation_effects(
+            scope,
+            host_ptr,
+            effects,
+            RuntimeMutationOptions::js_dom_api(),
+        ) {
+            self.reset_non_dirty_textarea_selection_after_child_list_change(parent);
+        }
+        true
     }
 
     /// Implements the DOM all-children removal used by `Document::open()`.

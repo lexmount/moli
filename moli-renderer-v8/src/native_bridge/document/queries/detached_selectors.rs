@@ -612,6 +612,36 @@ pub(in crate::native_bridge) fn bridge_detached_matches_callback<'a>(
     }
 }
 
+/// A detached facade can still represent a native node, including a node
+/// adopted into a different Page. Resolve it after argument conversion so
+/// a reentrant adoption picks the current owner and the receiver's world.
+/// Only facades with no native binding need the JS snapshot fallback.
+fn set_native_live_query<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    (runtime_ptr, handle): (*mut PageScriptHost, DomHandle),
+    kind: LiveCollectionQueryKind,
+    query: String,
+    rv: &mut v8::ReturnValue<'_, v8::Value>,
+) {
+    // SAFETY: The immediately preceding receiver resolution checked the
+    // host lifecycle. No script can run before this synchronous read.
+    let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
+    let Some(collection) = collections::build_live_collection_for_receiver(
+        scope,
+        receiver,
+        (runtime_ptr, handle),
+        CollectionKind::HtmlCollection,
+        kind,
+        Some(query),
+        include_root,
+    ) else {
+        rv.set_null();
+        return;
+    };
+    rv.set(collection.into());
+}
+
 pub(in crate::native_bridge) fn bridge_detached_get_elements_by_tag_name_callback<'a>(
     scope: &mut v8::PinScope<'a, '_>,
     args: v8::FunctionCallbackArguments<'a>,
@@ -625,6 +655,17 @@ pub(in crate::native_bridge) fn bridge_detached_get_elements_by_tag_name_callbac
     else {
         return;
     };
+    if let Ok(owner) = node_runtime_and_handle_from_object_or_detached(scope, root) {
+        set_native_live_query(
+            scope,
+            root,
+            owner,
+            LiveCollectionQueryKind::TagName,
+            parsed.qualified_name,
+            &mut rv,
+        );
+        return;
+    }
     let matches =
         detached_native_element_query_objects(scope, root, |dom_host, root, include_root| {
             dom_host.elements_by_tag_name(root, &parsed.qualified_name, include_root)
@@ -654,6 +695,20 @@ pub(in crate::native_bridge) fn bridge_detached_get_elements_by_tag_name_ns_call
     else {
         return;
     };
+    if let Ok(owner) = node_runtime_and_handle_from_object_or_detached(scope, root) {
+        set_native_live_query(
+            scope,
+            root,
+            owner,
+            LiveCollectionQueryKind::TagNameNs,
+            crate::native_bridge::encode_tag_name_ns_query(
+                parsed.namespace.as_deref(),
+                &parsed.local_name,
+            ),
+            &mut rv,
+        );
+        return;
+    }
     let namespace = normalize_namespace(parsed.namespace);
     let matches =
         detached_native_element_query_objects(scope, root, |dom_host, root, include_root| {
@@ -694,24 +749,16 @@ pub(in crate::native_bridge) fn bridge_detached_get_elements_by_class_name_callb
     else {
         return;
     };
-    if let Some(context) = root.get_creation_context(scope) {
-        let scope = &mut v8::ContextScope::new(scope, context);
-        if let Ok((runtime_ptr, handle)) =
-            node_runtime_and_handle_from_object_or_detached(scope, root)
-        {
-            let include_root = node_is_document(unsafe { &*runtime_ptr }, handle);
-            let collection = collections::build_live_collection_for_node(
-                scope,
-                runtime_ptr,
-                handle,
-                CollectionKind::HtmlCollection,
-                LiveCollectionQueryKind::ClassName,
-                Some(parsed.class_names),
-                include_root,
-            );
-            rv.set(collection.into());
-            return;
-        }
+    if let Ok(owner) = node_runtime_and_handle_from_object_or_detached(scope, root) {
+        set_native_live_query(
+            scope,
+            root,
+            owner,
+            LiveCollectionQueryKind::ClassName,
+            parsed.class_names,
+            &mut rv,
+        );
+        return;
     }
     let matches =
         detached_native_element_query_objects(scope, root, |dom_host, root, include_root| {

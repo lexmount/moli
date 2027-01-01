@@ -37,6 +37,8 @@ struct ContextHostPointerSlot {
     host_ptr: NonNull<PageScriptHost>,
     host_lifecycle: Rc<Cell<ContextHostLifecycle>>,
     retained_realm_owner: RefCell<Option<RetainedDocumentRealmHostOwner>>,
+    // Per-realm detachment can precede the shared host's retirement.
+    detached_document: Cell<bool>,
 }
 
 struct RetainedDocumentRealmHostOwner {
@@ -61,11 +63,26 @@ pub(crate) enum ContextHostLifecycle {
     Destroyed,
 }
 
-/// Marks a real Document realm whose browsing-context execution authority has
-/// ended while its ordinary JS and DOM objects remain usable if author code
-/// still retains them.
-#[derive(Debug)]
-struct DetachedDocumentPageContext;
+impl ContextHostPointerSlot {
+    // A retained realm may keep using its DOM when detached. Unowned
+    // facades and destroyed hosts must fail closed on every callback.
+    fn disconnected(&self) -> bool {
+        match self.host_lifecycle.get() {
+            ContextHostLifecycle::Active => false,
+            ContextHostLifecycle::Detached => self.retained_realm_owner.borrow().is_none(),
+            ContextHostLifecycle::Destroyed => true,
+        }
+    }
+
+    fn active_host(&self) -> Option<*mut PageScriptHost> {
+        (self.host_lifecycle.get() == ContextHostLifecycle::Active && !self.detached_document.get())
+            .then_some(self.host_ptr.as_ptr())
+    }
+
+    fn live_host(&self) -> Option<*mut PageScriptHost> {
+        (!self.disconnected()).then_some(self.host_ptr.as_ptr())
+    }
+}
 
 /// Identifies a main default Window realm after its active registrations retire.
 pub(crate) struct MainDefaultWindowContext;
@@ -74,25 +91,27 @@ pub(crate) struct MainDefaultWindowContext;
 /// realm instead keeps those objects in its own V8-traced graph, so retaining
 /// a Document preserves wrapper identity without a Rust -> V8 -> Rust cycle.
 #[derive(Debug)]
-pub(crate) enum RealmObjectHandle {
-    Strong(v8::Global<v8::Object>),
-    Traced(v8::Weak<v8::Object>),
+pub(crate) enum RealmObjectHandle<Tag = ()> {
+    // Keep small cache tags alongside the discriminant. A separate field
+    // outside this enum would cost another word per wrapper.
+    Strong(v8::Global<v8::Object>, Tag),
+    Traced(v8::Weak<v8::Object>, Tag),
 }
 
-impl RealmObjectHandle {
+impl<Tag: Default> RealmObjectHandle<Tag> {
     /// Completed native state keeps identity without rooting the object's JS graph.
     pub(crate) fn weak(
         scope: &mut v8::PinScope<'_, '_>,
         object: v8::Local<'_, v8::Object>,
     ) -> Self {
-        Self::Traced(v8::Weak::new(scope, object))
+        Self::Traced(v8::Weak::new(scope, object), Tag::default())
     }
 
     pub(crate) fn new(scope: &mut v8::PinScope<'_, '_>, object: v8::Local<'_, v8::Object>) -> Self {
         if page_context_is_detached_document(scope.get_current_context()) {
             Self::traced(scope, object)
         } else {
-            Self::Strong(v8::Global::new(scope, object))
+            Self::Strong(v8::Global::new(scope, object), Tag::default())
         }
     }
 
@@ -111,7 +130,7 @@ impl RealmObjectHandle {
                 roots
             });
         roots.set_index(scope, roots.length(), object.into());
-        Self::Traced(v8::Weak::new(scope, object))
+        Self::Traced(v8::Weak::new(scope, object), Tag::default())
     }
 
     pub(crate) fn to_local<'s>(
@@ -119,20 +138,20 @@ impl RealmObjectHandle {
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Option<v8::Local<'s, v8::Object>> {
         match self {
-            Self::Strong(object) => Some(v8::Local::new(scope, object)),
-            Self::Traced(object) => object.to_local(scope),
+            Self::Strong(object, _) => Some(v8::Local::new(scope, object)),
+            Self::Traced(object, _) => object.to_local(scope),
         }
     }
 
     pub(crate) fn retain_in_realm(&mut self, scope: &mut v8::PinScope<'_, '_>) {
-        if let Self::Strong(object) = self {
+        if let Self::Strong(object, _) = self {
             let object = v8::Local::new(scope, &*object);
             *self = Self::traced(scope, object);
         }
     }
 
     pub(crate) fn is_strong(&self) -> bool {
-        matches!(self, Self::Strong(_))
+        matches!(self, Self::Strong(..))
     }
 }
 
@@ -534,11 +553,8 @@ pub(super) fn context_host_ptr_from_global_bridge(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<*mut PageScriptHost> {
     let context = scope.get_current_context();
-    if page_context_is_disconnected(context) {
-        return None;
-    }
-    if let Some(host_ptr) = context_host_ptr_from_context_slot(context) {
-        return Some(host_ptr);
+    if let Some(slot) = context.get_slot::<ContextHostPointerSlot>() {
+        return slot.live_host();
     }
     // A Worker or an unbound Context has no Window host. Do not probe its
     // global, including when cleanup has an exception pending.
@@ -574,6 +590,7 @@ pub(super) fn install_context_host_pointer_slot(
         host_ptr,
         host_lifecycle: host_lifecycle.clone(),
         retained_realm_owner: RefCell::new(None),
+        detached_document: Cell::new(false),
     }));
     debug_assert!(previous.is_none());
 }
@@ -581,12 +598,70 @@ pub(super) fn install_context_host_pointer_slot(
 pub(super) fn context_host_ptr_from_context_slot(
     context: v8::Local<'_, v8::Context>,
 ) -> Option<*mut PageScriptHost> {
-    if page_context_is_disconnected(context) {
-        return None;
+    context.get_slot::<ContextHostPointerSlot>()?.live_host()
+}
+
+/// Keep the main world's weak lookup hints across child and isolated
+/// world creation. A different realm still consults its own context slots.
+pub(super) fn remember_window_slots(
+    isolate: &mut v8::Isolate,
+    context: v8::Local<'_, v8::Context>,
+) {
+    moli_v8_util::js::remember_termination_check(isolate, context);
+    moli_v8_util::context_slots::WeakSlot::<ContextHostPointerSlot>::remember(isolate, context);
+}
+
+type WindowHostHint = moli_v8_util::context_slots::WeakSlot<ContextHostPointerSlot>;
+
+scoped_tls::scoped_thread_local!(static WINDOW_HOST: Option<Rc<WindowHostHint>>);
+
+/// Only the weak lookup hint spans the entry. Nested entries install their
+/// own hint (including None) and restore the caller's even when unwinding.
+pub(crate) fn with_window_host_hint<T>(
+    isolate: &mut v8::OwnedIsolate,
+    op: impl FnOnce(&mut v8::OwnedIsolate) -> T,
+) -> T {
+    let hint = WindowHostHint::remembered(isolate).cloned();
+    WINDOW_HOST.set(&hint, || op(isolate))
+}
+
+#[inline]
+fn window_host_slot(
+    scope: &v8::PinScope<'_, '_>,
+    context: v8::Local<'_, v8::Context>,
+) -> Option<Rc<ContextHostPointerSlot>> {
+    if WINDOW_HOST.is_set()
+        && let Some(slot) = WINDOW_HOST.with(|hint| hint.as_ref()?.resolve(context))
+    {
+        return Some(slot);
     }
-    context
-        .get_slot::<ContextHostPointerSlot>()
-        .map(|slot| slot.host_ptr.as_ptr())
+    WindowHostHint::get(scope, context)
+}
+
+#[inline]
+pub(super) fn live_context_host(
+    scope: &v8::PinScope<'_, '_>,
+    context: v8::Local<'_, v8::Context>,
+) -> Option<*mut PageScriptHost> {
+    window_host_slot(scope, context)?.live_host()
+}
+
+#[inline]
+pub(super) fn active_document_host(
+    scope: &v8::PinScope<'_, '_>,
+    context: v8::Local<'_, v8::Context>,
+) -> Option<*mut PageScriptHost> {
+    window_host_slot(scope, context)?.active_host()
+}
+
+/// The fast path for a live Document requires both an attached realm
+/// and an active host. Check both flags on the same slot read. A retained
+/// detached Document still uses the ordinary context routing path.
+#[inline]
+pub(super) fn active_document_host_from_context_slot(
+    context: v8::Local<'_, v8::Context>,
+) -> Option<*mut PageScriptHost> {
+    context.get_slot::<ContextHostPointerSlot>()?.active_host()
 }
 
 pub(crate) fn retain_context_host_for_document_realm(
@@ -644,18 +719,16 @@ pub(crate) fn retain_context_v8_handle_state_for_safe_release<T: 'static>(
 pub(crate) fn page_context_is_disconnected(context: v8::Local<'_, v8::Context>) -> bool {
     context
         .get_slot::<ContextHostPointerSlot>()
-        .is_some_and(|slot| match slot.host_lifecycle.get() {
-            ContextHostLifecycle::Active => false,
-            ContextHostLifecycle::Detached => slot.retained_realm_owner.borrow().is_none(),
-            ContextHostLifecycle::Destroyed => true,
-        })
+        .is_some_and(|slot| slot.disconnected())
 }
 
 pub(crate) fn page_context_is_detached_document(context: v8::Local<'_, v8::Context>) -> bool {
-    context.get_slot::<DetachedDocumentPageContext>().is_some()
-        || context
-            .get_slot::<ContextHostPointerSlot>()
-            .is_some_and(|slot| slot.host_lifecycle.get() == ContextHostLifecycle::Detached)
+    context
+        .get_slot::<ContextHostPointerSlot>()
+        .is_some_and(|slot| {
+            slot.detached_document.get()
+                || slot.host_lifecycle.get() == ContextHostLifecycle::Detached
+        })
 }
 
 pub(crate) fn detach_document_page_context(context: v8::Local<'_, v8::Context>) {
@@ -669,8 +742,7 @@ pub(crate) fn detach_document_page_context(context: v8::Local<'_, v8::Context>) 
         slot.retained_realm_owner.borrow().is_some(),
         "only a retained real Document realm may enter detached state"
     );
-    let previous = context.set_slot(Rc::new(DetachedDocumentPageContext));
-    debug_assert!(previous.is_none());
+    slot.detached_document.set(true);
 }
 
 /// Convenience wrapper for callbacks that immediately need the host value.
@@ -994,6 +1066,55 @@ mod tests {
             options.set(scope, index, value.into());
         }
         options.into()
+    }
+
+    #[test]
+    fn window_hint_survives_a_nested_entry_but_does_not_keep_the_host_active() {
+        use super::{
+            ContextHostLifecycle, ContextHostPointerSlot, WINDOW_HOST, WindowHostHint,
+            active_document_host, live_context_host, with_window_host_hint,
+        };
+        use std::{cell::Cell, ptr::NonNull, rc::Rc};
+
+        ensure_v8();
+        let mut outer = v8::Isolate::new(v8::CreateParams::default());
+        let lifecycle = Rc::new(Cell::new(ContextHostLifecycle::Active));
+        // Only compare identity. The synthetic host must never be dereferenced.
+        let host = NonNull::dangling();
+        let context = {
+            let scope = pin!(v8::HandleScope::new(&mut outer));
+            let scope = &mut scope.init();
+            let context = v8::Context::new(scope, Default::default());
+            context.set_slot(Rc::new(ContextHostPointerSlot {
+                host_ptr: host,
+                host_lifecycle: lifecycle.clone(),
+                retained_realm_owner: Default::default(),
+                detached_document: Cell::new(false),
+            }));
+            WindowHostHint::remember(scope, context);
+            v8::Global::new(scope, context)
+        };
+
+        with_window_host_hint(&mut outer, |isolate| {
+            let scope = pin!(v8::HandleScope::new(isolate));
+            let scope = &mut scope.init();
+            let context = v8::Local::new(scope, &context);
+            let other = v8::Context::new(scope, Default::default());
+            let scope = &mut v8::ContextScope::new(scope, context);
+            assert_eq!(active_document_host(scope, context), Some(host.as_ptr()));
+            assert!(live_context_host(scope, other).is_none());
+            {
+                let mut inner = v8::Isolate::new(v8::CreateParams::default());
+                with_window_host_hint(&mut inner, |_| {
+                    assert!(WINDOW_HOST.with(Option::is_none));
+                });
+            }
+            assert!(WINDOW_HOST.with(|hint| hint.as_ref().unwrap().resolve(context).is_some()));
+            lifecycle.set(ContextHostLifecycle::Destroyed);
+            assert!(active_document_host(scope, context).is_none());
+            assert!(live_context_host(scope, context).is_none());
+        });
+        assert!(!WINDOW_HOST.is_set());
     }
 
     #[test]

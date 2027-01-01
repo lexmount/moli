@@ -55,6 +55,7 @@ impl ScriptVmContextBootstrap {
             Some(environment),
             false,
             None,
+            None,
         )
     }
 
@@ -171,6 +172,7 @@ impl ScriptVmContextBootstrap {
             renderer_page_script_environment,
             reuse_main_window_proxy,
             isolated_world,
+            None,
         )
     }
 
@@ -185,6 +187,7 @@ impl ScriptVmContextBootstrap {
         renderer_page_script_environment: Option<crate::script_vm::RendererPageScriptEnvironment>,
         reuse_main_window_proxy: bool,
         isolated_world: Option<Rc<crate::native_bridge::IsolatedWindowWorld>>,
+        page_proxy: Option<v8::Local<'s, v8::Object>>,
     ) -> Result<Self> {
         let host_ptr: *mut PageScriptHost = (*context_host).as_ptr();
         let reusable_window_proxy = match mode {
@@ -220,7 +223,7 @@ impl ScriptVmContextBootstrap {
             }
             WindowContextBootstrapMode::Isolated {
                 child_handle: None, ..
-            } => None,
+            } => page_proxy,
         };
         let local_context = v8::Context::new(
             scope,
@@ -230,6 +233,9 @@ impl ScriptVmContextBootstrap {
                 ..Default::default()
             },
         );
+        // A retained proxy must never expose a partially initialized Realm
+        // if any of the fallible bootstrap steps below aborts.
+        let mut pending_attachment = PendingPageWindowAttachment(page_proxy.map(|_| local_context));
         let runtime_observable_context_token =
             unsafe { &mut *host_ptr }.allocate_runtime_observable_context_token();
         install_runtime_observable_context_token_for_context(
@@ -323,6 +329,9 @@ impl ScriptVmContextBootstrap {
         match mode {
             WindowContextBootstrapMode::MainDefault
             | WindowContextBootstrapMode::ChildDefault { .. } => {
+                if matches!(mode, WindowContextBootstrapMode::MainDefault) {
+                    unsafe { &mut *host_ptr }.install_oilpan(scope);
+                }
                 unsafe { &*host_ptr }
                     .install_default_world_wrapper_cache_for_context(local_context);
             }
@@ -458,6 +467,7 @@ impl ScriptVmContextBootstrap {
         if matches!(mode, WindowContextBootstrapMode::Isolated { .. }) {
             crate::native_bridge::remember_isolated_window_context(scope, host_ptr, local_context)?;
         }
+        pending_attachment.0 = None;
         Ok(Self { runtime })
     }
 
@@ -490,6 +500,7 @@ pub(crate) fn bootstrap_child_default_context_in_scope<'s>(
         None,
         false,
         None,
+        None,
     )?;
     Ok(context_bootstrap.into_runtime())
 }
@@ -505,6 +516,7 @@ pub(crate) fn bootstrap_isolated_window_context_in_scope<'s>(
     expected_owner: crate::frame_owner_model::FrameDocumentTaskOwner,
     world: Rc<crate::native_bridge::IsolatedWindowWorld>,
     access_policy: crate::native_bridge::WindowExecutionContextAccessPolicy,
+    page_proxy: Option<v8::Local<'s, v8::Object>>,
 ) -> Result<super::WindowRealmRuntime> {
     Ok(ScriptVmContextBootstrap::new_in_scope(
         scope,
@@ -521,6 +533,7 @@ pub(crate) fn bootstrap_isolated_window_context_in_scope<'s>(
         None,
         false,
         Some(world),
+        page_proxy,
     )?
     .into_runtime())
 }
@@ -537,6 +550,16 @@ enum WindowContextBootstrapMode {
         expected_owner: crate::frame_owner_model::FrameDocumentTaskOwner,
         access_policy: crate::native_bridge::WindowExecutionContextAccessPolicy,
     },
+}
+
+struct PendingPageWindowAttachment<'s>(Option<v8::Local<'s, v8::Context>>);
+
+impl Drop for PendingPageWindowAttachment<'_> {
+    fn drop(&mut self) {
+        if let Some(context) = self.0 {
+            context.detach_global();
+        }
+    }
 }
 
 struct PendingWindowRealmBootstrapRegistration {

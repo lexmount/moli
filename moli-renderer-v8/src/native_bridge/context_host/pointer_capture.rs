@@ -18,6 +18,14 @@ pub(crate) struct PointerCaptureTarget {
 }
 
 impl PageScriptHost {
+    pub(super) fn extend_pointer_capture_node_roots(&self, roots: &mut HashSet<DomHandle>) {
+        for state in self.pointers.values() {
+            roots.extend(state.pending.map(|target| target.element));
+            #[cfg(feature = "devtools")]
+            roots.extend(state.active.map(|target| target.element));
+        }
+    }
+
     #[cfg(feature = "molio")]
     pub(crate) fn pointer_buttons_active(&self, pointer_id: i32) -> bool {
         self.pointers
@@ -77,6 +85,10 @@ impl PageScriptHost {
         let dom = self.dom_host();
         dom.is_connected(capture.element)
             && dom.owner_document_handle(capture.element) == Some(document)
+    }
+
+    pub(crate) fn has_pending_pointer_capture_targets(&self) -> bool {
+        self.pointers.values().any(|state| state.pending.is_some())
     }
 
     pub(crate) fn clear_pending_pointer_capture_targets_in_disconnected_subtree(

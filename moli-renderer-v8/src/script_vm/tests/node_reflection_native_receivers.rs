@@ -199,3 +199,57 @@ fn parent_node_mixin_members_require_the_interface_of_their_prototype() {
     })()"#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn element_parent_getters_preserve_native_identity_after_prototype_changes() {
+    let mut vm = new_storage_html_test_vm("https://element-parent.test/");
+    let result = vm.eval(r#"(() => {
+        const child = document.body.appendChild(document.createElement("iframe")).contentWindow;
+        for (const realm of [window, child]) {
+            const read = name => Object.getOwnPropertyDescriptor(realm.Element.prototype, name).get;
+            const children = read("children");
+            const first = read("firstElementChild");
+            const last = read("lastElementChild");
+            for (const doc of [document, child.document]) {
+                const owner = doc.createElement("section");
+                owner.innerHTML = "head<!--a--><b>left</b>middle<i>right</i>tail";
+                const left = first.call(owner);
+                const right = last.call(owner);
+                const list = children.call(owner);
+                if (!left || !right || left === right || list[0] !== left || list[1] !== right)
+                    return "initial child order";
+                Object.setPrototypeOf(owner, null);
+                if (children.call(owner) !== list || first.call(owner) !== left || last.call(owner) !== right)
+                    return "lost identity after prototype change";
+                left.remove();
+                if (list.length !== 1 || first.call(owner) !== right || last.call(owner) !== right)
+                    return "live list after removal";
+                right.remove();
+                if (list.length || first.call(owner) !== null || last.call(owner) !== null)
+                    return "text and comment nodes";
+                const real = doc.createElement("div");
+                let traps = 0;
+                const proxy = new Proxy(real, {
+                    get() { traps++; },
+                    getPrototypeOf() { traps++; }
+                });
+                const revoked = Proxy.revocable(real, {});
+                revoked.revoke();
+                const fragment = doc.createDocumentFragment();
+                fragment.appendChild(real);
+                Object.setPrototypeOf(fragment, realm.Element.prototype);
+                for (const wrong of [doc, fragment, doc.createTextNode("x"), doc.createComment(""),
+                                     Object.create(real), proxy, revoked.proxy]) {
+                    for (const getter of [children, first, last]) {
+                        let error;
+                        try { getter.call(wrong); } catch (e) { error = e; }
+                        if (!error || Object.getPrototypeOf(error) !== realm.TypeError.prototype || traps)
+                            return "wrong receiver or exception realm";
+                    }
+                }
+            }
+        }
+        return "ok";
+    })()"#).unwrap();
+    assert_eq!(result, "ok");
+}

@@ -300,6 +300,9 @@ fn inert_node_execution_context_survives_creation_realm_and_wrapper_cache_retire
                 )
             })
             .unwrap();
+        // A DomHandle alone does not root an inert node. Model a native
+        // owner until the main world has its own wrapper for the node.
+        let native_owner = vm._context_host.borrow().pin_oilpan_node_for_test(handle);
         vm.destroy_isolated_world_context(isolated);
         vm.collect_renderer_document_isolate_garbage().unwrap();
         assert_eq!(
@@ -326,6 +329,8 @@ fn inert_node_execution_context_survives_creation_realm_and_wrapper_cache_retire
             Ok(())
         })
         .unwrap();
+        drop(native_owner);
+        vm.collect_renderer_document_isolate_garbage().unwrap();
         assert_eq!(vm.eval(r#"(()=>{
             const facts=[];const event=new Event('after-realm');
             retainedNode.addEventListener('after-realm',function(e){facts.push(this===retainedNode,e===event,e.target===retainedNode);});

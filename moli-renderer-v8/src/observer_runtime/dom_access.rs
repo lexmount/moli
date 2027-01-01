@@ -17,7 +17,7 @@ use super::{
     build_mutation_records_array,
     callback::ObserverCallback,
     intersection::{self, IntersectionCheckBatch},
-    invoke_intersection_deliveries, invoke_mutation_deliveries, node_is_intersection_root,
+    invoke_intersection_deliveries, invoke_mutation_delivery, node_is_intersection_root,
     node_is_intersection_target,
     schedule::{self, ObserverTask},
     target_is_intersection_observable,
@@ -102,13 +102,64 @@ pub(super) fn observe_mutation_target(
     options: MutationObserverOptions,
 ) {
     let mut access = ObserverHostAccess::new(host_ptr);
-    let enabled = access.store(|store| {
-        let _ = store.observe_mutation_target(scope, observer, target, options);
-        store.has_active_mutation_observation()
+    let observes_children = options.child_list;
+    let Some(id) = super::mutation_observer_id_from_object(scope, observer) else {
+        return;
+    };
+    // Re-observing updates the options in place. Only a new target
+    // needs a barriered edge, and it always points to the canonical object.
+    let owner = access.store(|store| {
+        let state = store.mutation_observers.get(&id)?;
+        if state.registrations.iter().any(|r| r.target == target) {
+            return None;
+        }
+        state.callback.owner(scope)
+    });
+    let traced = owner.is_some_and(|owner| {
+        access.read(|host| host.trace_mutation_registration(scope, target, owner, id))
+    });
+    let (enabled, registered) = access.store(|store| {
+        let registered = store.observe_mutation_target(scope, id, target, options, traced);
+        store.observed_child_list |= registered && observes_children;
+        (store.has_active_mutation_observation(), registered)
     });
     access.read(|host| {
-        host.dom_host()
-            .set_mutation_observer_records_enabled(enabled)
+        let dom = host.dom_host();
+        if registered && observes_children {
+            note_child_list_document(dom, target);
+        }
+        dom.set_mutation_observer_records_enabled(enabled);
+    });
+}
+
+fn note_child_list_document(dom: &DomHost, target: NativeNodeId) {
+    if let Some(document) = dom
+        .owner_document_handle(target)
+        .and_then(|id| dom.node(id)?.as_document())
+    {
+        document.note_child_list_observation();
+    }
+}
+
+/// Cross-document adoption retargets registered descendants, including
+/// shadow trees and template contents. Look up their final node document
+/// after commit, without retaining any additional node or document roots.
+pub(crate) fn sync_observed_documents_after_adoption(host_ptr: *mut PageScriptHost) {
+    ObserverHostAccess::new(host_ptr).read(|host| {
+        let store = host.observers(&OBSERVER_STORE_ACCESS);
+        if !store.observed_child_list {
+            return;
+        }
+        for observer in store.mutation_observers.values() {
+            for registration in &observer.registrations {
+                if registration.options.child_list {
+                    note_child_list_document(host.dom_host(), registration.target);
+                    for &root in &registration.transient_roots {
+                        note_child_list_document(host.dom_host(), root);
+                    }
+                }
+            }
+        }
     });
 }
 
@@ -118,11 +169,14 @@ pub(super) fn disconnect_mutation_observer(
     observer: v8::Local<'_, v8::Object>,
 ) {
     let mut access = ObserverHostAccess::new(host_ptr);
-    let enabled = access.store(|store| {
-        store.disconnect_mutation_observer(scope, observer);
-        store.has_active_mutation_observation()
+    let (enabled, unlinks) = access.store(|store| {
+        let unlinks = store.disconnect_mutation_observer(scope, observer);
+        (store.has_active_mutation_observation(), unlinks)
     });
     access.read(|host| {
+        for (node, id) in unlinks {
+            host.unlink_mutation_registration(node, id);
+        }
         host.dom_host()
             .set_mutation_observer_records_enabled(enabled)
     });
@@ -162,6 +216,7 @@ pub(crate) fn queue_mutation_records(
     } = access.store(|store| store.queue_mutation_records(dom_host, effects));
 
     if queue_mutation_delivery {
+        access.store(|store| store.retain_pending_observers(scope));
         request_task_with_access(&mut access, scope, ObserverTask::MutationDelivery);
     }
     let realtime = access.read(|host| host.layout_policy().is_realtime());
@@ -183,23 +238,52 @@ pub(crate) fn queue_mutation_records(
     }
 }
 
-pub(crate) fn coalesce_child_list_replacement_records(
+/// Keep replacement child-list records private until the outermost scope
+/// closes. Each store borrow ends before script entry or task scheduling.
+pub(crate) fn with_child_list_scope<'s, 'i, T>(
+    scope: &mut v8::PinScope<'s, 'i>,
     host_ptr: *mut PageScriptHost,
     target: NativeNodeId,
-    added_nodes: &[NativeNodeId],
-    removed_nodes: &[NativeNodeId],
-    previous_sibling: Option<NativeNodeId>,
-    next_sibling: Option<NativeNodeId>,
-) {
-    ObserverHostAccess::new(host_ptr).store(|store| {
-        store.coalesce_child_list_replacement_records(
-            target,
-            added_nodes,
-            removed_nodes,
-            previous_sibling,
-            next_sibling,
-        );
+    enabled: bool,
+    replace: impl FnOnce(&mut v8::PinScope<'s, 'i>) -> T,
+) -> T {
+    let mut access = ObserverHostAccess::new(host_ptr);
+    let Some(interested) = access.read(|host| {
+        host.observers(&OBSERVER_STORE_ACCESS)
+            .child_list_interest(host.dom_host(), target, enabled)
+    }) else {
+        return replace(scope);
+    };
+    // The accumulator captures its recipients before the first removal.
+    // Keep them through a nested disconnect or GC until records have
+    // been handed to the pending set.
+    let _owners = access.store(|store| {
+        let owners = interested
+            .iter()
+            .filter_map(|id| {
+                let owner = store.mutation_observers.get(id)?.callback.owner(scope)?;
+                Some(v8::Global::new(scope, owner))
+            })
+            .collect::<Vec<_>>();
+        store.begin_child_list_scope(target, interested);
+        owners
     });
+    let result = replace(scope);
+    let (queued, enabled) = access.store(|store| {
+        let queued = store.end_child_list_scope(target);
+        if queued {
+            store.retain_pending_observers(scope);
+        }
+        (queued, store.has_active_mutation_observation())
+    });
+    access.read(|host| {
+        host.dom_host()
+            .set_mutation_observer_records_enabled(enabled)
+    });
+    if queued {
+        request_task_with_access(&mut access, scope, ObserverTask::MutationDelivery);
+    }
+    result
 }
 
 pub(super) fn flush_mutation_observers(
@@ -207,16 +291,22 @@ pub(super) fn flush_mutation_observers(
     host_ptr: *mut PageScriptHost,
 ) {
     let mut access = ObserverHostAccess::new(host_ptr);
-    let deliveries = access.mutate(|host| {
+    let pending = access.mutate(|host| {
         host.begin_mutation_observer_delivery();
         let store = host.observers_mut(&OBSERVER_STORE_ACCESS);
         store.begin_task(ObserverTask::MutationDelivery);
-        store.collect_mutation_deliveries(scope, host_ptr)
+        store.pending_mutation_observers(scope)
     });
 
     // `access` holds no host reference here. The callback can safely call
     // observe(), disconnect(), takeRecords(), or mutate the DOM reentrantly.
-    invoke_mutation_deliveries(scope, host_ptr, deliveries);
+    for (id, observer) in pending {
+        if let Some(delivery) =
+            access.store(|store| store.take_mutation_delivery(scope, host_ptr, id, observer))
+        {
+            invoke_mutation_delivery(scope, host_ptr, delivery);
+        }
+    }
 
     access.mutate(PageScriptHost::end_mutation_observer_delivery);
     dispatch_pending_slotchange_events(&mut access, scope, host_ptr);
@@ -283,11 +373,15 @@ pub(crate) fn retire_execution_context_owner(
     host: &mut PageScriptHost,
     owner: WindowExecutionContextOwner,
 ) -> usize {
+    let mut unlinks = Vec::new();
     let (retired, mutation_records_enabled) = {
         let store = host.observers_mut(&OBSERVER_STORE_ACCESS);
-        let retired = store.retire_execution_context_owner(owner);
+        let retired = store.retire_execution_context_owner(owner, &mut unlinks);
         (retired, store.has_active_mutation_observation())
     };
+    for (node, id) in unlinks {
+        host.unlink_mutation_registration(node, id);
+    }
     host.dom_host()
         .set_mutation_observer_records_enabled(mutation_records_enabled);
     let retired =
@@ -300,11 +394,15 @@ pub(crate) fn retire_context_token(
     host: &mut PageScriptHost,
     context_token: RuntimeObservableContextToken,
 ) -> usize {
+    let mut unlinks = Vec::new();
     let (retired, mutation_records_enabled) = {
         let store = host.observers_mut(&OBSERVER_STORE_ACCESS);
-        let retired = store.retire_context_token(context_token);
+        let retired = store.retire_context_token(context_token, &mut unlinks);
         (retired, store.has_active_mutation_observation())
     };
+    for (node, id) in unlinks {
+        host.unlink_mutation_registration(node, id);
+    }
     host.dom_host()
         .set_mutation_observer_records_enabled(mutation_records_enabled);
     let retired = retired.saturating_add(host.common.callbacks.retire_context_token(context_token));

@@ -17,7 +17,7 @@ rustflags = ["-Clink-arg=-Wl,--thinlto-cache-dir=target/thinlto-cache"]
 
 # Bound ThinLTO imports while keeping small V8 callbacks inlineable.
 # Recheck the threshold when upgrading V8 or LLVM.
-[target.'cfg(any(all(target_os = "linux", any(target_env = "gnu", target_env = "ohos")), target_os = "macos", target_os = "android"))']
+[target.'cfg(any(all(target_os = "linux", target_env = "gnu", not(target_arch = "x86_64")), all(target_os = "linux", target_env = "ohos"), target_os = "macos", target_os = "android"))']
 rustflags = ["-Clink-arg=-Wl,-mllvm,-import-instr-limit=20"]
 
 [target.'cfg(target_env = "msvc")']
@@ -42,6 +42,9 @@ rustflags = [
     # LLD's safe identical code folding shares duplicate native functions
     # while preserving observable function address identity.
     "-C", "link-arg=-Wl,--icf=safe",
+    # Allow V8's wrapper lookup, cppgc allocation and handle checks to
+    # cross the crate boundary on x86-64 GNU/Linux. Recheck with V8/LLVM.
+    "-Clink-arg=-Wl,-mllvm,-import-instr-limit=48",
 ]
 
 [env]

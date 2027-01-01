@@ -4,6 +4,10 @@
 //! `runtime`, `page`, `network`, and `protocol_types`, while the heavier
 //! implementation now lives in the split internal crates.
 
+// The Browser and NavigationEngine Send/Sync assertions traverse Stylo's
+// nested rule and mixin types when checking the full renderer.
+#![cfg_attr(test, recursion_limit = "256")]
+
 mod config;
 mod dom;
 pub mod download;

@@ -203,6 +203,15 @@ impl ScriptVm {
     }
 
     pub(super) fn sync_runtime_observable_source_events(&mut self) -> Result<()> {
+        let mut host = self._context_host.borrow_mut();
+        let pending_console_events = host.take_pending_runtime_observable_console_source_events();
+        drop(host);
+        // A task that neither emitted nor retained console events has
+        // nothing to resolve. Avoid enumerating realms and building the
+        // three lookup tables in this common case.
+        if pending_console_events.is_empty() && self.runtime_observable_source_queue.is_empty() {
+            return Ok(());
+        }
         let contexts = self.page_runtime_observable_contexts();
         let active_tokens = contexts
             .iter()
@@ -220,9 +229,6 @@ impl ScriptVm {
             .iter()
             .filter_map(|context| context.execution_context_id)
             .collect::<BTreeSet<_>>();
-        let mut host = self._context_host.borrow_mut();
-        let pending_console_events = host.take_pending_runtime_observable_console_source_events();
-        drop(host);
         self.runtime_observable_source_queue.sync_source_events(
             &active_contexts,
             &active_tokens,
@@ -395,8 +401,7 @@ impl ScriptVm {
 
     #[cfg(any(test, feature = "devtools"))]
     pub(super) fn moli_memory_counters(&self) -> RendererMoliMemoryDiagnostics {
-        let document = self.document_runtime.snapshot_document();
-        let dom = moli_dom_memory_counters(&document);
+        let dom = moli_dom_memory_counters(&self._context_host.borrow());
         let main_window_proxy_identity_hash = self.current_main_world().and_then(|runtime| {
             self.renderer_document_isolate
                 .with_entered_renderer_document_isolate(|isolate| {
@@ -463,8 +468,15 @@ impl ScriptVm {
     pub(super) fn collect_renderer_document_isolate_garbage(&mut self) -> Result<()> {
         self.renderer_document_isolate
             .with_entered_renderer_document_isolate(|isolate| {
-                isolate.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
-                isolate.low_memory_notification();
+                crate::native_bridge::PageScriptHost::collect_detached_elements(
+                    &self._context_host,
+                    isolate,
+                    crate::native_bridge::DomGcTrigger::Explicit,
+                    |isolate| {
+                        isolate.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
+                        isolate.low_memory_notification();
+                    },
+                );
                 Ok(())
             })?;
         let mut host = self._context_host.borrow_mut();
@@ -478,7 +490,22 @@ impl ScriptVm {
         &mut self,
         now: Instant,
     ) -> Instant {
-        let next_deadline = self.renderer_document_isolate.maintain_memory_pressure(now);
+        let next_deadline =
+            self.renderer_document_isolate
+                .maintain_memory_pressure(now, |isolate, notify| {
+                    crate::native_bridge::PageScriptHost::collect_detached_elements(
+                        &self._context_host,
+                        isolate,
+                        crate::native_bridge::DomGcTrigger::Scheduled,
+                        |isolate| {
+                            if notify {
+                                isolate.memory_pressure_notification(
+                                    v8::MemoryPressureLevel::Moderate,
+                                );
+                            }
+                        },
+                    );
+                });
         let mut host = self._context_host.borrow_mut();
         host.prune_collected_iframe_content_surfaces();
         host.native_bridge_mut()

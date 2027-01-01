@@ -11,7 +11,11 @@ impl PageScriptHost {
         range: v8::Local<'_, v8::Object>,
         handle: RangeRecordHandle,
     ) {
-        self.range_record_registry
-            .register_live_record(scope, handle, range);
+        self.range_record_registry.register_live_record(
+            scope,
+            handle,
+            range,
+            &self.bridge.identity,
+        );
     }
 }

@@ -2,6 +2,12 @@ use super::PageScriptHost;
 use crate::runtime::{RendererPendingDownloadActivation, RendererPendingFileChooserActivation};
 
 impl PageScriptHost {
+    pub(crate) fn finish_file_chooser(&self, handle: crate::document_runtime::DomHandle) {
+        self.backend_node_registry
+            .borrow_mut()
+            .finish_file_chooser(handle);
+    }
+
     pub(crate) fn record_pending_file_chooser_activation(
         &mut self,
         mut activation: RendererPendingFileChooserActivation,
@@ -13,11 +19,11 @@ impl PageScriptHost {
             };
             activation.backend_node_id = backend_node_id;
             activation.node_id = Some(handle);
-            assert!(
+            activation.lease = Some(
                 self.backend_node_registry
                     .borrow_mut()
-                    .retain_detached_resolution(backend_node_id),
-                "file chooser backend node id must exist before it is exposed"
+                    .retain_detached_resolution(backend_node_id)
+                    .expect("file chooser backend node id must exist before it is exposed"),
             );
         }
         let published = self.append_live_turn_owner_action(

@@ -56,6 +56,23 @@ pub(crate) fn retain_window_document_in_retired_realm(
     Some(())
 }
 
+/// The initial about:blank may commit in the *same* inner global. Replace
+/// its private edge before any part of the new Document can run script.
+/// Installing the new wrapper also invalidates optimized reads of the old one.
+pub(crate) fn rebind_initial_window_document(scope: &mut v8::PinScope<'_, '_>) -> Option<()> {
+    let context = scope.get_current_context();
+    let host_ptr = crate::util::context_host_ptr_from_context_slot(context)?;
+    let handle = unsafe { &*host_ptr }.document_handle();
+    let document = unsafe { &mut *host_ptr }
+        .native_bridge_mut()
+        .wrap_handle(scope, host_ptr, handle)?;
+    let window = context.global(scope);
+    let key = crate::util::private_key(scope, WINDOW_DOCUMENT_SLOT)?;
+    window
+        .set_private(scope, key, document.into())?
+        .then_some(())
+}
+
 pub(crate) fn bind_current_child_window_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host: &PageScriptHost,
@@ -122,7 +139,18 @@ pub(in crate::context_bootstrap) fn window_document_getter<'s>(
         .native_bridge_mut()
         .wrap_handle(scope, host_ptr, handle)
     {
-        Some(document) => rv.set(document.into()),
+        Some(document) => {
+            // Match the cached accessor on this inner global. Bind only the
+            // active main Document. A WindowProxy can be reused for a new
+            // realm, while borrowed getters still resolve the receiver.
+            if receiver == window
+                && unsafe { &*host_ptr }.page_default_context(scope) == Some(context)
+                && handle == unsafe { &*host_ptr }.document_handle()
+            {
+                set_private_value(scope, window, WINDOW_DOCUMENT_SLOT, document.into());
+            }
+            rv.set(document.into());
+        }
         None => rv.set_null(),
     }
 }

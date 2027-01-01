@@ -313,18 +313,19 @@ impl DocumentRuntime {
 
     pub(crate) fn add_attrs_if_missing_for_parser_in_live_dom_host(
         &mut self,
+        host_ptr: *mut PageScriptHost,
         node_id: DomHandle,
         attrs: Vec<crate::dom::native::Attribute>,
     ) -> smallvec::SmallVec<[String; 2]> {
         self.assert_active_parser_document_incarnation();
-        let should_hide_nonce = !attrs.is_empty();
+        let has_attributes = !attrs.is_empty();
         let handlers = self.merge_parser_attributes(node_id, attrs);
-        let dom_host = self.dom_host_mut();
-        if should_hide_nonce
-            && dom_host.is_connected(node_id)
-            && let Some(nonce) = dom_host.get_attribute(node_id, "nonce")
+        if has_attributes
+            && let Some(nonce) = self.dom_host.get_attribute(node_id, "nonce")
             && !nonce.is_empty()
+            && self.should_hide_inserted_nonce(host_ptr, node_id)
         {
+            let dom_host = self.dom_host_mut();
             let _ = dom_host.set_attribute(node_id, "nonce", "");
             let _ = dom_host.set_cryptographic_nonce(node_id, Some(nonce));
         }
@@ -759,6 +760,7 @@ impl DocumentRuntime {
         if plan.documents().is_none_or(|(old, new)| old == new) {
             return;
         }
+        crate::observer_runtime::sync_observed_documents_after_adoption(host_ptr);
         plan.clear_shadow_root_adopted_style_sheets(scope, host_ptr);
         unsafe { &mut *host_ptr }.apply_stylesheet_owner_changes(stylesheet_owner_changes);
         let mut result =

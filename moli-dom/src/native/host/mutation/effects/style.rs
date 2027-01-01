@@ -132,18 +132,38 @@ pub struct DomChildListMutation {
     pub(super) next_sibling: Option<DomHandle>,
 }
 
+fn shared_child_nodes(nodes: &[DomHandle]) -> Arc<[DomHandle]> {
+    static EMPTY: std::sync::LazyLock<Arc<[DomHandle]>> =
+        std::sync::LazyLock::new(|| Arc::from([]));
+    if nodes.is_empty() {
+        Arc::clone(&EMPTY)
+    } else {
+        Arc::from(nodes)
+    }
+}
+
 impl DomChildListMutation {
     pub(super) fn new(
+        previous: Option<&Self>,
         target: DomHandle,
         added_nodes: &[DomHandle],
         removed_nodes: &[DomHandle],
         previous_sibling: Option<DomHandle>,
         next_sibling: Option<DomHandle>,
     ) -> Self {
+        // A move (including a fragment splice) removes exactly the nodes
+        // it then inserts. Share only the immutable list, never the record
+        // or its previous/next siblings. Never search earlier operations.
+        let added_nodes = match previous {
+            Some(removal) if removal.removed_nodes() == added_nodes => {
+                removal.shared_removed_nodes()
+            }
+            _ => shared_child_nodes(added_nodes),
+        };
         Self {
             target,
-            added_nodes: Arc::from(added_nodes),
-            removed_nodes: Arc::from(removed_nodes),
+            added_nodes,
+            removed_nodes: shared_child_nodes(removed_nodes),
             previous_sibling,
             next_sibling,
         }
@@ -187,6 +207,30 @@ impl DomMutationEffects {
         self.style.mark_character_data_mutation(target);
     }
 
+    /// No observer or debugger can see intermediate additions. A detached
+    /// container needs only its own invalidation. A connected one also needs
+    /// the new subtrees for structural selectors and inherited style.
+    pub(in crate::native::host) fn initial_contents(
+        dom: &mut crate::native::NativeDom,
+        target: DomHandle,
+        roots: Vec<DomHandle>,
+    ) -> Self {
+        let mut effects = Self::changed();
+        effects.push_style_child_list_mutation(DomChildListMutation::new(
+            None,
+            target,
+            &roots,
+            &[],
+            None,
+            None,
+        ));
+        if !roots.is_empty() {
+            effects.tree.connected_roots = roots;
+            effects.mark_style_free_insertion(dom);
+        }
+        effects
+    }
+
     pub(in crate::native::host::mutation) fn mark_style_child_list_mutation(
         &mut self,
         target: DomHandle,
@@ -200,6 +244,7 @@ impl DomMutationEffects {
         }
         self.changed = true;
         let mutation = DomChildListMutation::new(
+            self.style.child_list_mutations.last(),
             target,
             added_nodes,
             removed_nodes,

@@ -728,7 +728,7 @@ fn get_shadow_root_style_sheets_for_receiver<'s>(
     let list = get_private_value(scope, receiver, SHADOW_ROOT_STYLE_SHEETS_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
         .unwrap_or_else(|| {
-            let list = new_style_sheet_list_object(scope);
+            let list = new_style_sheet_list_object(scope, receiver);
             set_private_value(scope, receiver, SHADOW_ROOT_STYLE_SHEETS_SLOT, list.into());
             list
         });
@@ -959,19 +959,24 @@ pub(in crate::native_bridge) fn element_shadow_root_getter_function<'s>(
         rv.set_null();
         return;
     }
-    let Some(context) = args.this().get_creation_context(scope) else {
+    let Some(context) =
+        crate::native_bridge::node::node_collection_context(scope, runtime_ptr, args.this())
+    else {
         rv.set_null();
         return;
     };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    match runtime
-        .native_bridge_mut()
-        .wrap_handle(scope, runtime_ptr, root_handle)
-    {
-        Some(root) => {
-            ensure_shadow_root_adopted_style_sheets_initialized(scope, runtime, root_handle, root);
-            rv.set(root.into());
-        }
-        None => rv.set_null(),
-    }
+    let scope = &mut v8::ContextScope::new(scope, context.owner);
+    let Some(root) = wrapped_handle_value(scope, runtime_ptr, root_handle)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    else {
+        rv.set_null();
+        return;
+    };
+    ensure_shadow_root_adopted_style_sheets_initialized(
+        scope,
+        unsafe { &mut *runtime_ptr },
+        root_handle,
+        root,
+    );
+    rv.set(root.into());
 }

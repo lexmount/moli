@@ -5941,6 +5941,7 @@ dependencies = [
  "app_units",
  "base64 0.23.1",
  "bytes",
+ "cc",
  "crossbeam-channel",
  "cssparser",
  "curl",
@@ -5957,6 +5958,8 @@ dependencies = [
  "idna",
  "indexmap",
  "kurbo",
+ "libc",
+ "lock_api 0.4.14",
  "lopdf",
  "markup5ever",
  "moli-action-window",
@@ -6044,12 +6047,14 @@ dependencies = [
  "precomputed-hash",
  "read-fonts 0.41.0",
  "rusqlite",
+ "scoped-tls",
  "selectors",
  "serde",
  "serde_json",
  "serde_v8",
  "slotmap",
  "smallvec",
+ "spin 0.10.1",
  "strum 0.28.0",
  "stylo",
  "stylo_dom",
@@ -6057,6 +6062,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "tracing",
  "typed-num",
  "unicode-segmentation",
@@ -6424,6 +6430,7 @@ dependencies = [
  "moli-fetch-types",
  "moli-file-api",
  "moli-geometry",
+ "moli-header-field",
  "moli-indexeddb-types",
  "moli-streams",
  "moli-svg",
@@ -11086,7 +11093,7 @@ dependencies = [
 [[package]]
 name = "v8"
 version = "158.1.0"
-source = "git+https://github.com/lexmount/moli_v8?rev=60ad2337186b5c2a552f06bccac67c693f3409c8#60ad2337186b5c2a552f06bccac67c693f3409c8"
+source = "git+https://github.com/lexmount/moli_v8?rev=c37f17dc98f1f2af5fa845cc3ce3995fb3fca7b2#c37f17dc98f1f2af5fa845cc3ce3995fb3fca7b2"
 dependencies = [
  "bindgen 0.72.1",
  "bitflags",

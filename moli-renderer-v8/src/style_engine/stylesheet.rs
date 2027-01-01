@@ -1,6 +1,5 @@
 use std::{
     collections::HashSet,
-    ptr::NonNull,
     sync::{Arc as StdArc, LazyLock},
 };
 
@@ -381,25 +380,16 @@ fn implicit_scope_root_for_stylesheet_owner(
         // TElement, which the adapter does not provide.
         return Some(ImplicitScopeRoot::Constructed);
     }
-    host.node(parent)?.as_element()?;
-    let opaque_parent = opaque_element_for_handle(host, parent)?;
+    // Stylo compares the implicit root with QueryElement::opaque(). On
+    // Oilpan the address of a Node payload differs from its traced owner.
+    let root = host.dom().node_ref(parent)?;
+    root.data().as_element()?;
+    let opaque_parent = selectors::OpaqueElement::from_non_null_ptr(root.opaque_identity());
     if host.containing_shadow_root(parent).is_some() {
         Some(ImplicitScopeRoot::InShadowTree(opaque_parent))
     } else {
         Some(ImplicitScopeRoot::InLightTree(opaque_parent))
     }
-}
-
-fn opaque_element_for_handle(
-    host: &DomHost,
-    handle: DomHandle,
-) -> Option<selectors::OpaqueElement> {
-    let node = host.node(handle)?;
-    node.as_element()?;
-    Some(selectors::OpaqueElement::from_non_null_ptr(
-        NonNull::new(node as *const crate::dom::native::Node as *mut ())
-            .expect("DOM node pointers are never null"),
-    ))
 }
 
 pub(super) fn append_stylesheet_to_stylist(

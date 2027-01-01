@@ -5,6 +5,25 @@ use super::{
 use crate::native::NativeNodeId;
 
 #[test]
+fn literal_fragment_tags_start_with_plain_parser_state() {
+    use crate::native::ParserFragmentContent;
+    for &name in ParserFragmentContent::TAGS {
+        let mut element = Element::parser_token(html5ever::QualName::new(
+            None,
+            html5ever::ns!(html),
+            name.into(),
+        ));
+        assert!(!element.rare_data.is_materialized(), "{name}");
+        assert!(!element.begin_parsing_children(), "{name}");
+        assert!(!element.rare_data.is_materialized(), "{name}");
+        let mut scratch = [0; 16];
+        let upper = name.to_ascii_uppercase();
+        let (folded, _) = ParserFragmentContent::for_start_tag(&upper, &mut scratch).unwrap();
+        assert_eq!(folded, element.local_name());
+    }
+}
+
+#[test]
 fn ordinary_elements_keep_control_state_unmaterialized_until_needed() {
     let mut div = Element::new_html("div");
     assert!(!div.rare_data.is_materialized());
@@ -71,6 +90,48 @@ fn html_creation_folds_ascii_only_and_cloning_the_name_starts_fresh() {
     assert_eq!(copy.custom_element_state(), CustomElementState::Undefined);
     assert!(!copy.has_attributes());
     assert_eq!(copy.scroll_left(), 0.0);
+}
+
+#[test]
+fn parser_attributes_move_fresh_values_but_reset_existing_cssom_state() {
+    let mut element = Element::new_html("div");
+    let class = Attribute::new(
+        "class".into(),
+        String::new(),
+        None,
+        "a-long-attribute-value-that-owns-its-buffer".into(),
+    );
+    let style = Attribute::new("style".into(), String::new(), None, "color:red".into());
+    let value = class.value().as_ptr();
+    let source = std::ptr::from_ref(style.cssom_style().unwrap());
+    element.add_parser_attribute_if_missing(class, 2).unwrap();
+    element.add_parser_attribute_if_missing(style, 2).unwrap();
+    assert_eq!(element.attribute("class").unwrap().as_ptr(), value);
+    assert!(std::ptr::eq(
+        element.attributes()[1].cssom_style().unwrap(),
+        source
+    ));
+    assert!(!element.rare_data.is_materialized());
+
+    let authored = Attribute::new_cssom_style(Box::new(super::CssomStyleAttribute::with_text(
+        Default::default(),
+        "color: blue;".into(),
+        true,
+    )));
+    let mut other = Element::new_html("div");
+    let imported = other.add_parser_attribute_if_missing(authored, 1).unwrap();
+    assert_eq!(imported.value(), "color: blue;");
+    assert!(!imported.cssom_style().unwrap().is_cssom_authored());
+    assert!(imported.cssom_style().unwrap().read().is_none());
+    assert!(imported.style_needs_admission());
+
+    let mut reused = Attribute::new("style".into(), String::new(), None, "color:red".into());
+    assert!(reused.finish_style_admission(true));
+    reused.set_value("color:blue".into());
+    let mut fresh = reused.into_parser_attribute();
+    assert!(fresh.finish_style_admission(false));
+    assert!(fresh.style_is_blocked());
+    assert!(fresh.cssom_style().is_none());
 }
 
 #[test]
@@ -301,6 +362,10 @@ fn html_element_interface_name_covers_replay_tags() {
     assert_eq!(html_element_interface_name("sPan"), "HTMLUnknownElement");
     assert_eq!(html_element_interface_name("x-Foo"), "HTMLUnknownElement");
     assert_eq!(html_element_interface_name("x-名"), "HTMLElement");
+    assert_eq!(html_element_interface_name("li"), "HTMLLIElement");
+    assert_eq!(html_element_interface_name("LI"), "HTMLUnknownElement");
+    assert_eq!(html_element_interface_name("dIv"), "HTMLUnknownElement");
+    assert_eq!(html_element_interface_name("x-É"), "HTMLElement");
 }
 
 #[test]

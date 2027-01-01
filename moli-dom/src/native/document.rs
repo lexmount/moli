@@ -4,7 +4,7 @@ use html5ever::tree_builder::QuirksMode as HtmlQuirksMode;
 use selectors::matching::QuirksMode;
 use url::Url;
 
-use super::{DomStringValue, NativeDom, NativeNodeId};
+use super::{DomStringValue, Element, NativeDom, NativeNodeId, NodeRef};
 
 mod base_url;
 mod referrer_policy;
@@ -85,6 +85,9 @@ struct DocumentMetadata {
 // Document identity. Only a whole-arena snapshot may copy them unchanged.
 #[derive(Debug, Clone, Default)]
 struct DocumentArenaState {
+    // Observation history belongs to this Document. Keep it separate from
+    // the live registration count and the DOM tree's write revision.
+    child_list_observed: std::sync::OnceLock<()>,
     source_response_status: Option<u16>,
     meta_csp_generation: u64,
     is_inert_template_document: bool,
@@ -118,6 +121,16 @@ impl NativeDom {
 }
 
 impl Document {
+    /// Observer registration is monotonic for the life of this Document.
+    /// Clones and imported documents start with a new arena state.
+    pub fn note_child_list_observation(&self) {
+        self.arena_state.child_list_observed.get_or_init(|| ());
+    }
+
+    pub fn has_observed_child_list(&self) -> bool {
+        self.arena_state.child_list_observed.get().is_some()
+    }
+
     pub(super) fn set_svg_use_resource(&mut self, resource: SvgUseResourceDocument) {
         self.arena_state.svg_use_resource = Some(Arc::new(resource));
     }
@@ -377,21 +390,25 @@ impl Document {
         dom: &NativeDom,
         document_node_id: NativeNodeId,
     ) -> Option<NativeNodeId> {
-        dom.find_child(document_node_id, |handle| {
-            dom.node(handle).is_some_and(|node| node.is_element())
-        })
+        dom.node_ref(document_node_id)?
+            .first_element_child()
+            .map(NodeRef::id)
     }
 
-    fn html_document_element_handle(
+    fn find_html_root_child(
         &self,
         dom: &NativeDom,
         document_node_id: NativeNodeId,
+        matches: impl Fn(&Element) -> bool,
     ) -> Option<NativeNodeId> {
-        self.document_element_handle(dom, document_node_id)
-            .filter(|handle| {
-                dom.node(*handle)
-                    .is_some_and(|node| node.is_html_element_named("html"))
-            })
+        let root = dom.node_ref(document_node_id)?.first_element_child()?;
+        if !root.data().as_element()?.is_html_element("html") {
+            return None;
+        }
+        root.children().find_map(|child| {
+            let element = child.data().as_element()?;
+            matches(element).then(|| child.id())
+        })
     }
 
     pub fn head_handle(
@@ -399,10 +416,8 @@ impl Document {
         dom: &NativeDom,
         document_node_id: NativeNodeId,
     ) -> Option<NativeNodeId> {
-        let document_element = self.html_document_element_handle(dom, document_node_id)?;
-        dom.find_child(document_element, |handle| {
-            dom.node(handle)
-                .is_some_and(|node| node.is_html_element_named("head"))
+        self.find_html_root_child(dom, document_node_id, |element| {
+            element.is_html_element("head")
         })
     }
 
@@ -411,10 +426,8 @@ impl Document {
         dom: &NativeDom,
         document_node_id: NativeNodeId,
     ) -> Option<NativeNodeId> {
-        let document_element = self.html_document_element_handle(dom, document_node_id)?;
-        dom.find_child(document_element, |handle| {
-            dom.node(handle)
-                .is_some_and(|node| node.is_html_element_named("body"))
+        self.find_html_root_child(dom, document_node_id, |element| {
+            element.is_html_element("body")
         })
     }
 
@@ -423,11 +436,8 @@ impl Document {
         dom: &NativeDom,
         document_node_id: NativeNodeId,
     ) -> Option<NativeNodeId> {
-        let document_element = self.html_document_element_handle(dom, document_node_id)?;
-        dom.find_child(document_element, |handle| {
-            dom.node(handle).is_some_and(|node| {
-                node.is_html_element_named("body") || node.is_html_element_named("frameset")
-            })
+        self.find_html_root_child(dom, document_node_id, |element| {
+            element.is_html_element("body") || element.is_html_element("frameset")
         })
     }
 }
@@ -485,14 +495,66 @@ impl DocumentType {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+/// Construction facts for the unexposed children of an ordinary HTML
+/// fragment. Only the parser can install these. Any node write invalidates
+/// the facts, including attribute changes and silent parser splices.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ParsedFragmentChildren {
+    revision: u64,
+    pub node_count: u32,
+    pub has_ids: bool,
+    pub has_nonce: bool,
+    pub(crate) has_style: bool,
+}
+
+#[derive(Debug, Default)]
 pub struct DocumentFragment {
     host: Option<NativeNodeId>,
+    parsed_children: Option<ParsedFragmentChildren>,
+}
+
+impl Clone for DocumentFragment {
+    fn clone(&self) -> Self {
+        // A clone can be inserted into an unrelated tree whose revision
+        // happens to equal ours. It has no unpublished parser children.
+        Self::new(self.host)
+    }
+}
+
+impl NativeDom {
+    pub(in crate::native) fn finish_parser_fragment(
+        &mut self,
+        root: NativeNodeId,
+        mut children: ParsedFragmentChildren,
+    ) {
+        // The mutable borrow below advances the write revision once.
+        let revision = self.nodes.write_revision.wrapping_add(1);
+        let fragment = self
+            .node_mut(root)
+            .and_then(|node| node.data_mut().as_document_fragment_mut())
+            .expect("validated parser fragment");
+        debug_assert!(fragment.host.is_none());
+        children.revision = revision;
+        fragment.parsed_children = Some(children);
+        debug_assert_eq!(self.nodes.write_revision, revision);
+    }
+
+    /// Check at each use. A fragment can be exposed to script, edited or
+    /// reused before insertion, including during a debugger callback.
+    pub fn parsed_fragment_children(&self, id: NativeNodeId) -> Option<ParsedFragmentChildren> {
+        let fragment = self.node(id)?.as_document_fragment()?;
+        let children = fragment.parsed_children?;
+        (fragment.host.is_none() && children.revision == self.nodes.write_revision)
+            .then_some(children)
+    }
 }
 
 impl DocumentFragment {
     pub fn new(host: Option<NativeNodeId>) -> Self {
-        Self { host }
+        Self {
+            host,
+            parsed_children: None,
+        }
     }
 
     pub fn host(&self) -> Option<NativeNodeId> {
@@ -500,6 +562,21 @@ impl DocumentFragment {
     }
 
     pub(crate) fn set_host(&mut self, host: NativeNodeId) {
+        self.parsed_children = None;
         self.host = Some(host);
+    }
+}
+
+#[cfg(test)]
+mod parsed_fragment_tests {
+    use super::*;
+
+    #[test]
+    fn cloning_a_fragment_payload_does_not_certify_its_new_tree() {
+        let fragment = DocumentFragment {
+            host: None,
+            parsed_children: Some(ParsedFragmentChildren::default()),
+        };
+        assert!(fragment.clone().parsed_children.is_none());
     }
 }

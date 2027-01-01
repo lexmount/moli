@@ -2603,6 +2603,7 @@ fn parser_inserted_nonce_attribute_is_hidden_like_js_insertion() {
 
     runtime.block_on(tokio::task::LocalSet::new().run_until(async move {
             let mut page_vm = new_phase_one_page_vm_for_test();
+            page_vm.vm_mut().set_response_content_security_policies(&["img-src https:".to_owned()]);
             let body = create_connected_html_body_for_test(&mut page_vm);
 
             page_vm
@@ -2771,6 +2772,7 @@ fn parser_document_fragment_inserted_nonce_subtree_is_hidden_like_js_insertion()
 
     runtime.block_on(tokio::task::LocalSet::new().run_until(async move {
             let mut page_vm = new_phase_one_page_vm_for_test();
+            page_vm.vm_mut().set_response_content_security_policies(&["img-src https:".to_owned()]);
             let body = create_connected_html_body_for_test(&mut page_vm);
 
             page_vm

@@ -16,7 +16,7 @@ pub(crate) use callback_registry::CallbackRegistry;
 pub(crate) use inspector_values::opaque_platform_object;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::{Rc, Weak},
     sync::{
         Arc,
@@ -73,6 +73,35 @@ impl CommonRuntimeState {
     }
 }
 
+/// Inspector registration and Window installation can happen in either order.
+/// Both use this Context's link to the Page's stop bit. A retained Context
+/// keeps only the signal, never the executor or its Document.
+#[derive(Default)]
+pub(crate) struct PageExecutionStop(OnceCell<Rc<Cell<bool>>>);
+
+impl PageExecutionStop {
+    fn for_context(context: v8::Local<'_, v8::Context>) -> Rc<Self> {
+        context.get_slot::<Self>().unwrap_or_else(|| {
+            let slot = Rc::new(Self::default());
+            context.set_slot(slot.clone());
+            slot
+        })
+    }
+
+    pub(crate) fn install(context: v8::Local<'_, v8::Context>, signal: &Rc<Cell<bool>>) {
+        let slot = Self::for_context(context);
+        let installed = slot.0.get_or_init(|| Rc::clone(signal));
+        assert!(
+            Rc::ptr_eq(installed, signal),
+            "a Context must keep its Page stop signal"
+        );
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.0.get().is_some_and(|stop| stop.get())
+    }
+}
+
 pub(crate) struct CommonRuntimeBinding {
     common: Weak<CommonRuntimeState>,
     owner: RuntimeOwner,
@@ -86,6 +115,7 @@ enum RuntimeOwner {
     Window {
         host_ptr: *mut PageScriptHost,
         lifecycle: Weak<Cell<ContextHostLifecycle>>,
+        stop: Rc<PageExecutionStop>,
     },
     Worker {
         state: Weak<RefCell<WorkerGlobalState>>,
@@ -109,7 +139,7 @@ impl CommonRuntimeBinding {
         if let Some(existing) = Self::installed(context) {
             let same_window = matches!(
                 &existing.owner,
-                RuntimeOwner::Window { host_ptr: ptr, lifecycle: current }
+                RuntimeOwner::Window { host_ptr: ptr, lifecycle: current, .. }
                     if *ptr == host_ptr && Weak::ptr_eq(current, &Rc::downgrade(lifecycle))
             );
             assert!(
@@ -124,6 +154,7 @@ impl CommonRuntimeBinding {
             owner: RuntimeOwner::Window {
                 host_ptr,
                 lifecycle: Rc::downgrade(lifecycle),
+                stop: PageExecutionStop::for_context(context),
             },
         }
         .install(context);
@@ -184,6 +215,7 @@ impl CommonRuntimeBinding {
             RuntimeOwner::Window {
                 host_ptr,
                 lifecycle,
+                ..
             } => {
                 // The binding and pointer slot share the same live lifecycle.
                 // Only detached hosts need the per-Context distinction between
@@ -232,12 +264,12 @@ impl CommonRuntimeBinding {
     ) -> Option<RuntimeExecutionContext> {
         let context = scope.get_current_context();
         let owner = self.execution_context_in(context)?;
-        (!self.should_stop(context)).then_some(owner)
+        (!self.should_stop()).then_some(owner)
     }
 
-    fn should_stop(&self, context: v8::Local<'_, v8::Context>) -> bool {
+    fn should_stop(&self) -> bool {
         match &self.owner {
-            RuntimeOwner::Window { .. } => crate::script_vm::page_close_termination_active(context),
+            RuntimeOwner::Window { stop, .. } => stop.active(),
             RuntimeOwner::Worker {
                 termination_requested,
                 ..
@@ -258,7 +290,7 @@ impl CommonRuntimeBinding {
         moli_v8_util::js::install_termination_check_with_context(context, move |_, context| {
             owner.upgrade().is_none_or(|installed| {
                 let binding = &installed.0;
-                binding.should_stop(context)
+                binding.should_stop()
                     || binding.common.strong_count() == 0
                     || binding.live_owner(context).is_none()
             })
@@ -271,6 +303,7 @@ impl CommonRuntimeBinding {
         let RuntimeOwner::Window {
             host_ptr,
             lifecycle,
+            ..
         } = &self.owner
         else {
             return None;
@@ -481,5 +514,40 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn page_close_reaches_existing_and_later_window_bindings_only_in_its_page() {
+        crate::ensure_v8_for_test();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let first = v8::Context::new(scope, Default::default());
+        let second = v8::Context::new(scope, Default::default());
+        let peer = v8::Context::new(scope, Default::default());
+        let common = Rc::new(CommonRuntimeState::default());
+        let lifecycle = Rc::new(Cell::new(ContextHostLifecycle::Active));
+        // Binding validation never dereferences this host.
+        let host = std::ptr::NonNull::<PageScriptHost>::dangling().as_ptr();
+        let stop = Rc::new(Cell::new(false));
+        PageExecutionStop::install(first, &stop);
+        for context in [first, second, peer] {
+            CommonRuntimeBinding::install_window(context, &common, host, &lifecycle);
+        }
+        PageExecutionStop::install(second, &stop);
+        PageExecutionStop::install(first, &stop);
+        PageExecutionStop::install(peer, &Rc::new(Cell::new(false)));
+        {
+            let scope = &mut v8::ContextScope::new(scope, second);
+            assert!(!moli_v8_util::js::is_stopping(scope));
+            moli_v8_util::js::invoke_native(scope, |_| stop.set(true));
+        }
+        drop(stop);
+        for (context, stopped) in [(first, true), (peer, false), (second, true)] {
+            let scope = &mut v8::ContextScope::new(scope, context);
+            let (binding, _) = CommonRuntimeBinding::from_scope(scope).unwrap();
+            assert_eq!(moli_v8_util::js::is_stopping(scope), stopped);
+            assert_eq!(binding.callback_execution_context(scope).is_none(), stopped);
+        }
     }
 }

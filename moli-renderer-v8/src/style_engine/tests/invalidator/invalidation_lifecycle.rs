@@ -19,8 +19,8 @@ fn no_source_no_cache_mutations_do_not_queue_retained_invalidation_work() {
         &host,
         &[StyleMutationEffect::ChildList {
             parent,
-            added_nodes: vec![child],
-            removed_nodes: Vec::new(),
+            added_nodes: [child].into(),
+            removed_nodes: [].into(),
             previous_sibling: None,
             next_sibling: None,
         }],
@@ -83,8 +83,8 @@ fn retained_system_mutations_without_computed_cache_still_queue_work() {
         &host,
         &[StyleMutationEffect::ChildList {
             parent,
-            added_nodes: vec![child],
-            removed_nodes: Vec::new(),
+            added_nodes: [child].into(),
+            removed_nodes: [].into(),
             previous_sibling: None,
             next_sibling: None,
         }],
@@ -175,8 +175,8 @@ fn has_selector_child_list_invalidation_uses_native_dependencies_without_rebuild
     assert!(host.append_child(container, added));
     let effects = [StyleMutationEffect::ChildList {
         parent: container,
-        added_nodes: vec![added],
-        removed_nodes: Vec::new(),
+        added_nodes: [added].into(),
+        removed_nodes: [].into(),
         previous_sibling: None,
         next_sibling: None,
     }];
@@ -256,8 +256,8 @@ fn has_selector_child_list_invalidation_collects_inserted_subtree_dependency_key
     assert!(host.append_child(subject, wrapper));
     let effects = [StyleMutationEffect::ChildList {
         parent: subject,
-        added_nodes: vec![wrapper],
-        removed_nodes: Vec::new(),
+        added_nodes: [wrapper].into(),
+        removed_nodes: [].into(),
         previous_sibling: None,
         next_sibling: None,
     }];
@@ -309,8 +309,8 @@ fn has_selector_child_list_invalidation_matches_inserted_heading_pseudo_class() 
     assert!(host.append_child(ancestor, heading));
     let effects = [StyleMutationEffect::ChildList {
         parent: ancestor,
-        added_nodes: vec![heading],
-        removed_nodes: Vec::new(),
+        added_nodes: [heading].into(),
+        removed_nodes: [].into(),
         previous_sibling: None,
         next_sibling: None,
     }];
@@ -384,8 +384,8 @@ fn has_selector_child_list_invalidation_matches_inserted_adjacent_heading_pseudo
     assert!(host.insert_before(body, heading, Some(target)));
     let effects = [StyleMutationEffect::ChildList {
         parent: body,
-        added_nodes: vec![heading],
-        removed_nodes: Vec::new(),
+        added_nodes: [heading].into(),
+        removed_nodes: [].into(),
         previous_sibling: Some(sibling),
         next_sibling: Some(target),
     }];
@@ -463,8 +463,8 @@ fn has_selector_child_list_insertion_ignores_unrelated_element_type() {
     assert!(host.append_child(container, inserted));
     let effects = [StyleMutationEffect::ChildList {
         parent: container,
-        added_nodes: vec![inserted],
-        removed_nodes: Vec::new(),
+        added_nodes: [inserted].into(),
+        removed_nodes: [].into(),
         previous_sibling: None,
         next_sibling: None,
     }];

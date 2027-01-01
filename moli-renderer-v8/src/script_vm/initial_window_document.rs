@@ -78,7 +78,10 @@ impl ScriptVm {
             env,
             &document_url,
             |vm, inherited| {
-                let mut dom_host = vm.document_runtime.dom_host().clone();
+                // The Window retains both the cppgc graph and wrappers for nodes
+                // in the outgoing Document. Allocate the new Document in that
+                // same live store. Cloning it would export a value-only snapshot.
+                let dom_host = vm.document_runtime.dom_host_mut();
                 let document_handle = dom_host.replace_main_document(document);
                 if let Some(base) = inherited
                     .as_ref()
@@ -103,6 +106,13 @@ impl ScriptVm {
                     )
                     .ok_or_else(|| anyhow!("initial main Document changed during commit"))?;
                 let author_styles_disabled = loader_bootstrap.author_styles_disabled();
+                // Move the live host only after the fallible owner transition.
+                // The unparsed bootstrap shell fills the outgoing runtime until
+                // the assignment below. No script or host callback runs here.
+                let dom_host = std::mem::replace(
+                    vm.document_runtime.dom_host_mut(),
+                    bootstrap_document.clone(),
+                );
                 let mut runtime = DocumentRuntime::from_main_frame_dom_host(
                     dom_host,
                     transition.current_owner(),
@@ -125,6 +135,7 @@ impl ScriptVm {
                 vm.page_runtime_wake_tx = page_task_tx.page_runtime_wake_sender();
                 {
                     let mut host = vm._context_host.borrow_mut();
+                    host.assert_node_heap_owner();
                     if let Some(environment) = inherited.as_ref() {
                         host.inherit_document_domain_override(
                             environment.document_domain_override.clone(),
@@ -162,6 +173,8 @@ impl ScriptVm {
                         );
                 }
                 vm.with_default_context_scope(|scope, host_ptr| {
+                    crate::context_bootstrap::rebind_initial_window_document(scope)
+                        .ok_or_else(|| anyhow!("cannot rebind the initial Window's Document"))?;
                     crate::native_bridge::PageScriptHost::rebind_service_worker_containers_after_navigation(
                         scope, host_ptr, transition.retired_owner(), transition.current_owner(),
                     );

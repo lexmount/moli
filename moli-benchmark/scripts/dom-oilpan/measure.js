@@ -19,6 +19,7 @@
       }
     }
     const elapsed = performance.now() - start;
+    test.verify?.();
     checksum ??= sum / repeats;
     if (!Number.isSafeInteger(checksum) || !Number.isSafeInteger(sum) || sum !== checksum * repeats)
       throw Error('Inconsistent result ' + sum + ' vs ' + checksum + ' x ' + repeats);
@@ -30,7 +31,8 @@
   for (let i = 0; i < warmups; ++i) {
     const {ms} = time(repeats);
     warmupMs.push(ms);
-    if (!test.setup) repeats = Math.min(32, Math.max(1, Math.ceil(minimumMs / Math.max(0.05, ms))));
+    if (!test.setup || test.repeatAfterSetup)
+      repeats = Math.min(32, Math.max(1, Math.ceil(minimumMs / Math.max(0.05, ms))));
   }
   const times = Array.from({length: samples}, () => time(repeats));
   return {times, repeats, checksum, count: test.count, unit: test.unit,

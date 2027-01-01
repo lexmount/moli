@@ -27,6 +27,14 @@ pub(super) struct CustomElementConstructionStack {
 }
 
 impl CustomElementConstructionStack {
+    pub(super) fn extend_roots(&self, roots: &mut HashSet<DomHandle>) {
+        roots.extend(self.constructing_handles.iter().copied());
+    }
+
+    pub(super) fn retire_nodes(&mut self, dead: &moli_dom::native::oilpan::RetiredNodes) {
+        self.failed_handles.retain(|&handle| !dead.contains(handle));
+    }
+
     pub(super) fn begin_existing_element_upgrade(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

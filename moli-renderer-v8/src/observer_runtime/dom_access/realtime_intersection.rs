@@ -118,9 +118,9 @@ pub(crate) fn deliver_realtime_intersection_observer(
             return None;
         }
         Some(super::super::IntersectionObserverDelivery {
-            observer: v8::Local::new(scope, &state.observer),
+            observer: state.callback.owner(scope)?,
             callback: state.callback.prepare(scope, host_ptr)?,
-            entries: std::mem::take(&mut state.queued_entries),
+            entries: state.take_entries(),
             options: state.options.clone(),
         })
     });

@@ -14,7 +14,7 @@ use super::{
 use crate::{
     document_runtime::{DocumentRuntime, DomHandle},
     dom::native::{
-        DocumentReadyState, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind, Node,
+        DocumentReadyState, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind, Node, NodeRef,
     },
     network::context::DocumentResourceLoader,
     style_engine::{
@@ -37,6 +37,19 @@ use crate::native_bridge::element::label_control_handle;
 fn push_unique_handle(handles: &mut Vec<DomHandle>, handle: DomHandle) {
     if !handles.contains(&handle) {
         handles.push(handle);
+    }
+}
+
+// Form validity follows ordinary DOM ancestry. Keep the walk inside
+// the immutable borrow and retain only IDs for the subsequent restyle.
+fn collect_validity_containers(mut current: Option<NodeRef<'_>>, out: &mut Vec<DomHandle>) {
+    while let Some(node) = current {
+        if let Some(element) = node.value().as_element()
+            && (element.is_html_form() || element.is_html_fieldset())
+        {
+            push_unique_handle(out, node.id());
+        }
+        current = node.parent();
     }
 }
 
@@ -2663,15 +2676,12 @@ impl PageScriptHost {
         if let Some(form) = self.dom_host().form_control_owner(handle) {
             push_unique_handle(&mut containers, form);
         }
-        let mut current = self.dom_host().parent_node(handle);
-        while let Some(parent) = current {
-            if self.dom_host().is_html_element_named(parent, "form")
-                || self.dom_host().is_html_element_named(parent, "fieldset")
-            {
-                push_unique_handle(&mut containers, parent);
-            }
-            current = self.dom_host().parent_node(parent);
-        }
+        let parent = self
+            .dom_host()
+            .dom()
+            .node_ref(handle)
+            .and_then(NodeRef::parent);
+        collect_validity_containers(parent, &mut containers);
         containers
             .into_iter()
             .filter_map(|container| {
@@ -2698,26 +2708,18 @@ impl PageScriptHost {
             else {
                 continue;
             };
-            let mut current = Some(*parent);
-            while let Some(handle) = current {
-                if dom.is_html_element_named(handle, "form")
-                    || dom.is_html_element_named(handle, "fieldset")
-                {
-                    push_unique_handle(&mut validity, handle);
-                }
-                current = dom.parent_node(handle);
-            }
+            let start = dom.dom().node_ref(*parent);
+            collect_validity_containers(start, &mut validity);
             // The splice already restyles inserted subtrees. Only the first
             // surviving legend can gain or lose an exemption without moving.
-            if dom
-                .node(*parent)
-                .and_then(Node::as_element)
+            if start
+                .and_then(|node| node.value().as_element())
                 .is_some_and(|element| {
                     element.is_html_fieldset() && element.has_attribute("disabled")
                 })
                 && added_nodes
                     .iter()
-                    .chain(removed_nodes)
+                    .chain(removed_nodes.iter())
                     .any(|&node| dom.is_html_element_named(node, "legend"))
                 && let Some(legend) = dom.child_handles(*parent).find(|child| {
                     dom.is_html_element_named(*child, "legend") && !added_nodes.contains(child)

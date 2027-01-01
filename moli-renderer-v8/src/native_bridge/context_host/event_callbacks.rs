@@ -1,13 +1,64 @@
 use super::{PageScriptHost, WindowExecutionContextIdentity};
+use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::util::context_host_ptr_from_context_slot;
+use moli_dom::native::oilpan::RetiredNodes;
 use moli_webidl_callback::{PreparedWebIdlCallbackInterface, WebIdlCallbackInterface};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct EventCallbackId(u64);
 
+// Registration metadata must not root a callback that captures its target.
+// The managed node traces the object. Invocation still takes a strong snapshot.
+enum StoredCallback {
+    Root(WebIdlCallbackInterface),
+    Node {
+        target: DomHandle,
+        object: v8::Weak<v8::Object>,
+        relevant: v8::Global<v8::Context>,
+        incumbent: v8::Global<v8::Context>,
+        callable: bool,
+    },
+}
+
+impl StoredCallback {
+    fn relevant_context<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Context> {
+        match self {
+            Self::Root(callback) => callback.relevant_context(scope),
+            Self::Node { relevant, .. } => v8::Local::new(scope, relevant),
+        }
+    }
+
+    fn value<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        match self {
+            Self::Root(callback) => Some(callback.value(scope)),
+            Self::Node { object, .. } => Some(object.to_local(scope)?.into()),
+        }
+    }
+
+    fn prepare(&self, scope: &mut v8::PinScope<'_, '_>) -> Option<PreparedWebIdlCallbackInterface> {
+        match self {
+            Self::Root(callback) => Some(callback.prepare(scope)),
+            Self::Node {
+                object,
+                relevant,
+                incumbent,
+                callable,
+                ..
+            } => {
+                let object = object.to_local(scope)?;
+                let relevant = v8::Local::new(scope, relevant);
+                let incumbent = v8::Local::new(scope, incumbent);
+                Some(PreparedWebIdlCallbackInterface::new(
+                    scope, object, relevant, incumbent, *callable,
+                ))
+            }
+        }
+    }
+}
+
 struct EventCallbackRecord {
-    callback: WebIdlCallbackInterface,
+    callback: StoredCallback,
     resource_initiator: Option<crate::resource_initiator::CallbackInitiator>,
     // The identity is scoped to the callback's host, which may differ from
     // the registry storing this record after adoption or a cross-Page setter.
@@ -93,23 +144,85 @@ impl EventCallbackRegistry {
         EventCallbackId(self.next_id)
     }
 
-    fn take_matching(
-        &mut self,
+    fn matching(
+        &self,
         matches: impl Fn(WindowExecutionContextIdentity) -> bool,
     ) -> HashSet<EventCallbackId> {
-        let mut retired = HashSet::new();
-        self.records.retain(|id, record| {
-            if !record.foreign && record.relevant_identity.is_some_and(&matches) {
-                retired.insert(*id);
-                return false;
-            }
-            true
-        });
-        retired
+        self.records
+            .iter()
+            .filter_map(|(&id, record)| {
+                (!record.foreign && record.relevant_identity.is_some_and(&matches)).then_some(id)
+            })
+            .collect()
     }
 }
 
 impl PageScriptHost {
+    pub(in crate::native_bridge) fn retire_oilpan_listeners(&mut self, dead: &RetiredNodes) {
+        for id in self.events.retire_nodes(dead) {
+            self.unregister_abort_target_listener(id);
+            self.event_callbacks.records.remove(&id);
+        }
+        self.events.release_unused_capacity();
+        let records = &mut self.event_callbacks.records;
+        if records.capacity() > 1024 && records.len() < records.capacity() / 4 {
+            records.shrink_to_fit();
+        }
+    }
+
+    fn trace_node_listener(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        target: EventTargetHandle,
+        id: EventCallbackId,
+        callback: v8::Local<'_, v8::Object>,
+    ) {
+        let EventTargetHandle::Node(node) = target else {
+            return;
+        };
+        let context = scope.get_current_context();
+        let isolated = super::isolated_window_world_for_context(context).is_some();
+        let primary = self.is_page_default_context(context);
+        let record = self.event_callbacks.records.get_mut(&id).unwrap();
+        let StoredCallback::Root(root) = &record.callback else {
+            return;
+        };
+        let relevant = root.relevant_context(scope);
+        let incumbent = root.incumbent_context(scope);
+        // A listener installed through an adopted wrapper has the same
+        // lifetime as one transferred by adopt_node_listeners. The target's
+        // graph owns the edge. Dispatch still checks the original realm.
+        if record.foreign {
+            if record.relevant_identity.is_none()
+                || crate::util::page_context_is_detached_document(relevant)
+            {
+                return;
+            }
+        } else if (!primary && !isolated)
+            || (isolated
+                && (record.relevant_identity.is_none()
+                    || crate::util::page_context_is_detached_document(context)))
+            || relevant != context
+            || incumbent != context
+        {
+            return;
+        }
+        if !self
+            .bridge
+            .identity
+            .trace_listener(scope, node, callback, id)
+        {
+            return;
+        }
+        record.callback = StoredCallback::Node {
+            target: node,
+            object: v8::Weak::new(scope, callback),
+            relevant: v8::Global::new(scope, relevant),
+            incumbent: v8::Global::new(scope, incumbent),
+            callable: root.callable_at_conversion(),
+        };
+    }
+
     pub(crate) fn adopt_node_listeners(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -129,12 +242,43 @@ impl PageScriptHost {
                 .records
                 .remove(&old_id)
                 .expect("live listener owns a callback");
+            let new_id = self.event_callbacks.allocate_id();
+            if let StoredCallback::Node {
+                target,
+                object,
+                relevant,
+                incumbent,
+                ..
+            } = &mut record.callback
+            {
+                let object = object
+                    .to_local(scope)
+                    .expect("live node traces its listeners");
+                // Install the destination edge while the old node and the
+                // callback are still rooted. A closure may capture its target.
+                if self
+                    .bridge
+                    .identity
+                    .trace_listener(scope, new_node, object, new_id)
+                {
+                    *target = new_node;
+                } else {
+                    let relevant = v8::Local::new(scope, &*relevant);
+                    let incumbent = v8::Local::new(scope, &*incumbent);
+                    record.callback = StoredCallback::Root(WebIdlCallbackInterface::new(
+                        scope, object, relevant, incumbent,
+                    ));
+                }
+                source
+                    .bridge
+                    .identity
+                    .remove_listener_link(old_node, old_id);
+            }
             // Only the callback storage key changes. Never look up the source
             // realm's token in the destination Page's context table.
             record.foreign =
                 context_host_ptr_from_context_slot(record.callback.relevant_context(scope))
                     .is_none_or(|owner| !std::ptr::eq(owner, self));
-            let new_id = self.event_callbacks.allocate_id();
             self.event_callbacks.records.insert(new_id, record);
             self.bridge.abort.adopt_target_listener(
                 scope,
@@ -176,6 +320,7 @@ impl PageScriptHost {
 
         let callback_id =
             self.register_event_callback(scope, callback, relevant_context, incumbent_context);
+        self.trace_node_listener(scope, target, callback_id, callback);
         self.capture_event_callback_initiator(scope, callback_id);
         self.ensure_inline_handlers(target);
         let world = super::isolated_window_world_for_context(incumbent_context);
@@ -285,7 +430,14 @@ impl PageScriptHost {
         resource_initiator: Option<crate::resource_initiator::CallbackInitiator>,
     ) {
         let callback_id = handler.map(|handler| {
-            self.register_event_callback(scope, handler.into(), relevant_context, incumbent_context)
+            let id = self.register_event_callback(
+                scope,
+                handler.into(),
+                relevant_context,
+                incumbent_context,
+            );
+            self.trace_node_listener(scope, target, id, handler.into());
+            id
         });
         if let Some(id) = callback_id
             && let Some(record) = self.event_callbacks.records.get_mut(&id)
@@ -355,7 +507,7 @@ impl PageScriptHost {
         let previous = self.event_callbacks.records.insert(
             id,
             EventCallbackRecord {
-                callback,
+                callback: StoredCallback::Root(callback),
                 resource_initiator: None,
                 foreign,
                 relevant_identity,
@@ -379,7 +531,13 @@ impl PageScriptHost {
     }
 
     pub(crate) fn release_event_callback(&mut self, id: EventCallbackId) {
-        self.event_callbacks.records.remove(&id);
+        if let Some(EventCallbackRecord {
+            callback: StoredCallback::Node { target, .. },
+            ..
+        }) = self.event_callbacks.records.remove(&id)
+        {
+            self.bridge.identity.remove_listener_link(target, id);
+        }
     }
 
     pub(in crate::native_bridge) fn clear_event_callbacks_for_document_replacement(
@@ -408,7 +566,8 @@ impl PageScriptHost {
         self.event_callbacks
             .records
             .get(&id)
-            .is_some_and(|record| record.callback.matches(scope, callback))
+            .and_then(|record| record.callback.value(scope))
+            .is_some_and(|value| value.strict_equals(callback.into()))
     }
 
     pub(crate) fn event_callback_value<'s>(
@@ -419,7 +578,7 @@ impl PageScriptHost {
         self.event_callbacks
             .records
             .get(&id)
-            .map(|record| record.callback.value(scope))
+            .and_then(|record| record.callback.value(scope))
     }
 
     #[cfg(test)]
@@ -446,7 +605,7 @@ impl PageScriptHost {
             return None;
         }
         Some(PreparedEventCallback {
-            callback: record.callback.prepare(scope),
+            callback: record.callback.prepare(scope)?,
             resource_initiator: record.resource_initiator.clone(),
             relevant_identity: record.relevant_identity,
         })
@@ -456,13 +615,13 @@ impl PageScriptHost {
         &mut self,
         matches: impl Fn(WindowExecutionContextIdentity) -> bool,
     ) {
-        let retired = self.event_callbacks.take_matching(matches);
+        let retired = self.event_callbacks.matching(matches);
         if retired.is_empty() {
             return;
         }
         self.events.remove_callback_registrations(&retired);
-        for callback_id in retired {
-            self.unregister_abort_target_listener(callback_id);
-        }
+        // Release through the same path as removeEventListener so the
+        // owning node also drops its traced edge into the retiring realm.
+        self.release_retired_event_callbacks(retired);
     }
 }

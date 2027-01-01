@@ -35,6 +35,8 @@ use super::{
     stream::HtmlTreeSinkStream,
 };
 
+mod fragment;
+mod inert;
 mod pending_text;
 use pending_text::PendingText;
 
@@ -53,26 +55,42 @@ pub struct HtmlParser {
 pub struct HtmlFragmentContext {
     element: Option<NativeNodeId>,
     name: QualName,
+    in_form: bool,
 }
 
 impl HtmlFragmentContext {
     pub fn new(element: Option<NativeNodeId>, namespace: &str, local_name: &str) -> Self {
+        let name = QualName::new(
+            None,
+            Namespace::from(namespace),
+            LocalName::from(local_name),
+        );
         Self {
             element,
-            name: QualName::new(
-                None,
-                Namespace::from(namespace),
-                LocalName::from(local_name),
-            ),
+            in_form: name.ns == html5ever::ns!(html)
+                && name.local == html5ever::local_name!("form"),
+            name,
         }
     }
 
-    pub(super) fn into_parse_handle(self) -> ParseHandle {
+    pub(super) fn into_parse_handles(self) -> (ParseHandle, Option<ParseHandle>) {
         let name = self.name;
-        match self.element {
+        let context = match self.element {
             Some(element) => ParseHandle::new(element, Some(name)),
             None => ParseHandle::new_synthetic_fragment_context(name),
-        }
+        };
+        // The context's form is outside the fragment's tree. Seed the
+        // parser pointer so a nested start tag is ignored and </form>
+        // can clear it. A synthetic handle cannot associate a detached
+        // control with the caller's form through the tree sink.
+        let form = self.in_form.then(|| {
+            ParseHandle::new_synthetic_fragment_context(QualName::new(
+                None,
+                html5ever::ns!(html),
+                html5ever::local_name!("form"),
+            ))
+        });
+        (context, form)
     }
 }
 
@@ -441,6 +459,16 @@ fn html4_doctype_without_nonempty_system_id_requires_quirks(
 }
 
 impl HtmlParser {
+    /// A nonempty, preflighted ordinary subtree can be constructed
+    /// directly in an empty HTML element. A miss performs no writes.
+    pub fn try_initial_contents(
+        host: &mut DomHost,
+        target: NativeNodeId,
+        source: &str,
+    ) -> Option<moli_dom::native::DomMutationEffects> {
+        fragment::try_initial_contents(host, target, source)
+    }
+
     /// Convenience policy for tests that model an executable `Document`.
     #[cfg(any(test, feature = "test-support"))]
     pub const SCRIPTING_ENABLED: Self = Self::with_scripting_enabled(true);
@@ -509,7 +537,12 @@ impl HtmlParser {
         for chunk in html_chunks(html) {
             parser.process(StrTendril::from(chunk));
         }
-        parser.finish();
+        // EOF can close a final script. Release the target's host borrow
+        // before preparing only the scripts closed by this inert parser.
+        let scripts = parser.finish().drain_ready_parser_scripts();
+        for script in scripts {
+            inert::prepare_without_execution(host, script);
+        }
         Some(())
     }
 
@@ -601,7 +634,7 @@ impl HtmlParser {
         let parser = HtmlParserSession::new_fragment(
             sink,
             html_parse_opts_with_scripting(scripting_enabled),
-            context.into_parse_handle(),
+            context,
             scripting_enabled,
         );
 
@@ -617,7 +650,8 @@ impl HtmlParser {
     /// The HTML tree builder's synthetic root has no DOM node. Parsed children
     /// are direct children of the supplied detached fragment.
     ///
-    /// The parser mutates only through the scoped consumer callbacks. Custom
+    /// A consumer can lend its detached host for a synchronous build of
+    /// ordinary content. All other input uses the scoped callbacks. Custom
     /// elements are intentionally left unconstructed so the caller can apply
     /// the fragment API's required upgrade timing after normalization or
     /// insertion.
@@ -635,16 +669,47 @@ impl HtmlParser {
     where
         T: ParserDomReadConsumer + ParserDomMutationConsumer + ParserMutationEffectConsumer,
     {
-        let runtime_dom_sinks =
-            // SAFETY: `consumer` remains exclusively borrowed until the
-            // constructor clears the sink bundle before returning.
-            unsafe { ParserRuntimeDomSinks::from_consumer_without_element_creation(consumer) };
-        let stream = DocumentStream::new_live_fragment_root(
-            final_url,
+        self.parse_fragment_into_live_dom_with_lazy_url(
+            |_| final_url,
             fragment_handle,
             owner_document_handle,
             context,
-            runtime_dom_sinks,
+            html,
+            consumer,
+            allow_declarative_shadow_roots,
+        )
+    }
+
+    /// Like [Self::parse_fragment_into_live_dom], but let the consumer supply
+    /// the URL only if the full tree builder needs one. The direct builder
+    /// cannot run callbacks or change the document URL on a failed preflight.
+    /// Resolve it before installing any runtime parser callbacks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn parse_fragment_into_live_dom_with_lazy_url<T>(
+        &self,
+        final_url: impl FnOnce(&T) -> Url,
+        fragment_handle: NativeNodeId,
+        owner_document_handle: NativeNodeId,
+        context: HtmlFragmentContext,
+        html: &str,
+        consumer: &mut T,
+        allow_declarative_shadow_roots: bool,
+    ) -> ParserFinishDiscoverySignals
+    where
+        T: ParserDomReadConsumer + ParserDomMutationConsumer + ParserMutationEffectConsumer,
+    {
+        if !allow_declarative_shadow_roots
+            && let Some(host) = consumer.detached_fragment_host()
+            && fragment::try_parse(host, fragment_handle, owner_document_handle, &context, html)
+        {
+            return ParserFinishDiscoverySignals::default();
+        }
+        let stream = DocumentStream::new_live_fragment_root(
+            final_url(consumer),
+            fragment_handle,
+            owner_document_handle,
+            context,
+            consumer,
             allow_declarative_shadow_roots,
             self.scripting_enabled,
         );
@@ -691,15 +756,25 @@ impl DocumentStream {
         }
     }
 
-    fn new_live_fragment_root(
+    fn new_live_fragment_root<T>(
         final_url: Url,
         fragment_handle: NativeNodeId,
         owner_document_handle: NativeNodeId,
-        context: HtmlFragmentContext,
-        runtime_dom_sinks: ParserRuntimeDomSinks,
+        mut context: HtmlFragmentContext,
+        consumer: &mut T,
         allow_declarative_shadow_roots: bool,
         scripting_enabled: bool,
-    ) -> Self {
+    ) -> Self
+    where
+        T: ParserDomReadConsumer + ParserDomMutationConsumer + ParserMutationEffectConsumer,
+    {
+        if let Some(element) = context.element {
+            context.in_form = consumer.fragment_context_in_form(element);
+        }
+        // SAFETY: the stream constructor uses the erased callbacks only
+        // during this exclusive borrow and clears them before returning.
+        let runtime_dom_sinks =
+            unsafe { ParserRuntimeDomSinks::from_consumer_without_element_creation(consumer) };
         Self {
             inner: new_live_fragment_root_html_tree_sink_stream(
                 final_url,
@@ -745,16 +820,12 @@ impl DocumentStream {
     where
         T: ParserDomReadConsumer + ParserDomMutationConsumer + ParserMutationEffectConsumer,
     {
-        // SAFETY: this constructor consumes the erased callbacks while `consumer`
-        // is borrowed and clears them before returning the DocumentStream.
-        let runtime_dom_sinks =
-            unsafe { ParserRuntimeDomSinks::from_consumer_without_element_creation(consumer) };
         Self::new_live_fragment_root(
             final_url,
             fragment_handle,
             owner_document_handle,
             context,
-            runtime_dom_sinks,
+            consumer,
             allow_declarative_shadow_roots,
             scripting_enabled,
         )

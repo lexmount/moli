@@ -114,7 +114,9 @@ struct BoundedJsonBuffer {
 impl BoundedJsonBuffer {
     fn new(limit: usize) -> Self {
         Self {
-            bytes: Vec::new(),
+            // Reserve space for the first few protocol fields without
+            // allocating the full message limit up front.
+            bytes: Vec::with_capacity(limit.min(24)),
             limit,
             limit_exceeded: false,
         }
@@ -123,17 +125,19 @@ impl BoundedJsonBuffer {
 
 impl Write for BoundedJsonBuffer {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self
-            .bytes
-            .len()
-            .checked_add(bytes.len())
-            .is_none_or(|len| len > self.limit)
-        {
+        self.write_all(bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        // Every write appends the entire slice or leaves the buffer
+        // unchanged. Its length never exceeds the limit.
+        if bytes.len() > self.limit - self.bytes.len() {
             self.limit_exceeded = true;
             return Err(io::Error::other("JSON output exceeds byte limit"));
         }
         self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
+        Ok(())
     }
 
     fn flush(&mut self) -> io::Result<()> {

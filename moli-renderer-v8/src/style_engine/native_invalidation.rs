@@ -351,7 +351,7 @@ fn relative_splice_fallback_parents(
         } = effect
             && added_nodes
                 .iter()
-                .chain(removed_nodes)
+                .chain(removed_nodes.iter())
                 .any(|&node| host.node(node).is_some_and(Node::is_element))
         {
             let append = next_sibling.is_none() && removed_nodes.is_empty();
@@ -500,7 +500,7 @@ fn invalidate_structure(
             }
             if added_nodes
                 .iter()
-                .chain(removed_nodes)
+                .chain(removed_nodes.iter())
                 .any(|&node| host.node(node).is_some_and(Node::is_element))
             {
                 invalidate_child_positions(
@@ -539,7 +539,7 @@ fn invalidate_structure(
                 invalidate_relative_boundaries(host, adapter, *parent, subtrees);
                 return;
             }
-            for &node in added_nodes {
+            for &node in added_nodes.iter() {
                 if host.parent_node(node) == Some(*parent)
                     && let Some(element) = adapter.element(host, node)
                 {
@@ -566,7 +566,7 @@ fn invalidate_structure(
                 // A single detached node still carries the old subtree and
                 // the splice supplies its former DOM position.
                 let replayed_removal = if replay_removal
-                    && let [removed] = removed_nodes.as_slice()
+                    && let [removed] = removed_nodes.as_ref()
                     && added_nodes.is_empty()
                     && previous.map_or_else(
                         || {

@@ -1,4 +1,4 @@
-use std::{num::NonZeroUsize, str, time::Duration};
+use std::{num::NonZeroUsize, str, sync::Arc, time::Duration};
 
 use anyhow::{Error, Result};
 use curl::easy::{Easy2, Handler, WriteError};
@@ -228,25 +228,28 @@ pub struct StreamingResponseCollector {
 
 #[derive(Debug, Clone)]
 pub struct StreamingCachePlan {
-    config: FetchConfig,
+    // The transfer owner and the body writer use the same effective
+    // request for this hop. A redirect prepares a new request and takes
+    // its own cache generation before handing off to the curl thread.
+    config: Arc<FetchConfig>,
     generation: u64,
-    request: Request,
+    request: Arc<Request>,
     request_url: Url,
     cookie_header: Option<String>,
 }
 
 impl StreamingCachePlan {
     pub(crate) fn for_request(
-        config: &FetchConfig,
-        request: &Request,
+        config: &Arc<FetchConfig>,
+        request: &Arc<Request>,
         request_url: &Url,
         cookie_header: Option<&str>,
     ) -> Option<Self> {
         let generation = config.http_cache_store()?.write_generation();
         Some(Self {
-            config: config.clone(),
+            config: Arc::clone(config),
             generation,
-            request: request.clone(),
+            request: Arc::clone(request),
             request_url: request_url.clone(),
             cookie_header: cookie_header.map(str::to_owned),
         })
@@ -521,7 +524,8 @@ impl StreamingResponseCollector {
             self.callback_error = Some(error);
             return false;
         }
-        let declared_body_length = identity_encoded_content_length(&self.headers);
+        let declared_body_length = crate::identity_encoded_content_length(&self.headers)
+            .and_then(|length| usize::try_from(length).ok());
         self.declared_identity_body_length = declared_body_length.and_then(NonZeroUsize::new);
         // Create the cache writer only after final response headers prove the
         // response is cacheable.
@@ -922,7 +926,8 @@ impl RawStreamingResponseCollector {
             self.callback_error = Some(error);
             return false;
         }
-        let declared_body_length = identity_encoded_content_length(&self.headers);
+        let declared_body_length = crate::identity_encoded_content_length(&self.headers)
+            .and_then(|length| usize::try_from(length).ok());
         self.declared_identity_body_length = declared_body_length.and_then(NonZeroUsize::new);
         if declared_body_length == Some(0) {
             self.response_progress.commit();
@@ -1339,32 +1344,35 @@ impl Handler for RawStreamingResponseCollector {
     }
 }
 
-fn identity_encoded_content_length(headers: &[(String, Vec<u8>)]) -> Option<usize> {
-    let headers = crate::headers_to_byte_strings(headers);
-    let cannot_compare_delivered_body_length = headers.iter().any(|(name, value)| {
-        (name.eq_ignore_ascii_case("content-encoding")
-            && !value.trim().eq_ignore_ascii_case("identity"))
-            || name.eq_ignore_ascii_case("transfer-encoding")
-    });
-    if cannot_compare_delivered_body_length {
-        return None;
-    }
-
-    let mut values = headers
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .flat_map(|(_, value)| value.split(','))
-        .map(|value| value.trim().parse::<usize>());
-    let first = values.next()?.ok()?;
-    values
-        .all(|value| value.ok() == Some(first))
-        .then_some(first)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use moli_cookie_jar::new_shared_browser_cookie_store;
+
+    #[test]
+    fn streaming_cache_plan_keeps_its_hop_while_sharing_immutable_inputs() {
+        let url = Url::parse("https://example.test/final").unwrap();
+        let request = Arc::new(Request::get("https://example.test/start").unwrap());
+        let mut cfg = FetchConfig::default();
+        assert!(
+            StreamingCachePlan::for_request(&Arc::new(cfg.clone()), &request, &url, None).is_none()
+        );
+        // No writer or file is created by preparing the plan.
+        let store = moli_http_cache::HttpCacheStore::new(
+            std::env::temp_dir().join("moli-streaming-cache-plan"),
+        );
+        cfg.bind_http_cache_store(store);
+        let cfg = Arc::new(cfg);
+        let plan = StreamingCachePlan::for_request(&cfg, &request, &url, Some("test=1")).unwrap();
+        assert_eq!(
+            plan.generation,
+            cfg.http_cache_store().unwrap().write_generation()
+        );
+        assert_eq!(plan.request_url, url);
+        assert_eq!(plan.cookie_header.as_deref(), Some("test=1"));
+        assert!(Arc::ptr_eq(&plan.config, &cfg));
+        assert!(Arc::ptr_eq(&plan.request, &request));
+    }
 
     #[test]
     fn buffered_status_message_tracks_final_response_and_resets_between_requests() {

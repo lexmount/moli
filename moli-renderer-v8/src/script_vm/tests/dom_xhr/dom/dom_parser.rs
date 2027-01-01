@@ -109,7 +109,7 @@ fn dom_parser_applies_insertion_steps_to_completed_trees() {
 }
 
 #[test]
-fn dom_parser_finishes_styles_and_defers_script_execution_until_adoption() {
+fn dom_parser_finishes_styles_and_preserves_script_state_across_adoption() {
     let mut vm = new_parsed_test_vm("https://dom-parser.test/page", "<!doctype html><body>");
     let result = vm
         .eval(
@@ -117,7 +117,9 @@ fn dom_parser_finishes_styles_and_defers_script_execution_until_adoption() {
 (() => {
   const parser = new DOMParser();
   window.runs = 0;
-  for (const mime of ['text/html', 'application/xhtml+xml']) {
+  // The HTML parser prepares complete scripts in the inert document.
+  // The XML parser retains its existing first-insertion behavior.
+  for (const [mime, runs] of [['text/html', 0], ['application/xhtml+xml', 1]]) {
     const before = window.runs;
     const doc = parser.parseFromString(
       '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head>' +
@@ -131,9 +133,10 @@ fn dom_parser_finishes_styles_and_defers_script_execution_until_adoption() {
       return 'style ' + mime;
     if (doc.querySelector('template').content.firstChild.ownerDocument === doc) return 'template';
     document.body.append(script);
+    if (script.ownerDocument !== document || window.runs !== before + runs) return 'adopted ' + mime;
     script.remove();
     document.body.append(script);
-    if (window.runs !== before + 1) return 'adopted ' + mime;
+    if (window.runs !== before + runs) return 'reinserted ' + mime;
   }
   return 'ok';
 })()

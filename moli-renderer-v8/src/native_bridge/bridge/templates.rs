@@ -5,10 +5,6 @@ impl NativeDomBridge {
         self.bindings.collection_wrapper_template()
     }
 
-    pub(crate) fn static_handle_node_list_wrapper_template(&mut self) -> &v8::ObjectTemplate {
-        self.bindings.static_handle_node_list_wrapper_template()
-    }
-
     pub(crate) fn live_collection_wrapper_template(&mut self) -> &v8::ObjectTemplate {
         self.bindings.live_collection_wrapper_template()
     }

@@ -53,7 +53,7 @@ pub(crate) enum ChildDocumentLoadApplication {
     /// replaced its navigation target. The returned terminal may still carry a
     /// historical Network fact, but must not commit or clean up the replacement.
     SupersededDuringApplication {
-        completion: ChildDocumentLoadCompletion,
+        completion: Box<ChildDocumentLoadCompletion>,
         body_activity: ChildDocumentLoadBodyActivity,
     },
 }
@@ -488,7 +488,11 @@ impl PageScriptHost {
                 target.navigation_load(),
             );
             return ChildDocumentLoadApplication::SupersededDuringApplication {
-                completion: ChildDocumentLoadCompletion::new(target, network_attribution, result),
+                completion: Box::new(ChildDocumentLoadCompletion::new(
+                    target,
+                    network_attribution,
+                    result,
+                )),
                 body_activity: ChildDocumentLoadBodyActivity::NoPageCodeOrEventDispatch,
             };
         }
@@ -625,11 +629,11 @@ impl PageScriptHost {
                         target.navigation_load(),
                     );
                     return ChildDocumentLoadApplication::SupersededDuringApplication {
-                        completion: ChildDocumentLoadCompletion::new(
+                        completion: Box::new(ChildDocumentLoadCompletion::new(
                             target,
                             network_attribution,
                             Ok(ChildDocumentLoadOutcome::Loaded(Box::new(loaded))),
-                        ),
+                        )),
                         body_activity,
                     };
                 }
@@ -654,11 +658,11 @@ impl PageScriptHost {
                         target.navigation_load(),
                     );
                     return ChildDocumentLoadApplication::SupersededDuringApplication {
-                        completion: ChildDocumentLoadCompletion::new(
+                        completion: Box::new(ChildDocumentLoadCompletion::new(
                             target,
                             network_attribution,
                             Ok(ChildDocumentLoadOutcome::Loaded(Box::new(loaded))),
-                        ),
+                        )),
                         body_activity,
                     };
                 };
@@ -698,11 +702,11 @@ impl PageScriptHost {
                         target.navigation_load(),
                     );
                     return ChildDocumentLoadApplication::SupersededDuringApplication {
-                        completion: ChildDocumentLoadCompletion::new(
+                        completion: Box::new(ChildDocumentLoadCompletion::new(
                             target,
                             network_attribution,
                             Err(error),
-                        ),
+                        )),
                         body_activity,
                     };
                 }
@@ -719,11 +723,11 @@ impl PageScriptHost {
                         target.navigation_load(),
                     );
                     return ChildDocumentLoadApplication::SupersededDuringApplication {
-                        completion: ChildDocumentLoadCompletion::new(
+                        completion: Box::new(ChildDocumentLoadCompletion::new(
                             target,
                             network_attribution,
                             Err(error),
-                        ),
+                        )),
                         body_activity,
                     };
                 };

@@ -199,6 +199,9 @@ pub(in crate::native_bridge) fn control_validity_getter_function<'s>(
     };
     let validity = control_validity(scope, runtime_ptr, handle);
     let object = build_validity_state_object(scope, validity);
+    // A script can retain only the ValidityState after dropping the form.
+    // Keep the control in this world, including its traced owner document.
+    crate::util::set_private_value(scope, object, "moli.validity.owner", args.this().into());
     rv.set(object.into());
 }
 

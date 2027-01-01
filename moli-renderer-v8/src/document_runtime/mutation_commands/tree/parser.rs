@@ -63,7 +63,8 @@ impl DocumentRuntime {
             host_ptr,
             TreeInsertionPlanOptions::insert(
                 None,
-                fragment_children.is_some() && !self.dom_host.is_shadow_root(child),
+                (fragment_children.is_some() && !self.dom_host.is_shadow_root(child))
+                    .then_some(child),
                 TreeInsertionSelectednessPolicy::Skip,
             ),
         );
@@ -97,7 +98,8 @@ impl DocumentRuntime {
             host_ptr,
             TreeInsertionPlanOptions::insert(
                 reference_child,
-                fragment_children.is_some() && !self.dom_host.is_shadow_root(child),
+                (fragment_children.is_some() && !self.dom_host.is_shadow_root(child))
+                    .then_some(child),
                 TreeInsertionSelectednessPolicy::Skip,
             ),
         );
@@ -194,7 +196,7 @@ impl DocumentRuntime {
         );
         if profile.nonce_policy.hides_inserted_content_attributes()
             && insertion_plan.subtree_plan.may_have_nonce
-            && self.dom_host.is_connected(insertion_plan.parent)
+            && self.should_hide_inserted_nonce(host_ptr, insertion_plan.parent)
         {
             self.hide_inserted_nonce_content_attributes(
                 scope,
@@ -216,7 +218,7 @@ impl DocumentRuntime {
         let adopted_across_documents = insertion_plan.adoption.crosses_documents();
         let mut connected_roots = Vec::new();
         let mut removed_from_lifecycle_roots = Vec::new();
-        let mut form_state_roots = Vec::new();
+        let mut reconnected_roots = Vec::new();
         let mut form_owner_roots = Vec::new();
         for &root in insertion_plan.insertion_roots {
             let was_lifecycle_connected = insertion_plan
@@ -227,19 +229,13 @@ impl DocumentRuntime {
                 form_owner_roots.push(root);
             }
             match (was_lifecycle_connected, is_lifecycle_connected) {
-                (false, true) if !lifecycle_quiescent => {
+                (was_connected, true) if !lifecycle_quiescent => {
+                    // ParserInsertBefore removes a previously parented node.
+                    // A connected destination still gets a fresh connection.
+                    if was_connected && !adopted_across_documents {
+                        reconnected_roots.push(root);
+                    }
                     connected_roots.push(root);
-                }
-                (true, true) if !lifecycle_quiescent && adopted_across_documents => {
-                    connected_roots.push(root);
-                }
-                (true, true)
-                    if !lifecycle_quiescent
-                        && self.parser_insertion_root_has_form_associated_custom_element(
-                            host_ptr, root,
-                        ) =>
-                {
-                    form_state_roots.push(root);
                 }
                 (true, false) => {
                     removed_from_lifecycle_roots.push(root);
@@ -250,7 +246,6 @@ impl DocumentRuntime {
         if adopted_across_documents
             || !connected_roots.is_empty()
             || !removed_from_lifecycle_roots.is_empty()
-            || !form_state_roots.is_empty()
             || !form_owner_roots.is_empty()
         {
             self.ensure_parser_custom_element_reaction_queue(host_ptr);
@@ -264,8 +259,9 @@ impl DocumentRuntime {
                     .as_slice(),
                 insertion_plan.adoption.custom_elements(),
             );
+        } else if !reconnected_roots.is_empty() {
+            self.enqueue_disconnection_for_moved_roots(scope, host_ptr, &reconnected_roots, false);
         }
-        self.enqueue_parser_form_state_custom_element_reactions(scope, host_ptr, &form_state_roots);
         self.enqueue_custom_element_form_association_callbacks_for_form_owner_subtrees(
             scope,
             host_ptr,

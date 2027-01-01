@@ -37,6 +37,17 @@ impl Attribute {
     pub(super) const XML_NAMESPACE: &'static str = "http://www.w3.org/XML/1998/namespace";
     const XMLNS_NAMESPACE: &'static str = "http://www.w3.org/2000/xmlns/";
 
+    /// Literal HTML attributes arrive lowercased and unqualified. Intern
+    /// the borrowed name directly and take ownership of the value once.
+    pub(in crate::native) fn html_token(local_name: &str, value: &str) -> Self {
+        Self {
+            local_name: local_name.into(),
+            namespace: Namespace::default(),
+            prefix: None,
+            value: AttributeValue::new(value.to_owned(), local_name == "style"),
+        }
+    }
+
     pub fn new(
         local_name: String,
         namespace: String,
@@ -186,6 +197,19 @@ impl Attribute {
             }
             AttributeValue::Text(_) => AttributeValue::Text(value.into_boxed_str()),
         };
+    }
+
+    /// Parser input carries text, never a CSSOM mutation or a parse context
+    /// from another document. A fresh token already has exactly that state.
+    pub(super) fn into_parser_attribute(mut self) -> Self {
+        if let AttributeValue::Style(source) = &mut self.value
+            && Arc::get_mut(source).is_none_or(|style| !style.is_fresh_parser_value())
+        {
+            // A normal replacement retains the previous admitted style. Tokens
+            // entering a new parser must start with a fresh admission decision.
+            self.value = AttributeValue::new(self.value().to_owned(), true);
+        }
+        self
     }
 }
 

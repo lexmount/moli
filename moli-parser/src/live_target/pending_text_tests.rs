@@ -1,6 +1,97 @@
 use super::*;
 use moli_dom::native::DomMutationRecordKind;
 
+#[test]
+fn detached_append_uses_the_validated_child_and_preserves_a_reaction_parent() {
+    let url = Url::parse("https://example.test/").unwrap();
+    let mut host = DomHost::from_dom(NativeDom::new_html(url.clone()));
+    let document = host.document_handle();
+    let fragment = host.create_document_fragment();
+    let other = host.create_element("section");
+    let ns = "http://www.w3.org/1999/xhtml";
+    let moved = host.create_parser_element_without_attributes("li".into(), ns.into(), None);
+    assert!(host.append_child(other, moved));
+
+    let mut target = ParserStreamHtmlTreeSinkTarget::new_live_document_root(url, document);
+    target.parser_root_handle = Some(fragment);
+    let reads = std::cell::Cell::new(0);
+    let mut effects = DomMutationEffects::default();
+    let mut consumer = TestReadTrackingCollector {
+        host: &mut host,
+        target: TestTarget::Live,
+        effects: &mut effects,
+        read_calls: &reads,
+        read_events: None,
+    };
+    let inserted = target.with_runtime_dom_consumer_for_test(&mut consumer, |target| {
+        let name = QualName::new(None, ns.into(), "li".into());
+        let fresh = target.create_element(name.clone(), Vec::new(), ElementFlags::default(), None);
+        let inserted = fresh.node_id();
+        reads.set(0);
+        target
+            .append(fragment, NodeOrText::AppendNode(fresh))
+            .consume();
+        assert_eq!(reads.get(), 0, "the staging append validated both nodes");
+        assert_eq!(
+            target.open_parser_elements.last().unwrap().node_id,
+            inserted
+        );
+
+        // Model an attribute reaction that already inserted the next token.
+        target.pending_open_parser_element = Some(moved);
+        target
+            .append(
+                fragment,
+                NodeOrText::AppendNode(ParseHandle::new(moved, Some(name))),
+            )
+            .consume();
+        assert_eq!(target.open_parser_elements.last().unwrap().node_id, moved);
+        inserted
+    });
+    assert!(host.child_handles(fragment).eq([inserted]));
+    assert_eq!(host.parent_node(moved), Some(other));
+    assert!(!effects.did_change());
+}
+
+#[test]
+fn borrowed_text_targets_match_the_consumer_when_the_anchor_or_tail_is_text() {
+    let mut host = DomHost::from_dom(NativeDom::new_html(
+        Url::parse("https://example.test/").unwrap(),
+    ));
+    let document = host.create_detached_html_document();
+    let parent = host.create_document_fragment_for_document(document);
+    let text = host.create_text_node_for_document(document, "a");
+    let comment = host.create_comment_for_document(document, "x");
+    assert!(host.append_child(parent, text));
+    assert!(host.append_child(parent, comment));
+    for (reference, expected) in [
+        (Some(text), ParserTextTarget::PrependTo(text)),
+        (Some(comment), ParserTextTarget::AppendTo(text)),
+        (None, ParserTextTarget::CreateIn(Some(document))),
+    ] {
+        assert_eq!(
+            ParserTextTarget::from_dom(host.dom(), parent, reference),
+            Some(expected)
+        );
+        let mut effects = DomMutationEffects::default();
+        let mut consumer = TestMutationEffectCollector {
+            host: &mut host,
+            effects: &mut effects,
+            panic_on_mutation: false,
+            finish_texts: None,
+        };
+        assert_eq!(
+            consumer.text_insertion_target(parent, reference),
+            Some(expected)
+        );
+    }
+    assert!(host.remove_child(parent, comment));
+    assert_eq!(
+        ParserTextTarget::from_dom(host.dom(), parent, None),
+        Some(ParserTextTarget::AppendTo(text))
+    );
+}
+
 fn pump(stream: &crate::DocumentStream, host: &mut DomHost, input: &str) -> DomMutationEffects {
     let mut effects = DomMutationEffects::default();
     let mut consumer = TestMutationEffectCollector {

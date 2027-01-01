@@ -365,15 +365,14 @@ impl ResourceInterceptionBody {
                 }
                 BodyState::Failed(error) => return Err(anyhow!(error.clone())),
                 BodyState::Receiving { .. } => {
-                    let available = {
+                    let start = {
                         let captured = self.captured.lock();
-                        (offset < captured.len() || size == 0)
-                            .then(|| captured.read_chunk(offset, size))
+                        let len = captured.len();
+                        if offset < len || size == 0 {
+                            return Ok((captured.read_chunk(offset, size)?, false));
+                        }
+                        len
                     };
-                    if let Some(bytes) = available {
-                        return Ok((bytes?, false));
-                    }
-                    let start = self.captured.lock().len();
                     if let Some(bytes) = self.receive(&mut state, size).await?
                         && offset == start
                         && bytes.len() <= size

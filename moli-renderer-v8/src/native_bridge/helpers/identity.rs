@@ -3,13 +3,19 @@ use crate::util::context_host_ptr_from_context_slot;
 use crate::web_api_interfaces as api;
 use anyhow::{Context, bail, ensure};
 
-fn object_reflector_id(
+fn object_reflector(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
-) -> anyhow::Result<ReflectorId> {
+) -> anyhow::Result<Option<ReflectorId>> {
+    // A one-field platform object carries only its interface ID. It can
+    // never be a reflector, even when the two numbers happen to coincide.
     let value = object
         .get_internal_field(scope, 1)
         .context("wrapper has no reflector")?;
+    if v8::Local::<v8::Symbol>::try_from(value).is_ok() {
+        // Only the owning host can validate the binding marker.
+        return Ok(None);
+    }
     // The bridge stores a Number. Read it without a context-dependent ToNumber.
     let number = v8::Local::<v8::Number>::try_from(value)
         .context("wrapper reflector field is not numeric")?
@@ -18,7 +24,7 @@ fn object_reflector_id(
         number.is_finite() && number.fract() == 0.0 && number > 0.0,
         "wrapper reflector field {number} is not a positive integer"
     );
-    Ok(ReflectorId::from_raw(number as u64))
+    Ok(Some(ReflectorId::from_raw(number as u64)))
 }
 
 pub(in crate::native_bridge) fn bridge_handle_from_object(
@@ -54,12 +60,26 @@ pub(in crate::native_bridge) fn bridge_handle_from_object(
         count => bail!("wrapper has {count} internal fields, expected 2 or 3"),
     }
     .context("native wrapper has no creation context")?;
-    let reflector_id = object_reflector_id(scope, object)?;
+    let reflector_id = object_reflector(scope, object)?;
     let runtime_ptr = context_host_ptr_from_context_slot(context)
         .context("native wrapper's creation context has no PageScriptHost")?;
+    let Some(reflector_id) = reflector_id else {
+        let id = unsafe { &*runtime_ptr }
+            .native_bridge()
+            .identity
+            .inline_node_id(scope, object)
+            .context("node wrapper does not belong to this active graph")?;
+        return Ok((runtime_ptr, BridgeHandle::Node(id)));
+    };
     let handle = unsafe { &*runtime_ptr }
         .native_bridge()
         .bridge_handle(reflector_id)
         .with_context(|| format!("no bridge identity for reflector id {}", reflector_id.raw()))?;
+    if matches!(handle, BridgeHandle::Node(_)) {
+        unsafe { &*runtime_ptr }
+            .native_bridge()
+            .identity
+            .retain_node_wrapper(reflector_id);
+    }
     Ok((runtime_ptr, handle))
 }

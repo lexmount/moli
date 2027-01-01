@@ -189,19 +189,19 @@ impl ScriptVm {
 
     pub(super) fn queue_current_main_document_image_load_events(&mut self) -> Result<()> {
         if self.current_main_world().is_none() {
-            let has_resources = self
-                .document_runtime
-                .dom_host()
-                .dom()
-                .nodes()
-                .iter()
-                .any(|node| {
-                    node.is_connected()
-                        && node.as_element().is_some_and(|element| {
-                            element.is_image_resource_element()
-                                || (element.is_svg_element("use") && element.svg_href().is_some())
-                        })
-                });
+            let has_resources =
+                self.document_runtime
+                    .dom_host()
+                    .dom()
+                    .indexed_nodes()
+                    .any(|node| {
+                        node.is_connected()
+                            && node.as_element().is_some_and(|element| {
+                                element.is_image_resource_element()
+                                    || (element.is_svg_element("use")
+                                        && element.svg_href().is_some())
+                            })
+                    });
             if !has_resources {
                 return Ok(());
             }
@@ -214,20 +214,19 @@ impl ScriptVm {
 
     pub(super) fn queue_current_main_document_media_loads(&mut self) -> Result<()> {
         if self.current_main_world().is_none() {
-            let has_resources = self
-                .document_runtime
-                .dom_host()
-                .dom()
-                .nodes()
-                .iter()
-                .any(|node| {
-                    node.is_connected()
-                        && node.as_element().is_some_and(|element| {
-                            element.is_html_element("audio")
-                                || element.is_html_element("video")
-                                || element.is_html_element("track")
-                        })
-                });
+            let has_resources =
+                self.document_runtime
+                    .dom_host()
+                    .dom()
+                    .indexed_nodes()
+                    .any(|node| {
+                        node.is_connected()
+                            && node.as_element().is_some_and(|element| {
+                                element.is_html_element("audio")
+                                    || element.is_html_element("video")
+                                    || element.is_html_element("track")
+                            })
+                    });
             if !has_resources {
                 return Ok(());
             }

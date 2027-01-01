@@ -2,14 +2,13 @@ use super::super::*;
 use super::FOREIGN_IDENTITY_LIVE_HANDLE_SLOT;
 use super::clone::clone_js_node_like_into_document;
 use super::detach::detach_foreign_node_from_parent;
-use super::js_values::js_node_type;
+use super::js_values::{bound_node, js_node_type};
 use super::pairing::{
     pair_foreign_node_with_live_handle, pair_foreign_node_with_live_handle_for_identity,
 };
 use crate::{
     native_bridge::document::{
-        DetachedLiveDelegate, define_detached_native_handle, detached_native_handle_for_runtime,
-        is_attr_node_value,
+        define_detached_native_handle, detached_native_handle_for_runtime, is_attr_node_value,
     },
     util::get_private_value,
 };
@@ -38,7 +37,7 @@ pub(in crate::native_bridge) fn live_delegate_arg_handle(
     let object = v8::Global::new(scope, object);
     let object = v8::Local::new(scope, object);
     let object = node_backing_object(object)?;
-    let delegate = DetachedLiveDelegate::get_object(scope, object)?;
+    let delegate = super::live_delegate(scope, object)?;
     let (delegate_runtime_ptr, handle) =
         node_runtime_and_handle_from_object(scope, delegate).ok()?;
     (delegate_runtime_ptr == runtime_ptr).then_some(handle)
@@ -81,6 +80,57 @@ fn materialize_foreign_node_arg_handle(
 ) -> Option<DomHandle> {
     let object = v8::Global::new(scope, object);
     let object = v8::Local::new(scope, object);
+    if let Some((source, root)) = bound_node(scope, object)
+        && source != runtime_ptr
+    {
+        let context = node_collection_context(scope, source, object)?.owner;
+        let parent = unsafe { &*source }.dom_host().node(root)?.parent_node();
+        if let Some(parent) = parent {
+            let scope = &mut v8::ContextScope::new(scope, context);
+            if !super::super::tree::remove_child_in_reaction_scope(scope, source, parent, root) {
+                return None;
+            }
+            // A disconnectedCallback can itself adopt the node.
+            let (current, handle) = bound_node(scope, object)?;
+            if current == runtime_ptr {
+                return Some(handle);
+            }
+            if (current, handle) != (source, root) {
+                return None;
+            }
+        }
+
+        // Copy from the two distinct arenas with no author callbacks or V8
+        // allocations in between. The map includes shadow and template trees
+        // and is independent of any public childNodes / attribute accessors.
+        let mut pairs = std::collections::HashMap::new();
+        let handle = unsafe { &mut *runtime_ptr }
+            .dom_host_mut()
+            .import_foreign_node_with_shadow_roots_and_handle_map(
+                document_handle,
+                unsafe { &*source }.dom_host(),
+                root,
+                true,
+                &mut pairs,
+            )?;
+        for (old, new) in pairs {
+            let original = if old == root {
+                object
+            } else {
+                let scope = &mut v8::ContextScope::new(scope, context);
+                let wrapper = unsafe { &mut *source }
+                    .native_bridge_mut()
+                    .wrap_handle(scope, source, old)?;
+                v8::Local::try_from(crate::dom_parser::map_live_value_to_foreign(
+                    scope,
+                    wrapper.into(),
+                ))
+                .ok()?
+            };
+            super::pairing::pair_adopted_native_node(scope, runtime_ptr, original, new)?;
+        }
+        return Some(handle);
+    }
     detach_foreign_node_from_parent(scope, object);
     let handle =
         clone_js_node_like_into_document(scope, runtime_ptr, document_handle, object, true)?;
@@ -132,7 +182,7 @@ fn resolve_node_argument<'s>(
     let Some(object) = node_backing_object(object) else {
         return NodeArgumentResolution::Invalid;
     };
-    if let Ok((object_runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, object) {
+    if let Ok((object_runtime_ptr, handle)) = live_node_from_target(scope, object) {
         if object_runtime_ptr == runtime_ptr {
             return NodeArgumentResolution::SameRuntimeNative(handle);
         }
@@ -142,6 +192,16 @@ fn resolve_node_argument<'s>(
         return NodeArgumentResolution::LiveDelegate(handle);
     }
     if is_detached_node_arg(scope, object) {
+        // A detached DOMParser subtree from another Page must use the same
+        // transfer and forwarding path as a foreign live node. Reusing its
+        // host-local snapshot index could adopt an unrelated local node.
+        if let Some(producer) = object
+            .get_creation_context(scope)
+            .and_then(context_host_ptr_from_context_slot)
+            && producer != runtime_ptr
+        {
+            return NodeArgumentResolution::CrossRuntimeNative(object);
+        }
         return NodeArgumentResolution::DetachedSnapshot(object);
     }
     NodeArgumentResolution::ForeignObject(object)

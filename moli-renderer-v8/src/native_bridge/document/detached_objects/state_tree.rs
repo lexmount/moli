@@ -3,13 +3,12 @@ use crate::{
     custom_elements,
     dom::native::{DomHost, DomMutationEffects},
     dom_parser::DOM_PARSER_FOREIGN_NODE_SLOT,
-    native_bridge::node::node_backing_object,
+    native_bridge::node::{live_delegate, node_backing_object},
     util::{
-        context_host_ptr_from_global_bridge, get_private_object, get_private_value,
-        set_private_value,
+        context_host_ptr_from_context_slot, context_host_ptr_from_global_bridge,
+        get_private_object, get_private_value, set_private_value,
     },
 };
-use moli_v8_util::CachedPrivateSlot;
 use smallvec::SmallVec;
 
 pub(in crate::native_bridge::document) fn detached_is_node<'s>(
@@ -270,6 +269,14 @@ pub(crate) fn detached_native_handle_for_runtime<'s>(
     let node = node_backing_object(node)?;
     let value = get_private_value(scope, node, DETACHED_NATIVE_HANDLE_SLOT)?;
     let big = v8::Local::<v8::BigInt>::try_from(value).ok()?;
+    // Even a round trip to the producer creates a new native node.
+    // A forwarding facade must use its delegate, never its old numeric ID.
+    let producer = node.get_creation_context(scope)?;
+    if context_host_ptr_from_context_slot(producer) != Some(runtime_ptr)
+        || live_delegate(scope, node).is_some()
+    {
+        return None;
+    }
     let (index, lossless) = big.u64_value();
     if !lossless {
         return None;
@@ -1048,16 +1055,40 @@ pub(in crate::native_bridge::document) fn pair_detached_native_handle_with_wrapp
     if unsafe { &*runtime_ptr }.dom_host().node(handle).is_none() {
         return;
     }
+    let traced = unsafe { &*runtime_ptr }.can_trace_inert_facade(scope, handle);
     let wrapper = {
         let runtime = unsafe { &mut *runtime_ptr };
+        if !traced {
+            runtime
+                .native_bridge_mut()
+                .identity
+                .retain_snapshot_nodes(&[handle]);
+        }
         runtime
             .native_bridge_mut()
             .wrap_handle(scope, runtime_ptr, handle)
     };
+    if traced {
+        let linked = wrapper.is_some_and(|wrapper| {
+            node_backing_object(node).is_some_and(|backing| {
+                unsafe { &mut *runtime_ptr }
+                    .native_bridge_mut()
+                    .identity
+                    .link_inert_facade(scope, handle, backing, wrapper)
+            })
+        });
+        if !linked {
+            // Keep the existing protection for untraced wrappers.
+            unsafe { &mut *runtime_ptr }
+                .native_bridge_mut()
+                .identity
+                .retain_snapshot_nodes(&[handle]);
+        }
+    }
     let Some(wrapper) = wrapper else {
         return;
     };
-    set_private_value(scope, wrapper, DOM_PARSER_FOREIGN_NODE_SLOT, node.into());
+    crate::dom_parser::ForeignNodeKey::set(scope, wrapper, node.into());
 }
 
 pub(in crate::native_bridge::document) fn detached_tree_root_object<'s>(
@@ -1124,6 +1155,11 @@ pub(crate) fn detached_record_native_tree_mutations(
     dom_host: &DomHost,
     effects: &DomMutationEffects,
 ) {
+    // Both a paired document and any of its foreign wrappers install the
+    // isolate key. Until then there is no detached query version to update.
+    if !crate::dom_parser::ForeignNodeKey::exists(scope) {
+        return;
+    }
     // Native-backed detached nodes can use the ordinary Node mutation path.
     // Keep their document-local query version in sync there too. These facts
     // are available even when no MutationObserver has enabled record capture.
@@ -1169,7 +1205,7 @@ pub(in crate::native_bridge::document) fn detached_live_delegate_object<'s>(
     node: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let node = node_backing_object(node)?;
-    DetachedLiveDelegate::get_object(scope, node)
+    crate::native_bridge::node::live_delegate(scope, node)
 }
 
 pub(in crate::native_bridge::document) fn detached_state_kind<'s>(

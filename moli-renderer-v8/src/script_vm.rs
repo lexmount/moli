@@ -79,6 +79,7 @@ impl MainWindowProxyNavigationCommit {
                 let scope = &mut scope.init();
                 let context = v8::Local::new(scope, &context);
                 let scope = &mut v8::ContextScope::new(scope, context);
+                PageScriptHost::detach_projected_page_windows(scope);
                 // Preserve the outgoing global's cached Document while the
                 // WindowProxy still forwards private properties to it.
                 crate::context_bootstrap::retain_window_document_in_retired_realm(scope);
@@ -173,7 +174,18 @@ const PERFORMANCE_METRICS_SNAPSHOT_EXPRESSION: &str = r#"
 })()
 "#;
 
-fn moli_dom_memory_counters(document: &NativeDom) -> RendererMoliDomMemoryDiagnostics {
+/// The only constructor is in this module. Graph statistics must not
+/// invoke DOM or inspector callbacks while inspecting a weak record.
+pub(crate) struct DomMemoryVisitor<'a>(&'a mut dyn FnMut(&crate::dom::native::Node, bool));
+
+impl DomMemoryVisitor<'_> {
+    pub(crate) fn record(&mut self, node: &crate::dom::native::Node, script_parent: bool) {
+        (self.0)(node, script_parent);
+    }
+}
+
+fn moli_dom_memory_counters(host: &PageScriptHost) -> RendererMoliDomMemoryDiagnostics {
+    let document = host.dom_host().dom();
     let mut node_counts = BTreeMap::<String, usize>::new();
     let mut element_tags = BTreeMap::<String, usize>::new();
     let mut connected_nodes = 0usize;
@@ -198,7 +210,9 @@ fn moli_dom_memory_counters(document: &NativeDom) -> RendererMoliDomMemoryDiagno
     let mut link_stylesheet_count = 0usize;
     let mut template_content_count = 0usize;
 
-    for node in document.nodes() {
+    // Read only value data and flags. In particular never request an
+    // ID, parent handle, V8 allocation or script operation in this visitor.
+    let mut record = |node: &crate::dom::native::Node, script_parent: bool| {
         *node_counts.entry(node.kind_name().to_owned()).or_default() += 1;
         if node.is_connected() {
             connected_nodes += 1;
@@ -252,7 +266,7 @@ fn moli_dom_memory_counters(document: &NativeDom) -> RendererMoliDomMemoryDiagno
                 text_node_count += 1;
                 let len = text.data().len();
                 text_bytes += len;
-                if parent_is_html_element(document, node.parent_node(), "script") {
+                if script_parent {
                     inline_script_text_bytes += len;
                 }
             }
@@ -268,6 +282,14 @@ fn moli_dom_memory_counters(document: &NativeDom) -> RendererMoliDomMemoryDiagno
             }
             NodeData::Document(_) | NodeData::DocumentType(_) | NodeData::DocumentFragment(_) => {}
         }
+    };
+
+    if !host.visit_oilpan_memory(&mut DomMemoryVisitor(&mut record)) {
+        for node in document.nodes() {
+            let script_parent =
+                node.is_text() && parent_is_html_element(document, node.parent_node(), "script");
+            record(node, script_parent);
+        }
     }
 
     let string_payload_bytes = attribute_name_bytes
@@ -279,7 +301,7 @@ fn moli_dom_memory_counters(document: &NativeDom) -> RendererMoliDomMemoryDiagno
         + processing_instruction_bytes;
 
     RendererMoliDomMemoryDiagnostics {
-        node_count: document.len(),
+        node_count: node_counts.values().sum(),
         connected_node_count: connected_nodes,
         in_document_tree_node_count: in_document_tree_nodes,
         parser_created_node_count: parser_created_nodes,
@@ -413,16 +435,6 @@ fn restore_inspector_window_dispatch_scope(
     let owner_scope = &mut v8::ContextScope::new(scope, context);
     let previous = v8::Local::new(owner_scope, previous);
     crate::native_bridge::restore_active_child_window_scope(owner_scope, previous);
-}
-
-fn runtime_protocol_message_runs_embedder_microtask_checkpoint(raw_json: &str) -> bool {
-    let Ok(message) = serde_json::from_str::<Value>(raw_json) else {
-        return true;
-    };
-    !message
-        .get("method")
-        .and_then(Value::as_str)
-        .is_some_and(|method| method.starts_with("Debugger."))
 }
 
 pub(crate) const WEBDRIVER_BIDI_FILE_PROMPT_HANDLER_PARAM: &str =
@@ -1808,6 +1820,10 @@ impl ScriptVm {
         } = request;
         let timing_started = moli_trace::cdp_nav_timing_enabled().then(Instant::now);
         let message = serde_json::from_str::<Value>(raw_json).ok();
+        let method = message
+            .as_ref()
+            .and_then(|m| m.get("method"))
+            .and_then(Value::as_str);
         let inspector_window_dispatch_scope = message
             .as_ref()
             .and_then(runtime_protocol_message_window_dispatch_target)
@@ -1908,11 +1924,28 @@ impl ScriptVm {
                         let dispatch_started = timing_started.map(|_| Instant::now());
                         if let Some(private_call) = private_call {
                             private_call.dispatch(scope);
-                        } else if let Err(error) = with_scoped_inspector_microtasks(scope, || {
-                            dispatch_with_runtime_defaults(session, raw_json, &outbound)
-                        }) {
-                            outbound.discard_messages_after(snap);
-                            return Err(error);
+                        } else {
+                            let dispatch = |isolate: &mut v8::Isolate| {
+                                with_scoped_inspector_microtasks(isolate, || {
+                                    dispatch_with_runtime_defaults(session, raw_json, &outbound)
+                                })
+                            };
+                            // Inspector owns this GC and may complete it asynchronously,
+                            // before the next regular document maintenance turn.
+                            let result = if method == Some("HeapProfiler.collectGarbage") {
+                                PageScriptHost::collect_detached_elements(
+                                    &self._context_host,
+                                    scope,
+                                    crate::native_bridge::DomGcTrigger::Explicit,
+                                    dispatch,
+                                )
+                            } else {
+                                dispatch(scope)
+                            };
+                            if let Err(error) = result {
+                                outbound.discard_messages_after(snap);
+                                return Err(error);
+                            }
                         }
                         if let (Some(total_started), Some(started)) =
                             (timing_started, dispatch_started)
@@ -1924,7 +1957,7 @@ impl ScriptVm {
                                 elapsed_ms = total_started.elapsed().as_millis(),
                             );
                         }
-                        if runtime_protocol_message_runs_embedder_microtask_checkpoint(raw_json) {
+                        if !method.is_some_and(|method| method.starts_with("Debugger.")) {
                             let microtask_started = timing_started.map(|_| Instant::now());
                             Self::perform_microtask_checkpoints(scope, None)?;
                             if let (Some(total_started), Some(started)) =
@@ -2828,6 +2861,19 @@ impl ScriptVm {
         // target a replacement PageVM that reuses the target registry.
         self.page_inspector
             .deactivate_page_vm_binding_for_teardown();
+    }
+
+    pub(crate) fn restore_projected_page_windows(&mut self) -> Result<()> {
+        let Some(environment) = &self.renderer_page_script_environment else {
+            return Ok(());
+        };
+        let proxies = environment.take_projected_page_windows();
+        if proxies.is_empty() {
+            return Ok(());
+        }
+        self.with_default_context_scope(|scope, host_ptr| {
+            PageScriptHost::restore_projected_page_windows(scope, host_ptr, proxies)
+        })
     }
 
     pub(super) fn prepare_main_window_proxy_navigation_commit(

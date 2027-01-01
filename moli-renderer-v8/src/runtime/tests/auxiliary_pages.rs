@@ -955,3 +955,954 @@ async fn adopted_same_origin_popup_wakes_opener_pending_await_promise_without_ti
     popup.close_async().await.unwrap();
     opener.close_async().await.unwrap();
 }
+
+async fn check_related_page_collections(expression: &str) {
+    let runtime = JsRuntime::initialize();
+    runtime
+        .browser_context_runtime()
+        .delegate_auxiliary_document_responses_to_browser();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut opener = create_test_html_page_with_navigation_dispatch(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/related-collections").unwrap(),
+        "<!doctype html><body>opener</body>",
+        RendererTopLevelNavigationDispatch::DelegateToBrowser,
+    )
+    .await;
+    let (reply, _) = opener
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: expression.to_owned(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    opener.close_async().await.unwrap();
+    assert_eq!(renderer_json_value(reply), Some(serde_json::json!("ok")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopting_a_foreign_factory_node_preserves_descendant_facades() {
+    check_related_page_collections(r#"(() => {
+        const page = open("about:blank", "_blank");
+        try {
+            const source = page.document.implementation.createHTMLDocument("source");
+            const root = source.body.appendChild(source.createElement("div"));
+            const item = root.appendChild(source.createElement("i"));
+            item.marker = 42;
+            if (document.adoptNode(root) !== root) return "adoption";
+            if (root.ownerDocument !== document || item.ownerDocument !== document) return "document";
+            if (root.firstChild !== item || root.firstChild.marker !== 42) return "child";
+            return "ok";
+        } finally {
+            page.close();
+        }
+    })()"#).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adoption_across_pages_uses_the_native_node_kind_without_calling_accessors() {
+    check_related_page_collections(r#"(() => {
+        const page = open("about:blank", "_blank");
+        try {
+            const other = page.document;
+            const parsed = new DOMParser().parseFromString("<p>text</p>", "text/html");
+            for (const [source, target] of [[document, other], [other, document], [parsed, other]]) {
+                const root = source.createElement("div");
+                const leaf = root.appendChild(source.createElement("span"));
+                let calls = 0;
+                for (const key of ["nodeType", "parentNode", "childNodes", "attributes", "firstChild"]) {
+                    Object.defineProperty(root, key, {configurable:true, get() {
+                        ++calls;
+                        throw new Error("unexpected source accessor " + key);
+                    }});
+                }
+                Object.defineProperty(leaf, "nodeType", {get() {
+                    ++calls;
+                    leaf.remove();
+                    return 3;
+                }});
+                if (target.adoptNode(root) !== root || calls) return "accessor";
+                delete root.firstChild;
+                if (root.ownerDocument !== target || leaf.ownerDocument !== target) return "owner";
+                if (root.firstChild !== leaf || leaf.parentNode !== root) return "identity";
+            }
+            return "ok";
+        } finally {
+            page.close();
+        }
+    })()"#).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_adoption_reads_the_native_type_of_the_current_delegate() {
+    check_related_page_collections(
+        r#"(() => {
+        const first = open("about:blank"), second = open("about:blank");
+        try {
+            const type = Object.getOwnPropertyDescriptor(Node.prototype, "nodeType").get;
+            const root = document.createElement("div");
+            let calls = 0;
+            Object.defineProperty(root, "nodeType", {get() { ++calls; return 3; }});
+            for (const doc of [first.document, second.document, document]) {
+                if (doc.adoptNode(root) !== root || root.ownerDocument !== doc) return "owner";
+                if (calls || type.call(root) !== 1 || root.nodeName !== "DIV") return "type";
+                doc.body.appendChild(root);
+            }
+            return "ok";
+        } finally {
+            first.close();
+            second.close();
+        }
+    })()"#,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collection_index_of_recognizes_a_node_returned_to_its_original_page() {
+    check_related_page_collections(r#"(() => {
+        const page = open("about:blank");
+        try {
+            for (const explicit of [true, false]) {
+                const item = document.createElement("i");
+                const owner = document.createElement("section");
+                if (explicit) {
+                    page.document.adoptNode(item);
+                    document.adoptNode(item);
+                } else {
+                    page.document.body.appendChild(item);
+                }
+                owner.appendChild(item);
+                owner.appendChild(document.createElement("i"));
+                for (const list of [owner.children, owner.childNodes, owner.querySelectorAll("i")]) {
+                    const find = Array.prototype.indexOf;
+                    if (list[0] !== item || find.call(list, item) !== 0 ||
+                        find.call(list, item, -2) !== 0 || find.call(list, item, 1) !== -1)
+                        return "indexOf";
+                }
+            }
+            return "ok";
+        } finally {
+            page.close();
+        }
+    })()"#).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_child_lists_resolve_in_the_related_page_host() {
+    check_related_page_collections(r#"(() => {
+                const popup = open("about:blank", "_blank");
+                try {
+                    // Populate both caches over an overlapping range of host-local IDs.
+                    const decoys = Array.from({length:64}, () => {
+                        const empty = document.createElement("div");
+                        return [empty.children, empty.childNodes];
+                    });
+                    const other = popup.document;
+                    for (let i = 0; i < 16; ++i) other.createElement("div");
+                    const root = document.createElement("main");
+                    if (other.adoptNode(root) !== root) return "adoption";
+                    const children = root.children;
+                    const nodes = root.childNodes;
+                    if (decoys.some(([a,b]) => a === children || b === nodes)) return "collision";
+                    if (!(children instanceof HTMLCollection && nodes instanceof NodeList)) return "realm";
+                    const child = other.createElement("span");
+                    root.appendChild(child);
+                    if (root.children !== children || root.childNodes !== nodes) return "identity";
+                    if (children[0] !== child || nodes.item(0) !== child) return "member";
+                    const get = Object.getOwnPropertyDescriptor(popup.Node.prototype, "childNodes").get;
+                    if (get.call(root) !== nodes) return "borrowed";
+                    root.removeChild(child);
+                    if (children.length || nodes.length) return "stale";
+                    return "ok";
+                } finally {
+                    popup.close();
+                }
+            })()"#).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_collection_queries_use_the_live_host_and_receiver_prototype() {
+    check_related_page_collections(r#"(() => {
+        const popup = open("about:blank", "_blank");
+        try {
+            const other = popup.document;
+            const queries = el => [
+                el.getElementsByTagName("span"),
+                el.getElementsByTagNameNS("*", "span"),
+                el.getElementsByClassName("lookup"),
+            ];
+            const decoys = Array.from({length:64}, () => queries(document.createElement("div")));
+            for (let i = 0; i < 16; ++i) other.createElement("div");
+            const root = document.createElement("main");
+            other.adoptNode(root);
+            const lists = queries(root);
+            if (lists.some((list,i) => decoys.some(row => row[i] === list))) return "collision";
+            const child = other.createElement("span");
+            child.className = "lookup";
+            root.appendChild(child);
+            if (!lists.every(list => list instanceof HTMLCollection && list[0] === child)) return "member";
+            const snapshot = root.querySelectorAll("span");
+            if (!(snapshot instanceof NodeList) || snapshot[0] !== child) return "snapshot";
+            const proto = Object.create(HTMLCollection.prototype);
+            Object.setPrototypeOf(lists[0], proto);
+            if (Object.getPrototypeOf(root.getElementsByTagName("span")) !== proto) return "prototype";
+            root.removeChild(child);
+            if (lists.some(list => list.length) || snapshot[0] !== child) return "liveness";
+            for (const method of ["querySelector", "querySelectorAll", "getElementsByTagName"]) {
+                const el = document.createElement("main");
+                const item = other.createElement("span");
+                const value = el[method]({toString() {
+                    other.adoptNode(el);
+                    el.appendChild(item);
+                    return "span";
+                }});
+                if ((method === "querySelector" ? value : value[0]) !== item) return method;
+            }
+            return "ok";
+        } finally {
+            popup.close();
+        }
+    })()"#).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_radio_node_lists_follow_the_form_in_both_directions() {
+    check_related_page_collections(
+        r#"(() => {
+            const popup = open("about:blank", "_blank");
+            try {
+                const form = document.createElement("form");
+                form.innerHTML = '<input type=radio name=r value=one checked>' +
+                    '<input type=radio name=r value=two>';
+                const controls = form.elements;
+                const a = controls.namedItem("r"), b = controls.namedItem("r");
+                const cached = form.r, first = a[0];
+                const lists = [a, b, cached];
+                a.marker = 1;
+                b.marker = 2;
+                if (a.length !== 2 || b.value !== "one") return "initial";
+                for (const [doc, value] of [[popup.document, "three"], [document, "four"]]) {
+                    doc.adoptNode(form);
+                    const radio = doc.createElement("input");
+                    radio.type = "radio";
+                    radio.name = "r";
+                    radio.value = value;
+                    form.appendChild(radio);
+                    const fresh = controls.namedItem("r");
+                    if (lists.includes(fresh) || form.r !== cached || form.elements !== controls ||
+                        a.marker !== 1 || b.marker !== 2) return "identity " + value;
+                    lists.push(fresh);
+                    const last = controls.length - 1;
+                    if (lists.some(list => list.length !== controls.length || list[0] !== first ||
+                        list[last] !== radio || list.item(last) !== radio)) return "read " + value;
+                    b.value = value;
+                    if (!radio.checked || lists.some(list => list.value !== value)) return "write " + value;
+                }
+                return "ok";
+            } finally {
+                popup.close();
+            }
+        })()"#,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_specialized_collections_use_the_live_host() {
+    check_related_page_collections(
+        r#"(() => {
+        const popup = open("about:blank", "_blank");
+        try {
+            const other = popup.document;
+            // Offset the two arenas, but keep the target IDs inside each
+            // block of decoys by allocating in both documents in lockstep.
+            for (let i = 0; i < 16; ++i) other.createElement("div");
+            for (const [tag, keys] of [
+                ["map", ["areas"]],
+                ["datalist", ["options"]],
+                ["form", ["elements"]],
+                ["fieldset", ["elements"]],
+                ["select", ["options", "selectedOptions", "labels"]],
+                ["table", ["rows", "tBodies"]],
+            ]) {
+                const decoys = Array.from({length:48}, () => {
+                    const empty = document.createElement(tag);
+                    return keys.map(k => empty[k]);
+                });
+                const root = document.createElement(tag);
+                other.adoptNode(root);
+                for (const [i, key] of keys.entries()) {
+                    const list = root[key];
+                    if (!list || decoys.some(row => row[i] === list) || root[key] !== list) {
+                        return tag + "." + key;
+                    }
+                }
+                for (let i = 0; i < 48; ++i) other.createElement("div");
+            }
+            return "ok";
+        } finally {
+            popup.close();
+        }
+    })()"#,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_internals_and_borrowed_select_views_do_not_share_ids_across_pages() {
+    check_related_page_collections(
+        r#"(() => {
+            const popup = open("about:blank", "_blank");
+            try {
+                const other = popup.document;
+                for (const page of [window, popup]) {
+                    page.customElements.define("x-probe", class extends page.HTMLElement {
+                        static formAssociated = true;
+                        constructor() {
+                            super();
+                            this.state = this.attachInternals();
+                        }
+                    });
+                }
+                const decoys = Array.from({length:64}, () => {
+                    const input = document.createElement("select");
+                    const custom = document.createElement("x-probe");
+                    return [input.options, input.labels, custom.state.labels];
+                });
+                for (let i = 0; i < 16; ++i) other.createElement("div");
+                const select = other.createElement("select");
+                const getter = key => Object.getOwnPropertyDescriptor(
+                    HTMLSelectElement.prototype, key
+                ).get.call(select);
+                const options = getter("options");
+                const labels = getter("labels");
+                select.appendChild(other.createElement("option"));
+                if (options !== select.options || labels !== select.labels || options.length !== 1) {
+                    return "borrowed";
+                }
+                const el = document.createElement("x-probe");
+                const internals = el.state;
+                other.adoptNode(el);
+                const own = internals.labels;
+                if (!(own instanceof NodeList) || internals.labels !== own) return "internals";
+                if (decoys.flat().some(list => list === options || list === labels || list === own)) {
+                    return "collision";
+                }
+                return "ok";
+            } finally {
+                popup.close();
+            }
+        })()"#,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopting_a_parsed_subtree_does_not_consume_an_unrelated_page_local_handle() {
+    check_related_page_collections(
+        r#"(() => {
+            const popup = open("about:blank", "_blank");
+            try {
+                const parsed = new DOMParser().parseFromString("<main></main>", "text/html");
+                const root = parsed.querySelector("main");
+                const other = popup.document;
+                const holder = other.createElement("section");
+                const decoys = Array.from({length:48}, () => holder.appendChild(other.createElement("div")));
+                if (other.adoptNode(root) !== root || root.ownerDocument !== other) return "adoption";
+                if (decoys.some(node => node.parentNode !== holder)) return "unrelated child";
+                const lists = [
+                    root.children, root.childNodes, root.getElementsByTagName("span"),
+                    root.getElementsByClassName("match"), root.getElementsByTagNameNS("*", "span")
+                ];
+                const child = other.createElement("span");
+                child.className = "match";
+                root.appendChild(child);
+                if (!lists.every(list => list.length === 1 && list[0] === child)) return "lists";
+                if (root.querySelectorAll("span")[0] !== child) return "snapshot";
+                if (root.querySelector("span") !== child || root.firstChild !== child) return "member";
+                return "ok";
+            } finally {
+                popup.close();
+            }
+        })()"#,
+    )
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+async fn check_isolated_popup_world(steps: &[(bool, &str)]) {
+    check_isolated_popup_document("https://example.test/isolated-collections", None, steps).await;
+}
+
+#[cfg(feature = "devtools")]
+async fn check_isolated_popup_document(url: &str, csp: Option<&str>, steps: &[(bool, &str)]) {
+    let runtime = JsRuntime::initialize();
+    runtime
+        .browser_context_runtime()
+        .delegate_auxiliary_document_responses_to_browser();
+    // Keep the activation alive between commands as the browser would.
+    let (tx, _output) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(tx);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let url = url::Url::parse(url).unwrap();
+    let mut headers = vec![("content-type".to_owned(), b"text/html".to_vec())];
+    if let Some(policy) = csp {
+        headers.push((
+            "content-security-policy".to_owned(),
+            policy.as_bytes().to_vec(),
+        ));
+    }
+    let (mut opener, _, _, _, _) = runtime
+        .start_create_html_page_from_response(
+            runtime.reserve_page_for_creation(),
+            url.clone(),
+            url,
+            None,
+            false,
+            0,
+            200,
+            headers,
+            &loader,
+            crate::RendererWebStorageHandles::ephemeral(),
+            "<!doctype html><body>opener</body>".to_owned(),
+            None,
+            RendererTopLevelNavigationDispatch::DelegateToBrowser,
+            crate::RendererDocumentOptions::default(),
+        )
+        .unwrap()
+        .await_ready()
+        .await
+        .unwrap();
+    let (world, _) = opener
+        .run_async_command(RendererPageCommand::DevTools(
+            RendererDevToolsPageCommand::CreateIsolatedWorld {
+                name: "collection-world".to_owned(),
+                grant_universal_access: false,
+                frame_id: None,
+            },
+        ))
+        .await
+        .unwrap();
+    let RendererPageReply::DevTools(RendererDevToolsPageReply::ExecutionContextId(
+        execution_context_id,
+    )) = world
+    else {
+        panic!("expected an isolated world");
+    };
+    for &(isolated, expression) in steps {
+        let command = if isolated {
+            RendererPageCommand::EvaluateExpressionInExecutionContext {
+                execution_context_id,
+                expression: expression.to_owned(),
+                await_promise: false,
+            }
+        } else {
+            RendererPageCommand::EvaluateExpression {
+                expression: expression.to_owned(),
+                await_promise: false,
+            }
+        };
+        let (reply, _) = opener.run_async_command(command).await.unwrap();
+        assert_eq!(renderer_json_value(reply), Some(serde_json::json!("ok")));
+    }
+    opener.close_async().await.unwrap();
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_factory_nodes_keep_preexisting_collections_in_both_worlds() {
+    let probe = r#"(() => {
+        const popup = open('about:blank');
+        try {
+            const factory = document.implementation.createHTMLDocument('');
+            for (const source of [factory, document, factory]) {
+                const root = source.createElement('div');
+                const elements = root.children, nodes = root.childNodes;
+                const spans = root.getElementsByTagName('span');
+                if (popup.document.adoptNode(root) !== root) return 'adoption';
+                const item = root.appendChild(popup.document.createElement('span'));
+                if (root.children !== elements || root.childNodes !== nodes ||
+                    root.getElementsByTagName('span') !== spans) return 'identity';
+                if (![nodes, elements, spans].every(view => view.length === 1 && view[0] === item))
+                    return 'member';
+                if (document.adoptNode(root) !== root || root.ownerDocument !== document ||
+                    root.firstChild !== item || item.ownerDocument !== document) return 'return';
+                if (root.children !== elements || root.childNodes !== nodes ||
+                    nodes[0] !== item || elements[0] !== item || spans[0] !== item) return 'views';
+                root.removeChild(item);
+                if (nodes.length || elements.length || spans.length) return 'stale';
+            }
+            return 'ok';
+        } finally {
+            popup.close();
+        }
+    })()"#;
+    check_isolated_popup_world(&[(false, probe), (true, probe)]).await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_collections_and_relatives_share_the_isolated_popup_world() {
+    check_isolated_popup_world(&[(true, r#"(() => {
+            const popup = open("about:blank", "_blank");
+            try {
+                const other = popup.document;
+                for (let i = 0; i < 16; ++i) other.createElement("div");
+                const root = document.createElement("main");
+                if (other.adoptNode(root) !== root || root.ownerDocument !== other) return "adoption";
+                const lists = [root.children, root.childNodes, root.getElementsByTagName("span")];
+                const child = other.createElement("span");
+                child.localValue = "isolated";
+                root.appendChild(child);
+                lists.push(root.querySelectorAll("span"));
+                if (!lists.every(list => list[0] === child && list.item(0) === child)) return "collection";
+                if (root.firstChild !== child || root.querySelector("span") !== child) return "relative";
+                if (child.parentNode !== root || root.children[0].localValue !== "isolated") return "identity";
+                return "ok";
+            } finally {
+                popup.close();
+            }
+        })()"#)]).await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn named_popup_shares_dom_but_keeps_window_and_collection_wrappers_per_world() {
+    check_isolated_popup_world(&[
+        (
+            false,
+            r#"(() => {
+            const page = globalThis.popup = open("about:blank", "related-test");
+            const body = page.document.body;
+            body.id = "shared";
+            page.localValue = body.localValue = body.children.localValue = "main";
+            return page.opener === window ? "ok" : "initial opener";
+        })()"#,
+        ),
+        (
+            true,
+            r#"(() => {
+            const page = open("", "related-test");
+            const body = page.document.body;
+            if (page.opener !== window || body.id !== "shared") return "isolated opener";
+            if ([page, body, body.children].some(value => value.localValue !== undefined)) {
+                return "shared wrapper";
+            }
+            page.localValue = body.localValue = body.children.localValue = "isolated";
+            const child = body.appendChild(page.document.createElement("span"));
+            return body.children[0] === child ? "ok" : "isolated child";
+        })()"#,
+        ),
+        (
+            false,
+            r#"(() => {
+            try {
+                const body = popup.document.body;
+                if (body.children.length !== 1) return "shared DOM";
+                if ([popup, body, body.children].some(value => value.localValue !== "main")) {
+                    return "modified wrapper";
+                }
+                return popup.opener === window ? "ok" : "changed opener world";
+            } finally {
+                popup.close();
+            }
+        })()"#,
+        ),
+    ])
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_isolated_popup_inherits_the_opener_opaque_origin() {
+    check_isolated_popup_document(
+        "about:blank",
+        None,
+        &[(
+            true,
+            r#"(() => {
+        const page = open("about:blank", "opaque-child");
+        try {
+            const doc = page.document;
+            const parent = document.createElement("main");
+            doc.adoptNode(parent);
+            const child = doc.createElement("span");
+            parent.appendChild(child);
+            if (parent.ownerDocument !== doc || parent.children[0] !== child) return "member";
+            if (open("", "opaque-child") !== page) return "reused";
+            return parent.querySelectorAll("span")[0] === child ? "ok" : "snapshot";
+        } finally {
+            page.close();
+        }
+    })()"#,
+        )],
+    )
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn propagated_origin_sandbox_keeps_isolated_popup_document_separate() {
+    check_isolated_popup_document(
+        "https://example.test/sandboxed",
+        Some("sandbox allow-scripts allow-popups"),
+        &[(
+            true,
+            r#"(() => {
+            const page = open("about:blank", "_blank");
+            if (!page) return "popup blocked";
+            try {
+                void page.document;
+                return "unexpected access";
+            } catch (error) {
+                return error.name === "SecurityError" ? "ok" : error.name;
+            } finally {
+                page.close();
+            }
+        })()"#,
+        )],
+    )
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_subtree_preserves_existing_wrappers_in_both_worlds() {
+    const REMEMBER: &str = r#"(() => {
+        const root = document.getElementById('owner');
+        const first = root.firstChild;
+        const views = () => [root.children, root.childNodes, root.getElementsByTagName('span')];
+        const saved = views();
+        const marker = {};
+        for (const object of [root, first, ...saved]) {
+            if (object.marker !== undefined) return 'shared expando';
+            object.marker = marker;
+        }
+        globalThis.owner = root;
+        globalThis.check = (count, away) =>
+            (root.ownerDocument !== document) === away &&
+            root.ownerDocument.getElementById('owner') === root &&
+            root.marker === marker && first.marker === marker &&
+            views().every((view, index) => view === saved[index] && view.marker === marker &&
+                view.length === count && view[0] === first && view.item(count - 1) === root.lastChild);
+        return 'ok';
+    })()"#;
+    check_isolated_popup_world(&[
+        (
+            false,
+            r#"document.body.innerHTML = '<section id="owner"><span></span></section>'; 'ok'"#,
+        ),
+        (false, REMEMBER),
+        (true, REMEMBER),
+        (
+            false,
+            r#"(() => {
+            globalThis.other = open('about:blank', '_blank');
+            const doc = other.document;
+            doc.adoptNode(owner);
+            owner.appendChild(doc.createElement('span'));
+            doc.body.appendChild(owner);
+            return check(2, true) ? 'ok' : 'outgoing main';
+        })()"#,
+        ),
+        (
+            true,
+            r#"(() => {
+            if (!check(2, true)) return 'outgoing isolated';
+            const last = document.createElement('span');
+            const result = owner.childNodes.item({ valueOf() {
+                document.adoptNode(owner);
+                owner.appendChild(last);
+                document.body.appendChild(owner);
+                return 2;
+            }});
+            return result === last && check(3, false) ? 'ok' : 'return isolated';
+        })()"#,
+        ),
+        (
+            false,
+            "other.close(); check(3, false) ? 'ok' : 'return main'",
+        ),
+    ])
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_factory_facade_lives_with_its_transferred_view() {
+    check_idle_page_gc(
+        r#"(() => {
+            const pages = globalThis.pages = [open('about:blank')];
+            const target = pages[0].document;
+            const factory = document.implementation.createHTMLDocument('');
+            const node = factory.createElement('div');
+            globalThis.keep = node.childNodes;
+            target.adoptNode(node);
+            const child = node.appendChild(target.createElement('span'));
+            globalThis.refs = [node, child, keep].map(value => new WeakRef(value));
+            return node.ownerDocument === target && keep === node.childNodes;
+        })()"#,
+        &[
+            r#"(() => {
+                const [node, child, nodes] = refs.map(ref => ref.deref());
+                const live = node && child && keep === nodes && node.childNodes === nodes &&
+                    nodes[0] === child && child.parentNode === node;
+                keep = null;
+                return live;
+            })()"#,
+            "refs.every(ref => !ref.deref()) && !pages[0].closed",
+        ],
+    )
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opener_publishes_edits_to_idle_auxiliary_documents() {
+    check_idle_page_gc(
+        r#"(() => {
+        const pages = globalThis.pages = [open('about:blank'), open('about:blank')];
+        globalThis.refs = pages.map((page, i) => {
+            const doc = page.document;
+            const root = doc.createElement('section');
+            const first = root.appendChild(doc.createElement('span'));
+            const elements = root.children, nodes = root.childNodes;
+            let last;
+            function nested() {
+                last = root.appendChild(doc.createElement('span'));
+                root.removeEventListener('edit', nested);
+            }
+            root.addEventListener('edit', nested);
+            const result = elements.item({valueOf() {
+                root.dispatchEvent(new Event('edit'));
+                return 1;
+            }});
+            if (!last || result !== last || nodes.length !== 2) throw Error('nested edit');
+            if (!i) globalThis.keep = nodes;
+            return [root, first, elements, nodes, last].map(v => new WeakRef(v));
+        });
+        // Neither auxiliary document gets another edit or script turn.
+        const marker = document.body.appendChild(document.createElement('span'));
+        return document.body.lastChild === marker;
+    })()"#,
+        &[
+            r#"(() => {
+            const [root, first, elements, nodes, last] = refs[0].map(r => r.deref());
+            const live = root && keep === nodes && root.children === elements &&
+                elements[0] === first && nodes[1] === last;
+            keep = null;
+            return live && refs[1].every(r => !r.deref());
+        })()"#,
+            "refs.every(row => row.every(r => !r.deref())) && pages.every(p => !p.closed)",
+        ],
+    )
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adopted_listener_lives_with_its_target_even_when_it_captures_the_node() {
+    check_idle_page_gc(
+        r#"(() => {
+            const pages = globalThis.pages = [open('about:blank')];
+            const node = document.createElement('div');
+            const onPulse = () => node.pulses++;
+            const afterMove = () => node.after++;
+            node.pulses = 0;
+            node.after = 0;
+            node.addEventListener('pulse', onPulse);
+            pages[0].document.adoptNode(node);
+            node.addEventListener('pulse', afterMove);
+            globalThis.refs = [new WeakRef(node), new WeakRef(onPulse), new WeakRef(afterMove)];
+            globalThis.keep = node;
+            return node.ownerDocument === pages[0].document;
+        })()"#,
+        &[
+            r#"(() => {
+                keep.dispatchEvent(new Event('pulse'));
+                const delivered = keep.pulses === 1 && keep.after === 1 && refs.every(r => r.deref());
+                keep = null;
+                return delivered;
+            })()"#,
+            "refs.every(r => !r.deref()) && !pages[0].closed",
+        ],
+    )
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+async fn check_idle_page_gc(setup: &str, checks: &[&str]) {
+    crate::script_vm::ScriptVm::initialize_for_dom_lifetime_tests();
+    let runtime = JsRuntime::initialize();
+    runtime
+        .browser_context_runtime()
+        .delegate_auxiliary_document_responses_to_browser();
+    let (tx, _output) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(tx);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut opener = create_test_html_page_with_navigation_dispatch(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/idle-views").unwrap(),
+        "<!doctype html><body>opener</body>",
+        RendererTopLevelNavigationDispatch::DelegateToBrowser,
+    )
+    .await;
+    let evaluate = |expression: &str| RendererPageCommand::EvaluateExpression {
+        expression: expression.to_owned(),
+        await_promise: false,
+    };
+    // All commands run on the opener. The receiving pages remain idle.
+    let (created, _) = opener.run_async_command(evaluate(setup)).await.unwrap();
+    assert_eq!(renderer_json_value(created), Some(serde_json::json!(true)));
+    for check in checks {
+        for _ in 0..4 {
+            // The opener has returned from script. A conservative scan may
+            // retain an entire idle page's detached tree via a stale stack slot.
+            opener
+                .run_async_command(RendererPageCommand::CollectAtTurnBoundaryForTesting)
+                .await
+                .unwrap();
+        }
+        let (reply, _) = opener.run_async_command(evaluate(check)).await.unwrap();
+        assert_eq!(
+            renderer_json_value(reply),
+            Some(serde_json::json!(true)),
+            "{check}"
+        );
+    }
+    opener
+        .run_async_command(evaluate("pages.forEach(p => p.close())"))
+        .await
+        .unwrap();
+    opener.close_async().await.unwrap();
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_static_members_follow_their_target_in_the_readers_world() {
+    check_isolated_popup_world(&[
+        (false, r#"(() => {
+            const root = globalThis.root = document.body.appendChild(document.createElement('section'));
+            root.innerHTML = '<i></i>'.repeat(1001);
+            return 'ok';
+        })()"#),
+        (true, r#"(() => {
+            const root = document.querySelector('section');
+            const native = root.querySelectorAll('i');
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            void frame.contentWindow;
+            frame.remove();
+            const other = root.querySelectorAll('i');
+            const first = root.firstChild;
+            first.marker = 'isolated';
+            globalThis.checkMembers = away => {
+                const last = root.lastChild;
+                const next = native.item(999);
+                for (const list of [native, other]) {
+                    if (list.length !== 1001 || list[0] !== first ||
+                        first.marker !== 'isolated') return 'existing';
+                    if (list[1000] !== last || list.item(999) !== next ||
+                        next !== last.previousSibling || last.sourceOnly ||
+                        last.ownerDocument !== root.ownerDocument ||
+                        (last.ownerDocument !== document) !== away) return 'cold';
+                    if (Object.getOwnPropertyDescriptor(list, '1000').value !== last ||
+                        Array.prototype.indexOf.call(list, last, 999) !== 1000) return 'lookup';
+                }
+                if (away) last.readerOnly = 17;
+                return last.readerOnly === 17 ? 'ok' : 'identity';
+            };
+            return 'ok';
+        })()"#),
+        (false, r#"(() => {
+            const popup = globalThis.popup = open('about:blank', '_blank');
+            const doc = popup.document;
+            doc.body.appendChild(doc.adoptNode(root));
+            root.lastChild.sourceOnly = 21;
+            return 'ok';
+        })()"#),
+        (true, "checkMembers(true)"),
+        (false, r#"(() => {
+            document.body.appendChild(document.adoptNode(root));
+            popup.close();
+            return root.lastChild.sourceOnly === 21 && !root.lastChild.readerOnly
+                ? 'ok' : 'world';
+        })()"#),
+        (true, "checkMembers(false)"),
+    ])
+    .await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_index_of_borrows_the_adopting_windows_array_intrinsic() {
+    // A standalone VM exposes the auxiliary document but has no separate
+    // Array constructor. Exercise borrowing in a real second Window realm.
+    let probe = r#"(() => {
+        const owner = document.createElement('section');
+        owner.innerHTML = 't<i></i><b></b>';
+        const elements = owner.children, nodes = owner.childNodes;
+        const first = elements[0], last = elements[1];
+        const popup = open('about:blank', '_blank');
+        try {
+            const borrowed = popup.Array.prototype.indexOf;
+            if (borrowed === Array.prototype.indexOf) return 'same realm';
+            const start = {valueOf() {
+                popup.document.adoptNode(owner);
+                owner.insertBefore(last, first);
+                return -2;
+            }};
+            if (Array.prototype.indexOf.call(elements, first, start) !== 1 ||
+                owner.ownerDocument !== popup.document) return 'move';
+            if (borrowed.call(elements, last) !== 0 || borrowed.call(nodes, last) !== 1)
+                return 'borrow';
+            const back = {valueOf() {
+                document.adoptNode(owner);
+                owner.appendChild(last);
+                return -1;
+            }};
+            return borrowed.call(nodes, last, back) === 2 &&
+                borrowed.call(elements, last) === 1 && owner.ownerDocument === document
+                ? 'ok' : 'return';
+        } finally {
+            popup.close();
+        }
+    })()"#;
+    check_isolated_popup_world(&[(false, probe), (true, probe)]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_page_adoption_preserves_control_state_shadow_and_template_identity() {
+    check_related_page_collections(r#"(() => {
+        const page = open("about:blank", "_blank");
+        try {
+            const host = document.createElement("section");
+            host.innerHTML = '<input value="old"><input type="checkbox"><textarea>old</textarea>' +
+                '<select><option>A</option><option>B</option></select><template><b>content</b></template>';
+            const [input, checkbox, area, select, template] = host.children;
+            input.value = area.value = "new";
+            checkbox.checked = true;
+            select.selectedIndex = 1;
+            const options = select.options;
+            const shadow = host.attachShadow({mode:"open"});
+            const item = shadow.appendChild(document.createElement("em"));
+            const fragment = template.content, child = fragment.firstChild;
+            for (const target of [page.document, document]) {
+                const previous = fragment.ownerDocument;
+                if (target.adoptNode(host) !== host) return "host";
+                if (input.value !== "new" || !checkbox.checked || area.value !== "new") return "control";
+                if (select.options !== options || select.selectedIndex !== 1 || options.selectedIndex !== 1) return "select";
+                if (host.shadowRoot !== shadow || shadow.host !== host || shadow.firstChild !== item ||
+                    item.ownerDocument !== target || shadow.ownerDocument !== target) return "shadow";
+                if (template.content !== fragment || fragment.firstChild !== child ||
+                    fragment.ownerDocument === previous || child.ownerDocument !== fragment.ownerDocument ||
+                    template.innerHTML !== "<b>content</b>") return "template";
+            }
+            return "ok";
+        } finally {
+            page.close();
+        }
+    })()"#).await;
+}
