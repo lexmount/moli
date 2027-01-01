@@ -661,3 +661,26 @@ fn moving_a_sibling_updates_live_range_offsets_without_moving_the_selected_text(
     ).unwrap();
     assert_eq!(result, "two|true|0|1");
 }
+
+#[test]
+fn canceling_selectstart_keeps_the_original_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection.test/",
+        "<!doctype html><body><div contenteditable>text</div>",
+    );
+    let result = vm.eval(
+        r#"
+(() => {
+  const box = document.querySelector('div');
+  box.focus();
+  const selection = getSelection();
+  selection.collapse(box.firstChild, 1);
+  let calls = 0;
+  document.addEventListener('selectstart', event => { calls++; event.preventDefault(); });
+  document.execCommand('selectAll');
+  return [calls, selection.isCollapsed, selection.anchorNode === box.firstChild, selection.anchorOffset].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "1|true|true|1");
+}
