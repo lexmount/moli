@@ -13,14 +13,14 @@ use super::{
     border::border_image_area,
     effects::ContextEffects,
     filters::expanded_filter_clip,
-    geometry::BoxAreas,
     inline_boxes::InlineBorderImages,
     text::{caret_rect, range_selection_rects},
 };
 use crate::{
     LayoutBoxId, LayoutFragmentKind, LayoutPoint, LayoutRect, LayoutReplacedKind,
-    LayoutTransform2D, PaintBlendMode, PaintEdgeSizes, PaintFilter, PaintFragment, PaintPixelGrid,
-    inline::InlinePaintBounds, projection::PaintProjection, stacking::PaintOrderEvent,
+    LayoutTransform2D, PaintBlendMode, PaintCornerRadii, PaintEdgeSizes, PaintFilter,
+    PaintPixelGrid, inline::InlinePaintBounds, projection::PaintProjection,
+    stacking::PaintOrderEvent,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,8 +97,9 @@ impl PaintCullRegion {
 #[derive(Clone, Copy, Debug)]
 struct PaintCullPlanEntry {
     bounds: PaintCullBounds,
-    // Only read for PushStackingContext.
-    context: usize,
+    // Only pushes use this index. There is at most one context per box
+    // in the u32-indexed layout arena.
+    context: u32,
 }
 
 impl Default for PaintCullPlanEntry {
@@ -139,14 +140,19 @@ impl PaintCullPlan {
     where
         N: Copy + Debug + Eq + Hash,
     {
-        let mut entries = vec![PaintCullPlanEntry::default(); projection.metadata.event_count()];
+        let mut entries = Vec::with_capacity(projection.metadata.event_count());
         let mut contexts = Vec::<ContextAccumulator>::new();
         let mut plans = Vec::new();
         let mut reads = Vec::new();
+        // An unsplit inline formatting context paints box contents, inline
+        // decorations and text in sequence. Only the inline decorations can
+        // extend the common bounds with border-image ink.
+        let mut last_contents = None;
 
         for (index, event) in projection.metadata.ordered_events().enumerate() {
             match event {
                 PaintOrderEvent::PushStackingContext(id) => {
+                    entries.push(PaintCullPlanEntry::default());
                     contexts.push(ContextAccumulator {
                         push_index: index,
                         id,
@@ -156,6 +162,8 @@ impl PaintCullPlan {
                     });
                 }
                 PaintOrderEvent::PopStackingContext(id) => {
+                    // The matching push owns the bounds for the whole context.
+                    entries.push(PaintCullPlanEntry::default());
                     let Some(context) = contexts.pop() else {
                         continue;
                     };
@@ -187,13 +195,13 @@ impl PaintCullPlan {
                     );
                     let push = &mut entries[context.push_index];
                     push.bounds = bounds;
-                    push.context = plans.len();
+                    push.context =
+                        u32::try_from(plans.len()).expect("one stacking context per layout box");
                     plans.push(ContextPlan {
                         matching_pop: index,
                         disables_descendant_culling,
                         effects,
                     });
-                    entries[index].bounds = bounds;
                     if let Some(parent) = contexts.last_mut() {
                         parent.bounds.include(bounds);
                         parent.has_reader |= reads_backdrop || context.has_reader;
@@ -205,8 +213,9 @@ impl PaintCullPlan {
                     }
                 }
                 _ => {
-                    let bounds = event_ink_bounds(projection, inline_images, event);
-                    entries[index].bounds = bounds;
+                    let bounds =
+                        event_ink_bounds(projection, inline_images, event, &mut last_contents);
+                    entries.push(PaintCullPlanEntry { bounds, context: 0 });
                     if let Some(context) = contexts.last_mut() {
                         context.bounds.include(bounds);
                     }
@@ -273,11 +282,11 @@ impl PaintCullPlan {
     }
 
     pub(super) fn context(&self, index: usize) -> &ContextPlan {
-        &self.plans[self.entries[index].context]
+        &self.plans[self.entries[index].context as usize]
     }
 
     pub(super) fn effects_mut(&mut self, index: usize) -> &mut ContextEffects {
-        &mut self.plans[self.entries[index].context].effects
+        &mut self.plans[self.entries[index].context as usize].effects
     }
 }
 
@@ -285,6 +294,7 @@ fn event_ink_bounds<N>(
     projection: &PaintProjection<'_, N>,
     inline_images: &InlineBorderImages,
     event: PaintOrderEvent,
+    last_contents: &mut Option<(LayoutBoxId, PaintCullBounds)>,
 ) -> PaintCullBounds
 where
     N: Copy + Debug + Eq + Hash,
@@ -293,11 +303,20 @@ where
         PaintOrderEvent::BoxOutsetShadow(id) => outset_shadow_bounds(projection, id),
         PaintOrderEvent::BoxBackground(id) => box_background_bounds(projection, id),
         PaintOrderEvent::TableCollapsedBorders(id) => table_border_bounds(projection, id),
-        PaintOrderEvent::BoxContents(id) | PaintOrderEvent::BoxText(id) => {
-            box_contents_bounds(projection, id)
-        }
-        PaintOrderEvent::InlineContents(id) => {
-            let mut bounds = box_contents_bounds(projection, id);
+        PaintOrderEvent::BoxContents(id)
+        | PaintOrderEvent::BoxText(id)
+        | PaintOrderEvent::InlineContents(id) => {
+            let mut bounds = match *last_contents {
+                Some((owner, bounds)) if owner == id => bounds,
+                _ => {
+                    let bounds = box_contents_bounds(projection, id);
+                    *last_contents = Some((id, bounds));
+                    bounds
+                }
+            };
+            if inline_images.is_empty() || !matches!(event, PaintOrderEvent::InlineContents(_)) {
+                return bounds;
+            }
             for fragment in projection
                 .inline_fragments(id)
                 .iter()
@@ -397,6 +416,7 @@ where
     if !layout_box.style.is_visible() {
         return PaintCullBounds::Empty;
     }
+    let geometry = projection.geometry(projection.world.boxes.index_of(id));
     match layout_box
         .element_semantics()
         .and_then(|element| element.replaced)
@@ -406,17 +426,11 @@ where
             return PaintCullBounds::Unbounded;
         }
         Some(LayoutReplacedKind::Svg | LayoutReplacedKind::Frame) => {
-            return map_snapped_box_rect(
-                projection,
-                id,
-                BoxAreas::for_box(projection, id).content_rect,
-            );
+            return map_snapped_box_rect(projection, id, geometry.content_box);
         }
         _ => {}
     }
-    let mut local = projection
-        .geometry(projection.world.boxes.index_of(id))
-        .border_box;
+    let mut local = geometry.border_box;
     if let Some(context) = layout_box.inline_layout.as_ref() {
         let layout = layout_box.final_layout;
         let origin = LayoutPoint::new(
@@ -435,11 +449,7 @@ where
     }
     let mut bounds = map_box_rect(projection, id, local);
     if layout_box.is_replaced() {
-        bounds.include(map_snapped_box_rect(
-            projection,
-            id,
-            BoxAreas::for_box(projection, id).content_rect,
-        ));
+        bounds.include(map_snapped_box_rect(projection, id, geometry.content_box));
     }
     if matches!(bounds, PaintCullBounds::Empty) && layout_box.is_replaced() {
         PaintCullBounds::Unbounded
@@ -471,21 +481,23 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     let layout_box = &projection.world.boxes[id];
-    if layout_box.inline_flattened || !layout_box.style.is_visible() {
+    if layout_box.inline_flattened
+        || !layout_box.style.is_visible()
+        || !layout_box.style.has_box_shadow()
+    {
         return PaintCullBounds::Empty;
     }
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
     let paint_space = projection.paint_spaces[geometry.coordinate_space.index()];
-    let areas = BoxAreas::for_box(projection, id);
+    // Rounded corners never extend the outer shadow rectangle.
     let mut bounds = PaintCullBounds::Empty;
     for shadow in layout_box
         .style
         .box_shadows(
-            paint_space.pre_transform_rect(areas.border_rect),
-            areas.border_radii,
+            paint_space.pre_transform_rect(geometry.border_box),
+            PaintCornerRadii::ZERO,
             paint_space.property_transform(),
         )
-        .into_iter()
         .filter(|shadow| !shadow.inset && shadow.color.alpha > 0.0)
     {
         if !shadow.blur_radius.is_finite()
@@ -523,24 +535,16 @@ where
     if layout_box.inline_flattened || !layout_box.style.is_visible() {
         return PaintCullBounds::Empty;
     }
+    let Some(outline) = layout_box.style.outline() else {
+        return PaintCullBounds::Empty;
+    };
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
     let paint_space = projection.paint_spaces[geometry.coordinate_space.index()];
-    let mut bounds = PaintCullBounds::Empty;
-    let pixel_grid = PaintPixelGrid::new(projection.viewport.device_pixel_ratio);
-    let radii = layout_box
-        .style
-        .border_radii(geometry.border_box.width, geometry.border_box.height);
-    if let Some(PaintFragment::Border {
-        rect, transform, ..
-    }) = layout_box.style.outline_fragment(
-        paint_space.pre_transform_rect(geometry.border_box),
-        radii,
+    map_snapped_rect(
         paint_space.property_transform(),
-    ) {
-        bounds.include(map_snapped_rect(transform, rect, pixel_grid));
-    }
-
-    bounds
+        outline.rect(paint_space.pre_transform_rect(geometry.border_box)),
+        PaintPixelGrid::new(projection.viewport.device_pixel_ratio),
+    )
 }
 
 fn scrollbar_bounds<N>(projection: &PaintProjection<'_, N>, id: LayoutBoxId) -> PaintCullBounds

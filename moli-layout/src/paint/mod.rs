@@ -904,8 +904,8 @@ fn project_box_background<N>(
         layout.border.bottom,
         layout.border.left,
     );
-    for shadow in shadows.iter().filter(|shadow| shadow.inset).rev() {
-        snapshot.push_fragment(PaintFragment::BoxShadow(shadow.clone()));
+    for shadow in shadows.filter(|shadow| shadow.inset).rev() {
+        snapshot.push_fragment(PaintFragment::BoxShadow(shadow));
     }
     if !layout_box.collapsed_table_border_part {
         let border_image =
@@ -1041,7 +1041,6 @@ fn project_outset_box_shadows<N>(
             areas.border_radii,
             paint_space.property_transform(),
         )
-        .into_iter()
         .filter(|shadow| !shadow.inset)
         .rev()
     {
@@ -1071,19 +1070,18 @@ fn project_box_outline<N>(
     if layout_box.inline_flattened || !layout_box.style.is_visible() {
         return;
     }
+    let Some(outline) = layout_box.style.outline() else {
+        return;
+    };
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
     let paint_space = projection.paint_spaces[geometry.coordinate_space.index()]
         .with_outer_transform(snapshot.viewport_to_surface);
-    let radii = layout_box
-        .style
-        .border_radii(geometry.border_box.width, geometry.border_box.height);
-    if let Some(outline) = layout_box.style.outline_fragment(
-        paint_space.pre_transform_rect(geometry.border_box),
-        radii,
+    let rect = geometry.border_box;
+    snapshot.push_fragment(outline.fragment(
+        paint_space.pre_transform_rect(rect),
+        layout_box.style.border_radii(rect.width, rect.height),
         paint_space.property_transform(),
-    ) {
-        snapshot.push_fragment(outline);
-    }
+    ));
 }
 
 fn project_box_contents<N>(

@@ -616,20 +616,29 @@ async fn screenshot_culling_keeps_outset_ink_that_reaches_the_viewport() {
 document.head.innerHTML = `<style>
 html,body{margin:0;padding:0;background:white;height:220px}
 .case{position:absolute;width:20px;height:10px;background:transparent}
-#shadow{left:5px;top:60px;box-shadow:0 -15px 0 0 rgb(255,0,0)}
+#shadow{left:5px;top:60px;border-radius:5px;box-shadow:0 -15px red,0 -15px blue,inset 0 0 0 5px cyan}
 #outline{left:40px;top:57px;outline:5px solid rgb(0,128,0);outline-offset:5px}
 #filtered{left:75px;top:55px;width:10px;background:linear-gradient(blue,blue);filter:blur(8px)}
 #shifted{left:52px;top:82px;width:10px;background:linear-gradient(blue,blue);filter:drop-shadow(0 -45px magenta)}
 #chained{left:28px;top:82px;width:10px;background:blue;filter:drop-shadow(0 -22px red) drop-shadow(0 -23px lime)}
+#inline{left:120px;top:62px;font:16px/22px sans-serif}
+#inline span{border:4px solid transparent;border-image:linear-gradient(red,red) 5 / 6px / 16px}
 #discarded{left:5px;top:170px;background:rgb(255,255,0)}
 </style>`;
-document.body.innerHTML = '<div id=shadow class=case></div><div id=outline class=case></div><div id=filtered class=case></div><div id=shifted class=case></div><div id=chained class=case></div><div id=discarded class=case></div>';
+document.body.innerHTML = `
+<div id=shadow class=case></div>
+<div id=outline class=case></div>
+<div id=filtered class=case></div>
+<div id=shifted class=case></div>
+<div id=chained class=case></div>
+<div id=discarded class=case></div>
+<div id=inline class=case><span>A</span></div>`;
 'installed'
 "#,
         )?;
         let snapshot = page_vm
             .vm_mut()
-            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(100, 50, 1.0))?
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(160, 50, 1.0))?
             .expect("culling fixture must retain a layout root");
 
         assert!(snapshot.fragments.iter().all(|fragment| {
@@ -659,8 +668,13 @@ document.body.innerHTML = '<div id=shadow class=case></div><div id=outline class
             let index = ((y * image.width + x) * 4) as usize;
             <[u8; 4]>::try_from(&image.rgba[index..index + 4]).expect("RGBA pixel")
         };
+        assert_eq!(pixel(5, 45), [255, 255, 255, 255], "rounded shadow corner");
         assert_eq!(pixel(10, 47), [255, 0, 0, 255]);
         assert_eq!(pixel(45, 48), [0, 128, 0, 255]);
+        assert!(
+            (0..50).any(|y| pixel(129, y) == [255, 0, 0, 255]),
+            "only the inline border image extends into the capture"
+        );
         let filtered = pixel(80, 48);
         assert!(
             filtered[2] > filtered[0] && filtered[2] > filtered[1],
