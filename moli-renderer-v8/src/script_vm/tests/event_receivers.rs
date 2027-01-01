@@ -222,3 +222,26 @@ fn progress_event_wrappers_only_define_the_unforgeable_trusted_attribute() {
     "#).expect("ProgressEvent wrapper descriptors");
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn progress_event_initializes_inherited_fields_and_preserves_its_payload_on_reinit() {
+    let mut vm = new_storage_html_test_vm("https://bindings.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const event = new ProgressEvent("first", {
+                bubbles: true, cancelable: true, composed: true,
+                lengthComputable: true, loaded: 1, total: 3
+            });
+            if (!event.bubbles || !event.composed || !event.cancelable || event.isTrusted) return "init";
+            if (event.target !== null || event.currentTarget !== null || event.eventPhase !== 0) return "dispatch";
+            const stamp = event.timeStamp;
+            event.preventDefault();
+            if (!event.defaultPrevented) return "cancel";
+            event.initEvent("next", false, false);
+            if (event.type !== "next" || event.bubbles || event.cancelable || event.defaultPrevented) return "reset";
+            if (event.timeStamp !== stamp || !event.composed || event.isTrusted) return "inherited";
+            return event.lengthComputable && event.loaded === 1 && event.total === 3 ? "ok" : "payload";
+        })()
+    "#).expect("reinitialize a ProgressEvent");
+    assert_eq!(result, "ok");
+}

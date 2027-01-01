@@ -1,5 +1,5 @@
-use super::state::{event_private_value, mark_event_trusted, new_event_state};
-use super::{initialize_event_object, initialize_event_wrapper, new_event_wrapper};
+use super::state::{event_private_value, new_wrapped_event_state};
+use super::{initialize_event_wrapper, new_event_wrapper};
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::throw_type_error;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -46,21 +46,31 @@ pub fn construct_native_progress_event<'s>(
     loaded: f64,
     total: f64,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let state = new_event_state(scope);
-    initialize_event_object(scope, state, event_type, false, false);
-    ProgressEventInitArgs {
+    let event_type = moli_v8_util::v8_string(scope, event_type)?;
+    let init = ProgressEventInitArgs {
         length_computable,
         loaded,
         total,
         ..Default::default()
+    };
+    let state = init.new_state(scope, event_type, true)?;
+    new_event_wrapper(scope, state)
+}
+
+impl ProgressEventInitArgs {
+    fn new_state<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        event_type: v8::Local<'s, v8::String>,
+        trusted: bool,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let state = new_wrapped_event_state(scope, event_type, &self.base, trusted)?;
+        self.initialize_own_snapshot(scope, state)?;
+        web_api_interfaces::ProgressEvent::DESCRIPTOR
+            .initialize(scope, state)
+            .ok()?;
+        Some(state)
     }
-    .initialize_snapshot(scope, state)?;
-    web_api_interfaces::ProgressEvent::DESCRIPTOR
-        .initialize(scope, state)
-        .ok()?;
-    let event = new_event_wrapper(scope, state)?;
-    mark_event_trusted(scope, event);
-    Some(event)
 }
 
 pub fn progress_event_constructor_callback<'s>(
@@ -76,7 +86,6 @@ pub fn progress_event_constructor_callback<'s>(
         return;
     }
     let wrapper = args.this();
-    let obj = new_event_state(scope);
     let Some(parsed) = webidl::parse_args::<ProgressEventConstructorArgs>(scope, &args) else {
         return;
     };
@@ -84,24 +93,9 @@ pub fn progress_event_constructor_callback<'s>(
     else {
         return;
     };
-    super::initialize_event_object_with_type(
-        scope,
-        obj,
-        event_type,
-        parsed.init.base.bubbles,
-        parsed.init.base.cancelable,
-    );
-    super::state::define_event_property(
-        scope,
-        obj,
-        "composed",
-        v8::Boolean::new(scope, parsed.init.base.composed).into(),
-    );
-    parsed
-        .init
-        .initialize_snapshot(scope, obj)
-        .expect("ProgressEvent state");
-    web_api_interfaces::initialize(scope, obj, "ProgressEvent").expect("ProgressEvent brand");
+    let Some(obj) = parsed.init.new_state(scope, event_type, false) else {
+        return;
+    };
     if initialize_event_wrapper(scope, wrapper, obj).is_some() {
         rv.set(wrapper.into());
     }

@@ -382,6 +382,20 @@
   for (const [name, test] of Object.entries(shared)) {
     cases[name + 'Worker'] = {...test, worker: true};
   }
+  // Time initialization separately from reading an existing wrapper.
+  cases.progressCreate = {
+    count: 4096, unit: 'events',
+    run() {
+      let total = 0;
+      for (let i = 0; i < this.count; ++i) {
+        total += new ProgressEvent('progress', {loaded: 7}).loaded;
+      }
+      if (total !== this.count * 7) throw Error('ProgressEvent initialization');
+      return total;
+    },
+  };
+  cases.progressLoaded = stable(
+    () => new ProgressEvent('progress', {loaded: 7}), event => event.loaded);
   // Keep Window-only factories out of the Worker workloads.
   for (const [name, tag, read, expected] of [
     ['InputValue', 'input', v => v.value, ''],
