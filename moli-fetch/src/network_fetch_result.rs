@@ -136,7 +136,9 @@ impl NetworkExchangeObservation {
 /// Ordered transport observations for a fetch, including redirect and auth hops.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct NetworkObservationJournal {
-    exchanges: Vec<NetworkExchangeObservation>,
+    // Snapshots share the retained headers until a later request or
+    // response needs to modify them. None is the only empty representation.
+    exchanges: Option<Arc<Vec<NetworkExchangeObservation>>>,
     last_discarded_exchange: Option<DiscardedNetworkExchange>,
     terminal_response_is_failed_proxy_connect: bool,
 }
@@ -150,8 +152,11 @@ struct DiscardedNetworkExchange {
 impl NetworkObservationJournal {
     pub fn from_exchanges(exchanges: Vec<NetworkExchangeObservation>) -> Self {
         let mut journal = Self::default();
+        if exchanges.is_empty() {
+            return journal;
+        }
         journal.append(Self {
-            exchanges,
+            exchanges: Some(Arc::new(exchanges)),
             last_discarded_exchange: None,
             terminal_response_is_failed_proxy_connect: false,
         });
@@ -160,21 +165,31 @@ impl NetworkObservationJournal {
 
     pub fn from_request_observation(observation: NetworkRequestObservation) -> Self {
         Self {
-            exchanges: vec![NetworkExchangeObservation::new(observation, None)],
+            exchanges: Some(Arc::new(vec![NetworkExchangeObservation::new(
+                observation,
+                None,
+            )])),
             last_discarded_exchange: None,
             terminal_response_is_failed_proxy_connect: false,
         }
     }
 
     pub fn exchanges(&self) -> &[NetworkExchangeObservation] {
-        &self.exchanges
+        self.exchanges.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    fn push(&mut self, exchange: NetworkExchangeObservation) {
+        match &mut self.exchanges {
+            Some(entries) => Arc::make_mut(entries).push(exchange),
+            None => self.exchanges = Some(Arc::new(vec![exchange])),
+        }
     }
 
     pub fn exchanges_for_redirect_hop(
         &self,
         redirect_hop: usize,
     ) -> impl DoubleEndedIterator<Item = &NetworkExchangeObservation> + '_ {
-        self.exchanges
+        self.exchanges()
             .iter()
             .filter(move |exchange| exchange.redirect_hop == redirect_hop)
     }
@@ -211,24 +226,24 @@ impl NetworkObservationJournal {
     }
 
     pub fn final_request_observation(&self) -> Option<&NetworkRequestObservation> {
-        self.exchanges
+        self.exchanges()
             .last()
             .map(NetworkExchangeObservation::request)
     }
 
     pub fn final_response_observation(&self) -> Option<&NetworkResponseObservation> {
-        self.exchanges
+        self.exchanges()
             .last()
             .and_then(NetworkExchangeObservation::response)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.exchanges.is_empty()
+        self.exchanges.is_none()
     }
 
     pub fn truncated(&self) -> bool {
         self.last_discarded_exchange.is_some()
-            || self.exchanges.iter().any(|exchange| {
+            || self.exchanges().iter().any(|exchange| {
                 exchange.request.truncated
                     || exchange
                         .response
@@ -242,23 +257,35 @@ impl NetworkObservationJournal {
     }
 
     pub fn append(&mut self, mut other: Self) {
-        let remaining = MAX_OBSERVED_EXCHANGES.saturating_sub(self.exchanges.len());
-        if other.exchanges.len() > remaining {
-            if other.last_discarded_exchange.is_none() {
-                let last = other.exchanges.last().expect("discarded exchange");
-                other.last_discarded_exchange = Some(DiscardedNetworkExchange {
-                    redirect_hop: last.redirect_hop,
-                    response_observed: last.response().is_some(),
-                });
-            }
-            other.exchanges.truncate(remaining);
+        let remaining = MAX_OBSERVED_EXCHANGES.saturating_sub(self.exchanges().len());
+        if other.exchanges().len() > remaining && other.last_discarded_exchange.is_none() {
+            let last = other.exchanges().last().expect("discarded exchange");
+            other.last_discarded_exchange = Some(DiscardedNetworkExchange {
+                redirect_hop: last.redirect_hop,
+                response_observed: last.response().is_some(),
+            });
         }
         self.last_discarded_exchange = other
             .last_discarded_exchange
             .or(self.last_discarded_exchange);
         self.terminal_response_is_failed_proxy_connect =
             other.terminal_response_is_failed_proxy_connect;
-        self.exchanges.extend(other.exchanges);
+        if remaining == 0 {
+            return;
+        }
+        let Some(incoming) = other.exchanges else {
+            return;
+        };
+        if self.exchanges.is_none() && incoming.len() <= remaining {
+            self.exchanges = Some(incoming);
+            return;
+        }
+        let entries = self.exchanges.get_or_insert_with(Arc::default);
+        let entries = Arc::make_mut(entries);
+        match Arc::try_unwrap(incoming) {
+            Ok(owned) => entries.extend(owned.into_iter().take(remaining)),
+            Err(shared) => entries.extend(shared.iter().take(remaining).cloned()),
+        }
     }
 }
 
@@ -293,7 +320,7 @@ impl fmt::Debug for NetworkObservationRecorder {
         let state = self.state.lock();
         formatter
             .debug_struct("NetworkObservationRecorder")
-            .field("exchange_count", &state.journal.exchanges.len())
+            .field("exchange_count", &state.journal.exchanges().len())
             .field("truncated", &state.journal.truncated())
             .finish()
     }
@@ -320,7 +347,7 @@ impl NetworkObservationRecorder {
         let mut state = self.state.lock();
         state.pending_response = None;
         let hop = state.current_redirect_hop;
-        if state.journal.exchanges.len() == MAX_OBSERVED_EXCHANGES {
+        if state.journal.exchanges().len() == MAX_OBSERVED_EXCHANGES {
             state.journal.last_discarded_exchange = Some(DiscardedNetworkExchange {
                 redirect_hop: hop,
                 response_observed: false,
@@ -345,7 +372,6 @@ impl NetworkObservationRecorder {
         };
         state
             .journal
-            .exchanges
             .push(NetworkExchangeObservation::new(request, None).with_redirect_hop(hop));
         drop(state);
         if let Some((observer, redirects, info)) = notification {
@@ -383,12 +409,11 @@ impl NetworkObservationRecorder {
                 exchange.response_observed = true;
                 return;
             }
-            if let Some(exchange) = state
-                .journal
-                .exchanges
-                .iter_mut()
-                .rev()
-                .find(|exchange| exchange.response.is_none())
+            if let Some(entries) = state.journal.exchanges.as_mut()
+                && let Some(exchange) = Arc::make_mut(entries)
+                    .iter_mut()
+                    .rev()
+                    .find(|exchange| exchange.response.is_none())
             {
                 exchange.response = Some(response.finish(connection.cloned()));
             }
@@ -842,6 +867,67 @@ mod tests {
         );
         assert!(report.contains("has_request_body: true"), "{report}");
         assert!(report.contains("request_header_count: 1"), "{report}");
+    }
+
+    #[test]
+    fn snapshots_keep_their_own_response_and_hop_boundaries() {
+        let recorder = NetworkObservationRecorder::default();
+        recorder.record_request_header_block(b"GET /a HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        let before_response = recorder.snapshot();
+        recorder.record_response_header_line(b"HTTP/1.1 302 Found\r\n", None);
+        recorder.record_response_header_line(b"Location: /b\r\n", None);
+        recorder.record_response_header_line(b"\r\n", None);
+        let after_response = recorder.snapshot();
+        recorder.record_request_header_block(b"GET /b HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        let next_request = recorder.snapshot();
+
+        assert_eq!(before_response.exchanges().len(), 1);
+        assert!(before_response.final_response_observation().is_none());
+        assert_eq!(after_response.exchanges().len(), 1);
+        assert_eq!(
+            after_response
+                .final_response_observation()
+                .unwrap()
+                .status(),
+            302
+        );
+        assert_eq!(next_request.exchanges().len(), 2);
+        assert!(next_request.final_response_observation().is_none());
+        assert_eq!(&next_request.exchanges()[..1], after_response.exchanges());
+        assert_eq!(
+            before_response.final_request_observation(),
+            after_response.final_request_observation()
+        );
+    }
+
+    #[test]
+    fn appending_snapshot_keeps_prior_hops_and_bounds_new_entries() {
+        let recorder = NetworkObservationRecorder::default();
+        recorder.record_request_header_block(b"GET /one HTTP/1.1\r\nHost: test\r\n\r\n");
+        let one = recorder.snapshot();
+        let mut journal = NetworkObservationJournal::default();
+        journal.append(one.clone());
+        assert_eq!(journal, one);
+        assert!(std::ptr::eq(journal.exchanges(), one.exchanges()));
+
+        let mut full = NetworkObservationJournal::from_exchanges(vec![
+            one.exchanges()[0].clone();
+            MAX_OBSERVED_EXCHANGES
+        ]);
+        let saved = full.clone();
+        journal.append(full.clone());
+        assert!(journal.truncated());
+        assert_eq!(journal.exchanges().len(), MAX_OBSERVED_EXCHANGES);
+        assert_eq!(one.exchanges().len(), 1);
+        assert_eq!(saved, full);
+        full.append(one);
+        assert!(full.truncated());
+        assert!(!saved.truncated());
+        assert_eq!(full.exchanges(), saved.exchanges());
+        assert_eq!(
+            NetworkObservationJournal::default(),
+            NetworkObservationJournal::from_exchanges(Vec::new())
+        );
     }
 
     #[test]
