@@ -1047,3 +1047,27 @@ fn button_step_commands_recheck_the_number_input_after_dispatch() {
         .unwrap();
     assert_eq!(result, "5");
 }
+
+#[test]
+fn canceled_command_click_never_dispatches_a_command() {
+    let mut vm = new_parsed_test_vm(
+        "https://html.test/",
+        r#"<!doctype html><body><button command="--save" commandfor="receiver"></button><section id="receiver"></section>"#,
+    );
+    let result = vm.eval(
+        r#"
+(() => {
+  const button = document.querySelector('button');
+  const target = document.querySelector('section');
+  const events = [];
+  target.addEventListener('command', e => events.push([e.command, e.source === button, e.cancelable].join(':')));
+  button.addEventListener('click', e => e.preventDefault(), {once: true});
+  button.click();
+  if (events.length) return 'canceled click dispatched a command';
+  button.click();
+  return events.join(',');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "--save:true:true");
+}
