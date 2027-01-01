@@ -1064,7 +1064,7 @@ fn transition_focus(
     }
     let Some(target) = next.and(destination.target).filter(|&target| {
         runtime.dom_host().owner_document_handle(target.anchor()) == destination_document
-            && (previous.is_none() || can_focus_target(runtime, target))
+            && runtime.dom_host().is_connected(target.anchor())
     }) else {
         runtime.clear_element_focus(None);
         if destination.target.is_none() && source_window != destination.window {
@@ -1074,6 +1074,17 @@ fn transition_focus(
         return false;
     };
     let next = target.anchor();
+    // During blur neither element matches :focus. A rule such as
+    // .menu:has(:focus) can temporarily hide an already selected Tab stop.
+    // Only retry within the same document, without changing Window focus.
+    let recheck_with_focus = previous.is_some() && !can_focus_target(runtime, target);
+    if recheck_with_focus
+        && (previous_document != destination_document
+            || !runtime.is_focused_window(destination.window))
+    {
+        runtime.clear_element_focus(None);
+        return false;
+    }
     let window_callbacks = PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.active_element_handle().is_some() {
@@ -1088,6 +1099,12 @@ fn transition_focus(
         return false;
     }
     runtime.set_focus_target(target, destination.focus_visible);
+    // Recheck with the destination's selector state before publishing events
+    // or changing selection. A blur listener may really have hidden the target.
+    if recheck_with_focus && !can_focus_target(runtime, target) {
+        runtime.clear_element_focus(None);
+        return false;
+    }
     runtime.set_focused_viewport_document(None);
     runtime.mark_focus_changed(None, Some(next));
     if selection == SelectionBehaviorOnFocus::Restore {
