@@ -1555,6 +1555,98 @@ fn mouse_hover_follows_the_slot_of_a_text_hit() {
 }
 
 #[test]
+fn pointer_states_follow_top_layer_changes_without_pointer_motion() {
+    let mut vm = new_parsed_test_vm(
+        "https://pointer-top-layer.test/",
+        r#"<!doctype html>
+        <style>
+          #outer { --state: normal }
+          #outer:hover:active { --state: pressed }
+        </style>
+        <div id="outer"><dialog id="dialog"><div id="host">
+          <button id="target">button</button>
+        </div></dialog></div>"#,
+    );
+    vm.eval(
+        r#"
+        const outer = document.getElementById('outer');
+        const dialog = document.getElementById('dialog');
+        const root = document.getElementById('host').attachShadow({mode: 'open'});
+        root.innerHTML = '<div popover="manual"><slot></slot></div>';
+        const popover = root.querySelector('div');
+        const path = [root.querySelector('slot'), popover, root.host, dialog, outer];
+        const sample = () => [
+          path.filter(node => node.matches(':hover')).length,
+          path.filter(node => node.matches(':active')).length,
+          getComputedStyle(outer).getPropertyValue('--state').trim(),
+        ].join('|');
+        dialog.showModal();
+        popover.showPopover();
+        "#,
+    )
+    .unwrap();
+    let target = vm.document_runtime.get_element_by_id("target").unwrap();
+    {
+        let mut host = vm._context_host.borrow_mut();
+        host.set_hovered_element_for_input(Some(target));
+        host.set_pointer_active_element_for_input(Some(target));
+    }
+    assert_eq!(vm.eval("sample()").unwrap(), "2|2|normal");
+    assert_eq!(
+        vm.eval("popover.hidePopover(); sample()").unwrap(),
+        "4|4|normal"
+    );
+    assert_eq!(vm.eval("dialog.close(); sample()").unwrap(), "5|5|pressed");
+    assert_eq!(vm.eval("dialog.show(); sample()").unwrap(), "5|5|pressed");
+    assert_eq!(
+        vm.eval("popover.showPopover(); sample()").unwrap(),
+        "2|2|normal"
+    );
+    vm._context_host
+        .borrow_mut()
+        .set_pointer_active_element_for_input(None);
+    assert_eq!(
+        vm.eval("popover.removeAttribute('popover'); sample()")
+            .unwrap(),
+        "5|0|normal"
+    );
+}
+
+#[test]
+fn top_layer_changes_keep_hover_separate_from_the_pressed_target() {
+    let mut vm = new_parsed_test_vm(
+        "https://pointer-top-layer.test/",
+        r#"<!doctype html>
+        <div id="panel" popover="manual"><button id="held">hold</button></div>
+        <button id="other">other</button>"#,
+    );
+    vm.eval("document.getElementById('panel').showPopover()")
+        .unwrap();
+    let held = vm.document_runtime.get_element_by_id("held").unwrap();
+    let other = vm.document_runtime.get_element_by_id("other").unwrap();
+    {
+        let mut host = vm._context_host.borrow_mut();
+        host.set_pointer_active_element_for_input(Some(held));
+        host.set_hovered_element_for_input(Some(other));
+    }
+    assert_eq!(
+        vm.eval(
+            r#"
+          const states = () => ['held', 'panel', 'other'].map(id => {
+            const node = document.getElementById(id);
+            return node.matches(':active') ? 'active' : node.matches(':hover') ? 'hover' : '-';
+          }).join('|') + '|' + document.body.matches(':active');
+          const before = states();
+          document.getElementById('panel').hidePopover();
+          before + ',' + states()
+        "#
+        )
+        .unwrap(),
+        "active|active|hover|false,active|active|hover|true"
+    );
+}
+
+#[test]
 fn mouse_hover_persists_stylo_state_and_reflows_dropdown_on_fresh_paint() {
     let mut vm = new_rendered_test_vm(
         "https://hover-dropdown.test/",

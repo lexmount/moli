@@ -243,6 +243,8 @@ fn set_dialog_modal_state(runtime_ptr: *mut PageScriptHost, handle: DomHandle, m
         .set_dialog_modal_effects(handle, modal);
     if effects.did_change() {
         runtime.note_focus_state_changes(effects.style().focus_state_changes());
+        #[cfg(feature = "devtools")]
+        runtime.refresh_top_layer_pointer_states(handle);
         runtime.note_element_state_style_activity_with_old_state(
             handle,
             StyloElementState::MODAL,

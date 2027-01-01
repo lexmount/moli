@@ -602,6 +602,8 @@ fn update_popover_visibility(
         return false;
     }
     runtime.note_focus_state_changes(effects.style().focus_state_changes());
+    #[cfg(feature = "devtools")]
+    runtime.refresh_top_layer_pointer_states(handle);
     runtime.note_popover_open_change(handle, old_style_state);
     if let Some((item, old_state)) = invoker {
         runtime.note_element_state_style_activity_with_old_state(

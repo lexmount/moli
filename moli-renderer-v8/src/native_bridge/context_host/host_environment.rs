@@ -43,38 +43,25 @@ fn push_unique_handle(handles: &mut Vec<DomHandle>, handle: DomHandle) {
 
 #[cfg(feature = "devtools")]
 fn pointer_chain_for_input_hit(runtime: &PageScriptHost, hit: Option<DomHandle>) -> Vec<DomHandle> {
+    let dom = runtime.dom_host();
     let mut chain = Vec::new();
     let mut visited = HashSet::new();
     let mut current = hit;
-    while let Some(handle) = current {
-        if !visited.insert(handle) {
+    while let Some(target) = current {
+        if !visited.insert(target) || !dom.is_connected(target) {
             break;
         }
-        let Some(node) = runtime.dom_host().node(handle) else {
-            break;
-        };
-        if node.is_element() {
+        // Like :focus-within, pointer states stop at the innermost top
+        // layer in each document. The embedding frame is a separate hit.
+        for handle in dom.focus_within_ancestors(Some(target)) {
             push_unique_handle(&mut chain, handle);
             if let Some(control) = label_control_handle(runtime, handle) {
                 push_unique_handle(&mut chain, control);
             }
         }
-        if let Some(slot) = runtime.dom_host().assigned_slot_for_node(handle) {
-            current = Some(slot);
-            continue;
-        }
-        if let Some(parent) = runtime.dom_host().parent_node(handle) {
-            current = if runtime.dom_host().is_shadow_root(parent) {
-                runtime.dom_host().shadow_root_host(parent)
-            } else {
-                Some(parent)
-            };
-            continue;
-        }
-        current = node
-            .is_document()
-            .then(|| runtime.child_browsing_context_host_for_document_handle(handle))
-            .flatten();
+        current = dom
+            .owner_document_handle(target)
+            .and_then(|document| runtime.child_browsing_context_host_for_document_handle(document));
     }
     chain
 }
@@ -2631,6 +2618,22 @@ impl PageScriptHost {
             .is_some()
         {
             self.request_realtime_rendering_opportunity();
+        }
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn refresh_top_layer_pointer_states(&mut self, element: DomHandle) {
+        // The target is first in each chain. Rebuild from the original
+        // press and the current hover independently, without a new hit test.
+        let dom = self.dom_host();
+        if dom.element_matches_hover(element) {
+            let hit = dom.hovered_element_handles().first().copied();
+            self.set_hovered_element_for_input(hit);
+        }
+        let dom = self.dom_host();
+        if dom.element_matches_active(element) {
+            let hit = dom.pointer_active_element_handles().first().copied();
+            self.set_pointer_active_element_for_input(hit);
         }
     }
 
