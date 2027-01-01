@@ -4330,6 +4330,71 @@ fn removing_iframe_discards_retained_window_relations_synchronously() {
 }
 
 #[test]
+fn discarded_child_window_names_stay_empty_after_reattachment() {
+    let mut vm = new_storage_html_test_vm("https://iframe-name.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const frame = document.createElement("iframe");
+  frame.name = "initial";
+  document.body.append(frame);
+  const old = frame.contentWindow;
+  const name = Object.getOwnPropertyDescriptor(window, "name");
+  const before = old.name;
+  old.name = "live";
+  const nested = old.document.body.appendChild(old.document.createElement("iframe"));
+  const inner = nested.contentWindow;
+  inner.name = "inner";
+  const live = old.name;
+  frame.remove();
+  const detached = [old.name, inner.name, frame.name];
+  name.set.call(old, "ignored");
+  document.body.append(frame);
+  const current = frame.contentWindow;
+  current.name = "fresh";
+  old.name = "stale";
+  return JSON.stringify({
+    before, live, detached, after: [name.get.call(old), current.name, frame.name],
+    sameTarget: window.open("", "fresh") === current
+  });
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"{"before":"initial","live":"live","detached":["","","initial"],"after":["","fresh","initial"],"sameTarget":true}"#
+    );
+}
+
+#[test]
+fn window_name_checks_the_child_after_string_conversion() {
+    let mut vm = new_storage_html_test_vm("https://iframe-name-conversion.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const old = frame.contentWindow;
+  let conversions = 0;
+  old.name = {toString() {
+    conversions++;
+    frame.remove();
+    document.body.append(frame);
+    frame.contentWindow.name = "replacement";
+    return "late";
+  }};
+  old.name = {toString() { conversions++; return "ignored"; }};
+  return JSON.stringify([conversions, old.name, window.open("", "replacement") === frame.contentWindow]);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"[2,"",true]"#);
+}
+
+#[test]
 fn moving_iframe_into_own_child_document_discards_retained_window_relations() {
     let mut vm = new_storage_test_vm("https://iframe-own-child-document.test/");
 

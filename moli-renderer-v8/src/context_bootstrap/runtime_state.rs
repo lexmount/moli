@@ -13,14 +13,15 @@ use super::{
     trusted_types::install_trusted_types_runtime_state,
     web_storage::{window_local_storage_getter, window_session_storage_getter},
     window_accessors::{
-        WINDOW_DOCUMENT_SLOT, window_document_getter_template, window_length_getter,
+        WINDOW_DOCUMENT_SLOT, child_window_is_discarded, window_child_context_handle,
+        window_document_getter_template, window_host_ptr, window_length_getter,
     },
     window_runtime::build_legacy_storage_info_object,
     window_template::install_window_named_properties_object,
 };
 use crate::web_api_interfaces;
 use crate::{
-    document_runtime::{DocumentRuntime, DomHandle},
+    document_runtime::DocumentRuntime,
     native_bridge::{
         self, PageScriptHost,
         document::{
@@ -856,9 +857,12 @@ fn window_name_runtime_getter<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let receiver = args.this();
-    if child_context_handle_from_owner(scope, receiver).is_none()
-        && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
-    {
+    if let Some(handle) = window_child_context_handle(scope, receiver) {
+        if child_window_is_discarded(scope, receiver, handle) {
+            rv.set(v8::String::empty(scope).into());
+            return;
+        }
+    } else if let Some(host_ptr) = window_host_ptr(scope, receiver) {
         let host = unsafe { &*host_ptr };
         let name = host.browsing_context_name().get();
         rv.set(v8::String::new(scope, &name).unwrap().into());
@@ -875,25 +879,27 @@ fn window_name_runtime_setter<'s>(
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let receiver = args.this();
-    let next = args
-        .get(0)
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
+    let Some(next) = args.get(0).to_string(scope) else {
+        return;
+    };
+    // String conversion can remove the frame or give it a new Window.
+    let child = window_child_context_handle(scope, receiver);
+    if child.is_some_and(|handle| child_window_is_discarded(scope, receiver, handle)) {
+        return;
+    }
+    if let Some(host_ptr) = window_host_ptr(scope, receiver) {
+        let next_string = next.to_rust_string_lossy(scope);
         let host = unsafe { &mut *host_ptr };
-        if let Some(handle) = child_context_handle_from_owner(scope, receiver) {
-            host.set_child_browsing_context_name(handle, next.clone());
+        if let Some(handle) = child {
+            host.set_child_browsing_context_name(handle, next_string);
         } else {
             if host.browsing_context_is_closed() {
                 return;
             }
-            host.browsing_context_name().set(next.clone());
+            host.browsing_context_name().set(next_string);
         }
     }
-    if let Some(value) = v8_string(scope, &next) {
-        set_private_value(scope, receiver, WINDOW_NAME_SLOT, value.into());
-    }
+    set_private_value(scope, receiver, WINDOW_NAME_SLOT, next.into());
 }
 
 fn window_status_runtime_getter<'s>(
@@ -1168,33 +1174,6 @@ const WINDOW_SURFACE_REPLACEABLE_NAMES: &[&str] = &[
     "screenX",
     "screenY",
 ];
-
-fn child_context_handle_from_owner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
-) -> Option<DomHandle> {
-    private_child_context_handle_from_object(scope, owner)
-}
-
-fn private_child_context_handle_from_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<DomHandle> {
-    let value = get_private_value(scope, object, CHILD_BROWSING_CONTEXT_HANDLE_SLOT)?;
-    dom_handle_from_value(scope, value)
-}
-
-fn dom_handle_from_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-) -> Option<DomHandle> {
-    let n = value.number_value(scope)?;
-    if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
-        Some(DomHandle::new(n as usize))
-    } else {
-        None
-    }
-}
 
 fn define_legacy_unforgeable_document_property<'s>(
     scope: &mut v8::PinScope<'s, '_>,

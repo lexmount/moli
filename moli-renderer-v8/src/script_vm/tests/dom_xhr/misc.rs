@@ -512,6 +512,7 @@ fn cross_realm_window_members_apply_global_interface_receiver_semantics() {
   const extractedDispatch = other.dispatchEvent;
   const dispatchResult = extractedDispatch(dispatchedEvent);
   const focusedChild = document.activeElement === frame;
+  const attachedName = other.name;
   frame.remove();
   let detachedCleanup = true;
   try {
@@ -527,7 +528,8 @@ fn cross_realm_window_members_apply_global_interface_receiver_semantics() {
     nullGetters,
     nullSetters,
     other.self === newSelf,
-    other.name === "newName",
+    attachedName === "newName",
+    other.name === "" && nameGetter.call(null) === "",
     statusDescriptor.get.call(null) === "ready",
     focusedChild,
     dispatchResult,
@@ -541,7 +543,7 @@ fn cross_realm_window_members_apply_global_interface_receiver_semantics() {
 
     assert_eq!(
         result,
-        std::iter::repeat_n("true", 12)
+        std::iter::repeat_n("true", 13)
             .collect::<Vec<_>>()
             .join("|")
     );
