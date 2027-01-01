@@ -73,11 +73,21 @@ impl DecodedDocument {
         let mut decoder =
             new_document_response_decoder(mime, content_type, final_url, inherited_encoding);
         let source = decode_document_source(&mut decoder, bytes);
+        if content_type.is_some_and(is_xml_document_mime) {
+            return Self::from_streamed_xml(source, &decoder);
+        }
         Self {
             source,
             encoding: decoder.document_encoding_name(),
-            xml_decode_error: decoder.had_errors()
-                && content_type.is_some_and(is_xml_document_mime),
+            xml_decode_error: false,
+        }
+    }
+
+    pub(crate) fn from_streamed_xml(source: String, decoder: &DocumentStreamingDecoder) -> Self {
+        Self {
+            source,
+            encoding: decoder.document_encoding_name(),
+            xml_decode_error: decoder.had_errors(),
         }
     }
 

@@ -624,6 +624,118 @@ async fn ending_fetch_session_resumes_child_navigation_through_remaining_handler
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn child_frame_can_navigate_again_after_a_failed_attachment() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = Router::new()
+        .route(
+            "/page",
+            get(|| async { axum::response::Html("<iframe></iframe>") }),
+        )
+        .route("/normal", get(|| async { axum::response::Html("normal") }))
+        .route(
+            "/normal-again",
+            get(|| async { axum::response::Html("normal-again") }),
+        )
+        .route(
+            "/bad",
+            get(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    [("content-disposition", "attachment; filename=report.html")],
+                    axum::response::Html("failed attachment"),
+                )
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut ctx = TestContext::new();
+    with_loaded_http_document(&mut ctx, &format!("http://{addr}/page"), "SID-1", "TID-1").await;
+    let frame_id = child_frame_id_for_single_iframe_async(&mut ctx, 37_600).await;
+    enable_runtime_async(&mut ctx, "SID-1", 37_601).await;
+    let mut loaders = std::collections::HashSet::new();
+    for (path, expected_body) in [
+        ("normal", Some("normal")),
+        ("bad#target", None),
+        ("normal-again", Some("normal-again")),
+    ] {
+        ctx.sent.clear();
+        let url = format!("http://{addr}/{path}");
+        evaluate_script(
+            &mut ctx,
+            37_602,
+            &format!("document.querySelector('iframe').src = '{url}'"),
+        )
+        .await;
+        let child_commit = |event: &Value| {
+            event["method"] == "Page.frameNavigated" && event["params"]["frame"]["id"] == frame_id
+        };
+        wait_until_message(&mut ctx, "SID-1", "child commit", child_commit).await;
+        wait_until_frame_stopped_loading(&mut ctx, &frame_id).await;
+        let commit =
+            ctx.take_first_matching("child commit", child_commit)["params"]["frame"].clone();
+        let loader = commit["loaderId"].as_str().unwrap();
+        assert!(loaders.insert(loader.to_owned()));
+        let terminals = terminal_events(&ctx, loader);
+        assert_eq!(terminals.len(), 1, "{path}");
+        if expected_body.is_none() {
+            assert_eq!(terminals[0]["method"], "Network.loadingFailed");
+            assert_eq!(
+                terminals[0]["params"]["errorText"],
+                "net::ERR_INVALID_RESPONSE"
+            );
+            assert_eq!(terminals[0]["params"]["canceled"], false);
+            assert_eq!(commit["url"], NETWORK_ERROR_PAGE_URL);
+            assert_eq!(commit["unreachableUrl"], url);
+            assert_eq!(commit["securityOrigin"], "://");
+            assert_eq!(commit["secureContextType"], "InsecureScheme");
+            assert_eq!(commit["mimeType"], "text/html");
+            assert!(ctx.sent.iter().any(|event| {
+                event["method"] == "Network.responseReceived"
+                    && event["params"]["requestId"] == loader
+                    && event["params"]["response"]["status"] == 404
+            }));
+        } else {
+            assert_eq!(terminals[0]["method"], "Network.loadingFinished");
+            assert_eq!(commit["url"], url);
+            assert!(commit.get("unreachableUrl").is_none());
+        }
+        assert!(!ctx.sent.iter().any(|event| matches!(
+            event["method"].as_str(),
+            Some("Page.downloadWillBegin" | "Browser.downloadWillBegin" | "Page.frameDetached")
+        )));
+        ctx.process_async(json!({"id":37_603,"method":"Page.getFrameTree"}))
+            .await;
+        let tree = take_response_by_id(&mut ctx, 37_603);
+        let child = &tree["result"]["frameTree"]["childFrames"][0]["frame"];
+        for field in [
+            "id",
+            "loaderId",
+            "url",
+            "unreachableUrl",
+            "securityOrigin",
+            "mimeType",
+        ] {
+            assert_eq!(child[field], commit[field], "{path} {field}");
+        }
+        ctx.process_async(json!({
+            "id":37_604,"method":"Runtime.evaluate","sessionId":"SID-1",
+            "params":{
+                "expression":"(() => { const doc = document.querySelector('iframe').contentDocument; return [doc === null, doc?.body.textContent ?? null]; })()",
+                "returnByValue": true
+            }
+        })).await;
+        let result = take_response_by_id(&mut ctx, 37_604);
+        assert_eq!(
+            result["result"]["result"]["value"],
+            json!([expected_body.is_none(), expected_body]),
+            "{path} {result}"
+        );
+        assert!(result["result"].get("exceptionDetails").is_none());
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn child_frame_document_noncommitting_response_finishes_network_once() {
     for (status, mime, attachment, download) in [
         (204, "text/html", false, false),
@@ -706,6 +818,20 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
         let terminal = terminal_events(&ctx, &network_id)[0];
         if status >= 400 {
             assert_eq!(terminal["params"]["errorText"], "net::ERR_INVALID_RESPONSE");
+            wait_until_message(
+                &mut ctx,
+                "SID-1",
+                "intercepted child error document",
+                |message| {
+                    let frame = &message["params"]["frame"];
+                    message["method"] == "Page.frameNavigated"
+                        && frame["id"] == frame_id
+                        && frame["loaderId"] == network_id
+                        && frame["url"] == NETWORK_ERROR_PAGE_URL
+                        && frame["unreachableUrl"] == format!("http://{addr}/child")
+                },
+            )
+            .await;
             assert_eq!(terminal_events(&ctx, &network_id).len(), 1);
             assert!(
                 !ctx.sent

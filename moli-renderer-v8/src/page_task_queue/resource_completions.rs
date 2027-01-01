@@ -1206,6 +1206,7 @@ mod tests {
             Ok(ChildDocumentLoadOutcome::Loaded(Box::new(
                 LoadedChildDocument {
                     final_url: Url::parse("https://example.test/child").unwrap(),
+                    unreachable_url: None,
                     policy_container: crate::document_runtime::DocumentPolicyContainer::default(),
                     content_type: Some("text/html".to_owned()),
                     document: crate::document_response_decoder::DecodedDocument::from_utf8(

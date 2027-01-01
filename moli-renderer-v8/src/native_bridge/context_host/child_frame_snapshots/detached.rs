@@ -312,6 +312,7 @@ impl PageScriptHost {
             name,
             owner_element_id,
             url: url.as_str().to_owned(),
+            unreachable_url: None,
             content_type,
             storage_key,
             security_origin_inherited,

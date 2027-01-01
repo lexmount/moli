@@ -720,6 +720,7 @@ pub(crate) use runtime_load::{
     InitialDocumentPageInstallResult, InitialDocumentPageOwner, PendingInitialDocumentPageBuild,
     PreparedCapturedNavigationResponse, PreparedNavigationLoadError,
     PreparedStreamingNavigationResponse, ResponseCommitReady, StablePageNavigationCommitTarget,
+    main_document_body_error_text,
 };
 use scheduler_hooks::CdpSchedulerHooks;
 use scheduler_state::CdpConnectionSchedulerState;

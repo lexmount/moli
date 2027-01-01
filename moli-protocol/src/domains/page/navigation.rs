@@ -565,10 +565,17 @@ impl BackgroundMainDocumentBodyCompletion {
                     ?error,
                     "background main document body capture failed after lifecycle commit"
                 );
+                // The Document already owns the frame. Only terminate its network request.
+                let error_text = crate::conn::main_document_body_error_text(&error);
+                let mut progress =
+                    network::failed_navigation_progress_gate(conn, &self.state, error_text);
+                network::MainDocumentProgressBackgroundEventBarrier::drain_until_body_finished_visible(
+                    &mut events, &mut progress,
+                );
                 network::record_failed_main_document_response_body(
                     conn,
                     &self.state,
-                    format!("{error:#}"),
+                    error_text.to_owned(),
                 );
             }
         }
@@ -2100,13 +2107,14 @@ pub(crate) fn emit_prepared_child_frame_activity(
         {
             continue;
         }
+        let navigation_url = commit.unreachable_url.as_deref().unwrap_or(&commit.url);
         let frame = frame_record_for_event(
             conn,
             &owner,
             &commit.frame_id,
             commit.parent_frame_id.as_deref(),
             &commit.loader_id,
-            &commit.url,
+            navigation_url,
         );
         let navigation_start_initiator =
             if browser_initiated_frame_id == Some(commit.frame_id.as_str()) {
@@ -2127,7 +2135,7 @@ pub(crate) fn emit_prepared_child_frame_activity(
                 event_session_id.as_deref(),
                 &commit.frame_id,
                 &commit.loader_id,
-                &commit.url,
+                navigation_url,
                 navigation_start_initiator,
             );
         }
@@ -2197,6 +2205,7 @@ pub(crate) fn emit_prepared_child_frame_activity(
                 &commit.loader_id,
                 &commit.url,
                 &commit.content_type,
+                commit.unreachable_url.as_deref(),
                 &security_origin,
                 &secure_context_type,
             );

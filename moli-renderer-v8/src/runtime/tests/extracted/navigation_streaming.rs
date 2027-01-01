@@ -101,6 +101,141 @@ async fn external_raw_xml_document_decodes_response_bytes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn streaming_xml_commits_before_eof_and_validates_decoding_before_running_scripts() {
+    let runtime = JsRuntime::initialize();
+    let (output_tx, mut output_rx) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(output_tx);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for (mime, first, last, probe, expected) in [
+        (
+            "image/svg+xml",
+            b"<svg xmlns='http://www.w3.org/2000/svg'><text id='label'>caf\xc3".as_slice(),
+            b"\xa9</text></svg>".as_slice(),
+            "document.documentElement.localName + ':' + document.getElementById('label').textContent",
+            "svg:café",
+        ),
+        (
+            "application/xhtml+xml",
+            b"<html xmlns='http://www.w3.org/1999/xhtml'><script>globalThis.invalidXmlRan = true</script>".as_slice(),
+            b"<body>\xff</body></html>".as_slice(),
+            "typeof globalThis.invalidXmlRan + ':' + document.getElementsByTagNameNS('http://www.w3.org/1999/xhtml', 'parsererror').length",
+            "undefined:1",
+        ),
+    ] {
+        let (completed, completion) = oneshot::channel();
+        let (chunks, body) = ExternalRawDocumentBodyStream::channel(completion);
+        chunks.send(first.to_vec()).await.unwrap();
+        let prepared = prepare_test_external_raw_document_with_content_type_and_reply_boundary(
+            &runtime,
+            &loader,
+            url::Url::parse("https://example.test/stream.xml").unwrap(),
+            mime,
+            body,
+            RendererReplyBoundary::DocumentCommit,
+        )
+        .await;
+        let permit = prepared.issue_commit_permit();
+        let (mut page, _, _, artifacts, _) =
+            tokio::time::timeout(Duration::from_secs(5), prepared.commit(permit))
+                .await
+                .expect("XML must commit while the body remains open")
+                .unwrap();
+        assert!(artifacts.lifecycle_snapshot.load.is_none());
+        page.take_committed_document_post_response_continuation()
+            .expect("XML must retain parser work at DocumentCommit")
+            .release();
+        chunks.send(last.to_vec()).await.unwrap();
+        drop(chunks);
+        completed.send(Ok(())).unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            recv_page_lifecycle_until(&mut output_rx, &page, RendererDocumentLifecycleMilestone::Load),
+        )
+        .await
+        .expect("the committed XML document should finish parsing after EOF");
+        let (reply, _) = page
+            .run_async_command(RendererPageCommand::EvaluateExpression {
+                expression: probe.into(),
+                await_promise: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(renderer_json_value(reply), Some(serde_json::json!(expected)), "{mime}");
+        page.close_async().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn location_assign_xml_transport_failure_keeps_page_usable_for_navigation() {
+    let runtime = JsRuntime::initialize();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let initial_url = url::Url::parse(&format!(
+        "http://{}/initial",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    for (mime, prefix) in [
+        ("application/xml", "<root><child/>"),
+        (
+            "image/svg+xml",
+            "<svg xmlns='http://www.w3.org/2000/svg'><g/>",
+        ),
+    ] {
+        let mut page = create_test_html_page(
+            &runtime,
+            &loader,
+            initial_url.clone(),
+            "<!doctype html><body>source</body>",
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let navigation = page
+                .enqueue_protocol_command(
+                    RendererPageCommand::EvaluateExpressionAndFollowPendingNavigation {
+                        expression: "location.assign('/partial'); 'navigating'".into(),
+                        await_promise: false,
+                    },
+                )
+                .unwrap();
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_owner_wake_http_request_head(&mut stream).await;
+            assert!(request.starts_with("GET /partial "));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{prefix}",
+                prefix.len() + 100,
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+            assert!(navigation.wait().await.is_err(), "the body was truncated");
+            assert_eq!(runtime.renderer_owner_handle().len(), 1);
+
+            let (reply, _) = page
+                .run_async_command(RendererPageCommand::EvaluateExpression {
+                    expression: "[location.pathname, document.contentType, document.readyState].join('|')".into(),
+                    await_promise: false,
+                })
+                .await
+                .expect("the failed document must remain script-observable");
+            assert_eq!(
+                renderer_json_value(reply),
+                Some(serde_json::json!(format!("/partial|{mime}|loading"))),
+            );
+            page.run_async_command(RendererPageCommand::EvaluateExpressionAndFollowPendingNavigation {
+                expression: "location.assign('data:text/html,<body>recovered</body>')".into(),
+                await_promise: false,
+            })
+            .await
+            .expect("the same Page should accept a new navigation");
+            assert!(serialize_html_for_renderer_page(&page).await.contains("recovered"));
+        })
+        .await
+        .expect("a truncated XML navigation must settle and allow recovery");
+        page.close_async().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn streaming_xml_document_executes_parser_blocking_xhtml_script() {
     let runtime = JsRuntime::initialize();
     let loader =
@@ -2871,28 +3006,24 @@ async fn live_page_replacement_bootstrap_failure_retires_the_committed_page() {
         "<p>original</p>",
     )
     .await;
-    let (completion_tx, completion_rx) = oneshot::channel();
-    let (body_tx, body) = ExternalRawDocumentBodyStream::channel(completion_rx);
+    // Bypass the navigation policy to exercise a genuine parser bootstrap
+    // failure. A body transport failure happens after the document commits.
     let prepared = prepare_live_response_for_test(
         &runtime,
         &page,
         &loader,
-        url::Url::parse("https://example.test/replacement/failed.xml").unwrap(),
-        "application/xml",
-        body,
+        url::Url::parse("https://example.test/replacement/binary").unwrap(),
+        "application/octet-stream",
+        ExternalRawDocumentBodyStream::from_bytes(vec![0xff]),
     )
     .await;
-    drop(body_tx);
-    completion_tx
-        .send(Err(anyhow::anyhow!("replacement XML body failed")))
-        .unwrap();
     let permit = prepared.issue_commit_permit();
     let error = prepared
         .commit_page_replacement(permit)
         .await
         .err()
         .unwrap();
-    assert!(format!("{error:#}").contains("replacement XML body failed"));
+    assert!(format!("{error:#}").contains("cannot parse a download as a document"));
     assert_eq!(
         error.disposition(),
         crate::RendererPageReplacementFailureDisposition::DocumentUnavailable

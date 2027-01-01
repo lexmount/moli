@@ -165,6 +165,7 @@ impl PageScriptHost {
             name: identity.name,
             owner_element_id: identity.owner_element_id,
             url: url.as_str().to_owned(),
+            unreachable_url: identity.unreachable_url,
             content_type,
             storage_key,
             security_origin_inherited: identity.security_origin_inherited,

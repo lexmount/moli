@@ -396,6 +396,7 @@ impl PagePreparedOutputs {
                 loader_id: Some("LOADER-CHILD-FRAME-1".to_owned()),
                 name: Some("child-frame".to_owned()),
                 url: "https://example.test/child".to_owned(),
+                unreachable_url: None,
                 content_type: "text/html".into(),
                 document_open_replacement: false,
                 security_origin_inherited: false,

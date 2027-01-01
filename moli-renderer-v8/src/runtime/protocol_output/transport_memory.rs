@@ -295,6 +295,7 @@ fn owner_action_transport_charge_bytes(action: &RendererOwnerAction) -> usize {
             event.name.as_deref(),
             Some(event.url.as_str()),
             Some(event.content_type.as_str()),
+            event.unreachable_url.as_deref(),
         ]
         .into_iter()
         .flatten()

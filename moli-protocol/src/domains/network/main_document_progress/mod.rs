@@ -1537,7 +1537,7 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
     ));
     if let Some(failure) = &network.loading_failure {
         output.emit_event(MainDocumentNavigationProgressEvent::LoadingFailed {
-            target,
+            target: target.at_completion(),
             error_text: failure.error_text().to_owned(),
         });
         return;
@@ -1662,24 +1662,31 @@ pub(crate) fn fetch_navigation_network_progress(
     )
 }
 
+fn observed_navigation_completion_target(
+    conn: &CdpConnection,
+    state: &NavigationDispatchState,
+) -> Option<MainDocumentProgressEventTarget> {
+    let owner = state.protocol_scope();
+    if !main_document_network_observed(conn, &owner) {
+        return None;
+    }
+    Some(MainDocumentProgressEventTarget {
+        request_id: state.request_id.clone()?,
+        session_ids: conn.network_event_session_ids_for_owner(&owner),
+        post_limits: super::PostDataLimits::for_owner(conn, &owner).clone(),
+        loader_id: state.loader_id.clone(),
+        frame_id: state.frame_id.clone(),
+        timestamp: crate::conn::monotonic_timestamp_seconds(),
+    })
+}
+
 fn observed_navigation_failure_event(
     conn: &CdpConnection,
     state: &NavigationDispatchState,
     error_text: &str,
 ) -> Option<MainDocumentNavigationProgressEvent> {
-    if !main_document_network_observed(conn, &state.protocol_scope()) {
-        return None;
-    }
-    let request_id = state.request_id.clone()?;
     Some(MainDocumentNavigationProgressEvent::LoadingFailed {
-        target: MainDocumentProgressEventTarget {
-            session_ids: conn.network_event_session_ids_for_owner(&state.protocol_scope()),
-            post_limits: super::PostDataLimits::for_owner(conn, &state.protocol_scope()).clone(),
-            request_id,
-            loader_id: state.loader_id.clone(),
-            frame_id: state.frame_id.clone(),
-            timestamp: state.timestamp,
-        },
+        target: observed_navigation_completion_target(conn, state)?,
         error_text: error_text.to_owned(),
     })
 }
@@ -1688,19 +1695,8 @@ fn observed_navigation_finished_event(
     conn: &CdpConnection,
     state: &NavigationDispatchState,
 ) -> Option<MainDocumentNavigationProgressEvent> {
-    if !main_document_network_observed(conn, &state.protocol_scope()) {
-        return None;
-    }
-    let request_id = state.request_id.clone()?;
     Some(MainDocumentNavigationProgressEvent::LoadingFinished {
-        target: MainDocumentProgressEventTarget {
-            session_ids: conn.network_event_session_ids_for_owner(&state.protocol_scope()),
-            post_limits: super::PostDataLimits::for_owner(conn, &state.protocol_scope()).clone(),
-            request_id,
-            loader_id: state.loader_id.clone(),
-            frame_id: state.frame_id.clone(),
-            timestamp: state.timestamp,
-        },
+        target: observed_navigation_completion_target(conn, state)?,
         lengths: BodyLengths::new(0, false),
     })
 }

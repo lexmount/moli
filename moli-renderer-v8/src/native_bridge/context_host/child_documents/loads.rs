@@ -27,8 +27,8 @@ use crate::{
     },
 };
 use moli_page_types::navigation::{
-    DocumentSource, DownloadAction, NavigationError, NavigationOutcome, RetainReason,
-    is_no_content_status,
+    DocumentInput, DocumentSource, DownloadAction, NavigationAction, NavigationError,
+    NavigationOutcome, RetainReason, is_no_content_status,
 };
 
 pub(crate) struct AppliedChildDocumentLoadCompletion {
@@ -408,45 +408,27 @@ impl PageScriptHost {
         }
         let (target, network_attribution, result, reserved_client) =
             completion.into_application_parts();
-        let result = match result {
-            Ok(ChildDocumentLoadOutcome::Redirect(fetch)) => {
-                let handle = target.child_handle();
-                if let Some(loader) = self.document_resource_loader_for_owner(target.task_owner()) {
-                    let paused_fetch = self.start_child_document_fetch(
-                        handle,
-                        target.task_owner(),
-                        &loader,
-                        *fetch,
-                    );
-                    if let Some(pending) = self
-                        .pending_child_document_navigations
-                        .get_mut(&target.load_id())
-                    {
-                        pending.paused_fetch = paused_fetch;
-                    }
-                } else {
-                    fetch.finish(Err(
-                        "child navigation's initiating Document was retired".to_owned()
-                    ));
+        if let Ok(ChildDocumentLoadOutcome::Redirect(fetch)) = result {
+            let handle = target.child_handle();
+            if let Some(loader) = self.document_resource_loader_for_owner(target.task_owner()) {
+                let paused_fetch =
+                    self.start_child_document_fetch(handle, target.task_owner(), &loader, *fetch);
+                if let Some(pending) = self
+                    .pending_child_document_navigations
+                    .get_mut(&target.load_id())
+                {
+                    pending.paused_fetch = paused_fetch;
                 }
-                return ChildDocumentLoadApplication::Applied {
-                    followup: None,
-                    body_activity: ChildDocumentLoadBodyActivity::NoPageCodeOrEventDispatch,
-                };
+            } else {
+                fetch.finish(Err(
+                    "child navigation's initiating Document was retired".to_owned()
+                ));
             }
-            // We received a real response, so keep its status and headers
-            // in the Document network events before applying the load error.
-            Ok(ChildDocumentLoadOutcome::IgnoredNavigation { network, .. })
-                if matches!(
-                    network.loading_failure,
-                    Some(NavigationError::InvalidDownload)
-                ) =>
-            {
-                self.record_child_document_load_network(&network_attribution, *network);
-                Err(NavigationError::InvalidDownload.error_text().to_owned())
-            }
-            result => result,
-        };
+            return ChildDocumentLoadApplication::Applied {
+                followup: None,
+                body_activity: ChildDocumentLoadBodyActivity::NoPageCodeOrEventDispatch,
+            };
+        }
         let loader_id = network_attribution.loader_id().to_owned();
         let mut pending = self
             .pending_child_document_navigations
@@ -612,7 +594,7 @@ impl PageScriptHost {
                 };
             }
             Ok(ChildDocumentLoadOutcome::Loaded(loaded)) => {
-                let loaded = *loaded;
+                let mut loaded = *loaded;
                 if self.dispatch_child_browsing_context_unload_lifecycle_if_needed(scope, handle) {
                     body_activity = ChildDocumentLoadBodyActivity::PageCodeOrEventDispatch;
                 }
@@ -637,10 +619,13 @@ impl PageScriptHost {
                 let sandbox = self
                     .child_browsing_context_sandbox_policy_from_owner(handle)
                     .with_response_content_security_policy(loaded.policy_container.sandbox);
-                let final_url = child_document_final_url_with_request_fragment(
-                    loaded.final_url.clone(),
-                    &pending.target_url,
-                );
+                // The request fragment stays on the failed target, never on the internal URL.
+                let destination = loaded
+                    .unreachable_url
+                    .as_mut()
+                    .unwrap_or(&mut loaded.final_url);
+                restore_child_request_fragment(destination, &pending.target_url);
+                let final_url = loaded.final_url.clone();
                 let permissions_policy = self
                     .child_browsing_context_permissions_policy_for_document(
                         handle,
@@ -676,12 +661,13 @@ impl PageScriptHost {
                     .as_ref()
                     .is_some_and(|network| network.from_cache);
                 completed_document_network = loaded.document_network;
-                let snapshot = super::super::ChildBrowsingContextSnapshot::new(
+                let mut snapshot = super::super::ChildBrowsingContextSnapshot::new(
                     final_url,
                     loaded.document,
                     loaded.content_type,
                 )
                 .with_resource_was_cached(resource_was_cached);
+                snapshot.unreachable_url = loaded.unreachable_url.map(Into::into);
                 self.cache_child_snapshot_with_current_document_policy(handle, snapshot)
             }
             Err(error) => {
@@ -802,8 +788,16 @@ impl PageScriptHost {
             self.replace_child_custom_elements_registry_for_document_commit(scope, handle);
             self.clear_child_browsing_context_current_document(handle);
         }
-        self.register_or_update_service_worker_child_client(handle);
-        self.complete_pending_service_worker_child_client_navigation(handle);
+        if snapshot_to_install
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.unreachable_url.is_some())
+        {
+            // The failed response cannot control the browser-owned error Document.
+            self.unregister_service_worker_child_client(handle);
+        } else {
+            self.register_or_update_service_worker_child_client(handle);
+            self.complete_pending_service_worker_child_client_navigation(handle);
+        }
         self.sync_existing_child_browsing_context_window_state(scope, handle);
         if parser_stop_action.is_none() && initial_classic_ready_work.is_none() {
             let _ = self.queue_child_document_complete_lifecycle_if_ready(handle);
@@ -1531,10 +1525,11 @@ impl ChildDocumentFetch {
             .as_ref()
             .err()
             .and_then(|error| self.network_failure_record(error));
-        let reserved_client = if matches!(&result, Ok(ChildDocumentLoadOutcome::Loaded(_))) {
-            self.reserved_service_worker_client
-        } else {
-            None
+        let reserved_client = match &result {
+            Ok(ChildDocumentLoadOutcome::Loaded(loaded)) if loaded.unreachable_url.is_none() => {
+                self.reserved_service_worker_client
+            }
+            _ => None,
         };
         let _ = self.completion_tx.send_child_document(
             ChildDocumentLoadCompletion::new(self.target, self.network_attribution, result)
@@ -1644,62 +1639,90 @@ fn child_document_load_outcome_from_response(
         network_response_extra_info: extra_info.map(Box::new),
         network_metadata: head.network_metadata.clone(),
     };
-    let policy_container =
-        DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &navigation_url);
-    if let NavigationOutcome::Download(action) = outcome
-        && download_policy.allows_response(&policy_container)
-    {
-        let body = match (action, download_body) {
-            (DownloadAction::Cancel, stream) => {
-                if let Some(stream) = stream {
-                    stream.cancel();
-                }
-                Vec::new().into()
-            }
-            (DownloadAction::Transfer, Some(stream)) => {
-                crate::runtime::RendererDownloadBody::Network(stream)
-            }
-            (DownloadAction::Transfer, None) => body
+    // Keep the transport facts above even when the parser receives a generated Document.
+    let (head, body_bytes, final_url, unreachable_url) = match outcome.prepare(&navigation_url) {
+        NavigationAction::Document(DocumentInput::Response) => {
+            let bytes = body
                 .try_bytes()
-                .map_err(|error| error.to_string())?
-                .into_owned()
-                .into(),
-        };
-        // The aborted Document never exposes the download via getResponseBody.
-        return Ok(ChildDocumentLoadOutcome::Download(Box::new(
-            ChildDocumentDownload {
-                network,
-                response: crate::runtime::RendererPendingDownloadResponse {
-                    final_url: head.final_url.as_str().to_owned(),
-                    status: head.status,
-                    headers: head.headers,
-                    body,
-                },
-            },
-        )));
-    }
-    if !matches!(outcome, NavigationOutcome::Commit(_)) {
-        if let Some(body) = download_body {
-            body.cancel();
+                .map_err(|error| format!("failed to read child document response body: {error}"))?;
+            (head, bytes, navigation_url, None)
         }
-        return Ok(ChildDocumentLoadOutcome::IgnoredNavigation {
-            network: Box::new(network),
-            resource_timing_status,
-        });
-    }
-    let body_bytes = body
-        .try_bytes()
-        .map_err(|error| format!("failed to read child document response body: {error}"))?;
+        NavigationAction::Document(DocumentInput::Generated { response, error }) => {
+            if let Some(body) = download_body {
+                body.cancel();
+            }
+            let (head, body) = response.into_body();
+            let bytes = body
+                .try_into_materialized_bytes()
+                .expect("generated documents are materialized");
+            let final_url = head.final_url.clone();
+            (
+                head,
+                std::borrow::Cow::Owned(bytes),
+                final_url,
+                error.map(|_| navigation_url),
+            )
+        }
+        NavigationAction::Download(action)
+            if download_policy.allows_response(
+                &DocumentPolicyContainer::from_navigation_response_headers(
+                    &head.headers,
+                    &navigation_url,
+                ),
+            ) =>
+        {
+            let body = match (action, download_body) {
+                (DownloadAction::Cancel, stream) => {
+                    if let Some(stream) = stream {
+                        stream.cancel();
+                    }
+                    Vec::new().into()
+                }
+                (DownloadAction::Transfer, Some(stream)) => {
+                    crate::runtime::RendererDownloadBody::Network(stream)
+                }
+                (DownloadAction::Transfer, None) => body
+                    .try_bytes()
+                    .map_err(|error| error.to_string())?
+                    .into_owned()
+                    .into(),
+            };
+            // The aborted Document never exposes the download via getResponseBody.
+            return Ok(ChildDocumentLoadOutcome::Download(Box::new(
+                ChildDocumentDownload {
+                    network,
+                    response: crate::runtime::RendererPendingDownloadResponse {
+                        final_url: head.final_url.as_str().to_owned(),
+                        status: head.status,
+                        headers: head.headers,
+                        body,
+                    },
+                },
+            )));
+        }
+        NavigationAction::Retain(_) | NavigationAction::Download(_) => {
+            if let Some(body) = download_body {
+                body.cancel();
+            }
+            return Ok(ChildDocumentLoadOutcome::IgnoredNavigation {
+                network: Box::new(network),
+                resource_timing_status,
+            });
+        }
+    };
+    let policy_container =
+        DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &final_url);
     let (document, content_type) = decode_child_document(
         &body_bytes,
         &head,
-        &navigation_url,
+        &final_url,
         encoding_context,
         &policy_container,
     );
     Ok(ChildDocumentLoadOutcome::Loaded(Box::new(
         LoadedChildDocument {
-            final_url: navigation_url,
+            final_url,
+            unreachable_url,
             policy_container,
             content_type,
             document,
@@ -1713,14 +1736,10 @@ fn response_referrer_policy(headers: &[(String, Vec<u8>)]) -> Option<String> {
     response_referrer_policy_from_headers(headers)
 }
 
-fn child_document_final_url_with_request_fragment(
-    mut final_url: url::Url,
-    target_url: &url::Url,
-) -> url::Url {
-    if final_url.fragment().is_none() {
-        final_url.set_fragment(target_url.fragment());
+fn restore_child_request_fragment(destination: &mut url::Url, target_url: &url::Url) {
+    if destination.fragment().is_none() {
+        destination.set_fragment(target_url.fragment());
     }
-    final_url
 }
 
 fn child_document_load_request(
@@ -1886,22 +1905,21 @@ mod tests {
 
     #[test]
     fn child_document_final_url_preserves_request_fragment() {
-        let final_url = url::Url::parse("https://example.test/frame.html").unwrap();
+        let mut final_url = url::Url::parse("https://example.test/frame.html").unwrap();
         let target_url = url::Url::parse("https://example.test/frame.html#target").unwrap();
 
-        assert_eq!(
-            child_document_final_url_with_request_fragment(final_url, &target_url).as_str(),
-            "https://example.test/frame.html#target"
-        );
+        restore_child_request_fragment(&mut final_url, &target_url);
+        assert_eq!(final_url.as_str(), "https://example.test/frame.html#target");
     }
 
     #[test]
     fn child_document_final_url_keeps_response_fragment() {
-        let final_url = url::Url::parse("https://example.test/frame.html#response").unwrap();
+        let mut final_url = url::Url::parse("https://example.test/frame.html#response").unwrap();
         let target_url = url::Url::parse("https://example.test/frame.html#target").unwrap();
 
+        restore_child_request_fragment(&mut final_url, &target_url);
         assert_eq!(
-            child_document_final_url_with_request_fragment(final_url, &target_url).as_str(),
+            final_url.as_str(),
             "https://example.test/frame.html#response"
         );
     }
@@ -2014,6 +2032,49 @@ mod tests {
                 assert!(!matches!(outcome, ChildDocumentLoadOutcome::Loaded(_)));
             }
         }
+    }
+
+    #[test]
+    fn invalid_child_download_uses_the_error_document_and_original_network_response() {
+        let headers = vec![
+            ("Content-Disposition".to_owned(), b"attachment".to_vec()),
+            (
+                "Content-Type".to_owned(),
+                b"text/plain; charset=windows-1252".to_vec(),
+            ),
+            (
+                "Content-Security-Policy".to_owned(),
+                b"frame-ancestors 'none'; sandbox".to_vec(),
+            ),
+        ];
+        let outcome = child_response(404, headers.clone(), b"failed attachment", ALLOW_DOWNLOAD);
+        let ChildDocumentLoadOutcome::Loaded(loaded) = outcome else {
+            panic!("invalid download should commit an error document");
+        };
+        assert_eq!(
+            loaded.final_url.as_str(),
+            moli_page_types::navigation::NETWORK_ERROR_PAGE_URL
+        );
+        assert_eq!(loaded.unreachable_url.as_ref().unwrap().as_str(), CHILD_URL);
+        assert_eq!(loaded.content_type.as_deref(), Some("text/html"));
+        assert_eq!(loaded.document.encoding, "UTF-8");
+        assert!(loaded.document.source.contains("net::ERR_INVALID_RESPONSE"));
+        assert!(!loaded.document.source.contains("failed attachment"));
+        assert!(
+            loaded
+                .policy_container
+                .response_content_security_policies
+                .is_empty()
+        );
+        let network = loaded.document_network.unwrap();
+        assert_eq!(network.status, 404);
+        assert_eq!(network.final_url, CHILD_URL);
+        assert_eq!(network.response_headers, headers);
+        assert_eq!(
+            network.loading_failure,
+            Some(NavigationError::InvalidDownload)
+        );
+        assert!(network.response_body.is_none());
     }
 
     #[test]

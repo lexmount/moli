@@ -5011,6 +5011,81 @@ async fn websocket_cdp_dynamic_page_pending_runtime_command_does_not_block_later
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_truncated_body_after_commit_terminates_the_request_and_keeps_the_page() {
+    let cut = Arc::new(tokio::sync::Notify::new());
+    let (fixture_addr, fixture) =
+        spawn_response_stage_document_fixture_with_tail(cut.clone(), None, false).await;
+    let url = format!("http://{fixture_addr}/partial");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let target = create_dynamic_target(&mut browser, 1).await;
+    let mut page = connect_dynamic_page(addr, &target).await;
+    send_cdp_command(&mut page, 1, "Page.enable", None, json!({})).await;
+    send_cdp_command(&mut page, 2, "Network.enable", None, json!({})).await;
+    let mut messages =
+        send_cdp_command(&mut page, 3, "Page.navigate", None, json!({"url": url})).await;
+    let committed = |message: &serde_json::Value| {
+        message["method"] == "Page.frameNavigated" && message["params"]["frame"]["url"] == url
+    };
+    if !messages.iter().any(committed) {
+        messages.extend(recv_until_match(&mut page, committed).await);
+    }
+    let request_id = &messages
+        .iter()
+        .find(|message| {
+            message["method"] == "Network.requestWillBeSent"
+                && message["params"]["request"]["url"] == url
+        })
+        .expect("observed the main request")["params"]["requestId"];
+    cut.notify_one();
+    let terminal = recv_until_match(&mut page, |message| {
+        message["params"]["requestId"] == *request_id
+            && matches!(
+                message["method"].as_str(),
+                Some("Network.loadingFinished" | "Network.loadingFailed")
+            )
+    })
+    .await;
+    let last = terminal.last().unwrap();
+    assert_eq!(last["method"], "Network.loadingFailed", "{terminal:?}");
+    assert_eq!(
+        last["params"]["errorText"],
+        "net::ERR_INCOMPLETE_CHUNKED_ENCODING"
+    );
+    assert_eq!(last["params"]["canceled"], false);
+    let headers = messages
+        .iter()
+        .chain(&terminal)
+        .find(|message| {
+            message["method"] == "Network.responseReceived"
+                && message["params"]["requestId"] == *request_id
+        })
+        .expect("response headers before failure");
+    assert!(
+        last["params"]["timestamp"].as_f64().unwrap()
+            >= headers["params"]["timestamp"].as_f64().unwrap()
+    );
+    assert_eq!(
+        evaluate_window_name_probe(&mut page, 4, "location.href").await,
+        url
+    );
+    navigate_dynamic_page_and_wait_for_load(
+        &mut page,
+        5,
+        "data:text/html,<title>recovered</title>",
+    )
+    .await;
+    assert_eq!(
+        evaluate_window_name_probe(&mut page, 6, "document.title").await,
+        "recovered"
+    );
+    fixture.await.unwrap();
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_loading_stops_parsing_a_streaming_document() {
     let release_tail = Arc::new(tokio::sync::Notify::new());
     let release_for_route = Arc::clone(&release_tail);

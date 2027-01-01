@@ -147,6 +147,7 @@ pub(super) struct PagePreparedChildFrameNavigationCommit {
     /// never authorizes a current-child owner action.
     pub(super) exact_loader_id: Option<String>,
     pub(super) url: String,
+    pub(super) unreachable_url: Option<String>,
     pub(super) content_type: String,
     pub(super) security_origin_inherited: bool,
     pub(super) security_origin_opaque: bool,
@@ -164,6 +165,7 @@ impl PagePreparedChildFrameNavigationCommit {
                 .unwrap_or_else(|| LOADER_ID.to_owned()),
             exact_loader_id: snapshot.loader_id,
             url: snapshot.url,
+            unreachable_url: snapshot.unreachable_url,
             content_type: snapshot.content_type,
             security_origin_inherited: snapshot.security_origin_inherited,
             security_origin_opaque: snapshot.security_origin_opaque,

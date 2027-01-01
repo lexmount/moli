@@ -816,7 +816,10 @@ impl PageScriptHost {
             return false;
         }
         self.child_browsing_context_current_url(handle)
-            .is_some_and(|url| url.scheme() == "data")
+            .is_some_and(|url| {
+                url.scheme() == "data"
+                    || url.as_str() == moli_page_types::navigation::NETWORK_ERROR_PAGE_URL
+            })
     }
 
     pub(crate) fn child_browsing_context_scripting_enabled(&self, handle: DomHandle) -> bool {

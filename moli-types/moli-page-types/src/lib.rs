@@ -3555,6 +3555,8 @@ pub struct ChildFrameTreeSnapshot {
     #[serde(default)]
     pub owner_element_id: Option<String>,
     pub url: String,
+    #[serde(default)]
+    pub unreachable_url: Option<String>,
     #[serde(default = "default_frame_content_type")]
     pub content_type: String,
     #[serde(default)]
@@ -3613,6 +3615,8 @@ pub struct ChildFrameNavigationSnapshot {
     pub loader_id: Option<String>,
     pub name: Option<String>,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreachable_url: Option<String>,
     #[serde(default = "default_frame_content_type")]
     pub content_type: String,
     #[serde(default)]

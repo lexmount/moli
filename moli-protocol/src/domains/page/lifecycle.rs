@@ -486,6 +486,7 @@ pub(crate) fn emit_child_frame_navigation_commit(
     loader_id: &str,
     url: &str,
     content_type: &str,
+    unreachable_url: Option<&str>,
     security_origin: &str,
     secure_context_type: &str,
 ) {
@@ -503,7 +504,7 @@ pub(crate) fn emit_child_frame_navigation_commit(
             secure_context_type: Some(secure_context_type.to_owned()),
         },
         content_type,
-        None,
+        unreachable_url,
     ));
 }
 
@@ -961,6 +962,7 @@ mod tests {
             "LOADER-child",
             "https://child.example.test/",
             "application/xml",
+            None,
             "https://child.example.test",
             "Secure",
         );

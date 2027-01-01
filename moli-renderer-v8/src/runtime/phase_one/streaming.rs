@@ -2,6 +2,7 @@ use super::super::script_preloads::{ServiceWorkerScriptPreloadContext, admit_pen
 #[cfg(test)]
 use super::parser_blocking_pending::main_parser_blocking_classic_script_item;
 use super::scaffold::continue_phase_one_until_streaming_boundary_on_execution_context;
+use super::state::ResponseInput;
 use super::*;
 use crate::document_response_decoder::{DecodedDocument, new_document_response_decoder};
 #[cfg(test)]
@@ -227,39 +228,6 @@ impl ConcurrentParseTimeRuntime {
         env.apply_navigation_response_headers(&final_url, &response_headers);
 
         let content_type = document_parser_content_type(&response_headers, mime.as_deref())?;
-        if let Some(content_type) = content_type
-            .as_deref()
-            .filter(|mime| moli_web_mime::is_xml_document_mime(mime))
-        {
-            let body = collect_streaming_raw_body(&mut body_source).await?;
-            let document = DecodedDocument::decode(
-                &body,
-                mime.as_deref(),
-                Some(content_type),
-                &final_url,
-                None,
-            );
-            let outcome = Self::finish_creation_from_xml_bootstrap(
-                page_id,
-                local_executor,
-                loader,
-                &env,
-                #[cfg(feature = "molio")]
-                &mut body_source,
-                runtime_hooks,
-                final_url,
-                content_type.to_owned(),
-                stage,
-                document,
-                started,
-            )
-            .await?;
-            return Ok(StreamingNavigationPageCreationResult {
-                response_status,
-                response_headers,
-                outcome,
-            });
-        }
         let (mut state, mut decoder) =
             response_document_parser(final_url, mime.as_deref(), content_type.as_deref(), &env);
         let service_worker_preload_context = state.bind_preload_runtime(&env, &runtime_hooks);
@@ -272,7 +240,7 @@ impl ConcurrentParseTimeRuntime {
             loader,
             service_worker_preload_context.as_ref(),
         );
-        let bootstrap_outcome = Self::start_creation_from_streaming_html_bootstrap_with_state(
+        let bootstrap_outcome = Self::start_creation_from_streaming_document(
             page_id,
             local_executor,
             loader,
@@ -302,7 +270,7 @@ impl ConcurrentParseTimeRuntime {
         })
     }
 
-    async fn start_creation_from_streaming_html_bootstrap_with_state(
+    async fn start_creation_from_streaming_document(
         page_id: PageId,
         local_executor: JsLocalExecutor,
         loader: &ResourceRequestClient,
@@ -322,7 +290,7 @@ impl ConcurrentParseTimeRuntime {
                 runtime_hooks,
                 state,
                 started,
-                "streaming html bootstrap local task channel closed",
+                "streaming document bootstrap local task channel closed",
             )
             .await?;
         if triggered_navigation {
@@ -374,31 +342,38 @@ impl ConcurrentParseTimeRuntime {
         self
     }
 
-    pub(super) fn enqueue_streaming_html_chunk(&mut self, chunk: String) {
-        self.enqueue_streaming_html_chunk_with_service_worker_context(chunk, None);
-    }
-
-    pub(super) fn enqueue_streaming_html_chunk_with_service_worker_context(
+    fn enqueue_decoded_chunk(
         &mut self,
         chunk: String,
         service_worker_context: Option<&ServiceWorkerScriptPreloadContext>,
     ) {
-        if !self.state.is_text_document {
-            self.state
-                .buffered_document_preloads
-                .append_to_main_document_scan_with_service_worker_context(
-                    &self.state.final_url,
-                    &chunk,
-                    &self.loader,
-                    service_worker_context,
-                );
-            admit_pending_preloads(
-                &mut self.page_vm,
-                &mut self.state.buffered_document_preloads,
-                service_worker_context,
-            );
+        let Some(chunk) = self.state.response_input.accept_decoded_chunk(chunk) else {
+            return;
+        };
+        if matches!(self.state.response_input, ResponseInput::Html) {
+            self.scan_markup(&chunk, service_worker_context);
         }
         self.queue_document_chunk(chunk);
+    }
+
+    fn scan_markup(
+        &mut self,
+        chunk: &str,
+        service_worker_context: Option<&ServiceWorkerScriptPreloadContext>,
+    ) {
+        self.state
+            .buffered_document_preloads
+            .append_to_main_document_scan_with_service_worker_context(
+                &self.state.final_url,
+                chunk,
+                &self.loader,
+                service_worker_context,
+            );
+        admit_pending_preloads(
+            &mut self.page_vm,
+            &mut self.state.buffered_document_preloads,
+            service_worker_context,
+        );
     }
 
     fn queue_document_chunk(&mut self, chunk: String) {
@@ -433,7 +408,30 @@ impl ConcurrentParseTimeRuntime {
         }
     }
 
-    pub(super) fn close_streaming_html_input(&mut self) {
+    pub(super) fn finish_streaming_input(
+        &mut self,
+        decoder: &mut DocumentStreamingDecoder,
+        service_worker_context: Option<&ServiceWorkerScriptPreloadContext>,
+    ) {
+        if let Some(tail) = decoder.finish() {
+            self.enqueue_decoded_chunk(tail, service_worker_context);
+        }
+        sync_document_character_set_from_decoder(self, decoder);
+        if let ResponseInput::Xml(source) = &mut self.state.response_input {
+            let document = DecodedDocument::from_streamed_xml(std::mem::take(source), decoder);
+            // The inspector keeps the original source even when only the
+            // diagnostic document can enter the parser.
+            #[cfg(feature = "molio")]
+            self.capture_viewport_source_chunk(&document.source);
+            let markup = document.into_parser_input();
+            self.scan_markup(&markup, service_worker_context);
+            self.state.parser_session.queue_arrived_chunk(markup);
+            self.state.parser_session.declare_eof();
+        }
+        self.close_streaming_input();
+    }
+
+    pub(super) fn close_streaming_input(&mut self) {
         #[cfg(feature = "molio")]
         self.finish_viewport_source();
         self.state.close_input();
@@ -581,7 +579,7 @@ fn scan_prebootstrap_html_chunk_into_state(
     chunk: &str,
     service_worker_context: Option<&ServiceWorkerScriptPreloadContext>,
 ) {
-    if state.is_text_document {
+    if !matches!(state.response_input, ResponseInput::Html) {
         return;
     }
     state
@@ -600,14 +598,17 @@ fn response_document_parser(
     content_type: Option<&str>,
     env: &PageVmEnvConfig,
 ) -> (ParseTimeDriverState, DocumentStreamingDecoder) {
-    let text_type = content_type.filter(|mime| moli_web_mime::is_text_document_mime(mime));
-    let mut state = if let Some(mime) = text_type {
-        ParseTimeDriverState::new_text(final_url, mime)
-    } else {
-        ParseTimeDriverState::new_with_scripting_enabled(
+    let mut state = match content_type {
+        Some(mime) if moli_web_mime::is_xml_document_mime(mime) => {
+            ParseTimeDriverState::new_xml(final_url, mime)
+        }
+        Some(mime) if moli_web_mime::is_text_document_mime(mime) => {
+            ParseTimeDriverState::new_text(final_url, mime)
+        }
+        _ => ParseTimeDriverState::new_with_scripting_enabled(
             final_url,
             main_document_parser_scripting_enabled(env),
-        )
+        ),
     };
     let decoder = new_document_response_decoder(mime, content_type, &state.final_url, None);
     // Headers/defaults are observable even when no body chunk is ready yet.
@@ -625,10 +626,7 @@ pub(super) fn enqueue_streaming_raw_chunk(
     let text_chunks = decoder.push(&chunk);
     sync_document_character_set_from_decoder(runtime, decoder);
     for text_chunk in text_chunks {
-        runtime.enqueue_streaming_html_chunk_with_service_worker_context(
-            text_chunk,
-            service_worker_context,
-        );
+        runtime.enqueue_decoded_chunk(text_chunk, service_worker_context);
     }
 }
 
@@ -643,6 +641,9 @@ fn scan_prebootstrap_raw_chunk_into_state(
     let decoded_chunks = decoder.push(&chunk);
     sync_state_document_character_set_from_decoder(state, decoder);
     for text_chunk in decoded_chunks {
+        let Some(text_chunk) = state.response_input.accept_decoded_chunk(text_chunk) else {
+            continue;
+        };
         scan_prebootstrap_html_chunk_into_state(state, loader, &text_chunk, service_worker_context);
         text_chunks.push(text_chunk);
     }
@@ -684,15 +685,6 @@ fn prebootstrap_scan_ready_streaming_raw_chunks(
         ));
     }
     text_chunks
-}
-
-async fn collect_streaming_raw_body(response: &mut RawDocumentBodySource) -> Result<Vec<u8>> {
-    let mut body = Vec::new();
-    while let Some(chunk) = response.next_chunk().await {
-        body.extend_from_slice(&chunk);
-    }
-    response.finish().await?;
-    Ok(body)
 }
 
 async fn settle_streaming_raw_response_at_boundary(
@@ -826,11 +818,7 @@ async fn drive_streaming_raw_response_through_phase_one(
     let input_finished = response.body_chunk_stream_is_exhausted();
     if input_finished {
         response.finish().await?;
-        if let Some(tail) = decoder.finish() {
-            runtime.enqueue_streaming_html_chunk(tail);
-        }
-        sync_document_character_set_from_decoder(&mut runtime, &decoder);
-        runtime.close_streaming_html_input();
+        runtime.finish_streaming_input(&mut decoder, service_worker_context.as_ref());
     }
     match runtime
         .continue_streaming_creation_on_execution_context(started)
@@ -873,7 +861,7 @@ async fn drive_streaming_raw_response_through_phase_one(
             ))
         }
         ParseTimePageVmStreamingProgress::NeedMoreInput(_) => Err(anyhow!(
-            "closed streaming html input should not stall waiting for more input"
+            "closed streaming document input should not stall waiting for more input"
         )),
         ParseTimePageVmStreamingProgress::TriggeredNavigation { page_vm, stage } => {
             Ok(ParseTimePageVmCreationOutcome::TriggeredNavigation { page_vm, stage })
@@ -984,7 +972,11 @@ mod tests {
                 Some(mime),
                 &default_test_page_vm_env_config(),
             );
-            assert_eq!(state.is_text_document, text, "{mime}");
+            assert_eq!(
+                matches!(state.response_input, ResponseInput::Text),
+                text,
+                "{mime}"
+            );
         }
     }
 
@@ -1025,7 +1017,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn external_raw_document_body_source_collects_chunks_and_completion() {
+    async fn external_raw_document_body_source_preserves_chunks_and_completion() {
         let (completion_tx, completion_rx) = oneshot::channel();
         let (body_tx, raw_body) = ExternalRawDocumentBodyStream::channel(completion_rx);
         let producer = tokio::spawn(async move {
@@ -1036,12 +1028,14 @@ mod tests {
         });
 
         let mut source = RawDocumentBodySource::External(raw_body);
-        let body = collect_streaming_raw_body(&mut source)
-            .await
-            .expect("external body source should collect");
+        assert_eq!(
+            source.next_chunk().await.as_deref(),
+            Some(b"hel".as_slice())
+        );
+        assert_eq!(source.next_chunk().await.as_deref(), Some(b"lo".as_slice()));
+        assert!(source.next_chunk().await.is_none());
+        source.finish().await.expect("external body should finish");
         producer.await.expect("producer should finish");
-
-        assert_eq!(body, b"hello");
     }
 
     fn default_test_page_vm_env_config() -> PageVmEnvConfig {

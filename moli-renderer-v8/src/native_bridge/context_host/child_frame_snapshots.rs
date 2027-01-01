@@ -20,6 +20,8 @@ pub(crate) struct ChildBrowsingContextFrameSnapshot {
     pub(crate) name: Option<String>,
     pub(crate) owner_element_id: Option<String>,
     pub(crate) url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unreachable_url: Option<String>,
     pub(crate) content_type: String,
     pub(crate) storage_key: String,
     #[serde(default)]
@@ -47,6 +49,7 @@ pub(crate) struct DetachedChildBrowsingContextDocumentSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChildBrowsingContextSnapshot {
     pub(crate) url: Url,
+    pub(crate) unreachable_url: Option<String>,
     pub(crate) fallback_base_url: Option<Url>,
     /// Reparsed snapshots share the original source, including XML decoding errors.
     pub(crate) document: Arc<DecodedDocument>,
@@ -59,6 +62,7 @@ impl ChildBrowsingContextSnapshot {
     pub(crate) fn new(url: Url, document: DecodedDocument, content_type: Option<String>) -> Self {
         Self {
             url,
+            unreachable_url: None,
             fallback_base_url: None,
             document: Arc::new(document),
             resource_was_cached: false,

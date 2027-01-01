@@ -107,6 +107,7 @@ pub(in crate::native_bridge::context_host) struct ChildBrowsingContextFrameIdent
     pub(in crate::native_bridge::context_host) frame_id: String,
     pub(in crate::native_bridge::context_host) name: Option<String>,
     pub(in crate::native_bridge::context_host) owner_element_id: Option<String>,
+    pub(in crate::native_bridge::context_host) unreachable_url: Option<String>,
     pub(in crate::native_bridge::context_host) security_origin_inherited: bool,
 }
 
@@ -471,6 +472,9 @@ impl ChildBrowsingContextEntry {
             frame_id: self.frame_id.clone(),
             name: self.name.clone(),
             owner_element_id: self.id.clone(),
+            unreachable_url: self
+                .cached_snapshot_ref()
+                .and_then(|snapshot| snapshot.unreachable_url.clone()),
             security_origin_inherited: self.security_origin_inherited(),
         }
     }

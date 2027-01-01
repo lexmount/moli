@@ -762,9 +762,7 @@ async fn complete_auxiliary_document_response(
         Err(error) => {
             let error = error
                 .downcast::<SharedBodyCaptureError>()
-                .unwrap_or_else(|error| {
-                    SharedBodyCaptureError(Arc::from(error.into_boxed_dyn_error()))
-                });
+                .unwrap_or_else(|error| SharedBodyCaptureError::new(error, &[]));
             producer.complete(Err(error.clone().into()));
             Err(error.into())
         }
@@ -817,7 +815,7 @@ fn spawn_streaming_body_capture(
         if let Ok(body) = &result {
             *captured.lock() = Some(body.clone());
         }
-        complete_body_capture(result, completion_tx)
+        complete_body_capture(result, completion_tx, &response.headers)
     })
 }
 
@@ -853,7 +851,7 @@ fn spawn_captured_body_replay(
             Ok(body)
         }
         .await;
-        complete_body_capture(replay_result, completion_tx)
+        complete_body_capture(replay_result, completion_tx, &[])
     })
 }
 
@@ -861,11 +859,32 @@ fn spawn_captured_body_replay(
 /// Keep its source chain alive instead of cloning a formatted diagnostic.
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("main document body transfer failed")]
-struct SharedBodyCaptureError(#[source] Arc<dyn std::error::Error + Send + Sync>);
+struct SharedBodyCaptureError {
+    #[source]
+    source: Arc<dyn std::error::Error + Send + Sync>,
+    network_error_text: &'static str,
+}
+
+impl SharedBodyCaptureError {
+    fn new(error: anyhow::Error, headers: &[(String, Vec<u8>)]) -> Self {
+        Self {
+            network_error_text: moli_fetch::response_body_error_text(&error, headers),
+            source: Arc::from(error.into_boxed_dyn_error()),
+        }
+    }
+}
+
+pub(crate) fn main_document_body_error_text(error: &anyhow::Error) -> &'static str {
+    error.downcast_ref::<SharedBodyCaptureError>().map_or_else(
+        || moli_fetch::response_body_error_text(error, &[]),
+        |failure| failure.network_error_text,
+    )
+}
 
 fn complete_body_capture(
     result: Result<CapturedBody>,
     completion_tx: oneshot::Sender<Result<()>>,
+    headers: &[(String, Vec<u8>)],
 ) -> Result<CapturedBody> {
     match result {
         Ok(body) => {
@@ -873,7 +892,7 @@ fn complete_body_capture(
             Ok(body)
         }
         Err(error) => {
-            let error = SharedBodyCaptureError(Arc::from(error.into_boxed_dyn_error()));
+            let error = SharedBodyCaptureError::new(error, headers);
             let _ = completion_tx.send(Err(error.clone().into()));
             Err(error.into())
         }
@@ -3139,7 +3158,7 @@ mod tests {
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
         let error = anyhow::Error::new(moli_fetch::FetchCancelled)
             .context("failed to read page body from stream");
-        let navigation_error = super::complete_body_capture(Err(error), completion_tx)
+        let navigation_error = super::complete_body_capture(Err(error), completion_tx, &[])
             .expect_err("cancelled body capture must fail navigation");
         let renderer_error = completion_rx.await.unwrap().unwrap_err();
         for error in [navigation_error, renderer_error] {
