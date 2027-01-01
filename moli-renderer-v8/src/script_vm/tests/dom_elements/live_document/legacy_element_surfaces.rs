@@ -562,7 +562,7 @@ fn interest_invoker_links_resolve_ids_and_keep_explicit_element_references() {
 }
 
 #[test]
-fn interest_invokers_require_a_button_or_a_current_hyperlink() {
+fn interest_invokers_follow_live_link_and_menu_state() {
     let mut vm = new_parsed_test_vm(
         "https://interest-invokers.test/",
         "<!doctype html><body><div id=tip></div>",
@@ -575,10 +575,10 @@ fn interest_invokers_require_a_button_or_a_current_hyperlink() {
   for (const type of ["interest", "loseinterest"])
     tip.addEventListener(type, event => events.push([type, event.source]));
 
-  function focus(source, expected) {
+  function focus(source, expected, parent = document.body) {
     source.tabIndex = 0;
     source.setAttribute("interestfor", "tip");
-    document.body.append(source);
+    parent.append(source);
     source.focus({focusVisible: true});
     if (document.activeElement !== source) throw Error("focus failed on " + source.outerHTML);
     source.blur();
@@ -603,6 +603,21 @@ fn interest_invokers_require_a_button_or_a_current_hyperlink() {
   }
   svg.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "#tip");
   focus(svg, true);
+
+  const bar = document.body.appendChild(document.createElement("menubar"));
+  const group = bar.appendChild(document.createElement("fieldset"));
+  const legacy = document.body.appendChild(document.createElement("menu"));
+  for (const tag of ["menuitem", "menuitemcheckbox", "menuitemradio"]) {
+    const item = document.createElement(tag);
+    focus(item, true, group);
+    group.disabled = true;
+    item.focus({focusVisible: true});
+    if (events.length) throw Error("disabled " + tag + " expressed interest");
+    group.disabled = false;
+    focus(item, false, legacy);
+    focus(item, true, group);
+  }
+  focus(document.createElement("div"), false, bar);
 
   const fieldset = document.body.appendChild(document.createElement("fieldset"));
   fieldset.innerHTML = '<button interestfor="tip">Item</button>';
