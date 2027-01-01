@@ -108,8 +108,7 @@ fn css_event_animation_members_preserve_native_identity_and_reject_forged_brands
                 crate::web_api_interfaces::CSSTransition::DESCRIPTOR,
             ),
         ] {
-            let native = moli_webapi_declare::web_api_object(scope);
-            descriptor.initialize(scope, native).unwrap();
+            let native = descriptor.new_instance(scope).unwrap();
             let key = crate::util::v8str(scope, name);
             assert_eq!(global.set(scope, key.into(), native.into()), Some(true));
         }
@@ -151,6 +150,46 @@ fn css_event_animation_members_preserve_native_identity_and_reject_forged_brands
         }
         return true;
     })()"#).unwrap(), "true");
+}
+
+#[test]
+fn borrowed_event_fields_follow_the_dispatch_and_wrapper_realm() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://events.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const other = document.body.appendChild(document.createElement('iframe')).contentWindow;
+            for (const [realm, owner] of [[window, other], [other, window]]) {
+                const target = owner.document.body;
+                const event = new owner.CustomEvent('test', {bubbles: true, cancelable: true});
+                const get = name => Object.getOwnPropertyDescriptor(realm.Event.prototype, name).get;
+                const check = (value, expected) => {
+                    for (const [name, result] of Object.entries(expected)) {
+                        const read = get(name);
+                        if (read.call(value) !== result) throw Error('wrong ' + name);
+                        let error;
+                        try { read.call(new Proxy(value, {})); } catch (e) { error = e; }
+                        if (!(error instanceof realm.TypeError)) throw Error('receiver ' + name);
+                    }
+                };
+                check(event, {type: 'test', bubbles: true, cancelable: true, composed: false,
+                              defaultPrevented: false, eventPhase: 0, target: null,
+                              srcElement: null, currentTarget: null});
+                let observed;
+                target.addEventListener('test', e => {
+                    e.preventDefault();
+                    check(e, {eventPhase: 2, target, srcElement: target, currentTarget: target,
+                              defaultPrevented: true});
+                    observed = true;
+                }, {once: true});
+                if (target.dispatchEvent(event) || !observed) throw Error('dispatch');
+                Object.setPrototypeOf(event, null);
+                check(event, {eventPhase: 0, target, srcElement: target, currentTarget: null,
+                              type: 'test', defaultPrevented: true});
+            }
+            return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
 }
 
 #[test]

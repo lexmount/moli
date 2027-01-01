@@ -322,6 +322,16 @@
     rectListCount: stable(() => document.body.getClientRects(), v => v.length),
     rectListItem: stable(() => document.body.getClientRects(), v => v.item(0)),
     headersGet: stable(() => new Headers({a: 'b'}), v => v.get('a'), 'calls'),
+    // Keep the listener list stable. Measure duplicate adds and missing
+    // removals on a derived receiver separately from dispatch.
+    borrowedDivAdd: stable(
+      () => [document.createElement('div'), () => {}, EventTarget.prototype.addEventListener],
+      v => v[2].call(v[0], 'tick', v[1]), 'calls'),
+    borrowedDivRemove: stable(
+      () => [document.createElement('div'), () => {}, EventTarget.prototype.removeEventListener],
+      v => v[2].call(v[0], 'tick', v[1]), 'calls'),
+    derivedEventType: stable(() => new CustomEvent('tick'), v => v.type),
+    pointerDetail: stable(() => new PointerEvent('pointermove', {detail: 7}), v => v.detail),
     pointerId: stable(() => new PointerEvent('pointermove', {pointerId: 1}), v => v.pointerId),
     mouseClientX: stable(() => new MouseEvent('mousemove', {clientX: 8}), v => v.clientX),
     keyboardKey: stable(() => new KeyboardEvent('keydown', {key: 'a'}), v => v.key),

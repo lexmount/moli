@@ -46,45 +46,6 @@ pub(crate) fn initialize_event_object<'s>(
     initialize_event_object_with_type(scope, event, event_type, bubbles, cancelable);
 }
 
-fn event_core_attribute_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    key: &'static str,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(state) = moli_webapi::events::state::EventState::for_accessor(scope, receiver) else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-
-    if let Some(value) = super::wrappers::event_attribute_in_wrapper(scope, state, key) {
-        rv.set(value);
-    }
-}
-
-macro_rules! define_event_core_attribute_getter {
-    ($function:ident, $property:literal) => {
-        pub(in crate::context_bootstrap) fn $function<'s>(
-            scope: &mut v8::PinScope<'s, '_>,
-            instance: moli_webapi_declare::WebApiInstance<'s>,
-            _args: v8::FunctionCallbackArguments<'s>,
-            rv: v8::ReturnValue<'_, v8::Value>,
-        ) {
-            event_core_attribute_getter(scope, instance.target(), $property, rv);
-        }
-    };
-}
-
-define_event_core_attribute_getter!(event_type_getter_function, "type");
-define_event_core_attribute_getter!(event_target_getter_function, "target");
-define_event_core_attribute_getter!(event_current_target_getter_function, "currentTarget");
-define_event_core_attribute_getter!(event_event_phase_getter_function, "eventPhase");
-define_event_core_attribute_getter!(event_bubbles_getter_function, "bubbles");
-define_event_core_attribute_getter!(event_cancelable_getter_function, "cancelable");
-define_event_core_attribute_getter!(event_default_prevented_getter_function, "defaultPrevented");
-define_event_core_attribute_getter!(event_composed_getter_function, "composed");
-define_event_core_attribute_getter!(event_src_element_getter_function, "srcElement");
-
 pub(in crate::context_bootstrap) use moli_webapi::events::event_constructor_callback;
 
 pub(crate) use moli_webapi::events::state::{

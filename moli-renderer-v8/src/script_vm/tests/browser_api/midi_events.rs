@@ -36,12 +36,10 @@ fn midi_event_payloads_preserve_native_port_and_data_identity_across_realms() {
             let owner = constructor.get_creation_context(scope).unwrap();
             let port = {
                 let scope = &mut v8::ContextScope::new(scope, owner);
-                let port = moli_webapi_declare::web_api_object(scope);
-                crate::web_api_interfaces::initialize(scope, port, interface).unwrap();
-                let key = crate::util::v8str(scope, "prototype");
-                let prototype = constructor.get(scope, key.into()).unwrap();
-                assert_eq!(port.set_prototype(scope, prototype), Some(true));
-                port
+                crate::web_api_interfaces::descriptor(interface)
+                    .unwrap()
+                    .new_instance(scope)
+                    .unwrap()
             };
             assert!(crate::web_api_interfaces::MIDIPort::is_instance(
                 scope, port

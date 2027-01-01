@@ -10,11 +10,10 @@ pub(crate) fn set_event_default_prevented(scope: &mut v8::PinScope<'_, '_>, stat
 
 pub(in crate::context_bootstrap) fn event_prevent_default_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let state = EventState::new(scope, instance.target());
+    let state = EventState::new(scope, args.this());
     if state.boolean(scope, "cancelable") && !state.flags(scope).passive() {
         set_event_default_prevented(scope, state);
     }
@@ -22,11 +21,10 @@ pub(in crate::context_bootstrap) fn event_prevent_default_callback<'s>(
 
 pub(in crate::context_bootstrap) fn event_return_value_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(state) = EventState::for_accessor(scope, instance.target()) else {
+    let Some(state) = EventState::for_accessor(scope, args.this()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -36,11 +34,10 @@ pub(in crate::context_bootstrap) fn event_return_value_getter_function<'s>(
 
 pub(in crate::context_bootstrap) fn event_return_value_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(state) = EventState::for_accessor(scope, instance.target()) else {
+    let Some(state) = EventState::for_accessor(scope, args.this()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -55,11 +52,10 @@ pub(in crate::context_bootstrap) fn event_return_value_setter_function<'s>(
 
 pub(in crate::context_bootstrap) fn event_cancel_bubble_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(state) = EventState::for_accessor(scope, instance.target()) else {
+    let Some(state) = EventState::for_accessor(scope, args.this()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -69,11 +65,10 @@ pub(in crate::context_bootstrap) fn event_cancel_bubble_getter_function<'s>(
 
 pub(in crate::context_bootstrap) fn event_cancel_bubble_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(state) = EventState::for_accessor(scope, instance.target()) else {
+    let Some(state) = EventState::for_accessor(scope, args.this()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -85,38 +80,34 @@ pub(in crate::context_bootstrap) fn event_cancel_bubble_setter_function<'s>(
 
 pub(in crate::context_bootstrap) fn event_stop_propagation_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    EventState::new(scope, instance.target()).stop_propagation(scope);
+    EventState::new(scope, args.this()).stop_propagation(scope);
 }
 
 pub(in crate::context_bootstrap) fn event_stop_immediate_propagation_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    EventState::new(scope, instance.target()).stop_immediate_propagation(scope);
+    EventState::new(scope, args.this()).stop_immediate_propagation(scope);
 }
 
 pub(in crate::context_bootstrap) fn event_composed_path_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = super::base::event_composed_path_value(scope, instance.target());
+    let value = super::base::event_composed_path_value(scope, args.this());
     rv.set(value);
 }
 
 pub(in crate::context_bootstrap) fn event_time_stamp_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let time_stamp = super::base::event_time_stamp(scope, instance.target());
+    let time_stamp = super::base::event_time_stamp(scope, args.this());
     rv.set(v8::Number::new(scope, time_stamp).into());
 }

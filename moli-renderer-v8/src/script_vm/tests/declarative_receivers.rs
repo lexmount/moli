@@ -1,5 +1,42 @@
 use super::*;
 
+#[test]
+fn event_target_methods_accept_window_shells_and_nodes_with_interceptors() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+      const {child, assert, check} = receiverChecks;
+      const popup = open('about:blank');
+      for (const realm of [window, child]) {
+        const other = realm === window ? child : window;
+        const {addEventListener: add, removeEventListener: remove, dispatchEvent: dispatch} =
+            realm.EventTarget.prototype;
+        const doc = other.document;
+        const parsed = new other.DOMParser().parseFromString('<form><select></select></form>', 'text/html');
+        const select = doc.createElement('select');
+        for (const target of [popup, doc, doc.createElement('form'), select, select.cloneNode(),
+                              parsed, parsed.querySelector('form'), parsed.querySelector('select')]) {
+          check(realm, target, add);
+          check(realm, target, remove);
+          check(realm, target, dispatch);
+          let calls = 0;
+          function record(e) {
+            assert(this === target && e.target === target && e.currentTarget === target, 'listener identity');
+            ++calls;
+          }
+          add.call(target, 'check', record);
+          dispatch.call(target, new other.Event('check'));
+          remove.call(target, 'check', record);
+          dispatch.call(target, new other.Event('check'));
+          assert(calls === 1, 'borrowed EventTarget operations');
+        }
+      }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
 fn receiver_test_vm() -> crate::runtime::PageVmTaskExecutorTestHarness {
     let mut vm = new_storage_page_task_executor_test_vm("https://declarative-receivers.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")
@@ -373,7 +410,7 @@ fn window_signatures_are_limited_to_native_template_hierarchies() {
             (api::TaskSignal::DESCRIPTOR, true),
             (api::Navigator::DESCRIPTOR, true),
             (api::IDBOpenDBRequest::DESCRIPTOR, true),
-            (api::EventTarget::DESCRIPTOR, false),
+            (api::EventTarget::DESCRIPTOR, true),
             (api::Event::DESCRIPTOR, true),
             (api::CloseEvent::DESCRIPTOR, true),
             (api::AnimationEvent::DESCRIPTOR, true),
@@ -695,6 +732,19 @@ fn window_fetch_and_url_members_accept_only_their_native_receiver() {
       for (const realm of [window, child]) {
         const other = realm === window ? child : window;
         const xhr = new other.XMLHttpRequest();
+        const onload = Object.getOwnPropertyDescriptor(realm.XMLHttpRequestEventTarget.prototype, 'onload');
+        for (const target of [xhr, xhr.upload]) {
+          check(realm, target, onload.get);
+          check(realm, target, onload.set);
+          const proto = Object.getPrototypeOf(target);
+          Object.setPrototypeOf(target, null);
+          const fn = () => {};
+          onload.set.call(target, fn);
+          assert(onload.get.call(target) === fn, 'borrowed XHR handler');
+          onload.set.call(target, null);
+          assert(onload.get.call(target) === null, 'cleared XHR handler');
+          Object.setPrototypeOf(target, proto);
+        }
         const response = new other.Response('abc', {headers: {x: 'foreign'}});
         const url = new other.URL('https://example.test:8080/?a=one&b=two');
         for (const [name, property, value] of [
@@ -705,7 +755,6 @@ fn window_fetch_and_url_members_accept_only_their_native_receiver() {
             ['URLPattern', 'pathname', new other.URLPattern({pathname: '/a'})],
             ['TextEncoder', 'encoding', new other.TextEncoder()],
             ['TextDecoder', 'encoding', new other.TextDecoder()],
-            ['XMLHttpRequestEventTarget', 'onload', xhr.upload],
             ['XMLHttpRequest', 'readyState', xhr],
         ]) {
           const get = Object.getOwnPropertyDescriptor(realm[name].prototype, property).get;
