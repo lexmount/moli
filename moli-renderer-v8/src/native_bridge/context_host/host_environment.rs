@@ -2338,9 +2338,16 @@ impl PageScriptHost {
     }
 
     pub(crate) fn set_media_muted(&mut self, handle: DomHandle, muted: bool) -> bool {
+        let was_muted = self
+            .dom_host()
+            .element(handle)
+            .is_some_and(|element| element.media_muted());
         let old_state = self.retained_current_element_state(handle);
-        let changed =
+        // A first assignment overrides the content attribute even when the
+        // effective value stays the same. Only a value change fires volumechange.
+        let stored =
             unsafe { DocumentRuntime::set_media_muted(&mut *self.document_runtime, handle, muted) };
+        let changed = stored && was_muted != muted;
         if changed {
             self.note_element_state_style_activity_with_old_state(
                 handle,

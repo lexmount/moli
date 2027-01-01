@@ -122,15 +122,18 @@
       set(callee,media,'muted',false);media.defaultMuted=true;
       assert(!media.muted,'the explicit false preference must override the content attribute');
     },'default-muted'],
-    ['default to explicit mute state notifies once',async(owner,callee,media)=>{
+    ['only effective mute changes notify',async(owner,callee,media)=>{
       let count=0;media.addEventListener('volumechange',()=>count++);
-      await nextEvents(media,1,()=>set(callee,media,'muted',false),owner);
-      assert(!media.muted && count===1,'default to explicit false must notify even when effective mute is unchanged');
       set(callee,media,'muted',false);
-      await wait(20);
-      assert(count===1,'a repeated explicit false must not notify');
+      set(callee,media,'muted',false);
       media.defaultMuted=true;
       assert(!media.muted,'the explicit false preference must override later content attributes');
+      // Wait for a later event on the same media task source.
+      const other=media.ownerDocument.createElement(media.localName);
+      await nextEvents(other,1,()=>set(callee,other,'muted',true),owner);
+      assert(count===0,'equal mute assignments must stay silent');
+      await nextEvents(media,1,()=>set(callee,media,'muted',true),owner);
+      assert(media.muted && count===1,'changing the effective mute state must notify once');
     },'mute-state-transition'],
     ['clones reset mutable controls',async(owner,callee,media)=>{
       set(callee,media,'volume',0.25);set(callee,media,'muted',true);
