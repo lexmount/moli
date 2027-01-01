@@ -52,3 +52,44 @@ class CaptureCloseTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(outcome=outcome), self.assertRaisesRegex(SmokeError, "closure error"):
                 reply = {"id": 5, "sessionId": "page", **outcome}
                 await self.run_close(self.closed, self.detached, reply, self.version)
+
+
+class CaptureInterruptTests(unittest.IsolatedAsyncioTestCase):
+    async def run_interrupt(self, *, early=(), error=None) -> None:
+        page = routing.InspectorRoutingPage("context", "target", "page", "other")
+        client = RawCdpClient(websocket=AsyncMock())
+        replies = [
+            {"id": 5, "result": {}},
+            {"id": 2, "sessionId": "page", "result": {"data": "png"}},
+            {
+                "id": 1,
+                "sessionId": "other",
+                "error": error or {"code": -32000, "message": "Execution was terminated"},
+            },
+            {"id": 4, "sessionId": "page", "result": {"documents": [{}]}},
+            {"id": 3, "sessionId": "page", "result": {"data": "mhtml"}},
+            {"id": 6, "result": {"data": "fresh"}},
+        ]
+        with (
+            patch.object(client, "recv", side_effect=replies),
+            patch.object(routing, "_reset_witness"),
+            patch.object(routing, "_wait_for_witness"),
+            patch.object(routing, "_best_effort_terminate_execution"),
+            patch.object(routing, "_recv_for", return_value=early) as wait,
+        ):
+            await routing._capture_after_client_timeout(
+                client, page, "http://fixture", [], close_target=False
+            )
+            wait.assert_awaited_once_with(client, 11.0)
+
+    async def test_capture_can_arrive_before_evaluation_termination_reply(self) -> None:
+        await self.run_interrupt()
+
+    async def test_replies_before_the_interrupt_fail(self) -> None:
+        for request_id in (1, 2, 3, 4):
+            with self.subTest(request_id=request_id), self.assertRaises(SmokeError):
+                await self.run_interrupt(early=[{"id": request_id, "result": {}}])
+
+    async def test_evaluation_timeout_is_not_an_interrupt(self) -> None:
+        with self.assertRaisesRegex(SmokeError, "interrupted evaluation"):
+            await self.run_interrupt(error={"code": -32000, "message": "Execution timed out"})
