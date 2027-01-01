@@ -10,6 +10,7 @@ fn apply_pending_stylesheet_source_css_projections(scope: &mut v8::PinScope<'_, 
 
 const FONT_FACE_SET_FACES_SLOT: &str = "__moliFontFaceSetFaces";
 pub(super) const FONT_FACE_FAMILY_SLOT: &str = "__moliFontFaceFamily";
+pub(super) const FONT_FACE_FAMILY_CSS_TEXT_SLOT: &str = "__moliFontFaceFamilyCssText";
 pub(super) const FONT_FACE_SOURCE_SLOT: &str = "__moliFontFaceSource";
 pub(super) const FONT_FACE_VARIANT_SLOT: &str = "__moliFontFaceVariant";
 pub(super) const FONT_FACE_STATUS_SLOT: &str = "__moliFontFaceStatus";
