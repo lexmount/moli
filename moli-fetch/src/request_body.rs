@@ -56,9 +56,14 @@ impl RequestBody {
     }
 
     pub fn text(&self) -> Cow<'_, str> {
-        self.text
-            .as_deref()
-            .map_or_else(|| String::from_utf8_lossy(&self.bytes), Cow::Borrowed)
+        if let Some(text) = self.text.as_deref() {
+            return Cow::Borrowed(text);
+        }
+        // Validate UTF-8 in bulk without stripping a leading BOM. Keep the
+        // same replacement boundaries for malformed or binary uploads.
+        encoding_rs::UTF_8
+            .decode_without_bom_handling_and_without_replacement(&self.bytes)
+            .unwrap_or_else(|| String::from_utf8_lossy(&self.bytes))
     }
 
     pub fn retained_bytes(&self) -> usize {
@@ -89,5 +94,42 @@ impl std::ops::Deref for RequestBody {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         &self.bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_borrows_valid_utf8_and_preserves_lossy_replacements() {
+        for bytes in [
+            b"".as_slice(),
+            b"\xef\xbb\xbfhello",
+            "送信 \0 ☕🙂".as_bytes(),
+            b"\xff\xfeX\0",
+            b"a\xffz",
+            b"ab\xe1\x9a",
+            b"\xed\xa0\x80",
+            b"\xf4\x94\xa0\x80",
+        ] {
+            let body = RequestBody::from(Bytes::from_static(bytes));
+            let text = body.text();
+            assert_eq!(text, String::from_utf8_lossy(bytes));
+            assert_eq!(
+                matches!(text, Cow::Borrowed(_)),
+                str::from_utf8(bytes).is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_text_takes_precedence_over_upload_bytes() {
+        for text in ["", "multipart preview"] {
+            let bytes = Bytes::from_static(b"file contents");
+            let body = RequestBody::buffered(bytes.clone(), true).with_text(Some(text.into()));
+            assert!(matches!(body.text(), Cow::Borrowed(value) if value == text));
+            assert_eq!(body.bytes(), &bytes);
+        }
     }
 }
