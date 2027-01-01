@@ -1867,11 +1867,11 @@ impl PageScriptHost {
     pub(in crate::native_bridge) fn form_past_named_item(
         &self,
         form_handle: DomHandle,
-        key: &str,
+        key: String,
     ) -> Option<DomHandle> {
         let item_handle = self
             .form_past_named_items
-            .get(&(form_handle, key.to_owned()))
+            .get(&(form_handle, key))
             .copied()?;
         self.dom_host()
             .form_control_elements(form_handle)

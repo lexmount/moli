@@ -1784,6 +1784,34 @@ fn html_form_named_properties_include_image_fallback_and_new_builtins() {
 }
 
 #[test]
+fn form_named_misses_preserve_prototype_and_past_names() {
+    let mut vm = new_parsed_test_vm(
+        "https://form-named-misses.test/",
+        r#"<form id="f"></form><input name="nodeType">"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.getElementById('f');
+  if (form.id !== 'f' || form.nodeType !== 1) return 'prototype';
+  const input = document.createElement('input');
+  input.name = 'id';
+  form.append(input);
+  if (form.id !== input) return 'shadow';
+  input.name = 'renamed';
+  if (form.id !== input || !Object.hasOwn(form, 'id')) return 'past name';
+  input.remove();
+  if (form.id !== 'f' || Object.hasOwn(form, 'id')) return 'removed';
+  return 'ok';
+})()
+"#,
+        )
+        .expect("form lookup should evaluate");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_form_indexed_properties_shadow_prototype_and_reject_delete() {
     let mut vm = new_parsed_test_vm(
         "https://form-indexed-properties.test/",
