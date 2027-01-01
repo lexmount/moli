@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn named_node_map_materializes_attributes_only_on_demand() {
+    let mut vm = new_parsed_test_vm(
+        "https://named-node-map.test/",
+        "<!doctype html><body title=first>",
+    );
+    let has_attr_cache = |vm: &mut StandaloneScriptVmHarness| {
+        vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+            let global = scope.get_current_context().global(scope);
+            let key = crate::util::v8str(scope, "element");
+            let element = global.get(scope, key.into()).unwrap();
+            let element = v8::Local::<v8::Object>::try_from(element).unwrap();
+            Ok(crate::util::get_private_object(scope, element, "__moliAttrObjectCache").is_some())
+        })
+        .unwrap()
+    };
+    vm.eval("globalThis.element = document.body; const map = element.attributes;")
+        .unwrap();
+    assert_eq!(vm.eval("element.attributes === map").unwrap(), "true");
+    assert!(!has_attr_cache(&mut vm));
+
+    assert_eq!(
+        vm.eval("const title = map[0]; title.name").unwrap(),
+        "title"
+    );
+    assert!(has_attr_cache(&mut vm));
+    let result = vm
+        .eval(
+            r#"
+        element.setAttribute('lang', 'en');
+        const lang = map[1];
+        element.removeAttribute('title');
+        title.ownerElement === null && map.length === 1 && map[1] === undefined &&
+            map[0] === lang && map.lang === lang && lang === element.getAttributeNode('lang')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn named_node_map_receivers_validate_native_identity_before_attr_conversion() {
     let mut vm = new_parsed_test_vm(
         "https://named-node-map-receivers.test/",
