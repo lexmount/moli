@@ -171,14 +171,14 @@ impl TargetSessionOwnerMut<'_> {
 impl TargetSessionOwnerRef<'_> {
     fn emit_touch_events_for_mouse(&self) -> Option<bool> {
         self.browser_context
-            .page_target(&self.target_id)
+            .page_target(self.target_id)
             .map(|state| state.effective_emulation_state.emit_touch_events_for_mouse)
     }
 
     #[cfg(test)]
     fn emulation_session_state(&self) -> Option<&DevToolsEmulationSessionState> {
         self.browser_context
-            .page_target(&self.target_id)?
+            .page_target(self.target_id)?
             .devtools_sessions
             .session(&self.session_key)
             .map(|session| &session.emulation_session_state)
@@ -194,7 +194,7 @@ impl CdpConnection {
             .and_then(|owner| {
                 owner
                     .browser_context
-                    .page_target(&owner.target_id)
+                    .page_target(owner.target_id)
                     .and_then(|target| target.effective_emulation_state.default_background_color)
             })
             .unwrap_or([255; 4])

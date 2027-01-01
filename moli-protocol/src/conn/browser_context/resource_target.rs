@@ -9,14 +9,41 @@ use moli_core::{
 };
 use moli_page_types::DevToolsSessionKey;
 
-enum ResourceTargetRoute {
+enum ResourceTargetRoute<'a> {
     Page {
-        target_id: Option<String>,
-        session_key: DevToolsSessionKey,
+        target_id: Option<&'a str>,
+        session_key: &'a DevToolsSessionKey,
     },
-    SharedWorker(String),
-    DedicatedWorker(String),
-    ServiceWorker(String),
+    SharedWorker(&'a str),
+    DedicatedWorker(&'a str),
+    ServiceWorker(&'a str),
+}
+
+impl<'a> ResourceTargetRoute<'a> {
+    fn from_session(route: &'a CdpSessionRoute) -> Option<Self> {
+        Some(match route {
+            CdpSessionRoute::Browser | CdpSessionRoute::BrowserContext { .. } => Self::Page {
+                target_id: None,
+                session_key: &DevToolsSessionKey::Primary,
+            },
+            CdpSessionRoute::PageTarget {
+                target_id,
+                session_key,
+                ..
+            } => Self::Page {
+                target_id: Some(target_id),
+                session_key,
+            },
+            CdpSessionRoute::SharedWorkerTarget { target_id, .. } => Self::SharedWorker(target_id),
+            CdpSessionRoute::DedicatedWorkerTarget { target_id, .. } => {
+                Self::DedicatedWorker(target_id)
+            }
+            CdpSessionRoute::ServiceWorkerTarget { target_id, .. } => {
+                Self::ServiceWorker(target_id)
+            }
+            CdpSessionRoute::TabTarget { .. } => return None,
+        })
+    }
 }
 
 pub(super) struct ResourceTargetStateRef<'a> {
@@ -149,66 +176,19 @@ impl CdpConnection {
         delivery
     }
 
-    fn resource_target_route_for_owner(
-        &self,
-        owner: &CommandOwnerScope,
-    ) -> Option<(String, ResourceTargetRoute)> {
-        let page = || ResourceTargetRoute::Page {
-            target_id: None,
-            session_key: DevToolsSessionKey::Primary,
-        };
-        Some(match owner.resolve_route(self)? {
-            CdpSessionRoute::Browser => (self.browser_context.as_ref()?.id.clone(), page()),
-            CdpSessionRoute::BrowserContext { browser_context_id } => (browser_context_id, page()),
-            CdpSessionRoute::PageTarget {
-                browser_context_id,
-                target_id,
-                session_key,
-            } => (
-                browser_context_id,
-                ResourceTargetRoute::Page {
-                    target_id: Some(target_id),
-                    session_key,
-                },
-            ),
-            CdpSessionRoute::SharedWorkerTarget {
-                browser_context_id,
-                target_id,
-            } => (
-                browser_context_id,
-                ResourceTargetRoute::SharedWorker(target_id),
-            ),
-            CdpSessionRoute::DedicatedWorkerTarget {
-                browser_context_id,
-                target_id,
-            } => (
-                browser_context_id,
-                ResourceTargetRoute::DedicatedWorker(target_id),
-            ),
-            CdpSessionRoute::ServiceWorkerTarget {
-                browser_context_id,
-                target_id,
-            } => (
-                browser_context_id,
-                ResourceTargetRoute::ServiceWorker(target_id),
-            ),
-            CdpSessionRoute::TabTarget { .. } => {
-                return None;
-            }
-        })
-    }
-
     pub(super) fn resource_target_state_for_owner(
         &self,
         owner: &CommandOwnerScope,
     ) -> Option<ResourceTargetStateRef<'_>> {
-        let (context_id, route) = self.resource_target_route_for_owner(owner)?;
-        let context = self.browser_context_by_id(&context_id)?;
+        let resolved = owner.route_for_lookup(&self.target_control)?;
+        let route = ResourceTargetRoute::from_session(resolved)?;
+        let context = match resolved.browser_context_id() {
+            Some(id) => self.browser_context_by_id(id)?,
+            None => self.browser_context.as_ref()?,
+        };
         let (target_id, resources) = match route {
             ResourceTargetRoute::Page { target_id, .. } => {
-                let id = target_id
-                    .as_deref()
-                    .or_else(|| context.active_target_id())?;
+                let id = target_id.or_else(|| context.active_target_id())?;
                 let target = context.page_target(id)?;
                 return Some(ResourceTargetStateRef {
                     browser_context_id: &context.id,
@@ -219,15 +199,15 @@ impl CdpConnection {
                 });
             }
             ResourceTargetRoute::ServiceWorker(id) => {
-                let target = context.service_worker_target(&id)?;
+                let target = context.service_worker_target(id)?;
                 (&target.target_id, &target.resources)
             }
             ResourceTargetRoute::SharedWorker(id) => {
-                let target = context.shared_worker_target(&id)?;
+                let target = context.shared_worker_target(id)?;
                 (&target.target_id, &target.resources)
             }
             ResourceTargetRoute::DedicatedWorker(id) => {
-                let target = context.dedicated_worker_target(&id)?;
+                let target = context.dedicated_worker_target(id)?;
                 (&target.target_id, &target.resources)
             }
         };
@@ -265,18 +245,26 @@ impl CdpConnection {
         &mut self,
         owner: &CommandOwnerScope,
     ) -> Option<ResourceTargetStateMut<'_>> {
-        let (context_id, route) = self.resource_target_route_for_owner(owner)?;
-        let context = self.browser_context_by_id_mut(&context_id)?;
+        let resolved = owner.route_for_lookup(&self.target_control)?;
+        let route = ResourceTargetRoute::from_session(resolved)?;
+        let context = match resolved.browser_context_id() {
+            Some(id) => super::lookup::find_browser_context_mut(
+                self.browser_context.as_mut(),
+                &mut self.inactive_browser_contexts,
+                id,
+            )?,
+            None => self.browser_context.as_mut()?,
+        };
         let mut target = match route {
             ResourceTargetRoute::Page {
                 target_id,
                 session_key,
             } => {
                 let page = match target_id {
-                    Some(id) => context.page_targets.get_mut(&id)?,
+                    Some(id) => context.page_targets.get_mut(id)?,
                     None => context.page_targets.active_mut()?,
                 };
-                ResourceTargetStateMut::for_page(&context.id, page, session_key)
+                ResourceTargetStateMut::for_page(&context.id, page, session_key.clone())
             }
             ResourceTargetRoute::ServiceWorker(target_id) => {
                 let target = context
@@ -331,6 +319,32 @@ mod tests {
     use crate::conn::{BrowserContext, SharedWorkerTargetState};
     use moli_core::RendererOwnerLocalHostId;
     use moli_shared_worker::SharedWorkerInstanceId;
+
+    #[test]
+    fn attached_resource_edit_preserves_the_inactive_page_and_session() {
+        let mut conn = CdpConnection::default();
+        conn.install_browser_context_fixture_for_test(BrowserContext::new_with_page_for_test(
+            "BID-active",
+            "TID-active",
+        ));
+        let mut other = BrowserContext::new_with_page_for_test("BID-other", "TID-other");
+        other.attach_active_session("SID-primary");
+        assert!(other.assign_attached_session_to_target("TID-other", "SID-secondary".to_owned()));
+        conn.push_inactive_browser_context_fixture_for_test(other);
+
+        let live = CommandOwnerScope::for_session("SID-secondary");
+        let captured = CommandOwnerScope::for_route(live.resolve_route(&conn).unwrap());
+        for owner in [&live, &captured] {
+            let target = conn.resource_target_state_mut_for_owner(owner).unwrap();
+            assert_eq!(target.browser_context_id, "BID-other");
+            assert_eq!(target.target_id, "TID-other");
+            assert_eq!(target.command_session_id.as_deref(), owner.session_id());
+            let ResourceTargetPolicy::Page { session_key, .. } = target.policy else {
+                panic!("expected the attached page");
+            };
+            assert_eq!(session_key.wire_session_id(), Some("SID-secondary"));
+        }
+    }
 
     #[test]
     fn scoped_worker_stream_resolves_only_for_its_target() {

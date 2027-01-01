@@ -1,3 +1,4 @@
+use super::target_session_owner::TargetSessionOwnerRef;
 use crate::conn::{CdpConnection, CdpSessionRoute, CommandOwnerScope, PageTargetHost};
 use moli_page_types::DevToolsSessionKey;
 
@@ -54,46 +55,48 @@ impl CdpConnection {
         &self,
         owner: &CommandOwnerScope,
     ) -> Option<TargetSessionOwner> {
-        let route = owner.resolve_route(self)?;
+        let resolved = self.target_session_owner_ref_for_owner(owner)?;
+        Some(TargetSessionOwner {
+            browser_context_id: resolved.browser_context.id.clone(),
+            target_id: resolved.target_id.to_owned(),
+            session_key: resolved.session_key,
+        })
+    }
 
-        match route {
-            CdpSessionRoute::Browser => {
-                let browser_context = self.browser_context.as_ref()?;
-                Some(TargetSessionOwner {
-                    browser_context_id: browser_context.id.clone(),
-                    target_id: browser_context.active_target_id()?.to_owned(),
-                    session_key: DevToolsSessionKey::Primary,
-                })
-            }
+    /// Borrow identifiers from the live context, never from the transient
+    /// command owner. Mutable users copy them before releasing this borrow.
+    pub(super) fn target_session_owner_ref_for_owner(
+        &self,
+        owner: &CommandOwnerScope,
+    ) -> Option<TargetSessionOwnerRef<'_>> {
+        let context = match owner.route_for_lookup(&self.target_control)? {
+            CdpSessionRoute::Browser => self.browser_context.as_ref()?,
             CdpSessionRoute::BrowserContext { browser_context_id } => {
-                let browser_context = self.browser_context_by_id(&browser_context_id)?;
-                Some(TargetSessionOwner {
-                    browser_context_id,
-                    target_id: browser_context.active_target_id()?.to_owned(),
-                    session_key: DevToolsSessionKey::Primary,
-                })
+                self.browser_context_by_id(browser_context_id)?
             }
             CdpSessionRoute::PageTarget {
                 browser_context_id,
                 target_id,
                 session_key,
             } => {
-                let browser_context = self.browser_context_by_id(&browser_context_id)?;
-                if browser_context.page_target(&target_id).is_some() {
-                    Some(TargetSessionOwner {
-                        browser_context_id,
-                        target_id,
-                        session_key,
-                    })
-                } else {
-                    None
-                }
+                let browser_context = self.browser_context_by_id(browser_context_id)?;
+                let target = browser_context.page_target(target_id)?;
+                return Some(TargetSessionOwnerRef {
+                    browser_context,
+                    target_id: target.target_id(),
+                    session_key: session_key.clone(),
+                });
             }
             CdpSessionRoute::TabTarget { .. }
             | CdpSessionRoute::SharedWorkerTarget { .. }
             | CdpSessionRoute::DedicatedWorkerTarget { .. }
-            | CdpSessionRoute::ServiceWorkerTarget { .. } => None,
-        }
+            | CdpSessionRoute::ServiceWorkerTarget { .. } => return None,
+        };
+        Some(TargetSessionOwnerRef {
+            browser_context: context,
+            target_id: context.active_target_id()?,
+            session_key: DevToolsSessionKey::Primary,
+        })
     }
 }
 
