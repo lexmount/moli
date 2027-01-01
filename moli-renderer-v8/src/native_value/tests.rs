@@ -62,6 +62,7 @@ fn native_values_follow_their_exact_wrappers_through_gc_and_teardown() {
                     .unwrap();
                 let refined = WebApiInstance::from_object(scope, style).unwrap();
                 assert!(StyleSnapshot::with(scope, refined, |_| ()).is_none());
+                assert!(StyleSnapshot::with(scope, base, |_| ()).is_none());
 
                 let source = || {
                     TypedColor::Rgb(std::array::from_fn(|_| {
