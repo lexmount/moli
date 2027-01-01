@@ -558,6 +558,18 @@ mod tests {
                 .matches_host(&host, target, "div:nth-child(odd of :not(.c))")
                 .unwrap()
         );
+        // The index and offset fit in i32, but their difference does not.
+        assert!(
+            engine
+                .matches_host(&host, second, "div:nth-child(3n-2147483647)")
+                .unwrap()
+        );
+        assert_eq!(
+            engine
+                .query_selector_all_host(&host, "div:nth-of-type(3n-2147483647)")
+                .unwrap(),
+            vec![second]
+        );
         assert!(host.set_attribute(second, "class", "c"));
         assert!(
             engine
@@ -568,6 +580,12 @@ mod tests {
             !engine
                 .matches_host(&host, target, "body > div:nth-child(odd of :not(.c))")
                 .unwrap()
+        );
+        assert_eq!(
+            engine
+                .query_selector_all_host(&host, "div:nth-child(3n-2147483647 of :not(.c))")
+                .unwrap(),
+            vec![target]
         );
     }
 
