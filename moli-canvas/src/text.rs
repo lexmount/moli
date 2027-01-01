@@ -78,8 +78,12 @@ impl BitmapFont {
     }
 }
 
+fn bitmap_characters(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|&ch| ch != '\0')
+}
+
 pub fn measure_text_width(text: &str, font: BitmapFont) -> f64 {
-    text.chars().count() as f64 * font.advance()
+    bitmap_characters(text).count() as f64 * font.advance()
 }
 
 // BASIC_FONTS contains only U+0000..U+007F. All bytes in a non-ASCII
@@ -241,7 +245,7 @@ pub fn visit_text_rects(
     let scale = font.scale;
     let top = y + baseline.top_offset(scale);
     let scale = f64::from(scale);
-    for ch in text.chars() {
+    for ch in bitmap_characters(text) {
         if let Some(glyph) = BASIC_FONTS.get(ch) {
             for (row, bits) in glyph.into_iter().enumerate() {
                 let mut bits = u16::from(bits);
@@ -269,6 +273,28 @@ pub fn visit_text_rects(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_characters_have_no_ink_or_advance() {
+        let font = BitmapFont::from_size_px(50.0);
+        let layout = |text: &str| {
+            let mut ink = Vec::new();
+            visit_text_rects(
+                text,
+                0.0,
+                0.0,
+                font,
+                TextBaseline::Alphabetic,
+                |x, y, w, h| {
+                    ink.push((x, y, w, h));
+                },
+            );
+            (measure_text_width(text, font), ink)
+        };
+        assert_eq!(layout("\0"), layout(""));
+        assert_eq!(layout("\0A\0\0B\0"), layout("AB"));
+        assert_eq!(layout("é\0A"), layout("éA"));
+    }
 
     #[test]
     fn measured_rows_match_the_ink_of_the_bitmap_font() {
