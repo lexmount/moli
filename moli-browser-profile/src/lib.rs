@@ -5,6 +5,7 @@ mod profile_file;
 mod profile_lock;
 mod profile_partition_id;
 mod profile_paths;
+mod ua_platform;
 mod user_agent_override;
 mod window_surface;
 
@@ -21,6 +22,7 @@ pub use profile_paths::{
     BrowserProfilePartitionPaths, BrowserProfilePaths, COOKIE_DATABASE_RELATIVE_PATH,
     LOCAL_STORAGE_DATABASE_RELATIVE_PATH,
 };
+pub use ua_platform::{UserAgentPlatform, user_agent_platform, user_agent_vendor};
 pub use user_agent_override::UserAgentOverride;
 pub use window_surface::{
     DEFAULT_ACCEPT_LANGUAGE, DEFAULT_CDP_PRODUCT, DEFAULT_CONNECTION_DOWNLINK,
