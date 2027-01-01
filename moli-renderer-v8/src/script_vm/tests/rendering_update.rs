@@ -4,6 +4,56 @@ use super::{
 use crate::network::ResourceRequestClient;
 
 #[tokio::test(flavor = "current_thread")]
+async fn closed_details_defer_nested_tables_until_geometry_is_requested() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://details-layout.test/");
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(
+        r#"
+        document.body.innerHTML = `
+          <style>summary { display:block; width:40px } details { display:inline-block }
+                 td { padding:0 } table { border-spacing:0 }</style>
+          <table id="outer"><tr><td><details id="disclosure"><summary>Title</summary>
+            <table id="nested" style="width:450px"><tr><td>x</td></tr></table>
+          </details></td></tr></table>`;
+        requestAnimationFrame(() => {});
+    "#,
+    )
+    .unwrap();
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    let node = vm.document_runtime.get_element_by_id("nested").unwrap();
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let nested_rects = || {
+        let host = host.borrow();
+        host.with_latest_layout_tree_for_document(host.document_handle(), |tree| {
+            tree.client_rects_for_source(node).len()
+        })
+        .unwrap()
+    };
+    assert_eq!(nested_rects(), 0);
+    assert_eq!(
+        vm.eval("[nested.offsetWidth, nested.getClientRects().length, outer.offsetWidth].join()")
+            .unwrap(),
+        "450,1,40"
+    );
+    assert_eq!(nested_rects(), 1);
+    vm.eval("disclosure.open = true; requestAnimationFrame(() => {})")
+        .unwrap();
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    assert_eq!(nested_rects(), 1);
+    assert_eq!(vm.eval("String(outer.offsetWidth)").unwrap(), "450");
+    vm.eval("disclosure.open = false; requestAnimationFrame(() => {})")
+        .unwrap();
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    assert_eq!(nested_rects(), 0);
+    assert_eq!(
+        vm.eval("[nested.getClientRects().length, outer.offsetWidth].join()")
+            .unwrap(),
+        "1,40"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn hidden_content_remembers_inner_size_only_at_rendering_updates() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_storage_page_task_executor_test_vm("https://remembered-size.test/");

@@ -445,6 +445,12 @@ fn measure_document_layout_pass<'host, R>(
             environment_override,
             document_coverage.as_mut(),
             |styles| {
+                // Paint snapshots keep the full clipped subtree so retained
+                // and fresh captures share the same layer and clip bounds.
+                styles.defer_closed_details = collect_screen_styles
+                    && !request.retains_screen_paint()
+                    && !request.requests_paint()
+                    && request.reason == moli_layout::LayoutFlushReason::RenderingOpportunity;
                 let mut local_damage = std::collections::HashMap::new();
                 let mut updates = if let Some(work) = &retained
                     && !source.has_text_selection()

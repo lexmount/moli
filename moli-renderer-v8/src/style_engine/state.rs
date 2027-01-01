@@ -103,6 +103,7 @@ pub(crate) struct ScreenRestyleTargets {
 #[derive(Default)]
 pub(crate) struct ScreenStyleCoverage {
     context_generation: Option<u64>,
+    pub(crate) deferred_details: bool,
     pub(crate) lazy_pseudo_owners: HashSet<DomHandle>,
 }
 
@@ -385,6 +386,13 @@ impl StyleDocumentState {
                 .borrow()
                 .as_ref()
                 .is_some_and(|coverage| coverage.context_generation == Some(current))
+    }
+
+    pub(super) fn has_deferred_details(&self) -> bool {
+        self.screen_style_coverage
+            .borrow()
+            .as_ref()
+            .is_some_and(|coverage| coverage.deferred_details)
     }
 
     pub(super) fn screen_style_coverage(&self) -> ScreenStyleCoverage {

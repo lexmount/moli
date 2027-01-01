@@ -27,6 +27,7 @@ pub(super) struct NativeLayoutStyleResolver<'a, 'world, 'dom> {
     document: DomHandle,
     reads: LayoutStyleReads<'a, 'world, 'dom>,
     scripting_enabled: bool,
+    pub(super) defer_closed_details: bool,
     svg_embedded_root: Option<(DomHandle, LayoutSize)>,
     screen_style_coverage: Option<&'a mut ScreenStyleCoverage>,
     profile: Option<NativeLayoutStyleResolverProfile>,
@@ -120,6 +121,7 @@ impl<'a, 'world, 'dom> NativeLayoutStyleResolver<'a, 'world, 'dom> {
             document,
             reads,
             svg_embedded_root: None,
+            defer_closed_details: false,
             scripting_enabled: runtime.document_scripting_enabled(document),
             screen_style_coverage,
             profile: moli_trace::cpu_profile_enabled()
@@ -483,7 +485,12 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         if collapsed {
             style.collapse_details_content();
         }
+        let defer_children = collapsed && self.defer_closed_details;
+        if defer_children && let Some(coverage) = &mut self.screen_style_coverage {
+            coverage.deferred_details = true;
+        }
         Some(LayoutDetailsSlots {
+            defer_children,
             summary: host.dom().main_summary_child(node),
             content: ResolvedLayoutPseudoStyle::new(style),
         })

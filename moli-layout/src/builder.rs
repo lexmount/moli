@@ -934,8 +934,10 @@ where
         }
         let id = world.allocate(self.pseudo_box(owner, LayoutPseudo::DetailsContent, &style));
         let mut contents = ChildBoxes::default();
-        for child in nodes {
-            self.build_source_node(world, child, ChildStream::principal(id), &mut contents)?;
+        if !slots.defer_children {
+            for child in nodes {
+                self.build_source_node(world, child, ChildStream::principal(id), &mut contents)?;
+            }
         }
         children.boxes.extend(self.attach_children(
             world,
