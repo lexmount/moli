@@ -362,7 +362,8 @@ impl PageTargetHost {
         if !self.navigation_history.is_pending_reload() {
             self.document.clear_display_title();
         }
-        self.navigation_history.record_loaded_entry(entry);
+        self.navigation_history
+            .record_loaded_entry(entry, self.document.fragment_source_url());
     }
 
     pub(crate) fn record_session_history_update(

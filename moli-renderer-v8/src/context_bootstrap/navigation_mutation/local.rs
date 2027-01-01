@@ -1,8 +1,8 @@
 use super::super::history_runtime::native;
 use super::super::history_runtime::state::{push_history_entry, replace_history_entry};
 use super::super::{
-    install_navigation_bootstrap_entry_for_holder, navigation_seed::history_entry_seed_for_reload,
-    update_history_entry_after_redirect,
+    HistoryDestination, install_navigation_bootstrap_entry_for_holder,
+    navigation_seed::history_entry_seed_for_reload,
 };
 use super::*;
 
@@ -10,9 +10,10 @@ use super::*;
 pub(crate) fn apply_local_window_location_navigation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
-    resolved: &url::Url,
+    destination: HistoryDestination<'_>,
     kind: LocationNavigationKind,
 ) -> bool {
+    let resolved = destination.url();
     let Some(history) = window_history_for_holder(scope, owner) else {
         return false;
     };
@@ -92,12 +93,13 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
         LocationNavigationKind::Reload => {
             // A redirected reload replaces the current destination in place.
             // Reuse the traversal rules for the entry and its activation.
-            if previous_entry
-                .and_then(|entry| navigation_entry_url_value(scope, entry))
-                .is_some_and(|url| url != resolved.as_str())
+            if (matches!(destination, HistoryDestination::ErrorPage(_))
+                || previous_entry
+                    .and_then(|entry| navigation_entry_url_value(scope, entry))
+                    .is_some_and(|url| url != resolved.as_str()))
                 && let Some(mut seed) = history_entry_seed_for_reload(scope, owner)
             {
-                update_history_entry_after_redirect(&mut seed, resolved);
+                destination.apply_to(&mut seed);
                 install_navigation_bootstrap_entry_for_holder(scope, owner, &seed);
             } else if let Some(record) = native::history(scope, history) {
                 let mut history = record.borrow_mut();

@@ -1235,15 +1235,18 @@ fn navigation_history_seed_entry_preserves_pending_update() {
     });
 
     let reloaded_id = history.allocate_entry_id();
-    history.record_loaded_entry(PageNavigationHistoryEntry {
-        id: reloaded_id,
-        url: "https://example.test/reloaded".to_owned(),
-        user_typed_url: "https://example.test/reloaded".to_owned(),
-        title: "reloaded".to_owned(),
-        transition_type: "typed".to_owned(),
-        document_sequence_number: None,
-        browsing_context_group: None,
-    });
+    history.record_loaded_entry(
+        PageNavigationHistoryEntry {
+            id: reloaded_id,
+            url: "https://example.test/reloaded".to_owned(),
+            user_typed_url: "https://example.test/reloaded".to_owned(),
+            title: "reloaded".to_owned(),
+            transition_type: "typed".to_owned(),
+            document_sequence_number: None,
+            browsing_context_group: None,
+        },
+        Some(&url::Url::parse("https://example.test/reloaded").unwrap()),
+    );
 
     let (current_index, entries) = history.snapshot();
     assert_eq!(current_index, 0);

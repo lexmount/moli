@@ -509,7 +509,12 @@ impl ScriptVm {
         })?;
         let runtime_command_cause = pending.runtime_command_cause;
         let history_mutation = match pending.entry_seed.as_ref() {
-            Some(seed) if seed.session_history.commit == SessionHistoryCommit::Replace => {
+            Some(seed)
+                if matches!(
+                    seed.session_history.commit,
+                    SessionHistoryCommit::Replace | SessionHistoryCommit::Reload(_)
+                ) =>
+            {
                 NavigationHistoryMutation::Replace
             }
             Some(_) => NavigationHistoryMutation::Push,
@@ -758,10 +763,8 @@ impl ScriptVm {
 
     pub(crate) fn capture_history_for_browser_commit(
         &mut self,
-        url: &url::Url,
-        update: moli_page_types::BrowserHistoryUpdate,
+        commit: crate::context_bootstrap::BrowserHistoryCommit<'_>,
     ) -> Result<Option<crate::native_bridge::NavigationHistoryEntrySeed>> {
-        let commit = crate::context_bootstrap::BrowserHistoryCommit { url, update };
         if let Some(pending) = self.main_world.pending() {
             return Ok(commit.capture_pending(
                 pending.history_entry.as_ref(),

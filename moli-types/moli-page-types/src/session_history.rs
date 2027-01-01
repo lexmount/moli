@@ -22,12 +22,35 @@ pub enum BrowserHistoryOperation {
     Traverse,
 }
 
+/// A reload replaces the live Document, but its pushState entries still
+/// belong together unless the final URL changed beyond the fragment.
+/// A generated error page has no successful destination, even when its
+/// history entry keeps the original URL for a retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReloadSequence {
+    Preserve,
+    Replace,
+}
+
+impl ReloadSequence {
+    pub fn for_destination(previous: &str, destination: Option<&url::Url>) -> Self {
+        if destination.is_some_and(|url| {
+            previous.split('#').next() == Some(&url[..url::Position::AfterQuery])
+        }) {
+            Self::Preserve
+        } else {
+            Self::Replace
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SessionHistoryCommit {
     #[default]
     Attach,
     Push,
     Replace,
+    Reload(ReloadSequence),
     Traverse,
 }
 

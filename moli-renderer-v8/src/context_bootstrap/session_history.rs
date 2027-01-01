@@ -127,9 +127,11 @@ pub(super) fn restore<'s>(
             history.push(binding.context, entry);
             Some(moli_page_types::SessionHistoryUpdateKind::Push)
         }
-        SessionHistoryCommit::Attach | SessionHistoryCommit::Replace => {
+        SessionHistoryCommit::Attach
+        | SessionHistoryCommit::Replace
+        | SessionHistoryCommit::Reload(_) => {
             history.replace(binding.context, entry);
-            (seed.session_history.commit == SessionHistoryCommit::Replace)
+            (seed.session_history.commit != SessionHistoryCommit::Attach)
                 .then_some(moli_page_types::SessionHistoryUpdateKind::Replace)
         }
         SessionHistoryCommit::Traverse => seed
@@ -219,9 +221,9 @@ pub(super) fn commit<'s>(
     let history = host.session_histories.get_mut(binding.popup);
     match kind {
         SessionHistoryCommit::Push => history.push(binding.context, entry),
-        SessionHistoryCommit::Attach | SessionHistoryCommit::Replace => {
-            history.replace(binding.context, entry)
-        }
+        SessionHistoryCommit::Attach
+        | SessionHistoryCommit::Replace
+        | SessionHistoryCommit::Reload(_) => history.replace(binding.context, entry),
         SessionHistoryCommit::Traverse => {
             if let Some(target) = history.step_for_entry(binding.context, &entry.key)
                 && let Some(plan) = history.plan_traversal(target)
@@ -232,7 +234,9 @@ pub(super) fn commit<'s>(
     }
     let update = match kind {
         SessionHistoryCommit::Push => Some(moli_page_types::SessionHistoryUpdateKind::Push),
-        SessionHistoryCommit::Replace => Some(moli_page_types::SessionHistoryUpdateKind::Replace),
+        SessionHistoryCommit::Replace | SessionHistoryCommit::Reload(_) => {
+            Some(moli_page_types::SessionHistoryUpdateKind::Replace)
+        }
         SessionHistoryCommit::Attach | SessionHistoryCommit::Traverse => None,
     };
     if let Some(update) = update {
@@ -283,9 +287,9 @@ pub(super) fn capture_root_for_navigation(
     let root = SessionHistoryContextId::ROOT;
     match seed.session_history.commit {
         SessionHistoryCommit::Push => history.push(root, entry),
-        SessionHistoryCommit::Attach | SessionHistoryCommit::Replace => {
-            history.replace(root, entry)
-        }
+        SessionHistoryCommit::Attach
+        | SessionHistoryCommit::Replace
+        | SessionHistoryCommit::Reload(_) => history.replace(root, entry),
         SessionHistoryCommit::Traverse => {
             if let Some(target) = seed
                 .session_history

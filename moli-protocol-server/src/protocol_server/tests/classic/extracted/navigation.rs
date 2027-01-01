@@ -1722,6 +1722,36 @@ async fn webdriver_classic_same_document_history_preserves_the_realm_before_and_
     .await;
     assert_eq!(text, json!({ "value": "same-document" }));
 
+    // Refresh creates a new realm. Both query-string entries must now traverse in it.
+    let refresh = classic_request_json(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/refresh"),
+    )
+    .await;
+    assert_eq!(refresh, json!({ "value": null }));
+    let fresh = classic_request_json_with_body(
+        app.clone(), Method::POST, &format!("/session/{session_id}/execute/sync"),
+        json!({"script":"window.afterReload = 42; return typeof window.__restoredRealmMarker;", "args":[]}),
+    ).await;
+    assert_eq!(fresh["value"], "undefined");
+    for (operation, search) in [("forward", "?step=two"), ("back", "?step=one")] {
+        let result = classic_request_json(
+            app.clone(),
+            Method::POST,
+            &format!("/session/{session_id}/{operation}"),
+        )
+        .await;
+        assert_eq!(result, json!({"value":null}));
+        let state = classic_request_json_with_body(
+            app.clone(),
+            Method::POST,
+            &format!("/session/{session_id}/execute/sync"),
+            json!({"script":"return [location.search, window.afterReload];", "args":[]}),
+        )
+        .await;
+        assert_eq!(state["value"], json!([search, 42]));
+    }
     fixture_server.abort();
 }
 #[tokio::test]

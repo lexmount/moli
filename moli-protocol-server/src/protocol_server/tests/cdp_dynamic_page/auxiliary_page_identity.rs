@@ -1027,6 +1027,75 @@ async fn auxiliary_initial_history_stays_provisional_until_document_navigation()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reload_preserves_same_document_traversal_unless_redirected_to_another_resource() {
+    let (fixture, _server) = spawn_dedicated_fixture_server(
+        Router::new()
+            .route(
+                "/redirect",
+                get(|| async { axum::response::Redirect::temporary("/a") }),
+            )
+            .fallback(get(|uri: axum::http::Uri| async move {
+                axum::response::Html(format!("<title>{}</title>", uri.path()))
+            })),
+        "history-reload",
+    );
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    // A redirect back to /a gives the two entries equal URLs and distinct documents.
+    for (destination, final_path, same) in [("/b", "/b", true), ("/redirect", "/a", false)] {
+        let id = create_dynamic_target(&mut browser, 1).await;
+        let mut page = connect_dynamic_page(addr, &id).await;
+        send_cdp_command(&mut page, 1, "Page.enable", None, json!({})).await;
+        navigate_dynamic_page_and_wait_for_load(&mut page, 2, &format!("http://{fixture}/a")).await;
+        let keys = evaluate_window_name_probe(
+            &mut page,
+            3,
+            &format!(
+                r#"window.oldRealm = true;
+                   history.replaceState({{draft:1}}, '', '/a');
+                   history.pushState({{draft:2}}, '', '{destination}');
+                   navigation.updateCurrentEntry({{state:7}});
+                   navigation.entries().slice(-2).map(e => e.key)"#
+            ),
+        )
+        .await;
+        let response = send_cdp_command(&mut page, 4, "Page.reload", None, json!({})).await;
+        assert!(response_by_id(&response, 4)["error"].is_null());
+        wait_for_value(
+            &mut page,
+            "!window.oldRealm && document.title",
+            json!(final_path),
+        )
+        .await;
+        let draft = same.then_some(2);
+        assert_eq!(
+            evaluate_window_name_probe(&mut page, 5, "window.marker = 42; [history.state?.draft, navigation.currentEntry.getState(), navigation.currentEntry.key, navigation.entries().at(-2).sameDocument]").await,
+            json!([draft, 7, keys[1], same])
+        );
+        let history =
+            send_cdp_command(&mut page, 6, "Page.getNavigationHistory", None, json!({})).await;
+        let history = &response_by_id(&history, 6)["result"];
+        let index = history["currentIndex"].as_u64().unwrap() as usize;
+        let back = send_cdp_command(
+            &mut page,
+            7,
+            "Page.navigateToHistoryEntry",
+            None,
+            json!({"entryId":history["entries"][index-1]["id"]}),
+        )
+        .await;
+        assert_eq!(response_by_id(&back, 7)["result"], json!({}));
+        let view = "[location.pathname, history.state?.draft, navigation.currentEntry.key, window.marker === 42]";
+        wait_for_value(&mut page, view, json!(["/a", 1, keys[0], same])).await;
+        evaluate_window_name_probe(&mut page, 8, "history.forward()").await;
+        wait_for_value(&mut page, view, json!([final_path, draft, keys[1], same])).await;
+    }
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn navigating_to_a_forward_url_pushes_a_fresh_entry() {
     let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
         Router::new().fallback(get(|uri: axum::http::Uri| async move {

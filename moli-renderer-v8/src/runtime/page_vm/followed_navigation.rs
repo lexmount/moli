@@ -8,7 +8,7 @@ use moli_page_types::navigation::{
 use tracing::debug;
 use url::Url;
 
-use crate::context_bootstrap::update_history_entry_after_redirect;
+use crate::context_bootstrap::HistoryDestination;
 use crate::local_executor::{JsLocalExecutor, is_on_named_owner_execution_lane_for};
 use crate::native_bridge::{PendingLocationNavigation, PendingLocationNavigationKind};
 use crate::network::{
@@ -120,17 +120,29 @@ impl LoadedFollowedLocationNavigation {
         }
     }
 
-    fn redirect_target(&self) -> Option<&Url> {
+    fn history_destination(&self) -> Option<HistoryDestination<'_>> {
         match self {
             Self::NoDocument | Self::Download(_) => None,
             Self::StreamingDocument { resource, .. } => {
                 let response = resource.fetch_result.response();
-                response.redirected.then_some(&response.final_url)
+                response
+                    .redirected
+                    .then_some(HistoryDestination::Document(&response.final_url))
             }
-            // A generated error document has an internal URL. History still
-            // points to the HTTP destination that failed after a redirect.
-            Self::ExternalDocument { redirect_chain, .. } => {
-                redirect_chain.last().map(|redirect| &redirect.to_url)
+            Self::ExternalDocument {
+                requested_url,
+                final_url,
+                redirect_chain,
+                ..
+            } => {
+                let target = redirect_chain.last().map(|redirect| &redirect.to_url);
+                if final_url.as_str() == NETWORK_ERROR_PAGE_URL {
+                    Some(HistoryDestination::ErrorPage(
+                        target.unwrap_or(requested_url),
+                    ))
+                } else {
+                    target.map(HistoryDestination::Document)
+                }
             }
         }
     }
@@ -368,10 +380,10 @@ pub(super) async fn bootstrap_committed_followed_location_navigation(
             "injected failure after main navigation commit for testing"
         ));
     }
-    if let Some(target) = loaded.redirect_target()
+    if let Some(destination) = loaded.history_destination()
         && let Some(seed) = &mut navigation_bootstrap_entry
     {
-        update_history_entry_after_redirect(seed, target);
+        destination.apply_to(seed);
     }
     let mut env_for_bootstrap = page_vm_env_for_navigation_bootstrap(
         env,
@@ -1103,7 +1115,7 @@ impl PageVm {
         {
             pending.url.clone_from(target);
             if let Some(seed) = &mut pending.entry_seed {
-                update_history_entry_after_redirect(seed, target);
+                HistoryDestination::Document(target).apply_to(seed);
             }
         }
         if let Some(mutation) = pending.history_mutation {
@@ -1420,8 +1432,10 @@ impl PageVm {
                 .map(Url::parse)
                 .transpose()?;
             self.vm_mut().capture_history_for_browser_commit(
-                unreachable.as_ref().unwrap_or(&request.final_url),
-                history,
+                crate::context_bootstrap::BrowserHistoryCommit {
+                    destination: HistoryDestination::new(&request.final_url, unreachable.as_ref()),
+                    update: history,
+                },
             )?
         } else {
             None
@@ -1804,9 +1818,9 @@ impl PageVm {
 #[cfg(test)]
 mod tests {
     use super::{
-        FollowedNavigationSource, LoadedFollowedLocationNavigation,
+        FollowedNavigationSource, HistoryDestination, LoadedFollowedLocationNavigation,
         about_blank_navigation_response, build_followed_location_navigation_request,
-        load_followed_location_navigation, update_history_entry_after_redirect,
+        load_followed_location_navigation,
     };
     use crate::network::ResourceRequestClient;
     use crate::runtime::RendererBrowserContextRuntime;
@@ -1951,7 +1965,7 @@ mod tests {
         let key = activation.entry.key.clone();
         let source = activation.from.clone().unwrap();
 
-        update_history_entry_after_redirect(&mut seed, &final_url);
+        HistoryDestination::Document(&final_url).apply_to(&mut seed);
 
         let current = &seed.entries[seed.current_index as usize];
         assert_eq!(current.url, final_url.as_str());

@@ -730,7 +730,12 @@ fn navigate_location_object_with_options<'s>(
         }
         if !is_javascript_url {
             sync_location_object(scope, location, resolved.as_str());
-            apply_local_window_location_navigation(scope, owner, &resolved, kind);
+            apply_local_window_location_navigation(
+                scope,
+                owner,
+                super::HistoryDestination::Document(&resolved),
+                kind,
+            );
         }
         if let Some(host_ptr) = host_ptr {
             let host = unsafe { &mut *host_ptr };

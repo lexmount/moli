@@ -9,17 +9,16 @@ use crate::document_response_decoder::DecodedDocument;
 use crate::{
     content_security_policy::content_security_policy_forces_opaque_origin,
     context_bootstrap::{
-        LocationNavigationKind, SIMPLE_EVENT_TARGET_LISTENERS_SLOT, WINDOW_NAME_SLOT,
-        apply_local_window_location_navigation, clear_simple_window_event_handler_values,
-        dispatch_simple_event_target_event, initialize_simple_event_target,
-        install_navigation_bootstrap_entry_for_holder, install_simple_window_event_handlers,
-        install_storage_aliases_for_window,
+        HistoryDestination, LocationNavigationKind, SIMPLE_EVENT_TARGET_LISTENERS_SLOT,
+        WINDOW_NAME_SLOT, apply_local_window_location_navigation,
+        clear_simple_window_event_handler_values, dispatch_simple_event_target_event,
+        initialize_simple_event_target, install_navigation_bootstrap_entry_for_holder,
+        install_simple_window_event_handlers, install_storage_aliases_for_window,
         install_window_location_history_navigation_runtime_state, popup_history_seed_for_traversal,
         scoped_indexed_db_factory, should_dispatch_hash_change,
         sync_document_location_runtime_state_from_window,
         sync_window_location_history_navigation_runtime_surface,
-        sync_window_location_runtime_state, update_history_entry_after_redirect,
-        web_storage_area_key_for_storage_key,
+        sync_window_location_runtime_state, web_storage_area_key_for_storage_key,
     },
     document_runtime::{DocumentPolicyContainer, DocumentSandboxPolicy, DomHandle},
     host::HostTimerOwner,
@@ -1590,7 +1589,12 @@ impl PageScriptHost {
             &document_referrer,
         );
         self.install_lightweight_popup_empty_document(scope, popup_id, window, target_url.clone());
-        apply_local_window_location_navigation(scope, window, &target_url, kind);
+        apply_local_window_location_navigation(
+            scope,
+            window,
+            HistoryDestination::Document(&target_url),
+            kind,
+        );
         if !self.lightweight_popup_committed_navigation_task_is_current(task) {
             return false;
         }
@@ -2743,12 +2747,12 @@ impl PageScriptHost {
                 let unreachable_url = loaded.unreachable_url.map(|url| {
                     popup_document_final_url_with_request_fragment(url, &pending.target_url)
                 });
-                let history_url = unreachable_url.as_ref().unwrap_or(&final_url);
+                let destination = HistoryDestination::new(&final_url, unreachable_url.as_ref());
                 let history_seed = match &pending.history {
                     PendingPopupHistory::Initial => {
                         Some(moli_page_types::initial_navigation_history_seed(
                             false,
-                            history_url.as_str(),
+                            destination.url().as_str(),
                         ))
                     }
                     PendingPopupHistory::Location(_) => None,
@@ -2758,7 +2762,7 @@ impl PageScriptHost {
                         else {
                             return PopupDocumentLoadApplication::NotApplied;
                         };
-                        update_history_entry_after_redirect(&mut seed, history_url);
+                        destination.apply_to(&mut seed);
                         Some(seed)
                     }
                 };
@@ -2828,7 +2832,7 @@ impl PageScriptHost {
                 if let Some(seed) = history_seed {
                     install_navigation_bootstrap_entry_for_holder(scope, window, &seed);
                 } else if let PendingPopupHistory::Location(kind) = pending.history
-                    && apply_local_window_location_navigation(scope, window, history_url, kind)
+                    && apply_local_window_location_navigation(scope, window, destination, kind)
                 {
                     body_activity = PopupDocumentLoadBodyActivity::PageCodeOrEventDispatchAttempted;
                 }

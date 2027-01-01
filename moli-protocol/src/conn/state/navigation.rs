@@ -1,5 +1,7 @@
 use moli_core::page::SessionHistoryUpdateKind;
-use moli_page_types::{BrowserHistoryOperation, BrowserHistoryUpdate, NavigationHistoryMutation};
+use moli_page_types::{
+    BrowserHistoryOperation, BrowserHistoryUpdate, NavigationHistoryMutation, ReloadSequence,
+};
 use moli_session_history::SessionHistoryPosition;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +45,8 @@ pub enum PendingNavigationHistoryUpdate {
     ReplaceCurrent(&'static str),
     ReloadCurrent {
         transition_type: Option<&'static str>,
+        /// A renderer-driven viewport commit already resolved its destination.
+        sequence: Option<ReloadSequence>,
     },
     ReplaceInitialEmptyDocument(&'static str),
     TraverseToEntry(i32),
@@ -257,6 +261,7 @@ impl TargetNavigationHistoryState {
     pub(crate) fn mark_reload(&mut self) {
         self.pending_update = Some(PendingNavigationHistoryUpdate::ReloadCurrent {
             transition_type: Some("reload"),
+            sequence: None,
         });
     }
 
@@ -275,6 +280,7 @@ impl TargetNavigationHistoryState {
             RendererAuxiliaryNavigationKind::Reload => {
                 PendingNavigationHistoryUpdate::ReloadCurrent {
                     transition_type: None,
+                    sequence: None,
                 }
             }
         });
@@ -298,6 +304,12 @@ impl TargetNavigationHistoryState {
         use moli_page_types::SessionHistoryCommit;
         self.pending_update = match commit {
             SessionHistoryCommit::Push => None,
+            SessionHistoryCommit::Reload(sequence) => {
+                Some(PendingNavigationHistoryUpdate::ReloadCurrent {
+                    transition_type: None,
+                    sequence: Some(sequence),
+                })
+            }
             SessionHistoryCommit::Attach | SessionHistoryCommit::Replace => {
                 Some(PendingNavigationHistoryUpdate::ReplaceCurrent("link"))
             }
@@ -403,7 +415,11 @@ impl TargetNavigationHistoryState {
         self.push_entry(entry);
     }
 
-    pub(crate) fn record_loaded_entry(&mut self, mut entry: PageNavigationHistoryEntry) {
+    pub(crate) fn record_loaded_entry(
+        &mut self,
+        mut entry: PageNavigationHistoryEntry,
+        destination: Option<&url::Url>,
+    ) {
         self.initial_auxiliary_document_entry = false;
         match self.pending_update.take() {
             Some(PendingNavigationHistoryUpdate::Append(transition_type)) => {
@@ -421,17 +437,27 @@ impl TargetNavigationHistoryState {
                 self.assign_new_document_sequence_number(&mut entry);
                 self.replace_current_entry(entry);
             }
-            Some(PendingNavigationHistoryUpdate::ReloadCurrent { transition_type }) => {
-                if let Some(current_entry) =
-                    self.current_index.and_then(|index| self.entries.get(index))
-                {
-                    entry.transition_type = current_entry.transition_type.clone();
-                    entry.user_typed_url = current_entry.user_typed_url.clone();
+            Some(PendingNavigationHistoryUpdate::ReloadCurrent {
+                transition_type,
+                sequence,
+            }) => {
+                let current = self.current_index.and_then(|index| self.entries.get(index));
+                if let Some(current) = current {
+                    entry.transition_type = current.transition_type.clone();
+                    entry.user_typed_url = current.user_typed_url.clone();
                 }
                 if let Some(transition) = transition_type {
                     entry.transition_type = transition.to_owned();
                 }
-                self.assign_new_document_sequence_number(&mut entry);
+                let sequence = sequence.or_else(|| {
+                    current
+                        .map(|current| ReloadSequence::for_destination(&current.url, destination))
+                });
+                if sequence == Some(ReloadSequence::Preserve) {
+                    self.assign_current_document_sequence_number(&mut entry);
+                } else {
+                    self.assign_new_document_sequence_number(&mut entry);
+                }
                 self.replace_current_entry(entry);
             }
             Some(PendingNavigationHistoryUpdate::ReplaceInitialEmptyDocument(transition_type)) => {
@@ -597,6 +623,36 @@ mod tests {
         assert_eq!(history.browser_history_update(), reload);
         history.mark_auxiliary_navigation(RendererAuxiliaryNavigationKind::Reload);
         assert_eq!(history.browser_history_update(), reload);
+    }
+
+    #[test]
+    fn viewport_reload_uses_the_sequence_from_the_committed_document() {
+        let mut history = TargetNavigationHistoryState::default();
+        let url = "https://example.test/b";
+        for path in ["a", "b"] {
+            assert!(history.record_session_history_update(
+                format!("https://example.test/{path}"),
+                String::new(),
+                SessionHistoryUpdateKind::Push,
+            ));
+        }
+        let position = SessionHistoryPosition::new(1, 2).unwrap();
+        let id = history.entries[1].id;
+        for sequence in [ReloadSequence::Preserve, ReloadSequence::Replace] {
+            history.mark_viewport_commit(
+                moli_page_types::SessionHistoryCommit::Reload(sequence),
+                position,
+            );
+            let entry = history.entry_for_page_snapshot((url.to_owned(), String::new()));
+            // The viewport can publish a commit before its URL watch is delivered.
+            history.record_loaded_entry(entry, None);
+            let (index, entries) = history.snapshot();
+            assert_eq!((index, entries.len(), entries[1].id), (1, 2, id));
+            assert_eq!(
+                entries[0].document_sequence_number == entries[1].document_sequence_number,
+                sequence == ReloadSequence::Preserve
+            );
+        }
     }
 
     #[test]

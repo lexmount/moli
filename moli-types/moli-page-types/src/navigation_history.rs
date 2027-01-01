@@ -425,7 +425,7 @@ pub fn reload_navigation_seed(
         .cloned()?;
     Some(NavigationHistoryEntrySeed {
         session_history: crate::SessionHistorySeed {
-            commit: crate::SessionHistoryCommit::Replace,
+            commit: crate::SessionHistoryCommit::Reload(crate::ReloadSequence::Preserve),
             ..Default::default()
         },
         entries,
