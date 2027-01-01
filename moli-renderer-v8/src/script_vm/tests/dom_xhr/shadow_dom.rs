@@ -354,6 +354,45 @@ fn event_related_target_expando_does_not_change_the_dispatch_path() {
 }
 
 #[test]
+fn native_submit_composes_with_a_submitter_but_stops_at_its_shadow_root() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://submit-shadow.test/",
+        "<!doctype html><div id=host></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.getElementById('host');
+  const root = host.attachShadow({mode: 'open'});
+  root.innerHTML = '<form id="f"></form><button form="f">Send</button>';
+  const [form, button] = root.children;
+  const seen = [];
+  let outside = 0;
+  host.addEventListener('submit', () => outside++, true);
+  root.addEventListener('submit', event => {
+    event.preventDefault();
+    seen.push(event);
+  });
+  button.click();
+  form.requestSubmit(button);
+  form.requestSubmit();
+  if (outside || seen.length !== 3) return 'path';
+  if (!seen.every(event => event.isTrusted && event.defaultPrevented)) return 'dispatch';
+  if (!seen.slice(0, 2).every(event => event.composed && event.submitter === button))
+    return 'with submitter';
+  if (seen[2].composed || seen[2].submitter !== null) return 'without submitter';
+  if (new SubmitEvent('submit', {submitter: button}).composed) return 'constructor';
+  form.dispatchEvent(new SubmitEvent('submit', {submitter: button, composed: true}));
+  return outside === 1 ? 'ok' : 'explicit composed';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn submit_event_private_submitter_controls_shadow_dispatch_path() {
     let mut vm = new_streamed_parser_test_vm(
         "https://event-private-submitter.test/",

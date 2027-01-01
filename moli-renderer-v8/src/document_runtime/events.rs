@@ -373,8 +373,14 @@ impl DocumentRuntime {
         let mut path = DispatchTargets::new();
         let mut light_tree = None;
         let mut check_window = true;
+        // Native submit events with a submitter are composed, but their
+        // propagation path is still scoped by the submitter. An explicitly
+        // composed event dispatched by script follows the ordinary path.
         if let Some(source_target) =
             source_target_for_reference_event(scope, host_ptr, state, event_type)
+            && (event_type != Some("submit")
+                || !state.boolean(scope, "composed")
+                || state.trusted(scope))
         {
             path = DispatchTargets::from_vec(
                 self.build_source_scoped_propagation_path(dispatch_target, source_target),

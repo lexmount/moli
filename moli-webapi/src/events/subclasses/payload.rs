@@ -176,7 +176,7 @@ pub fn construct_native_submit_event<'s>(
         base: EventInit {
             bubbles,
             cancelable,
-            composed: false,
+            composed: submitter.is_some(),
         },
         submitter,
         agent_invoked: false,
