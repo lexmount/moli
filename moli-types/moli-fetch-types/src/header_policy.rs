@@ -32,8 +32,7 @@ pub fn is_forbidden_request_header_name(name: &str) -> bool {
 }
 
 pub fn is_forbidden_response_header_name(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    matches!(name.as_str(), "set-cookie" | "set-cookie2")
+    name.eq_ignore_ascii_case("set-cookie") || name.eq_ignore_ascii_case("set-cookie2")
 }
 
 pub fn is_forbidden_request_header_override_value(name: &str, value: &str) -> bool {

@@ -13,6 +13,7 @@ use moli_webapi::fetch_response::{
     FetchResponseBodyDeclaration, FetchResponseHeadDeclaration, response_metadata,
     set_response_metadata,
 };
+use moli_webapi::headers::build_immutable_response_headers;
 
 #[derive(Clone, Copy)]
 pub(crate) struct FetchResponseRequest<'a> {
@@ -231,12 +232,7 @@ fn build_fetch_response_object_head<'s>(
             RESPONSE_INTERNAL_STATUS_TEXT_SLOT,
             head.status_text(),
         );
-        let internal_headers = filter_headers_for_guard(
-            &moli_fetch::headers_to_byte_strings(&head.headers),
-            HeadersGuard::Response,
-        );
-        let internal_headers_obj =
-            build_headers_object_with_state(scope, &internal_headers, HeadersGuard::Response, true);
+        let internal_headers_obj = build_immutable_response_headers(scope, &head.headers);
         set_response_slot_value(
             scope,
             obj,
@@ -259,12 +255,7 @@ fn finish_fetch_response_object_with_body_stream<'s>(
     } else {
         &[][..]
     };
-    let headers = filter_headers_for_guard(
-        &moli_fetch::headers_to_byte_strings(header_entries),
-        HeadersGuard::Response,
-    );
-    let headers_obj =
-        build_headers_object_with_state(scope, &headers, HeadersGuard::Response, true);
+    let headers_obj = build_immutable_response_headers(scope, header_entries);
     set_response_slot_value(scope, obj, RESPONSE_HEADERS_SLOT, headers_obj.into());
 
     let body_value = if !filtered_response_exposes_body(filter) {
@@ -298,9 +289,7 @@ pub(crate) fn build_filtered_cached_response_object<'s>(
         .bind(scope)
         .ok()?;
     set_response_metadata(scope, obj, &head.metadata);
-    let headers = filter_headers_for_guard(&[], HeadersGuard::Response);
-    let headers_obj =
-        build_headers_object_with_state(scope, &headers, HeadersGuard::Response, true);
+    let headers_obj = build_immutable_response_headers(scope, &[]);
     set_response_slot_value(scope, obj, RESPONSE_HEADERS_SLOT, headers_obj.into());
     set_response_slot_value(
         scope,
@@ -314,12 +303,7 @@ pub(crate) fn build_filtered_cached_response_object<'s>(
         RESPONSE_INTERNAL_STATUS_TEXT_SLOT,
         &head.status_text,
     );
-    let internal_headers = filter_headers_for_guard(
-        &moli_fetch::headers_to_byte_strings(&head.headers),
-        HeadersGuard::Response,
-    );
-    let internal_headers =
-        build_headers_object_with_state(scope, &internal_headers, HeadersGuard::Response, true);
+    let internal_headers = build_immutable_response_headers(scope, &head.headers);
     set_response_slot_value(
         scope,
         obj,

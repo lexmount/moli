@@ -144,28 +144,41 @@ pub fn set_headers_entries(
     set_private_value(scope, obj, HEADERS_ENTRIES_SLOT, json.into());
 }
 
-pub fn headers_entries_json(entries: &[(String, String)]) -> String {
+pub(super) fn response_headers_json(headers: &[(String, Vec<u8>)]) -> String {
+    // The response guard checks each field independently. Keep the original
+    // bytes borrowed for ASCII fields until JSON takes its own snapshot.
+    let entries: Vec<_> = headers
+        .iter()
+        .filter_map(|(name, bytes)| {
+            let value = moli_header_field::decode_header_value(bytes);
+            header_allowed_by_guard(HeadersGuard::Response, name, &value)
+                .then_some((name.as_str(), value))
+        })
+        .collect();
+    headers_entries_json(&entries)
+}
+
+pub(super) fn headers_entries_json(entries: &[(impl AsRef<str>, impl AsRef<str>)]) -> String {
     // Keep the underlying header list intact. Request construction can refill
     // this list under a different guard, which must see each original entry.
-    let entries = normalized_header_list(entries);
+    let entries: Vec<_> = normalized_header_list(entries).collect();
     serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_owned())
 }
 
-fn normalized_header_list(entries: &[(String, String)]) -> Vec<(String, String)> {
-    let mut normalized = Vec::<(String, String)>::new();
+fn normalized_header_list(
+    entries: &[(impl AsRef<str>, impl AsRef<str>)],
+) -> impl Iterator<Item = (&str, &str)> {
     let mut first_names = std::collections::HashMap::new();
-    for (name, value) in entries {
-        let Ok(header_name) = HeaderName::from_bytes(name.as_bytes()) else {
-            continue;
-        };
-        let value = normalize_header_value(value);
-        if !is_valid_header_value(&value) {
-            continue;
+    entries.iter().filter_map(move |(name, value)| {
+        let name = name.as_ref();
+        let header_name = HeaderName::from_bytes(name.as_bytes()).ok()?;
+        let value = normalize_header_value(value.as_ref());
+        if !is_valid_header_value(value) {
+            return None;
         }
-        let first_name = *first_names.entry(header_name).or_insert(name.as_str());
-        normalized.push((first_name.to_owned(), value));
-    }
-    normalized
+        let first_name = *first_names.entry(header_name).or_insert(name);
+        Some((first_name, value))
+    })
 }
 
 /// Combine values for network dispatch without losing the first field spelling.
@@ -174,17 +187,17 @@ pub fn combined_headers_entries(entries: &[(String, String)]) -> Vec<(String, St
     let mut normalized = Vec::<(String, String)>::new();
     for (name, value) in normalized_header_list(entries) {
         if name.eq_ignore_ascii_case("set-cookie") {
-            normalized.push((name, value));
+            normalized.push((name.to_owned(), value.to_owned()));
             continue;
         }
         if let Some((_, existing)) = normalized
             .iter_mut()
-            .find(|(entry_name, _)| entry_name.eq_ignore_ascii_case(&name))
+            .find(|(entry_name, _)| entry_name.eq_ignore_ascii_case(name))
         {
             existing.push_str(", ");
-            existing.push_str(&value);
+            existing.push_str(value);
         } else {
-            normalized.push((name, value));
+            normalized.push((name.to_owned(), value.to_owned()));
         }
     }
     normalized.sort_by_cached_key(|(name, _)| name.to_ascii_lowercase());
@@ -201,8 +214,8 @@ pub fn normalized_headers_entries(entries: &[(String, String)]) -> Vec<(String, 
     normalized
 }
 
-pub fn normalize_header_value(value: &str) -> String {
-    value.trim_matches(is_http_whitespace).to_owned()
+fn normalize_header_value(value: &str) -> &str {
+    value.trim_matches(is_http_whitespace)
 }
 
 pub fn normalized_header_name_or_throw(
@@ -229,8 +242,8 @@ fn normalized_header_value_or_throw(
     value: &str,
 ) -> Option<String> {
     let value = normalize_header_value(value);
-    if is_valid_header_value(&value) {
-        Some(value)
+    if is_valid_header_value(value) {
+        Some(value.to_owned())
     } else {
         throw_type_error(scope, "Invalid header value");
         None
@@ -290,6 +303,30 @@ mod tests {
     use super::{
         HeadersGuard, header_allowed_by_guard, headers_entries_json, normalized_headers_entries,
     };
+
+    #[test]
+    fn immutable_response_storage_matches_filtered_byte_strings() {
+        let headers = vec![
+            ("x-Test".to_owned(), b"bad\nvalue".to_vec()),
+            ("X-Test".to_owned(), b" \xc3\xa9\t ".to_vec()),
+            ("Set-Cookie".to_owned(), b"a=1".to_vec()),
+            ("x-TEST".to_owned(), b"\xff".to_vec()),
+            ("set-Cookie2".to_owned(), b"b=2".to_vec()),
+            ("Bad Name".to_owned(), b"invalid".to_vec()),
+            ("X-Zero".to_owned(), b"\0".to_vec()),
+            ("X-Empty".to_owned(), Vec::new()),
+        ];
+        let filtered = super::filter_headers_for_guard(
+            &moli_header_field::headers_to_byte_strings(&headers),
+            HeadersGuard::Response,
+        );
+        let stored = super::response_headers_json(&headers);
+        assert_eq!(stored, headers_entries_json(&filtered));
+        assert_eq!(
+            stored,
+            "[[\"X-Test\",\"\u{c3}\u{a9}\"],[\"X-Test\",\"\u{ff}\"],[\"X-Empty\",\"\"]]"
+        );
+    }
 
     #[test]
     fn headers_storage_preserves_duplicate_entries_and_order() {
