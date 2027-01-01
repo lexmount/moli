@@ -2,7 +2,7 @@ use parking_lot::Mutex;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -64,6 +64,7 @@ fn enqueue_runtime_script_continuation_once(
 #[derive(Debug)]
 pub(super) struct DynamicScriptOwner {
     script_lanes: DynamicScriptLanes<DynamicScriptEntry>,
+    ordered_page_task: Weak<()>,
     followup_work: OwnerTaskSource<DynamicScriptRunnable>,
     next_id: u64,
     next_ready_order: u64,
@@ -98,6 +99,9 @@ impl DynamicScriptOwnerId {
 #[derive(Debug)]
 pub(crate) struct DynamicScriptPageTaskClaim {
     id: DynamicScriptOwnerId,
+    // The ordered slot follows the page task through execution, cancellation
+    // or restoration. Dropping a stale task also releases its slot.
+    _ordered_slot: Option<Arc<()>>,
     load_delay_binding: MainDocumentScriptLoadDelayLease,
 }
 
@@ -356,6 +360,7 @@ impl DynamicScriptOwner {
     ) -> Self {
         Self {
             script_lanes: DynamicScriptLanes::default(),
+            ordered_page_task: Weak::new(),
             followup_work: OwnerTaskSource::default(),
             next_id: 0,
             next_ready_order: 0,
@@ -564,11 +569,21 @@ impl DynamicScriptOwner {
     pub(super) fn claim_page_owned_execution(
         &mut self,
         id: DynamicScriptOwnerId,
+        mode: ScriptMode,
     ) -> Option<DynamicScriptPageTaskClaim> {
         let load_delay_binding = self.load_delay_bindings.remove(&id)?;
+        // Publication and execution are separate tasks. A module continuation
+        // can become ready between them and must not overtake an ordered script.
+        let ordered_slot = (mode != ScriptMode::Async).then(|| {
+            debug_assert_eq!(self.ordered_page_task.strong_count(), 0);
+            let slot = Arc::new(());
+            self.ordered_page_task = Arc::downgrade(&slot);
+            slot
+        });
         self.refresh_followup_work();
         Some(DynamicScriptPageTaskClaim {
             id,
+            _ordered_slot: ordered_slot,
             load_delay_binding,
         })
     }
@@ -1615,7 +1630,10 @@ impl DynamicScriptOwner {
             return;
         }
 
-        let entry = self.script_lanes.take_next_eligible(predicate);
+        let ordered_task_pending = self.ordered_page_task.strong_count() != 0;
+        let entry = self
+            .script_lanes
+            .take_next_eligible(ordered_task_pending, predicate);
         if let Some(work) = Self::take_entry(entry) {
             self.followup_work.enqueue_local(work);
         }
@@ -1868,6 +1886,57 @@ mod tests {
         };
         assert_eq!(id, owner_id(7));
         assert_eq!(continuation.script.kind, ScriptKind::Module);
+    }
+
+    #[test]
+    fn ordered_module_waits_for_the_claimed_classic_script_but_async_can_run() {
+        use crate::frame_owner_model::{FrameOwnerStore, MainDocumentScriptLoadDelayKind};
+
+        let classic = prepared_script(0, ScriptMode::InOrder);
+        let mut frames = FrameOwnerStore::default();
+        frames.ensure_main_frame(
+            crate::document_runtime::DomHandle::new(1),
+            classic.url.clone(),
+            classic.base_url.clone(),
+            "https://example.test".to_owned(),
+            Default::default(),
+            Default::default(),
+            None,
+        );
+        let lease = frames
+            .acquire_current_main_document_script_load_delay(
+                frames.current_main_document_task_owner().unwrap(),
+                MainDocumentScriptLoadDelayKind::Classic,
+            )
+            .unwrap();
+        let mut owner = DynamicScriptOwner::default();
+        owner.enqueue_ready_script_with_load_delay_for_test(classic, lease);
+        let Some(DynamicScriptRunnable::Execute { id, script, .. }) = owner.next_runnable_script()
+        else {
+            panic!("the first classic script should be published");
+        };
+        let claim = owner.claim_page_owned_execution(id, script.mode).unwrap();
+
+        // The graph finishes loading after the classic script has been
+        // handed to the page queue, but before that task runs.
+        owner.note_module_script_graph_ready(
+            owner_id(7),
+            runtime_module_continuation(7, 1, ScriptMode::ModuleInOrder),
+        );
+        assert!(!owner.has_ready_module_script_continuation());
+        owner.enqueue_batch(DynamicScriptBatch {
+            async_scripts: VecDeque::from([prepared_script(2, ScriptMode::Async)]),
+            ..DynamicScriptBatch::default()
+        });
+        assert!(matches!(
+            owner.next_runnable_script(),
+            Some(DynamicScriptRunnable::Execute { script, .. }) if script.position == 2
+        ));
+        assert!(!owner.has_immediately_runnable_work());
+
+        let (_, lease) = claim.into_parts();
+        let _ = frames.release_main_document_script_load_delay(lease);
+        assert!(owner.has_ready_module_script_continuation());
     }
 
     #[test]
