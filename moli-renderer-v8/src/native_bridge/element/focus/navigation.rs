@@ -27,14 +27,14 @@ impl FocusTraversal {
             scopes: HashMap::new(),
         };
         let dom = runtime.dom_host();
-        if let Some(document) = dom.owner_document_handle(child)
-            && let Some(state) = runtime.document_popovers.get(&document)
+        if let Some(document_id) = dom.owner_document_handle(child)
+            && let Some(document) = dom.node(document_id).and_then(|node| node.as_document())
         {
-            for (&popover, &trigger) in &state.triggers {
+            for (&popover, &trigger) in document.popover_invokers() {
                 // A trigger inside its own popover cannot supply a position
                 // in the enclosing scope. Keep that popover in tree order.
                 if dom.is_connected(trigger)
-                    && dom.owner_document_handle(trigger) == Some(document)
+                    && dom.owner_document_handle(trigger) == Some(document_id)
                     && !super::flat_tree_contains(runtime, popover, trigger)
                 {
                     traversal.triggers.insert(popover, trigger);

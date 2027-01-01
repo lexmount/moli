@@ -59,12 +59,13 @@ impl NativeDom {
         owner: Option<NativeNodeId>,
         handle: NativeNodeId,
         open: bool,
+        source: Option<NativeNodeId>,
     ) {
         if let Some(document) = owner
             .and_then(|document| self.node_mut(document))
             .and_then(|node| node.data_mut().as_document_mut())
         {
-            document.update_top_layer(handle, open);
+            document.update_top_layer(handle, open, source);
         }
     }
 
@@ -116,7 +117,7 @@ impl NativeDom {
             .and_then(|node| node.data_mut().as_element_mut())
             .is_some_and(|element| element.set_dialog_modal(modal));
         if did_change {
-            self.update_top_layer(owner_document, handle, modal);
+            self.update_top_layer(owner_document, handle, modal, None);
         }
         did_change
     }

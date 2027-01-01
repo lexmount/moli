@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use dom::ElementState;
 
 use crate::document_runtime::DomHandle;
 #[cfg(feature = "devtools")]
@@ -40,9 +40,6 @@ enum PopoverStack {
 pub(in crate::native_bridge) struct DocumentPopovers {
     auto: Vec<DomHandle>,
     hint: Vec<DomHandle>,
-    // The opening source also owns a focus scope for manual popovers,
-    // which do not participate in either dismissal stack.
-    pub(super) triggers: HashMap<DomHandle, DomHandle>,
     hint_parent: Option<DomHandle>,
     showing: Option<DomHandle>,
     hiding: Vec<(DomHandle, HidePopover)>,
@@ -71,7 +68,6 @@ impl DocumentPopovers {
     }
 
     fn remove(&mut self, handle: DomHandle) {
-        self.triggers.remove(&handle);
         if let Some(kind) = self.kind(handle) {
             self.stack_mut(kind).retain(|&entry| entry != handle);
         }
@@ -83,10 +79,16 @@ impl DocumentPopovers {
 
 impl PageScriptHost {
     pub(in crate::native_bridge) fn retire_document_popovers(&mut self, document: DomHandle) {
+        if let Some(retired) = self
+            .dom_host_mut()
+            .node_mut(document)
+            .and_then(|node| node.data_mut().as_document_mut())
+        {
+            retired.clear_popover_invokers();
+        }
         let Some(state) = self.document_popovers.get_mut(&document) else {
             return;
         };
-        state.triggers.clear();
         let owner = state.close_watcher_owner.take();
         let open_popovers: Vec<_> = state.auto.iter().chain(&state.hint).copied().collect();
         if let Some(owner) = owner {
@@ -407,16 +409,8 @@ fn show_popover_steps(
     }
 
     let runtime = unsafe { &mut *runtime_ptr };
-    if !update_popover_visibility(runtime, handle, true) {
+    if !update_popover_visibility(runtime, handle, true, source) {
         return;
-    }
-    if let Some(trigger) = source {
-        runtime
-            .document_popovers
-            .entry(document)
-            .or_default()
-            .triggers
-            .insert(handle, trigger);
     }
     let mut previous_focus = None;
     if let Some(kind) = stack_kind {
@@ -529,7 +523,7 @@ fn hide_popover_steps(
         }
     }
     let runtime = unsafe { &mut *runtime_ptr };
-    if update_popover_visibility(runtime, handle, false) {
+    if update_popover_visibility(runtime, handle, false, None) {
         runtime.remove_popover_from_stack(document, handle);
         if options.fire_events {
             queue_popover_toggle(scope, runtime_ptr, handle, false, source);
@@ -587,14 +581,35 @@ fn hide_dependent_popovers(
     }
 }
 
-fn update_popover_visibility(runtime: &mut PageScriptHost, handle: DomHandle, open: bool) -> bool {
+fn update_popover_visibility(
+    runtime: &mut PageScriptHost,
+    handle: DomHandle,
+    open: bool,
+    source: Option<DomHandle>,
+) -> bool {
     let old_style_state = runtime.retained_current_element_state(handle);
-    let effects = runtime.dom_host_mut().set_popover_open(handle, open);
+    // The closing action may come from a different control. Only the item
+    // that opened its own structural submenu changes its :open state.
+    let dom = runtime.dom_host();
+    let invoker = source
+        .or_else(|| dom.popover_invoker(handle))
+        .filter(|&item| dom.dom().submenu_for_invoker(item) == Some(handle))
+        .map(|item| (item, runtime.retained_current_element_state(item)));
+    let effects = runtime
+        .dom_host_mut()
+        .set_popover_open_with_source(handle, open, source);
     if !effects.did_change() {
         return false;
     }
     runtime.note_focus_state_changes(effects.style().focus_state_changes());
     runtime.note_popover_open_change(handle, old_style_state);
+    if let Some((item, old_state)) = invoker {
+        runtime.note_element_state_style_activity_with_old_state(
+            item,
+            ElementState::OPEN,
+            old_state,
+        );
+    }
     true
 }
 
@@ -643,7 +658,6 @@ fn discard_idle_popover_state(runtime: &mut PageScriptHost, document: DomHandle)
         .is_some_and(|state| {
             state.auto.is_empty()
                 && state.hint.is_empty()
-                && state.triggers.is_empty()
                 && state.showing.is_none()
                 && state.hiding.is_empty()
         })
@@ -663,10 +677,7 @@ pub(crate) fn remove_popover_stack_entry(
     let document = runtime
         .document_popovers
         .iter()
-        .find_map(|(document, state)| {
-            (state.kind(handle).is_some() || state.triggers.contains_key(&handle))
-                .then_some(*document)
-        });
+        .find_map(|(document, state)| state.kind(handle).map(|_| *document));
     let Some(document) = document else {
         return;
     };
@@ -1281,13 +1292,7 @@ pub(super) fn menu_invoker(runtime: &PageScriptHost, list: DomHandle) -> Option<
     if !dom.is_html_element_named(list, "menulist") || !popover_is_open(runtime, list) {
         return None;
     }
-    let document = dom.owner_document_handle(list)?;
-    runtime
-        .document_popovers
-        .get(&document)?
-        .triggers
-        .get(&list)
-        .copied()
+    dom.popover_invoker(list)
 }
 
 pub(super) fn hide_menu_for_navigation(

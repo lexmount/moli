@@ -162,6 +162,14 @@ impl<'a> QueryElement<'a> {
         if element.is_html_select() {
             return self.host.open_select_picker() == Some(self.handle);
         }
+        if element.is_html_element("menuitem") {
+            return self
+                .host
+                .dom()
+                .submenu_for_invoker(self.handle)
+                .and_then(|list| self.host.popover_invoker(list))
+                == Some(self.handle);
+        }
         (element.is_html_element("details") || element.is_html_element("dialog"))
             && element.has_attribute_ns("", "open")
     }

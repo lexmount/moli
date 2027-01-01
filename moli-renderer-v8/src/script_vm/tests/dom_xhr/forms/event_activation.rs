@@ -922,6 +922,60 @@ fn menu_item_commands_respect_disabled_state_and_cancellation() {
 }
 
 #[test]
+fn submenu_open_pseudo_tracks_only_the_actual_menu_invoker() {
+    let mut vm = new_parsed_test_vm(
+        "https://menu-open.test/",
+        r#"<!doctype html>
+        <style>
+          submenu, menuitem { color: black }
+          submenu:has(> menuitem:open), menuitem:open { color: green }
+        </style>
+        <menubar>
+          <submenu id="branch"><menuitem id="trigger">File</menuitem>
+            <menulist id="list"><menuitem>Close</menuitem></menulist>
+          </submenu>
+          <menuitem id="other" command="show-popover" commandfor="list">Show</menuitem>
+        </menubar>"#,
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const list = document.getElementById('list');
+          const green = item => getComputedStyle(item).color === 'rgb(0, 128, 0)';
+          const check = open => trigger.matches(':open') === open &&
+            !other.matches(':open') && !list.matches(':open') &&
+            document.querySelector(':open') === (open ? trigger : null) &&
+            green(trigger) === open && green(branch) === open;
+          if (!check(false)) return 'initial';
+          list.addEventListener('beforetoggle', e => e.preventDefault(), {once: true});
+          trigger.click();
+          if (!check(false)) return 'canceled';
+          trigger.click();
+          if (!check(true)) return 'shown';
+          trigger.setAttribute('command', '--other');
+          if (!check(false)) return 'command override';
+          trigger.removeAttribute('command');
+          if (!check(true)) return 'restored pair';
+          let duringHide;
+          list.addEventListener('beforetoggle', () => duringHide = trigger.matches(':open'), {once: true});
+          list.hidePopover();
+          if (!duringHide || !check(false)) return 'hidden';
+          other.click();
+          if (!list.matches(':popover-open') || !check(false)) return 'unrelated command';
+          list.hidePopover();
+          list.showPopover({source: trigger});
+          if (!check(true)) return 'source';
+          list.remove();
+          if (!check(false)) return 'removed';
+          branch.append(list);
+          list.showPopover();
+          if (!check(false)) return 'reopened without source';
+          return 'ok';
+        })()
+    "#).expect("the live menu invoker and styles should follow each popover transition");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn submenu_activation_preserves_its_menu_and_resolves_the_live_pair() {
     let mut vm = new_parsed_test_vm(
         "https://submenu.test/",

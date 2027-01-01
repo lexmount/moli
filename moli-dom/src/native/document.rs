@@ -127,6 +127,9 @@ struct DocumentArenaState {
     css_target: Option<NativeNodeId>,
     svg_use_resource: Option<Arc<SvgUseResourceDocument>>,
     top_layer: Vec<NativeNodeId>,
+    // Opening sources belong to the top layer, including for manual
+    // popovers that have no entry in the dismissal stack.
+    popover_invokers: HashMap<NativeNodeId, NativeNodeId>,
     open_dialogs: Vec<(NativeNodeId, u64)>,
     next_dialog_opening: u64,
     dialog_pointerdown_target: Option<NativeNodeId>,
@@ -294,10 +297,27 @@ impl Document {
         &self.arena_state.top_layer
     }
 
-    pub(super) fn update_top_layer(&mut self, element: NativeNodeId, open: bool) {
+    pub fn popover_invokers(&self) -> &HashMap<NativeNodeId, NativeNodeId> {
+        &self.arena_state.popover_invokers
+    }
+
+    pub fn clear_popover_invokers(&mut self) {
+        self.arena_state.popover_invokers.clear();
+    }
+
+    pub(super) fn update_top_layer(
+        &mut self,
+        element: NativeNodeId,
+        open: bool,
+        source: Option<NativeNodeId>,
+    ) {
         self.arena_state.top_layer.retain(|entry| *entry != element);
+        self.arena_state.popover_invokers.remove(&element);
         if open {
             self.arena_state.top_layer.push(element);
+            if let Some(source) = source {
+                self.arena_state.popover_invokers.insert(element, source);
+            }
         }
     }
 

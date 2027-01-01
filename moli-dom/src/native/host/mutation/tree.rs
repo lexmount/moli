@@ -250,7 +250,8 @@ impl DomHost {
                 continue;
             };
             if element.set_popover_open(false) {
-                self.dom.update_top_layer(owner_document, handle, false);
+                self.dom
+                    .update_top_layer(owner_document, handle, false, None);
                 did_change = true;
                 effects.mark_removed_open_popover(handle);
             }

@@ -3064,10 +3064,13 @@ fn style_state_impact_for_attribute_mutation(
             return StyloElementState::OPEN;
         }
     }
-    if matches!(name.as_str(), "command" | "commandfor")
-        && host.is_html_element_named(handle, "button")
-    {
-        return StyloElementState::DEFAULT | StyloElementState::VALIDITY_STATES;
+    if matches!(name.as_str(), "command" | "commandfor") {
+        if host.is_html_element_named(handle, "button") {
+            return StyloElementState::DEFAULT | StyloElementState::VALIDITY_STATES;
+        }
+        if host.is_html_element_named(handle, "menuitem") {
+            return StyloElementState::OPEN;
+        }
     }
     if matches!(name.as_str(), "switch" | "defaultindeterminate")
         && host.is_html_element_named(handle, "input")

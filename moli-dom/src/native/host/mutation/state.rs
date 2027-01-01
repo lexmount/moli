@@ -591,6 +591,15 @@ impl DomHost {
     }
 
     pub fn set_popover_open(&mut self, handle: DomHandle, open: bool) -> DomMutationEffects {
+        self.set_popover_open_with_source(handle, open, None)
+    }
+
+    pub fn set_popover_open_with_source(
+        &mut self,
+        handle: DomHandle,
+        open: bool,
+        source: Option<DomHandle>,
+    ) -> DomMutationEffects {
         let focus_before = self.focus_before_top_layer_change(handle);
         let did_change = {
             let Some(element) = self
@@ -613,7 +622,7 @@ impl DomHost {
                 .and_then(|document| self.node(document))
                 .and_then(Node::as_document)
                 .is_some_and(|document| !document.top_layer().is_empty());
-        self.dom.update_top_layer(owner, handle, open);
+        self.dom.update_top_layer(owner, handle, open, source);
         let change = if stacks_above_another {
             LayoutInputChange::Native(LayoutTargetChange::Node)
         } else {

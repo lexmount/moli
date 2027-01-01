@@ -143,7 +143,21 @@ impl PendingNativeInvalidation {
                     self.connected_roots.extend(roots.iter().copied());
                 }
                 StyleMutationEffect::DisconnectedSubtrees { .. } => {}
-                effect => self.structures.push(effect.clone()),
+                effect => {
+                    // Changing the leading item/list pair can change :open
+                    // without a popover transition, including on removal.
+                    if let StyleMutationEffect::ChildList { parent, .. } = effect
+                        && host.is_html_element_named(*parent, "submenu")
+                        && has_state_dependency(world, ElementState::OPEN)
+                    {
+                        for item in host.child_handles(*parent) {
+                            if host.is_html_element_named(item, "menuitem") {
+                                self.record_state_without_snapshot(host, item, ElementState::OPEN);
+                            }
+                        }
+                    }
+                    self.structures.push(effect.clone());
+                }
             }
         }
         self.extend_snapshots(host, snapshots);

@@ -739,6 +739,14 @@ impl DomHost {
             .is_some_and(Node::is_document)
     }
 
+    pub fn popover_invoker(&self, handle: DomHandle) -> Option<DomHandle> {
+        self.node(self.owner_document_handle(handle)?)?
+            .as_document()?
+            .popover_invokers()
+            .get(&handle)
+            .copied()
+    }
+
     pub fn open_select_picker(&self) -> Option<DomHandle> {
         self.select_picker.get().map(|picker| picker.select)
     }
