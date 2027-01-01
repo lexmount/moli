@@ -96,8 +96,8 @@ pub use helpers::{
     throw_index_size_error, throw_type_error, v8_string,
 };
 pub use moli_webidl_callback::{
-    PreparedWebIdlCallbackFunction, PreparedWebIdlCallbackInterface, WebIdlCallbackFunction,
-    WebIdlCallbackInterface,
+    LocalWebIdlCallbackInterface, PreparedWebIdlCallbackFunction, PreparedWebIdlCallbackInterface,
+    WebIdlCallbackFunction, WebIdlCallbackInterface,
 };
 pub use moli_webidl_derive::{WebIdlArgs, WebIdlDictionary, WebIdlEnum};
 pub use snapshot::{

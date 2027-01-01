@@ -92,19 +92,19 @@ pub(crate) fn parse_listener_args<'s, T: webidl::WebIdlArguments<'s>>(
 pub(crate) struct AddEventListenerArgs<'s> {
     #[webidl(required, name = "type", converter = "raw")]
     pub(crate) event_type: EventType,
-    #[webidl(required, converter = "callback_interface", nullable)]
-    pub(crate) listener: Option<webidl::WebIdlCallbackInterface>,
+    #[webidl(required, converter = "raw", nullable)]
+    pub(crate) listener: Option<webidl::LocalWebIdlCallbackInterface<'s>>,
     #[webidl(with = add_event_listener_options)]
     pub(crate) options: AddEventListenerOptions<'s>,
 }
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "EventTarget.removeEventListener")]
-pub(crate) struct RemoveEventListenerArgs {
+pub(crate) struct RemoveEventListenerArgs<'s> {
     #[webidl(required, name = "type", converter = "raw")]
     pub(crate) event_type: EventType,
-    #[webidl(required, converter = "callback_interface", nullable)]
-    pub(crate) listener: Option<webidl::WebIdlCallbackInterface>,
+    #[webidl(required, converter = "raw", nullable)]
+    pub(crate) listener: Option<webidl::LocalWebIdlCallbackInterface<'s>>,
     #[webidl(with = webidl::event_listener_options)]
     pub(crate) options: webidl::EventListenerOptions,
 }
