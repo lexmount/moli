@@ -185,12 +185,6 @@ struct NativeBridgeDetachedNodeSurfaceDeclaration {
     detached_next_element_sibling: (),
 
     #[webapi(
-        method = "__detachedCloneNode",
-        callback = document::bridge_detached_clone_node_callback
-    )]
-    detached_clone_node: (),
-
-    #[webapi(
         method = "__detachedTextContent",
         callback = document::bridge_detached_text_content_callback
     )]

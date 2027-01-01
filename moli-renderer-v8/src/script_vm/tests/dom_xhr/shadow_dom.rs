@@ -3517,6 +3517,55 @@ fn shadow_root_init_state_reflects_attach_shadow_options() {
     );
 }
 #[test]
+fn inert_document_clones_preserve_clonable_shadow_trees_and_sheet_specifiers() {
+    let mut vm = new_storage_html_test_vm("https://shadow-inert-clone.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = 'shadowrootadoptedstylesheets="data:text/css,i{color:green}"';
+  const doc = Document.parseHTMLUnsafe(
+    '<section><div id="host"><template shadowrootmode="open" shadowrootclonable ' +
+    'shadowrootserializable ' + sheet + '><i>shadow</i></template><b>light</b></div>' +
+    '<div id="closed"><template shadowrootmode="closed" shadowrootclonable ' +
+    'shadowrootserializable><b>closed</b></template></div>' +
+    '<div id="skip"><template shadowrootmode="open">skip</template></div></section>');
+  const host = doc.getElementById('host');
+  try {
+    host.shadowRoot.cloneNode(true);
+    return 'cloned root directly';
+  } catch (e) {
+    if (e.name !== 'NotSupportedError') return e.name;
+  }
+  const shallow = host.cloneNode(false);
+  if (shallow.firstChild || shallow.shadowRoot.textContent !== 'shadow') return 'shallow';
+  const direct = host.cloneNode(true);
+  const parent = doc.querySelector('section').cloneNode(true);
+  const copy = doc.cloneNode(true);
+  if (copy === doc || copy.defaultView !== null || copy.contentType !== doc.contentType ||
+      Object.getPrototypeOf(copy) !== Object.getPrototypeOf(doc)) return 'document';
+  for (const [owner, clone] of [[doc, direct], [doc, parent.firstChild], [copy, copy.getElementById('host')]]) {
+    const root = clone.shadowRoot;
+    if (!root || root === host.shadowRoot || root.host !== clone || root.ownerDocument !== owner ||
+        root.textContent !== 'shadow' || clone.textContent !== 'light' ||
+        root.adoptedStyleSheets.length || !clone.getHTML({serializableShadowRoots:true}).includes(sheet))
+      return 'tree';
+    const imported = document.importNode(clone, true);
+    if (imported.shadowRoot.adoptedStyleSheets.length !== 1) return 'import';
+  }
+  const closed = parent.querySelector('#closed');
+  if (closed.shadowRoot !== null ||
+      !closed.getHTML({serializableShadowRoots:true}).includes('<b>closed</b>') ||
+      parent.querySelector('#skip').shadowRoot !== null) return 'mode';
+  return 'ok';
+})()
+"#,
+        )
+        .expect("native cloning copies shadow trees for hosts, ancestors and windowless documents");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn clonable_shadow_roots_are_copied_by_host_clone_node() {
     let mut vm = new_storage_page_task_executor_test_vm("https://shadow-root-clonable.test/");
 
