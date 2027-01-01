@@ -316,6 +316,28 @@ impl PageScriptHost {
         true
     }
 
+    pub(crate) fn reject_invalid_media_src(
+        &mut self,
+        media: DomHandle,
+        id: MediaLoadSequenceId,
+    ) -> Option<PendingMediaLoadTerminalFollowup> {
+        let pending = self.pending_media_load_sequences.get_mut(&media)?;
+        if pending.id != id
+            || pending.network_state != PendingMediaLoadNetworkState::Unbound
+            || pending.event_state != PendingMediaLoadEventState::BeforeLoadStart
+            || pending.child_sources.is_some()
+        {
+            return None;
+        }
+        // An empty or unparseable src fails during selection. Queue error
+        // directly behind loadstart, before either event can run script.
+        pending.network_state = PendingMediaLoadNetworkState::Failed;
+        pending.event_state = PendingMediaLoadEventState::TerminalFollowupQueued;
+        let _ = self.set_media_error_code(media, Some(4));
+        let _ = self.set_media_network_state(media, 3);
+        Some(PendingMediaLoadTerminalFollowup::Failed)
+    }
+
     pub(crate) fn complete_pending_media_load_local_resource_if_matches(
         &mut self,
         media_handle: DomHandle,

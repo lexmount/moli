@@ -15,7 +15,6 @@ use crate::native_bridge::{
     PendingMediaLoadTerminalFollowup, SelectedMediaSource,
 };
 use crate::util::v8_string;
-use anyhow::Context;
 
 pub(in crate::native_bridge::element) fn media_disable_remote_playback_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -657,40 +656,39 @@ fn start_media_request(
         target_pointer_width = "64"
     ))]
     unsafe { &mut *runtime_ptr }.register_video_load(handle, sequence);
-    let start = selected_source
-        .context("media resource selection found no supported URL")
-        .and_then(|selected_source| {
-            let request_url = selected_source.request_url;
-            if unsafe { &mut *runtime_ptr }
-                .check_top_document_subresource_csp(
-                    scope,
-                    &request_url,
-                    DocumentSubresourceCspKind::Media,
-                )
-                .blocks_request()
-            {
-                unsafe { &mut *runtime_ptr }.stop_media_source_selection(handle, sequence);
-                return Ok(crate::network_host::MediaElementResourceFetchStart::Local {
-                    successful: false,
-                });
-            }
-            if should_block_dangling_markup_subresource(
-                &request_url,
-                &selected_source.original_input,
-            ) {
-                unsafe { &mut *runtime_ptr }.stop_media_source_selection(handle, sequence);
-                return Ok(crate::network_host::MediaElementResourceFetchStart::Local {
-                    successful: false,
-                });
-            }
-            crate::network_host::start_media_element_resource_fetch(
+    let Some(start) = selected_source.map(|selected_source| {
+        let request_url = selected_source.request_url;
+        if unsafe { &mut *runtime_ptr }
+            .check_top_document_subresource_csp(
                 scope,
-                unsafe { &mut *runtime_ptr },
-                handle,
-                sequence,
-                request_url,
+                &request_url,
+                DocumentSubresourceCspKind::Media,
             )
-        });
+            .blocks_request()
+        {
+            unsafe { &mut *runtime_ptr }.stop_media_source_selection(handle, sequence);
+            return Ok(crate::network_host::MediaElementResourceFetchStart::Local {
+                successful: false,
+            });
+        }
+        if should_block_dangling_markup_subresource(&request_url, &selected_source.original_input) {
+            unsafe { &mut *runtime_ptr }.stop_media_source_selection(handle, sequence);
+            return Ok(crate::network_host::MediaElementResourceFetchStart::Local {
+                successful: false,
+            });
+        }
+        crate::network_host::start_media_element_resource_fetch(
+            scope,
+            unsafe { &mut *runtime_ptr },
+            handle,
+            sequence,
+            request_url,
+        )
+    }) else {
+        let followup = unsafe { &mut *runtime_ptr }.reject_invalid_media_src(handle, sequence);
+        queue_media_load_terminal_followup_if_ready(scope, runtime_ptr, handle, sequence, followup);
+        return;
+    };
     match start {
         Ok(crate::network_host::MediaElementResourceFetchStart::Pending) => {}
         Ok(crate::network_host::MediaElementResourceFetchStart::PolicySkipped) => {
