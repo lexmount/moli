@@ -394,9 +394,10 @@ fn build_dragged_file_object<'s>(
 
 fn build_data_transfer_item_for_directory<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    filesystem: v8::Local<'s, v8::Object>,
     directory: &RendererDraggedDirectory,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let entry = build_file_system_directory_entry(scope, directory, None)?;
+    let entry = build_file_system_directory_entry(scope, filesystem, directory, None)?;
     let record = crate::util::new_null_prototype_object(scope);
     DataTransferDirectoryItemObjectDeclaration::new(entry)
         .initialize(scope, record)
@@ -406,12 +407,13 @@ fn build_data_transfer_item_for_directory<'s>(
 
 fn build_file_system_directory_entry<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    filesystem: v8::Local<'s, v8::Object>,
     directory: &RendererDraggedDirectory,
     parent_path: Option<&str>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let full_path = child_entry_full_path(parent_path, &directory.name);
-    let filesystem = build_file_system_object(scope)?;
-    let child_entries = build_file_system_directory_child_entries(scope, directory, &full_path)?;
+    let child_entries =
+        build_file_system_directory_child_entries(scope, filesystem, directory, &full_path)?;
     FileSystemDirectoryEntryObjectDeclaration::new(
         filesystem,
         &full_path,
@@ -424,6 +426,7 @@ fn build_file_system_directory_entry<'s>(
 
 fn build_file_system_directory_child_entries<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    filesystem: v8::Local<'s, v8::Object>,
     directory: &RendererDraggedDirectory,
     directory_path: &str,
 ) -> Option<Vec<v8::Local<'s, v8::Object>>> {
@@ -431,12 +434,21 @@ fn build_file_system_directory_child_entries<'s>(
     for file in &directory.files {
         let file_object = build_dragged_file_object(scope, file)?;
         let full_path = child_entry_full_path(Some(directory_path), &file.name);
-        let entry = build_file_system_file_entry_with_full_path(scope, file_object, &full_path)?;
+        let entry = build_file_system_file_entry_with_full_path(
+            scope,
+            filesystem,
+            file_object,
+            &full_path,
+        )?;
         entries.push(entry);
     }
     for child_directory in &directory.directories {
-        let entry =
-            build_file_system_directory_entry(scope, child_directory, Some(directory_path))?;
+        let entry = build_file_system_directory_entry(
+            scope,
+            filesystem,
+            child_directory,
+            Some(directory_path),
+        )?;
         entries.push(entry);
     }
     Some(entries)
@@ -448,7 +460,7 @@ fn append_file_item<'s>(
     file: &RendererDraggedFile,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let file_object = build_dragged_file_object(scope, file)?;
-    let item = build_data_transfer_item_for_file(scope, file_object)?;
+    let item = build_data_transfer_item_for_file(scope, item_array, file_object)?;
     append_item(scope, item_array, item)
 }
 
@@ -457,7 +469,8 @@ fn append_directory_item<'s>(
     item_array: v8::Local<'s, v8::Array>,
     directory: &RendererDraggedDirectory,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let item = build_data_transfer_item_for_directory(scope, directory)?;
+    let filesystem = file_system_for_records(scope, item_array)?;
+    let item = build_data_transfer_item_for_directory(scope, filesystem, directory)?;
     append_item(scope, item_array, item)
 }
 
