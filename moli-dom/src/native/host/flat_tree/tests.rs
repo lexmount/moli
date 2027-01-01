@@ -252,3 +252,31 @@ fn removing_only_open_attribute_does_not_run_dialog_removing_steps() {
         &[dialog]
     );
 }
+
+#[test]
+fn select_button_inertness_tracks_the_first_element_child() {
+    let mut host = test_host();
+    let select = host.create_element("select");
+    let text = host.create_text_node("label");
+    let comment = host.create_comment("comment");
+    let first = host.create_element("button");
+    let second = host.create_element("button");
+    let child = host.create_element("span");
+    assert!(host.append_child(host.document_handle(), select));
+    for node in [text, comment, first, second] {
+        assert!(host.append_child(select, node));
+    }
+    assert!(host.append_child(first, child));
+    assert!(!host.is_inert_in_document(select));
+    assert!(host.is_inert_in_document(first));
+    assert!(host.is_inert_in_document(child));
+    assert!(!host.is_inert_in_document(second));
+
+    let option = host.create_element("option");
+    assert!(host.insert_before(select, option, Some(first)));
+    assert!(!host.is_inert_in_document(first));
+    assert!(!host.is_inert_in_document(child));
+    assert!(host.insert_before(select, second, Some(option)));
+    assert!(host.is_inert_in_document(second));
+    assert!(!host.is_inert_in_document(first));
+}
