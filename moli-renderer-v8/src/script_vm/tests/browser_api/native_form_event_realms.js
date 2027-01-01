@@ -40,7 +40,7 @@
         type: event.type === type,
         bubbles: event.bubbles === (type !== 'invalid'),
         cancelable: event.cancelable === (type !== 'formdata'),
-        composed: event.composed === false
+        composed: event.composed === (type === 'submit')
       };
       if (type === 'formdata') {
         checks.payloadRealm = event.formData instanceof realm.FormData && !(event.formData instanceof opposite.FormData);
