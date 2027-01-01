@@ -323,7 +323,10 @@ pub enum RendererOwnerReply {
     PageCreated(Box<RendererAttachedPage>),
     PendingAuxiliaryPageCanceled,
     PageReplacementCommitted(Box<RendererPageReplacementCommit>),
-    LivePageReplacementReserved(RendererPageReservationToken),
+    LivePageReplacementReserved {
+        reservation: RendererPageReservationToken,
+        ready: Option<tokio::sync::oneshot::Receiver<()>>,
+    },
     PreparedRendererDocumentStored {
         renderer_devtools_agent_token: RendererDevToolsAgentToken,
         #[cfg(feature = "devtools")]

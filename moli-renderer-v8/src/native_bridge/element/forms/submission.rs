@@ -600,6 +600,13 @@ pub(in crate::native_bridge) fn submit_form_default_action(
                         .and_then(|doc| runtime.dom_host().document_base_target_for_handle(doc))
                 })
                 .filter(|value| !value.is_empty())
+                .filter(|name| {
+                    !SpecialBrowsingContextTarget::names_top_level_source(
+                        runtime,
+                        form_handle,
+                        name,
+                    )
+                })
                 .map(str::to_owned);
         (
             target_name,
@@ -1099,14 +1106,15 @@ fn submit_post_form_to_top_level_browsing_context(
     };
     let source_handle = submitter.unwrap_or(form_handle);
     let source_element = wrap_handle_object(scope, runtime_ptr, source_handle);
-    if !crate::context_bootstrap::dispatch_top_level_form_navigation_event(
+    if !crate::context_bootstrap::begin_top_level_element_navigation(
         scope,
         window,
-        resolved_url.as_str(),
-        history.navigation_type(),
+        &resolved_url,
+        history,
         source_element,
+        true,
         user_initiated,
-        form_data,
+        Some(form_data),
     ) {
         return true;
     }

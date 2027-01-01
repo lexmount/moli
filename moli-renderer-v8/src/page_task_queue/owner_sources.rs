@@ -1512,6 +1512,15 @@ impl RendererPageOwnedTaskSources {
             || self.dynamic_import_owner_action.has_ready_task()
     }
 
+    pub(crate) fn wait_for_queued_document_events(
+        &mut self,
+        document: RendererDocumentToken,
+        navigation_order: u64,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        self.main_document_runtime
+            .wait_for_queued_document_events(document, navigation_order)
+    }
+
     pub(crate) fn has_ready_networking_task_for(
         &mut self,
         current_document: RendererDocumentToken,

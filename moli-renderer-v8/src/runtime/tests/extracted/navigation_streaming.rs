@@ -1312,6 +1312,165 @@ async fn same_document_navigation_publication_carries_exact_source_document() {
         .await
         .expect("same-Document navigation test page should close");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn javascript_url_navigation_delegates_before_queued_document_events() {
+    let runtime = JsRuntime::initialize();
+    let (output_tx, mut output_rx) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(output_tx);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let url = url::Url::parse("https://navigation.test/start").unwrap();
+    let pending = runtime
+        .start_create_html_page_from_response(
+            runtime.reserve_page_for_creation(),
+            url.clone(),
+            url,
+            None,
+            false,
+            0,
+            200,
+            vec![
+                ("content-type".into(), b"text/html".to_vec()),
+                (
+                    "content-security-policy".into(),
+                    b"connect-src 'none'".to_vec(),
+                ),
+                (
+                    "content-security-policy-report-only".into(),
+                    b"require-trusted-types-for 'script'".to_vec(),
+                ),
+            ],
+            &loader,
+            crate::RendererWebStorageHandles::ephemeral(),
+            r#"<!doctype html><a href="javascript:location.href='/original';'ignored string'">go</a>"#.into(),
+            None,
+            RendererTopLevelNavigationDispatch::DelegateToBrowser,
+            crate::RendererDocumentOptions::default(),
+        )
+        .unwrap();
+    let (mut page, _, _, _, _) = pending.await_ready().await.unwrap();
+    output_rx.drain();
+    page.run_async_command(RendererPageCommand::EvaluateExpression {
+        expression: r#"
+            const events = [];
+            navigation.onnavigate = e => events.push(new URL(e.destination.url).pathname);
+            addEventListener('beforeunload', () => events.push('beforeunload'));
+            addEventListener('securitypolicyviolation', e => {
+              events.push(e.effectiveDirective);
+              if (e.effectiveDirective === 'connect-src') location.href = '/replacement';
+            });
+            document.querySelector('a').click();
+            // As in the popup WPT, the outgoing document waits for a second
+            // policy event queued by a beforeunload microtask.
+            addEventListener('beforeunload', () => queueMicrotask(() => {
+              try { new WebSocket('wss://navigation.test/'); } catch {}
+            }), {once:true});
+            void 0;
+        "#
+        .to_owned(),
+        await_promise: false,
+    })
+    .await
+    .unwrap();
+
+    // The browser starts the first request immediately. Until it commits,
+    // the same Document can still issue a second request from a later task.
+    let navigations = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut navigations = Vec::new();
+        while navigations.len() < 2 {
+            for record in output_rx.recv().await.unwrap().into_records() {
+                if let RendererOutputItem::OwnerAction(
+                    RendererOwnerAction::TopLevelLocationNavigation(navigation),
+                ) = record.into_parts().1
+                {
+                    navigations.push(navigation);
+                }
+            }
+        }
+        navigations
+    })
+    .await
+    .expect("both the initial request and its replacement should reach the browser");
+    assert_eq!(navigations[0].url(), "https://navigation.test/original");
+    assert_eq!(navigations[1].url(), "https://navigation.test/replacement");
+    assert_eq!(
+        navigations[0].source_document(),
+        navigations[1].source_document()
+    );
+    let (reply, _) = page
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "events.join(',')".into(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        renderer_json_value(reply),
+        Some(serde_json::json!(
+            "/original,beforeunload,require-trusted-types-for,connect-src,/replacement,beforeunload"
+        ))
+    );
+    page.close_async().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn named_form_javascript_url_runs_in_the_source_before_a_same_named_child() {
+    let runtime = JsRuntime::initialize();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = create_test_html_page_with_navigation_dispatch(
+        &runtime,
+        &loader,
+        url::Url::parse("https://navigation.test/start").unwrap(),
+        r#"<!doctype html><a href="/canceled">go</a>
+           <form target="source" action="javascript:run()"></form>
+           <iframe name="source"></iframe>"#,
+        RendererTopLevelNavigationDispatch::DelegateToBrowser,
+    )
+    .await;
+    page.run_async_command(RendererPageCommand::EvaluateExpression {
+        expression: r#"
+            const events = [];
+            const done = new Promise(resolve => {
+              addEventListener('beforeunload', () => events.push('beforeunload'));
+              navigation.onnavigate = e => {
+                const path = new URL(e.destination.url).pathname;
+                events.push(path);
+                if (path === '/canceled') e.preventDefault();
+                if (path === '/intercepted') e.intercept({handler() {
+                  resolve(events.join(','));
+                }});
+              };
+            });
+            function run() {
+              document.querySelector('a').click();
+              location.replace('/intercepted');
+            }
+            window.name = 'source';
+            location.href = "javascript:document.forms[0].submit();void 0";
+            void 0;
+        "#
+        .into(),
+        await_promise: false,
+    })
+    .await
+    .unwrap();
+    let (reply, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        page.run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "done".into(),
+            await_promise: true,
+        }),
+    )
+    .await
+    .expect("the second javascript: task should run in the same document")
+    .unwrap();
+    assert_eq!(
+        renderer_json_value(reply),
+        Some(serde_json::json!("/canceled,/intercepted"))
+    );
+    page.close_async().await.unwrap();
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn delegated_same_url_link_publishes_its_history_mutation() {
     let runtime = JsRuntime::initialize();

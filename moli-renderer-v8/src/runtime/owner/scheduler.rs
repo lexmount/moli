@@ -504,19 +504,11 @@ impl RendererOwnerHandle {
                 return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
             }
         };
-        if entry.page_vm().vm().pending_location_navigation_handoff() == Some(handoff)
-            && matches!(
-                entry.top_level_navigation_dispatch(),
-                RendererTopLevelNavigationDispatch::DelegateToBrowser
-            )
-        {
+        if entry.page_vm().vm().pending_location_navigation_handoff() == Some(handoff) {
             // A related Page can request this navigation without running a
             // command or ordinary task on the target Page. Its exact handoff
             // still needs the same browser/renderer ownership arbitration.
-            let delegated = entry
-                .page_vm_mut()
-                .vm_mut()
-                .publish_pending_document_location_navigation();
+            let delegated = entry.delegate_pending_document_navigation();
             if !matches!(delegated, Ok(false)) {
                 let output = entry.page_vm_mut().settle_renderer_output_publication();
                 self.restore_live_page_entry(token, entry);
@@ -951,7 +943,6 @@ impl RendererOwnerHandle {
         };
         let action = outcome.action;
         let readiness = outcome.readiness;
-        let top_level_navigation_dispatch = entry.top_level_navigation_dispatch();
         let should_resume_ordinary = displaced_ordinary.requires_reconsideration()
             && !matches!(
                 action,
@@ -966,15 +957,8 @@ impl RendererOwnerHandle {
         let delegated_top_level_navigation = if matches!(
             action,
             DocumentLifecycleTurnAction::RequestedTopLevelNavigation { .. }
-        ) && matches!(
-            top_level_navigation_dispatch,
-            RendererTopLevelNavigationDispatch::DelegateToBrowser
         ) {
-            match entry
-                .page_vm_mut()
-                .vm_mut()
-                .publish_pending_document_location_navigation()
-            {
+            match entry.delegate_pending_document_navigation() {
                 Ok(published) => published,
                 Err(error) => {
                     let concrete_output = entry.page_vm_mut().settle_renderer_output_publication();
@@ -1068,14 +1052,7 @@ impl RendererOwnerHandle {
     ) -> RenderRuntimeDispatchOutcome {
         let has_pending_document_lifecycle_turn =
             entry.pending_document_lifecycle_identity().is_some();
-        if matches!(
-            entry.top_level_navigation_dispatch(),
-            RendererTopLevelNavigationDispatch::DelegateToBrowser
-        ) && let Err(error) = entry
-            .page_vm_mut()
-            .vm_mut()
-            .publish_pending_document_location_navigation()
-        {
+        if let Err(error) = entry.delegate_pending_document_navigation() {
             let concrete_output = entry.page_vm_mut().settle_renderer_output_publication();
             restore_entry_after_command_on_bound_owner_local_store(token, entry);
             if let Some(output) = concrete_output {

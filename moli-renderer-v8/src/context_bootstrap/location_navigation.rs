@@ -206,6 +206,7 @@ pub(crate) fn queue_related_popup_navigation<'s>(
             "about" | "blob" | "data" | "file" | "http" | "https"
         ))
     .then(|| LocationNavigateEvent {
+        form_data: None,
         source_element,
         user_initiated,
         can_intercept: can_intercept_navigation(&current_url, &target),
@@ -761,6 +762,7 @@ fn navigate_location_object_with_options<'s>(
         resolved,
         kind,
         Some(LocationNavigateEvent {
+            form_data: None,
             source_element,
             user_initiated,
             can_intercept,
@@ -782,6 +784,7 @@ pub(super) fn can_intercept_navigation(current: &url::Url, target: &url::Url) ->
 }
 
 struct LocationNavigateEvent<'s> {
+    form_data: Option<v8::Local<'s, v8::Value>>,
     source_element: Option<v8::Local<'s, v8::Object>>,
     user_initiated: bool,
     can_intercept: bool,
@@ -796,59 +799,9 @@ fn navigate_top_level_cross_document_location<'s>(
     navigate_event: Option<LocationNavigateEvent<'s>>,
     navigation_source: Option<LocationNavigationSource>,
 ) {
-    if let Some(event) = navigate_event
-        && let Some(navigation) =
-            super::navigation_window::window_navigation_for_holder(scope, owner)
-    {
-        let _ = cancel_active_navigation_event(scope, navigation);
-        cancel_active_intercepted_same_document_navigation(scope, navigation);
-        cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
-        let navigation_type = match kind {
-            LocationNavigationKind::Assign => "push",
-            LocationNavigationKind::Replace => "replace",
-            LocationNavigationKind::Reload => "reload",
-        };
-        let destination_state = if matches!(kind, LocationNavigationKind::Reload) {
-            navigation_current_entry(scope, owner)
-                .and_then(|entry| clone_navigation_entry_state(scope, entry))
-        } else {
-            None
-        };
-        let outcome = dispatch_navigation_navigate_event_with_outcome(
-            scope,
-            navigation,
-            resolved.as_str(),
-            navigation_type,
-            false,
-            false,
-            event.can_intercept,
-            event.user_initiated,
-            None,
-            destination_state,
-            None,
-            event.source_element,
-        );
-        if outcome.abort_error.is_some() {
-            return;
-        }
-        if !outcome.proceed {
-            finish_location_navigation_canceled(scope, navigation, &outcome, current_href);
-            return;
-        }
-        cancel_pending_same_document_navigation_finishes(scope, navigation);
-        if outcome.intercepted {
-            commit_intercepted_location_navigation(
-                scope,
-                navigation,
-                outcome,
-                resolved.as_str(),
-                kind,
-                current_href,
-            );
-            return;
-        }
+    if !begin_top_level_navigation(scope, owner, current_href, &resolved, kind, navigate_event) {
+        return;
     }
-
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
@@ -1067,110 +1020,114 @@ fn window_for_child_cross_document_location_navigation<'s>(
 
 /// Returns whether the caller should queue a cross-document navigation.
 /// Intercepted navigations commit and settle here without redispatching the event.
-pub(crate) fn dispatch_top_level_navigation_event_with_source_element<'s>(
+pub(crate) fn begin_top_level_element_navigation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
-    href: &str,
-    navigation_type: &str,
+    target: &url::Url,
+    history: NavigationHistoryMutation,
     source_element: Option<v8::Local<'s, v8::Object>>,
     can_intercept: bool,
     user_initiated: bool,
-    download_request: Option<&str>,
+    form_data: Option<v8::Local<'s, v8::Value>>,
 ) -> bool {
-    let Some(navigation) = super::navigation_window::window_navigation_for_holder(scope, owner)
-    else {
-        return true;
-    };
     let current_href = window_location_for_holder(scope, owner)
         .and_then(|location| location_href_slot(scope, location))
         .unwrap_or_default();
-    let _ = cancel_active_navigation_event(scope, navigation);
-    cancel_active_intercepted_same_document_navigation(scope, navigation);
-    cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
-    let outcome = dispatch_navigation_navigate_event_with_outcome(
+    let kind = match history {
+        NavigationHistoryMutation::Push => LocationNavigationKind::Assign,
+        NavigationHistoryMutation::Replace => LocationNavigationKind::Replace,
+    };
+    begin_top_level_navigation(
         scope,
-        navigation,
-        href,
-        navigation_type,
-        false,
-        false,
-        can_intercept,
-        user_initiated,
-        download_request,
-        None,
-        None,
-        source_element,
-    );
-    if outcome.abort_error.is_some() {
-        return false;
-    }
-    if !outcome.proceed {
-        finish_location_navigation_canceled(scope, navigation, &outcome, &current_href);
-        return false;
-    }
-    cancel_pending_same_document_navigation_finishes(scope, navigation);
-    if outcome.intercepted {
-        let kind = match navigation_type {
-            "replace" => LocationNavigationKind::Replace,
-            "reload" => LocationNavigationKind::Reload,
-            _ => LocationNavigationKind::Assign,
-        };
-        commit_intercepted_location_navigation(
-            scope,
-            navigation,
-            outcome,
-            href,
-            kind,
-            &current_href,
-        );
-        return false;
-    }
-    true
+        owner,
+        &current_href,
+        target,
+        kind,
+        Some(LocationNavigateEvent {
+            source_element,
+            user_initiated,
+            can_intercept,
+            form_data,
+        }),
+    )
 }
 
-pub(crate) fn dispatch_top_level_form_navigation_event<'s>(
+fn begin_top_level_navigation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
-    href: &str,
-    navigation_type: &str,
-    source_element: Option<v8::Local<'s, v8::Object>>,
-    user_initiated: bool,
-    form_data: v8::Local<'s, v8::Value>,
+    current_href: &str,
+    resolved: &url::Url,
+    kind: LocationNavigationKind,
+    navigate_event: Option<LocationNavigateEvent<'s>>,
 ) -> bool {
-    let Some(navigation) = super::navigation_window::window_navigation_for_holder(scope, owner)
-    else {
+    if navigation_unload_event_active(scope, owner) {
+        return false;
+    }
+    // Like Blink's FrameLoader::StartNavigation, leave javascript: to the
+    // current Document before dispatching navigate or starting beforeunload.
+    if resolved.scheme() == "javascript" {
         return true;
-    };
-    let current_href = window_location_for_holder(scope, owner)
-        .and_then(|location| location_href_slot(scope, location))
-        .unwrap_or_default();
-    let _ = cancel_active_navigation_event(scope, navigation);
-    cancel_active_intercepted_same_document_navigation(scope, navigation);
-    cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
-    let outcome = dispatch_navigation_navigate_event_with_form_data_and_outcome(
-        scope,
-        navigation,
-        href,
-        navigation_type,
-        false,
-        false,
-        true,
-        user_initiated,
-        None,
-        None,
-        None,
-        Some(form_data),
-        source_element,
-    );
-    if outcome.abort_error.is_some() {
-        return false;
     }
-    if !outcome.proceed {
-        finish_location_navigation_canceled(scope, navigation, &outcome, &current_href);
-        return false;
+    if let Some(event) = navigate_event
+        && let Some(navigation) =
+            super::navigation_window::window_navigation_for_holder(scope, owner)
+    {
+        let _ = cancel_active_navigation_event(scope, navigation);
+        cancel_active_intercepted_same_document_navigation(scope, navigation);
+        cancel_pending_same_document_navigation_finishes_including_reentrant(scope, navigation);
+        let navigation_type = match kind {
+            LocationNavigationKind::Assign => "push",
+            LocationNavigationKind::Replace => "replace",
+            LocationNavigationKind::Reload => "reload",
+        };
+        let destination_state = if matches!(kind, LocationNavigationKind::Reload) {
+            navigation_current_entry(scope, owner)
+                .and_then(|entry| clone_navigation_entry_state(scope, entry))
+        } else {
+            None
+        };
+        let outcome = dispatch_navigation_navigate_event_with_form_data_and_outcome(
+            scope,
+            navigation,
+            resolved.as_str(),
+            navigation_type,
+            false,
+            false,
+            event.can_intercept,
+            event.user_initiated,
+            None,
+            destination_state,
+            None,
+            event.form_data,
+            event.source_element,
+        );
+        if outcome.abort_error.is_some() {
+            return false;
+        }
+        if !outcome.proceed {
+            finish_location_navigation_canceled(scope, navigation, &outcome, current_href);
+            return false;
+        }
+        cancel_pending_same_document_navigation_finishes(scope, navigation);
+        if outcome.intercepted {
+            // FormData submissions handle interception in the Navigation API.
+            if event.form_data.is_some() {
+                return false;
+            }
+            commit_intercepted_location_navigation(
+                scope,
+                navigation,
+                outcome,
+                resolved.as_str(),
+                kind,
+                current_href,
+            );
+            return false;
+        }
     }
-    cancel_pending_same_document_navigation_finishes(scope, navigation);
-    !outcome.intercepted
+
+    super::navigation_events::dispatch_beforeunload_for_runtime_owner(scope, owner);
+    true
 }
 
 fn top_level_document_is_before_load_complete(scope: &mut v8::PinScope<'_, '_>) -> bool {

@@ -1,8 +1,8 @@
 use crate::{
     RendererPendingPopupActivation, RendererPendingWindowOpenEvent, RendererPopupDisposition,
     context_bootstrap::{
-        LocationNavigationKind, dispatch_cross_document_navigation_navigate_event_for_window,
-        dispatch_top_level_navigation_event_with_source_element,
+        LocationNavigationKind, begin_top_level_element_navigation,
+        dispatch_cross_document_navigation_navigate_event_for_window,
         navigate_location_object_with_source_element, runtime_window_dispatch_scope,
         sandbox_blocks_ancestor_or_top_navigation_from_source, window_location_for_holder,
     },
@@ -43,6 +43,19 @@ impl SpecialBrowsingContextTarget {
         } else {
             None
         }
+    }
+
+    // As in Blink's FrameTree, resolve keywords first, then search the source
+    // frame before its descendants. Child lookup already includes the source
+    // iframe, but the top-level window is absent from the child frame map.
+    pub(in crate::native_bridge) fn names_top_level_source(
+        runtime: &PageScriptHost,
+        element: DomHandle,
+        name: &str,
+    ) -> bool {
+        Self::parse(name).is_none()
+            && runtime.dom_host().owner_document_handle(element) == Some(runtime.document_handle())
+            && runtime.browsing_context_name().get() == name
     }
 }
 
@@ -90,13 +103,10 @@ fn navigate_target_window_location(
 
 pub(super) fn queue_top_level_location_navigation(
     runtime_ptr: *mut PageScriptHost,
-    resolved_url: &str,
+    url: url::Url,
     history: NavigationHistoryMutation,
     source: Option<LocationNavigationSource>,
-) -> bool {
-    let Ok(url) = url::Url::parse(resolved_url) else {
-        return false;
-    };
+) {
     let runtime = unsafe { &mut *runtime_ptr };
     runtime.record_pending_location_navigation_with_kind(
         url,
@@ -105,7 +115,6 @@ pub(super) fn queue_top_level_location_navigation(
         source,
     );
     runtime.set_pending_location_navigation_history(history);
-    true
 }
 
 fn queue_popup_target_navigation(
@@ -805,26 +814,19 @@ pub(in crate::native_bridge) fn navigate_hyperlink_target_browsing_context<'s>(
             _ => None,
         };
         let can_intercept = moli_url::same_origin(runtime.document_url(), &url);
-        // Every top-target hyperlink dispatches once after resolving its owner.
-        // Cancellation or interception must prevent the navigation from queuing.
-        if !dispatch_top_level_navigation_event_with_source_element(
+        if begin_top_level_element_navigation(
             scope,
             target_window,
-            resolved_url,
-            history.navigation_type(),
+            &url,
+            history,
             source_element,
             can_intercept,
             user_initiated,
             None,
         ) {
-            return true;
+            queue_top_level_location_navigation(runtime_ptr, url, history, navigation_source);
         }
-        return queue_top_level_location_navigation(
-            runtime_ptr,
-            resolved_url,
-            history,
-            navigation_source,
-        );
+        return true;
     }
     navigate_target_window_location(scope, target_window, resolved_url)
 }

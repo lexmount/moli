@@ -346,18 +346,28 @@ impl RendererPageMainDocumentRuntimeProducer {
 /// prevents queue producers from turning that pending state into a runnable
 /// scheduler descriptor.
 #[derive(Debug)]
-pub(crate) struct RendererPageReadyMainDocumentRuntimeWork(PostParsePageOwnedWork);
+pub(crate) struct RendererPageReadyMainDocumentRuntimeWork {
+    work: PostParsePageOwnedWork,
+    replacement_ready: Option<tokio::sync::oneshot::Sender<()>>,
+}
 
 impl RendererPageReadyMainDocumentRuntimeWork {
     fn try_new(work: PostParsePageOwnedWork) -> Result<Self, PostParsePageOwnedWork> {
         if work.is_waiting_for_source_load() {
             return Err(work);
         }
-        Ok(Self(work))
+        Ok(Self {
+            work,
+            replacement_ready: None,
+        })
+    }
+
+    pub(crate) fn take_replacement_signal(&mut self) -> Option<tokio::sync::oneshot::Sender<()>> {
+        self.replacement_ready.take()
     }
 
     pub(crate) fn into_post_parse_work(self) -> PostParsePageOwnedWork {
-        self.0
+        self.work
     }
 }
 
@@ -390,6 +400,37 @@ impl RendererPageMainDocumentRuntimeSource {
         RendererPageMainDocumentRuntimeRoute {
             task_route: self.source.route(),
         }
+    }
+
+    // A fast response can reach the owner before events queued by the
+    // initiating script. Capture a finite prefix of already runnable work.
+    // Pending loads and tasks posted by callbacks cannot extend this wait.
+    pub(crate) fn wait_for_queued_document_events(
+        &mut self,
+        document: RendererDocumentToken,
+        navigation_order: u64,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        self.source.with_tasks_mut(|tasks| {
+            let work = tasks.iter_mut().rev().find_map(|ready| {
+                if ready.metadata().order >= navigation_order {
+                    return None;
+                }
+                let task = &mut ready.value;
+                if task.owner.root_document() == document
+                    && let RendererPageMainDocumentRuntimeAction::ExecuteReadyPostParseWork(work) =
+                        &mut task.action
+                    && matches!(work.work, PostParsePageOwnedWork::Lifecycle(_))
+                {
+                    Some(work)
+                } else {
+                    None
+                }
+            })?;
+            let (send, ready) = tokio::sync::oneshot::channel();
+            // Only the newest reservation may replace this Document.
+            work.replacement_ready = Some(send);
+            Some(ready)
+        })
     }
 
     pub(crate) fn next_ready_metadata(&mut self) -> Option<RendererPageTaskReadyMetadata> {
@@ -968,6 +1009,64 @@ mod tests {
             .sender(document_token(1))
             .bind_producer(owner);
         (source, producer, wake_rx)
+    }
+
+    #[test]
+    fn replacement_waits_for_only_the_current_documents_queued_events() {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let owner = task_owner(3);
+        let (mut source, producer, _wake) = source_and_producer(owner);
+        let document = document_token(1);
+        let enqueue = || {
+            producer
+                .send_lifecycle_work(
+                    super::super::PostParseLifecycleWork::DispatchDomContentLoaded { owner },
+                )
+                .unwrap();
+        };
+        let earlier = moli_time::next_task_enqueue_order();
+        enqueue();
+        let order = moli_time::next_task_enqueue_order();
+        enqueue();
+        assert!(
+            source
+                .wait_for_queued_document_events(document, earlier)
+                .is_none()
+        );
+        assert!(
+            source
+                .wait_for_queued_document_events(document_token(2), order)
+                .is_none()
+        );
+        let mut superseded = source
+            .wait_for_queued_document_events(document, order)
+            .unwrap();
+        let mut ready = source
+            .wait_for_queued_document_events(document, order)
+            .unwrap();
+        assert_eq!(superseded.try_recv(), Err(TryRecvError::Closed));
+        enqueue();
+        let (_, task) = source.pop_front().unwrap();
+        let RendererPageMainDocumentRuntimeAction::ExecuteReadyPostParseWork(mut work) =
+            task.into_action()
+        else {
+            panic!("expected the queued event");
+        };
+        assert_eq!(ready.try_recv(), Err(TryRecvError::Empty));
+        work.take_replacement_signal().unwrap().send(()).unwrap();
+        assert_eq!(ready.try_recv(), Ok(()));
+        assert!(source.has_ready_task());
+
+        assert!(
+            source
+                .wait_for_queued_document_events(document, order)
+                .is_none()
+        );
+        let mut retired = source
+            .wait_for_queued_document_events(document, moli_time::next_task_enqueue_order())
+            .unwrap();
+        source.clear();
+        assert_eq!(retired.try_recv(), Err(TryRecvError::Closed));
     }
 
     #[test]

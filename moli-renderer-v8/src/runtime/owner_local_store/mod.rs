@@ -1030,11 +1030,12 @@ impl RendererOwnerLocalStore {
         &mut self,
         token: RendererPageToken,
         reservation_nonce: u64,
-    ) -> Result<RendererPageReservationToken> {
+        renderer_navigation_order: Option<u64>,
+    ) -> Result<RendererOwnerReply> {
         let page = self
             .page_hosts
-            .get(&token.local_host_id)
-            .and_then(|host| host.pages.get(&token.page_id))
+            .get_mut(&token.local_host_id)
+            .and_then(|host| host.pages.get_mut(&token.page_id))
             .ok_or_else(|| anyhow!("replacement Page no longer exists"))?;
         let current = page.owner_slot.entry();
         ensure!(current.is_active(), "replacement Page is retired");
@@ -1043,13 +1044,18 @@ impl RendererOwnerLocalStore {
             current.vm_creation_id(),
             reservation_nonce,
         );
+        let ready = renderer_navigation_order.and_then(|order| {
+            let vm = page.turn_scheduler.resident()?.active_page_vm()?;
+            page.task_sources
+                .wait_for_queued_document_events(vm.document_lifecycle.identity().document, order)
+        });
         if let Some(previous) = self
             .page_replacement_reservations
             .insert(token, reservation)
         {
             self.cancel_prepared_document(previous);
         }
-        Ok(reservation)
+        Ok(RendererOwnerReply::LivePageReplacementReserved { reservation, ready })
     }
 
     pub(super) fn store_prepared_document(
@@ -2130,15 +2136,7 @@ impl RendererOwnerLocalStore {
                 "renderer page {} tried to reply before its lifecycle decider ran",
                 token.page_id.as_u64()
             );
-            if matches!(
-                entry.top_level_navigation_dispatch(),
-                RendererTopLevelNavigationDispatch::DelegateToBrowser
-            ) {
-                entry
-                    .page_vm_mut()
-                    .vm_mut()
-                    .publish_pending_document_location_navigation()?;
-            }
+            entry.delegate_pending_document_navigation()?;
             let javascript_dialog_broker = entry.page_vm().javascript_dialog_broker();
             let devtools_target = entry.page_vm().devtools_target();
             let script_execution_control = entry.slot.script_execution_control();
@@ -2985,10 +2983,6 @@ impl RendererOwnerLocalStore {
         let should_delegate_location_navigation = replacement_lifecycle.is_ok()
             && runtime_command_completion.is_ok()
             && reply.is_ok()
-            && matches!(
-                entry.top_level_navigation_dispatch(),
-                RendererTopLevelNavigationDispatch::DelegateToBrowser
-            )
             && (directly_delegates_location_navigation
                 || input_triggered_top_level_navigation
                 || entry
@@ -2997,11 +2991,7 @@ impl RendererOwnerLocalStore {
                     .pending_location_navigation_runtime_command_cause()
                     .is_some());
         let location_navigation_publication = if should_delegate_location_navigation {
-            entry
-                .page_vm_mut()
-                .vm_mut()
-                .publish_pending_document_location_navigation()
-                .map(|_| ())
+            entry.delegate_pending_document_navigation().map(|_| ())
         } else {
             Ok(())
         };

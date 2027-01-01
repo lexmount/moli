@@ -260,6 +260,11 @@ pub(in crate::runtime) async fn follow_pending_location_navigation_one_turn_on_e
                         PageVmFollowNavigationTurnOutcome::Download(download) => {
                             LivePageNavigationFollowOutcome::Download(download)
                         }
+                        PageVmFollowNavigationTurnOutcome::TriggeredNavigation { .. }
+                            if entry.live_mut().delegate_pending_document_navigation()? =>
+                        {
+                            LivePageNavigationFollowOutcome::Completed
+                        }
                         PageVmFollowNavigationTurnOutcome::TriggeredNavigation { stage } => {
                             LivePageNavigationFollowOutcome::TriggeredNavigation { stage }
                         }

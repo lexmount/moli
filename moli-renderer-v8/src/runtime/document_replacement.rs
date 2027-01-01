@@ -67,6 +67,7 @@ impl RendererPageReplacementError {
 #[derive(Clone, Debug)]
 pub(crate) struct RendererDocumentReplacement {
     pause: RendererInspectorPauseBridge,
+    renderer_navigation_order: Option<u64>,
     cancellation: moli_fetch::FetchCancelHandle,
     reload_preserves_navigation_referrer: Option<bool>,
     initial_document_environment: Option<super::RendererCapturedDocumentEnvironment>,
@@ -79,6 +80,7 @@ impl RendererDocumentReplacement {
     ) -> Self {
         Self {
             pause,
+            renderer_navigation_order: None,
             cancellation,
             reload_preserves_navigation_referrer: None,
             initial_document_environment: None,
@@ -92,6 +94,7 @@ impl RendererDocumentReplacement {
         );
         Ok(Arc::new(RendererDocumentReplacementScope {
             pause: self.pause,
+            renderer_navigation_order: self.renderer_navigation_order,
             reload_preserves_navigation_referrer: self.reload_preserves_navigation_referrer,
             initial_document_environment: self.initial_document_environment,
         }))
@@ -103,6 +106,7 @@ impl RendererDocumentReplacement {
 /// document remain independent; completing either one must not release the other.
 pub(crate) struct RendererDocumentReplacementScope {
     pause: RendererInspectorPauseBridge,
+    pub(super) renderer_navigation_order: Option<u64>,
     pub(super) reload_preserves_navigation_referrer: Option<bool>,
     pub(super) initial_document_environment: Option<super::RendererCapturedDocumentEnvironment>,
 }
@@ -177,6 +181,14 @@ impl RendererPageReplacementTarget {
         self
     }
 
+    /// Mark the renderer's cancellation window when the browser starts the
+    /// request. A fast response must not overtake previously queued events.
+    /// Unlike a posted barrier task this needs no wake on an idle document.
+    pub fn with_renderer_initiated_navigation(mut self) -> Self {
+        self.replacement.renderer_navigation_order = Some(moli_time::next_task_enqueue_order());
+        self
+    }
+
     /// A reload retains an about:blank Document's origin and fallback base URL.
     /// Browser reload also reuses the previous navigation's referrer; script
     /// reload computes its referrer from the reloading Document instead.
@@ -220,9 +232,16 @@ impl RendererPageReplacementTarget {
                 },
             ))
             .await?;
-        let super::RendererOwnerReply::LivePageReplacementReserved(reservation) = reply else {
+        let super::RendererOwnerReply::LivePageReplacementReserved { reservation, ready } = reply
+        else {
             anyhow::bail!("renderer returned a non-reservation reply for Page replacement");
         };
+        // Wait on the response side, leaving the renderer free to run the
+        // source Document. Retiring the task also releases this wait. The
+        // reservation still has to match before the replacement can commit.
+        if let Some(ready) = ready {
+            let _ = ready.await;
+        }
         pending.cancel_on_drop = false;
         Ok(reservation)
     }
