@@ -304,6 +304,12 @@ impl NativeDom {
                 element.is_html_element("link") || element.is_inline_style_element()
             })
     }
+
+    fn handle_precedes(&self, left: NativeNodeId, right: NativeNodeId) -> bool {
+        self.node(left).is_some_and(|node| {
+            node.compare_document_position(self, right) & Node::DOCUMENT_POSITION_FOLLOWING != 0
+        })
+    }
 }
 
 impl DomHost {

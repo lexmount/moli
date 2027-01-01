@@ -3722,8 +3722,7 @@ async fn document_title_observation_coalesces_at_the_page_boundary() {
     runtime.set_renderer_output_transport_sender(tx);
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let url = url::Url::parse("https://example.test/title-edits").unwrap();
-    let mut page =
-        create_test_html_page(&runtime, &loader, url, "<!doctype html><title>A</title>").await;
+    let mut page = create_test_html_page(&runtime, &loader, url, "<!doctype html><body>").await;
     let mut titles = || {
         rx.drain()
             .into_iter()
@@ -3736,25 +3735,42 @@ async fn document_title_observation_coalesces_at_the_page_boundary() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(titles(), ["A"]);
+    assert!(titles().is_empty());
+    let evaluate = |expression: &str| RendererPageCommand::EvaluateExpression {
+        expression: expression.to_owned(),
+        await_promise: false,
+    };
+    let replace_root = r#"
+        const root = document.createElement('html');
+        root.innerHTML = '<head><title>A</title></head><body></body>';
+        document.documentElement.replaceWith(root);
+        document.title
+    "#;
     let (reply, _) = page
-        .run_async_command(RendererPageCommand::EvaluateExpression {
-            expression:
-                "document.title = 'B'; const seen = document.title; document.title = '  A  '; seen"
-                    .to_owned(),
-            await_promise: false,
-        })
+        .run_async_command(evaluate(replace_root))
         .await
         .unwrap();
-    assert_eq!(renderer_json_value(reply), Some(serde_json::json!("B")));
+    assert_eq!(renderer_json_value(reply), Some(serde_json::json!("A")));
+    assert_eq!(titles(), ["A"]);
+
+    let restore_title = r#"
+        const original = document.querySelector('title');
+        document.title = 'B';
+        const seen = document.title;
+        document.title = '  A  ';
+        const titles = document.querySelectorAll('title');
+        seen === 'B' && document.title === 'A' && titles.length === 1 && titles[0] === original
+    "#;
+    let (reply, _) = page
+        .run_async_command(evaluate(restore_title))
+        .await
+        .unwrap();
+    assert_eq!(renderer_json_value(reply), Some(serde_json::json!(true)));
     assert!(titles().is_empty());
 
-    page.run_async_command(RendererPageCommand::EvaluateExpression {
-        expression: "document.title = 'B'; document.title = 'C'; document.title".to_owned(),
-        await_promise: false,
-    })
-    .await
-    .unwrap();
+    page.run_async_command(evaluate("document.title = 'B'; document.title = 'C'"))
+        .await
+        .unwrap();
     assert_eq!(titles(), ["C"]);
     page.close_async().await.unwrap();
 }

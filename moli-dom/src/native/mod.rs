@@ -346,7 +346,7 @@ impl NativeDom {
             && (node.is_text() || node.is_cdata_section())
             && let Some(parent) = node.parent_node()
         {
-            self.title_children_changed(parent, node.owner_document());
+            self.title_children_changed(parent, &[node_id]);
         }
         self.node_mut_preserving_text(node_id)
     }

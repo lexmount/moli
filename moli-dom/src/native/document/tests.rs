@@ -64,6 +64,8 @@ fn title_edits_dirty_the_main_document_even_if_a_getter_reads_the_new_value() {
     assert!(host.append_child(body, title));
     assert_eq!(host.document_title(), "a");
     assert!(host.take_document_title_dirty());
+    host.set_text_content(text, "a");
+    assert!(!host.take_document_title_dirty());
     assert!(
         host.append_text_to_text_node_effects(text, "  b")
             .did_change()
@@ -115,6 +117,73 @@ fn title_text_is_snapshot_local_even_before_its_first_read() {
     assert!(host.take_document_title_dirty());
     assert!(host.set_text_content(text, "retired"));
     assert!(!host.take_document_title_dirty());
+}
+
+#[test]
+fn title_selection_follows_the_first_root_even_during_a_two_step_replacement() {
+    let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+    host.reset_html_document_shell();
+    let document = host.document_handle();
+    let old = host.document_element_handle().unwrap();
+    let new = host.create_element("html");
+    let title = host.create_element("title");
+    host.set_text_content(title, "new");
+    host.append_child(new, title);
+    host.append_child(document, new);
+    assert_eq!(host.document_title(), "");
+    host.take_document_title_dirty();
+
+    host.remove_child(document, old);
+    assert!(host.take_document_title_dirty());
+    assert_eq!(host.document_title(), "new");
+    host.insert_before(document, old, Some(new));
+    assert_eq!(host.document_title(), "");
+}
+
+#[test]
+fn adoption_invalidates_the_tree_being_left_even_after_owner_changes() {
+    let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+    host.reset_html_document_shell();
+    let head = host.document_head_handle().unwrap();
+    let title = host.create_element("title");
+    let text = host.create_text_node("A");
+    host.append_child(title, text);
+    host.append_child(head, title);
+    let other = host.create_detached_html_document();
+    let body = host.create_element("body");
+    host.append_child(other, body);
+    assert_eq!(host.document_title(), "A");
+    host.take_document_title_dirty();
+
+    assert_eq!(host.adopt_node(other, text), Some(text));
+    host.append_child(body, text);
+    assert!(host.take_document_title_dirty());
+    assert_eq!(host.document_title(), "");
+    host.set_text_content(title, "B");
+    assert_eq!(host.document_title(), "B");
+    host.take_document_title_dirty();
+    assert_eq!(host.adopt_node(other, head), Some(head));
+    host.append_child(body, head);
+    assert!(host.take_document_title_dirty());
+    assert_eq!(host.document_title(), "");
+    assert_eq!(host.document_title_for_document(other), "B");
+}
+
+#[test]
+fn inert_parse_cannot_inherit_a_title_from_the_metadata_source() {
+    let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+    host.reset_html_document_shell();
+    let title = host.create_element("title");
+    host.set_text_content(title, "live");
+    host.append_child(host.document_head_handle().unwrap(), title);
+    assert_eq!(host.document_title(), "live");
+
+    let metadata = host.document().unwrap().clone();
+    let inert = host
+        .parse_inert_document(metadata, |_, _| Some(()))
+        .unwrap();
+    assert_eq!(host.document_title_for_document(inert), "");
+    assert_eq!(host.document_title(), "live");
 }
 
 #[test]
