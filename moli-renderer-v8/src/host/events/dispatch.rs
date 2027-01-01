@@ -98,7 +98,7 @@ impl EventPath<'_> {
     }
 
     fn dispatch_inner<'s>(
-        self,
+        mut self,
         scope: &mut v8::PinScope<'s, '_>,
         host: *mut PageScriptHost,
         state: EventState<'s>,
@@ -120,6 +120,23 @@ impl EventPath<'_> {
         let event_type = event_type.ok_or_else(|| {
             "Failed to execute 'dispatchEvent': event type is required.".to_owned()
         })?;
+        // A trusted mouse press or click can still target a descendant of a
+        // disabled control. Stop before the control in both phases and expose
+        // the same path to composedPath(), even if a listener re-enables it.
+        if matches!(
+            event_type.as_str(),
+            Some("mousedown" | "mouseup" | "click" | "dblclick")
+        ) && state.trusted(scope)
+            && crate::context_bootstrap::event_is_mouse_event(scope, state.event)
+            && let Some(index) = self.targets.iter().position(|target| {
+                matches!(*target, EventTargetHandle::Node(node)
+                    if element::disabled_control_blocks_click(unsafe { &*host }, node))
+            })
+        {
+            self.targets = &self.targets[..index];
+            // The cached first listener can be outside the shortened path.
+            self.light_tree = None;
+        }
         normalize_public_event_record(scope, state, target_object.into(), event_type);
         // A listener may adopt the target before the keyboard default action.
         let keyboard_document = if event_type.is_type("keydown") {

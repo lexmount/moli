@@ -219,16 +219,15 @@ pub(crate) use activation::{
 };
 #[cfg(feature = "devtools")]
 pub(crate) use activation::{
-    accepts_drop_default_action, activate_handle_after_pointer_release,
-    disabled_control_blocks_click, dispatch_click_event, perform_auxiliary_link_default_action,
-    perform_drop_default_action, perform_number_input_step,
+    accepts_drop_default_action, activate_handle_after_pointer_release, dispatch_click_event,
+    perform_auxiliary_link_default_action, perform_drop_default_action, perform_number_input_step,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use activation::{activate_handle_after_touch_release, activate_handle_via_keyboard};
 pub(crate) use activation::{
-    activate_handle_via_synthetic_click, dispatched_click_activation_target,
-    finish_legacy_activation_for_dispatched_click, is_hidden_until_found,
-    perform_click_default_action_for_dispatched_event,
+    activate_handle_via_synthetic_click, disabled_control_blocks_click,
+    dispatched_click_activation_target, finish_legacy_activation_for_dispatched_click,
+    is_hidden_until_found, perform_click_default_action_for_dispatched_event,
     prepare_legacy_activation_for_dispatched_click, replace_contenteditable_selection,
     replace_contenteditable_selection_after_beforeinput, reveal_target_ancestors,
     scroll_to_url_fragment_or_top,
