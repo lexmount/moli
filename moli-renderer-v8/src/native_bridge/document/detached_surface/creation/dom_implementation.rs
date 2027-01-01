@@ -9,18 +9,6 @@ fn value_is_document_type<'s>(
         .is_ok_and(|object| web_api_interfaces::DocumentType::is_instance(scope, object))
 }
 
-pub(in crate::native_bridge) fn bridge_create_detached_document_callback<'a>(
-    scope: &mut v8::PinScope<'a, '_>,
-    _args: v8::FunctionCallbackArguments<'a>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(document) = build_detached_document_object(scope, "plain", None, None, None) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(document.into());
-}
-
 pub(in crate::native_bridge) fn bridge_create_detached_document_type_callback<'a>(
     scope: &mut v8::PinScope<'a, '_>,
     args: v8::FunctionCallbackArguments<'a>,

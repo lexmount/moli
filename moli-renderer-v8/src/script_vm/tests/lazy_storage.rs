@@ -449,7 +449,10 @@ fn private_bridge_methods_materialize_once_per_realm_on_first_use() {
         });
         document.createElement('div');
         window.onclick = () => {};
-        globalThis.childDocument = new window[0].Document();
+        // Native constructors no longer need a bridge. Exercise an actual
+        // private bridge method in the child before touching the parent's.
+        new Document();
+        globalThis.childDocument = window[0].document.implementation.createHTMLDocument();
     "#,
     )
     .unwrap();
@@ -467,7 +470,8 @@ fn private_bridge_methods_materialize_once_per_realm_on_first_use() {
         })
         .unwrap();
 
-    vm.eval("new Document()").unwrap();
+    vm.eval("document.implementation.createHTMLDocument()")
+        .unwrap();
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
         let bridge = cached_bridge(scope).expect("parent should now have a bridge");
         assert_ne!(bridge, v8::Local::new(scope, &child_bridge));

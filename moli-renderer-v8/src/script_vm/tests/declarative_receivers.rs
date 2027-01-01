@@ -46,6 +46,106 @@ fn receiver_test_vm() -> crate::runtime::PageVmTaskExecutorTestHarness {
 }
 
 #[test]
+fn node_constructors_publish_native_wrappers_without_calling_public_factories() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+        const {child, assert} = receiverChecks;
+        const type = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType').get;
+        const owner = Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get;
+        const data = Object.getOwnPropertyDescriptor(CharacterData.prototype, 'data').get;
+        let reads = 0;
+        for (const realm of [window, child]) {
+          const other = realm === window ? child : window;
+          const doc = realm.document;
+          for (const method of ['createTextNode', 'createComment', 'createDocumentFragment']) {
+            Object.defineProperty(doc, method, {get() { ++reads; return () => 0; }});
+          }
+          for (const [name, kind] of [['Text', 3], ['Comment', 8], ['DocumentFragment', 11], ['Document', 9]]) {
+            const Ctor = realm[name];
+            const node = Reflect.construct(Ctor, ['x\ud800'], other[name]);
+            assert(Object.getPrototypeOf(node) === other[name].prototype, name + ' new.target');
+            assert(type.call(node) === kind, name + ' native receiver');
+            assert(owner.call(node) === (kind === 9 ? null : doc), name + ' constructor realm');
+            if (kind === 3 || kind === 8) assert(data.call(node) === 'x\ud800', name + ' UTF-16');
+            class Derived extends Ctor {}
+            const derived = new Derived();
+            assert(derived instanceof Derived && type.call(derived) === kind, name + ' subclass');
+          }
+          for (const Ctor of [realm.Text, realm.Comment]) {
+            const sentinel = {};
+            let error;
+            try {
+              new Ctor({toString() {
+                assert(type.call(new Ctor('inner')) > 0, 'nested construction');
+                throw sentinel;
+              }});
+            } catch (e) { error = e; }
+            assert(error === sentinel, 'preserve conversion exception');
+          }
+        }
+        assert(reads === 0, 'constructor consulted an author factory');
+      })()"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn node_constructor_preserves_new_target_and_document_when_conversion_detaches_the_frame() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+          const {child, assert} = receiverChecks;
+          const ctor = child.Text;
+          const documentAtEntry = child.document;
+          const prototype = {};
+          let reads = 0;
+          const target = new Proxy(function() {}, {
+            get(obj, key, receiver) {
+              if (key === 'prototype') { ++reads; return prototype; }
+              return Reflect.get(obj, key, receiver);
+            }
+          });
+          const node = Reflect.construct(ctor, [{toString() {
+            document.querySelector('iframe').remove();
+            return 'retained';
+          }}], target);
+          const get = (C, key) => Object.getOwnPropertyDescriptor(C.prototype, key).get.call(node);
+          assert(reads === 1 && Object.getPrototypeOf(node) === prototype, 'new.target prototype');
+          assert(get(Node, 'ownerDocument') === documentAtEntry, 'constructor document');
+          assert(get(CharacterData, 'data') === 'retained', 'native state');
+        })()"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn html_constructor_fallback_has_no_platform_receiver() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+        const {assert} = receiverChecks;
+        class Example extends HTMLElement {}
+        customElements.define('unbranded-example', Example);
+        Object.setPrototypeOf(Example.prototype, null);
+        const value = new Example();
+        assert(Object.getPrototypeOf(value) === Example.prototype, 'custom prototype');
+        let converted = false;
+        const argument = {toString() { converted = true; return 'x'; }};
+        for (const method of [Node.prototype.cloneNode, Element.prototype.getAttribute,
+                              HTMLElement.prototype.click, EventTarget.prototype.addEventListener]) {
+          let error;
+          try { method.call(value, argument, null); } catch (e) { error = e; }
+          assert(error instanceof TypeError && error.message === 'Illegal invocation',
+                 method.name + ' accepted a provisional receiver');
+        }
+        assert(!converted, 'receiver check must precede conversion');
+      })()"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn window_node_members_accept_live_detached_and_reparented_receivers() {
     let mut vm = receiver_test_vm();
     vm.eval(

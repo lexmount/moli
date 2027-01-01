@@ -5,8 +5,8 @@ use crate::{
         node_runtime_and_handle_from_object_or_detached,
     },
     util::{
-        call_global_bridge_method, context_host_ptr_from_global_bridge, global_bridge_method,
-        throw_type_error, v8_string, v8str,
+        context_host_ptr_from_global_bridge, global_bridge_method, throw_type_error, v8_string,
+        v8str,
     },
 };
 use moli_webapi::dom_exception;

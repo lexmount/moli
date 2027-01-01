@@ -227,16 +227,15 @@ pub(in crate::native_bridge) use detached_objects::{
 pub(in crate::native_bridge::document) use detached_surface::create_detached_element_for_document;
 pub(super) use detached_surface::{
     bridge_adopt_node_into_document_callback, bridge_clone_node_into_document_callback,
-    bridge_create_cdata_section_not_supported_callback, bridge_create_detached_comment_callback,
-    bridge_create_detached_document_callback, bridge_create_detached_document_fragment_callback,
+    bridge_create_cdata_section_not_supported_callback,
     bridge_create_detached_document_type_callback, bridge_create_detached_html_document_callback,
-    bridge_create_detached_text_callback, bridge_create_detached_xml_document_callback,
-    bridge_detached_after_callback, bridge_detached_append_callback,
-    bridge_detached_before_callback, bridge_detached_character_data_getter_callback,
-    bridge_detached_character_data_setter_callback, bridge_detached_child_element_count_callback,
-    bridge_detached_child_nodes_callback, bridge_detached_children_callback,
-    bridge_detached_clone_node_callback, bridge_detached_create_cdata_section_callback,
-    bridge_detached_create_comment_callback, bridge_detached_create_document_fragment_callback,
+    bridge_create_detached_xml_document_callback, bridge_detached_after_callback,
+    bridge_detached_append_callback, bridge_detached_before_callback,
+    bridge_detached_character_data_getter_callback, bridge_detached_character_data_setter_callback,
+    bridge_detached_child_element_count_callback, bridge_detached_child_nodes_callback,
+    bridge_detached_children_callback, bridge_detached_clone_node_callback,
+    bridge_detached_create_cdata_section_callback, bridge_detached_create_comment_callback,
+    bridge_detached_create_document_fragment_callback,
     bridge_detached_create_processing_instruction_callback, bridge_detached_create_text_callback,
     bridge_detached_doctype_name_callback, bridge_detached_doctype_public_id_callback,
     bridge_detached_doctype_system_id_callback, bridge_detached_document_base_uri_callback,
@@ -2027,3 +2026,10 @@ pub(super) fn is_html_document(runtime: &PageScriptHost, handle: DomHandle) -> b
 }
 
 pub(in crate::native_bridge) use attributes::{remove_attribute_node, set_attribute_node};
+
+/// The Document constructor creates an empty, inert document in its own realm.
+pub(crate) fn new_plain_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    build_detached_document_object(scope, "plain", None, None, None)
+}
