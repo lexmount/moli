@@ -13,18 +13,15 @@ pub(crate) fn css_grouping_rule_rules_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    let slot = css_rule_current_stylo_rule_type_from_object(scope, rule)
-        .and_then(css_rule_nested_rules_slot_for_stylo_rule_type)
-        .unwrap_or(CSS_AT_RULE_NESTED_RULES_SLOT);
-    if let Some(existing) = get_private_value(scope, rule, slot)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        return existing;
-    }
-    let rules = new_css_rule_list_object(scope);
-    initialize_native_css_rule_child_list(scope, rule, rules);
-    set_private_value(scope, rule, slot, rules.into());
-    rules
+    // The native rule lookup uses the current host. Select the slot in the
+    // rule's realm too, even when a borrowed getter makes the first read.
+    with_rule_creation_context(scope, rule, |scope| {
+        let slot = css_rule_current_stylo_rule_type_from_object(scope, rule)
+            .and_then(css_rule_nested_rules_slot_for_stylo_rule_type)
+            .unwrap_or(CSS_AT_RULE_NESTED_RULES_SLOT);
+        get_private_object(scope, rule, slot)
+            .unwrap_or_else(|| new_css_rule_child_list(scope, rule, slot))
+    })
 }
 
 pub(crate) fn css_keyframes_rule_css_rules_getter_callback<'s>(
@@ -41,32 +38,36 @@ pub(crate) fn css_keyframes_rule_rules_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    if let Some(existing) = get_private_value(scope, rule, CSS_KEYFRAMES_RULE_RULES_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
+    if let Some(existing) = get_private_object(scope, rule, CSS_KEYFRAMES_RULE_RULES_SLOT) {
         return existing;
     }
-    let creation_context = rule
-        .get_creation_context(scope)
-        .expect("CSSKeyframesRule has a creation context");
-    if creation_context == scope.get_current_context() {
-        return css_keyframes_rule_rules_array_in_current_context(scope, rule);
-    }
-    let rules = {
-        let target_scope = &mut v8::ContextScope::new(scope, creation_context);
-        let rules = css_keyframes_rule_rules_array_in_current_context(target_scope, rule);
-        v8::Global::new(target_scope, rules)
-    };
-    v8::Local::new(scope, &rules)
+    with_rule_creation_context(scope, rule, |scope| {
+        new_css_rule_child_list(scope, rule, CSS_KEYFRAMES_RULE_RULES_SLOT)
+    })
 }
 
-fn css_keyframes_rule_rules_array_in_current_context<'s>(
+fn with_rule_creation_context<'s, T>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
+    f: impl FnOnce(&mut v8::PinScope<'s, '_>) -> T,
+) -> T {
+    let context = rule
+        .get_creation_context(scope)
+        .expect("CSSRule has a creation context");
+    if context == scope.get_current_context() {
+        return f(scope);
+    }
+    f(&mut v8::ContextScope::new(scope, context))
+}
+
+fn new_css_rule_child_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+    slot: &'static str,
 ) -> v8::Local<'s, v8::Object> {
     let rules = new_css_rule_list_object(scope);
     initialize_native_css_rule_child_list(scope, rule, rules);
-    set_private_value(scope, rule, CSS_KEYFRAMES_RULE_RULES_SLOT, rules.into());
+    set_private_value(scope, rule, slot, rules.into());
     rules
 }
 
