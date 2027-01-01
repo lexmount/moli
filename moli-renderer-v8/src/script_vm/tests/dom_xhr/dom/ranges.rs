@@ -640,3 +640,24 @@ fn child_document_stream_slots_ignore_page_tampering() {
 
     assert_eq!(result, "1|true|false|true|true");
 }
+
+#[test]
+fn moving_a_sibling_updates_live_range_offsets_without_moving_the_selected_text() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom.test/",
+        "<!doctype html><body><div><span>one</span><span>two</span><span>three</span></div>",
+    );
+    let result = vm.eval(
+        r#"
+(() => {
+  const host = document.querySelector('div');
+  const range = document.createRange();
+  range.selectNode(host.children[1]);
+  const first = host.firstChild;
+  host.moveBefore(first, null);
+  return [range.toString(), range.startContainer === host, range.startOffset, range.endOffset].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "two|true|0|1");
+}
