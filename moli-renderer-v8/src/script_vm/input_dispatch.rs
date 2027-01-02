@@ -626,6 +626,12 @@ const TOUCH_POINTER_ID: i32 = 2;
 // this radius cannot become a tap, even if it returns to its starting point.
 const TOUCH_TAP_SLOP: f64 = 16.0;
 
+struct TouchTapRelease {
+    position: InputPosition,
+    target: DomHandle,
+    captured: bool,
+}
+
 pub(crate) enum MouseDispatchCompletion {
     FinishTurn,
     DeferToBatch,
@@ -2741,6 +2747,7 @@ impl ScriptVm {
         let document = self.document_runtime.document_handle();
         let sampled = self._context_host.borrow().published_frame_geometry();
         let result = self.with_default_context_scope(|scope, runtime_ptr| {
+            let mut tap_release = None;
             for (index, (point, target, previous)) in changed_points.iter().enumerate() {
                 let Some(event_name_for_pointer) = pointer_event_name else {
                     break;
@@ -2806,6 +2813,17 @@ impl ScriptVm {
                     );
                     if input_document.contains(runtime(), pointer_handle) {
                         if event_name_for_pointer == "pointerup" {
+                            // A listener can release capture during pointerup. Remember
+                            // the target used for dispatch before entering script.
+                            if tap.is_some_and(|candidate| candidate.id == point.id) {
+                                tap_release = Some(TouchTapRelease {
+                                    position,
+                                    target: pointer_handle,
+                                    captured: runtime()
+                                        .active_pointer_capture_target(pointer_id)
+                                        .is_some(),
+                                });
+                            }
                             unsafe { &mut *runtime_ptr }
                                 .notify_input_user_activation(pointer_handle);
                         }
@@ -2873,15 +2891,13 @@ impl ScriptVm {
             }
             if event_name == "touchend"
                 && let Some(candidate) = tap.take()
-                && let Some((point, _, _)) =
-                    changed_points.iter().find(|(p, _, _)| p.id == candidate.id)
+                && let Some(release) = tap_release
             {
                 return dispatch_touch_tap_activation(
                     scope,
                     runtime_ptr,
                     candidate,
-                    point.x,
-                    point.y,
+                    release,
                     &mut completed_tap,
                 );
             }

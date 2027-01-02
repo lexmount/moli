@@ -301,3 +301,68 @@ fn label_click_keeps_the_pointer_source_and_click_count() {
         ]),
     );
 }
+
+#[test]
+fn touch_click_keeps_the_capture_target_after_pointerup_releases_it() {
+    for (capture, prevent_down, mouse) in [
+        ("group", false, "mousedown@pad mouseup@pad "),
+        ("other", true, ""),
+    ] {
+        let mut vm = new_rendered_test_vm(
+            "https://touch-click.test/",
+            r#"<!doctype html><div id="group"><div id="pad" style="height:60px"></div></div><div id="other"></div>"#,
+        );
+        vm.eval(&format!(
+            r#"
+            const log = [];
+            const capture = document.getElementById('{capture}');
+            for (const type of ['pointerdown', 'pointerup', 'lostpointercapture',
+                                'touchend', 'mousedown', 'mouseup', 'click']) {{
+                document.addEventListener(type, event => log.push(type + '@' + event.target.id));
+            }}
+            document.addEventListener('pointerdown', event => {{
+                capture.setPointerCapture(event.pointerId);
+                if ({prevent_down}) event.preventDefault();
+            }});
+            capture.addEventListener('pointerup', event => capture.releasePointerCapture(event.pointerId));
+            "ready"
+            "#,
+        ))
+        .unwrap();
+        tap_at(&mut vm, 50.0);
+        assert_eq!(
+            vm.eval("log.join(' ')").unwrap(),
+            format!(
+                "pointerdown@pad pointerup@{capture} lostpointercapture@{capture} touchend@pad {mouse}click@{capture}"
+            ),
+        );
+    }
+}
+
+#[test]
+fn uncaptured_touch_click_uses_the_common_ancestor_of_the_pointer_targets() {
+    let mut vm = new_rendered_test_vm(
+        "https://touch-click.test/",
+        r#"<!doctype html><style>body {margin:0} #group > div {display:inline-block;width:100px;height:60px}</style>
+        <div id="group"><div id="first"></div><div id="second"></div></div>"#,
+    );
+    vm.eval(
+        r#"
+        const log = [];
+        document.addEventListener('pointerdown', event => event.target.releasePointerCapture(event.pointerId));
+        for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click']) {
+            document.addEventListener(type, event => log.push(type + '@' + event.target.id));
+        }
+        "ready"
+        "#,
+    )
+    .unwrap();
+    for (name, x) in [("touchstart", 96.), ("touchend", 104.)] {
+        vm.dispatch_touch_event_at_point(x, 30., name, false)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("log.join(' ')").unwrap(),
+        "pointerdown@first pointerup@second mousedown@second mouseup@second click@group"
+    );
+}

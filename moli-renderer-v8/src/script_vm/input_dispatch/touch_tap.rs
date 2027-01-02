@@ -93,19 +93,37 @@ fn tap_event_coordinates(
         .map(|transform| position.coordinates(Some(transform))))
 }
 
+impl TouchTapRelease {
+    fn click_target(&self, host: &PageScriptHost, tap: PendingTouchTap) -> Option<DomHandle> {
+        let dom = host.dom_host();
+        if !dom.is_connected(self.target)
+            || dom.owner_document_handle(self.target) != Some(tap.document)
+        {
+            return None;
+        }
+        // Use the pointer targets and the tree at click time. Compatibility
+        // mousedown and mouseup are hit-tested separately and may be suppressed.
+        if self.captured {
+            Some(self.target)
+        } else {
+            crate::native_bridge::common_flat_tree_ancestor(dom, tap.target, self.target)
+        }
+    }
+}
+
 pub(super) fn dispatch_touch_tap_activation(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut crate::native_bridge::PageScriptHost,
     tap: PendingTouchTap,
-    x: f64,
-    y: f64,
+    release: TouchTapRelease,
     completed_tap: &mut Option<TouchTapState>,
 ) -> Result<RendererInputDispatchOutcome> {
     if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
         return Ok(input_dispatch_outcome(true));
     }
     unsafe { &mut *runtime_ptr }.set_hover_sample(None);
-    let position = InputPosition::headless(x, y);
+    let position = release.position;
+    let (x, y) = position.root;
     let coordinates = |target, sample: Option<&PublishedFrameGeometry>| {
         tap_event_coordinates(unsafe { &*runtime_ptr }, position, target, sample)
     };
@@ -224,9 +242,7 @@ pub(super) fn dispatch_touch_tap_activation(
     {
         return Ok(input_dispatch_outcome(true));
     }
-    let Some(target) =
-        crate::native_bridge::common_flat_tree_ancestor(host.dom_host(), pressed, hit)
-    else {
+    let Some(target) = release.click_target(host, tap) else {
         return Ok(input_dispatch_outcome(true));
     };
     let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
