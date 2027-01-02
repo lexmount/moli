@@ -125,8 +125,17 @@ fn benchmark_common_runtime_binding_resolution() {
     // invocation are deliberately outside this microbenchmark.
     let host = std::ptr::NonNull::<PageScriptHost>::dangling().as_ptr();
     CommonRuntimeBinding::install_window(context, &common, host, &lifecycle);
+    Rc::new(PageExecutionStop::default()).install(context);
     let scope = &mut v8::ContextScope::new(scope, context);
     let (binding, _) = CommonRuntimeBinding::from_scope(scope).unwrap();
+    // The native termination check already has the Context and binding.
+    // Isolate the cost of reading the stop signal from owner validation.
+    compare(
+        scope,
+        "Window page stop check",
+        |_| (!crate::script_vm::page_close_termination_active(black_box(context))).then_some(host),
+        |_| (!black_box(binding.as_ref()).should_stop()).then_some(host),
+    );
     compare(
         scope,
         "Window typed callback preparation",

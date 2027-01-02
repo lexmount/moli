@@ -90,7 +90,7 @@ pub(super) struct RendererInspectorSessionExecutorRegistration {
 }
 
 struct RendererInspectorSessionExecutorLocal {
-    execution_stop: Rc<Cell<bool>>,
+    execution_stop: Rc<PageExecutionStop>,
     isolate: UnsafeCell<v8::UnsafeRawIsolatePtr>,
     #[cfg(feature = "devtools")]
     native_inspector: Weak<OnceCell<v8::inspector::V8Inspector>>,
@@ -821,22 +821,20 @@ fn create_inspector_context<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     inspector: &v8::inspector::V8Inspector,
     unique_id_state: &RendererInspectorClientUniqueIdState,
-    route_id: Option<RendererInspectorSessionExecutorRouteId>,
+    executor: Option<&RendererInspectorSessionExecutorLocal>,
     context: v8::Local<'s, v8::Context>,
     context_group_id: DocumentInspectorContextGroupId,
     name: &[u8],
     origin: &[u8],
     aux_data: &[u8],
 ) -> ReportedExecutionContext {
-    if let Some(route_id) = route_id {
-        let previous = context.set_slot(Rc::new(route_id));
-        if let Some(executor) = interrupt::session_executor(route_id) {
-            PageExecutionStop::install(context, &executor.execution_stop);
-        }
+    if let Some(executor) = executor {
+        let previous = context.set_slot(Rc::new(executor.route_id));
         assert!(
-            previous.is_none_or(|previous| *previous == route_id),
+            previous.is_none_or(|previous| *previous == executor.route_id),
             "an Inspector context must retain its Page executor"
         );
+        executor.execution_stop.install(context);
     }
     context.set_slot(Rc::new(context_group_id));
     let unique_id = unique_id_state.capture_context_unique_id(|| {
@@ -1146,15 +1144,12 @@ impl RendererInspectorIsolateBackend {
         origin: &[u8],
         aux_data: &[u8],
     ) -> ReportedExecutionContext {
-        let route_id = self
-            .page_targets
-            .executor_for_group(context_group_id.get())
-            .map(|executor| executor.route_id);
+        let executor = self.page_targets.executor_for_group(context_group_id.get());
         create_inspector_context(
             scope,
             self.inspector(),
             &self.unique_id_state,
-            route_id,
+            executor.as_deref(),
             context,
             context_group_id,
             name,
@@ -1246,7 +1241,7 @@ impl RendererInspectorIsolateBackendHandle {
             scope,
             inspector,
             &unique_id,
-            Some(executor.route_id),
+            Some(executor),
             context,
             context_group_id,
             name,
