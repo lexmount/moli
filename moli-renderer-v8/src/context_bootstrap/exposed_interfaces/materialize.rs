@@ -39,7 +39,7 @@ pub(super) fn resolve_worker_instance<'s>(
     else {
         return WebApiIntrinsicLookup::Unmanaged;
     };
-    WebApiIntrinsicLookup::Managed(allocate_instance(scope, &registry, id))
+    resolve_factory(scope, &registry, id)
 }
 
 /// Adapter for shared declaration helpers. Recognized Web APIs always resolve
@@ -57,7 +57,7 @@ pub(super) fn resolve_web_api_intrinsic<'s>(
             .ok()
             .map(Into::into),
         WebApiIntrinsicKind::Prototype => intrinsic_prototype(scope, &registry, id).ok(),
-        WebApiIntrinsicKind::Instance => allocate_instance(scope, &registry, id),
+        WebApiIntrinsicKind::Instance => return resolve_factory(scope, &registry, id),
     })
 }
 
@@ -208,19 +208,21 @@ fn intrinsic_constructor<'s>(
         .map_err(|_| anyhow!("interface {} constructor is not a Function", id.index()))
 }
 
-fn allocate_instance<'s>(
+fn resolve_factory<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     registry: &ExposedInterfaceTemplateRegistry,
     id: InterfaceId,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let realm = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len()).ok()?;
-    if !realm.is_ready(id) {
-        materialize_in_realm(scope, registry, &realm, id).ok()?;
+) -> WebApiIntrinsicLookup<'s> {
+    let Ok(realm) = IntrinsicInterfaceRegistry::for_current_context(scope, registry.len()) else {
+        return WebApiIntrinsicLookup::Managed(None);
+    };
+    if !realm.is_ready(id) && materialize_in_realm(scope, registry, &realm, id).is_err() {
+        return WebApiIntrinsicLookup::Managed(None);
     }
-    registry
-        .ready_template(scope, id)?
-        .instance_template(scope)
-        .new_instance(scope)
+    match registry.ready_template(scope, id) {
+        Some(template) => WebApiIntrinsicLookup::InstanceTemplate(template),
+        None => WebApiIntrinsicLookup::Managed(None),
+    }
 }
 
 /// A template can be shared across contexts, but each realm must finish

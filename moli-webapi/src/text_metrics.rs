@@ -32,7 +32,8 @@ impl CanvasTextMetricsDeclaration {
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Result<v8::Local<'s, v8::Object>, BindError> {
         let interface = web_api_interfaces::TextMetrics::DESCRIPTOR;
-        let (object, _) = interface.allocate(scope, true)?;
+        let (allocation, _) = interface.allocate_for_binding(scope, true)?;
+        let object = allocation.object();
         if let Some(offset) = PAYLOAD.offset(object) {
             for (index, value) in [
                 (WIDTH, self.width),
@@ -43,7 +44,7 @@ impl CanvasTextMetricsDeclaration {
                     object.set_internal_field(index + offset, v8::Number::new(scope, value).into())
                 );
             }
-            interface.initialize(scope, object)?;
+            allocation.finish(scope, interface)?;
         } else {
             self.initialize(scope, object)?;
         }

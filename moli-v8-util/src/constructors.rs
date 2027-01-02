@@ -23,6 +23,10 @@ pub enum WebApiIntrinsicLookup<'s> {
     /// A managed name must never fall back to an author-controlled global,
     /// including when materialization failed or the interface is unavailable.
     Managed(Option<Local<'s, Object>>),
+    /// The binding layer can allocate from this template after checking
+    /// that it belongs to the requested declaration. Never pair an
+    /// externally supplied object with a template as proof of identity.
+    InstanceTemplate(Local<'s, v8::FunctionTemplate>),
 }
 
 pub type WebApiIntrinsicResolver =
@@ -191,6 +195,34 @@ pub fn constructor_prototype<'s>(
 /// Ask the current realm for its original intrinsic. Only an unmanaged name
 /// may use a standalone embedder's prototype or constructor fallback.
 pub fn lookup_web_api_intrinsic<'s>(
+    scope: &mut PinScope<'s, '_>,
+    name: &str,
+    kind: WebApiIntrinsicKind,
+) -> WebApiIntrinsicLookup<'s> {
+    match resolve_intrinsic(scope, name, kind) {
+        WebApiIntrinsicLookup::InstanceTemplate(template) => {
+            let object = match kind {
+                WebApiIntrinsicKind::Instance => {
+                    template.instance_template(scope).new_instance(scope)
+                }
+                _ => None,
+            };
+            WebApiIntrinsicLookup::Managed(object)
+        }
+        result => result,
+    }
+}
+
+/// A declaration owns allocation and initialization as one operation.
+/// Other callers use [`lookup_web_api_intrinsic`] to obtain the object.
+pub fn lookup_web_api_factory<'s>(
+    scope: &mut PinScope<'s, '_>,
+    name: &str,
+) -> WebApiIntrinsicLookup<'s> {
+    resolve_intrinsic(scope, name, WebApiIntrinsicKind::Instance)
+}
+
+fn resolve_intrinsic<'s>(
     scope: &mut PinScope<'s, '_>,
     name: &str,
     kind: WebApiIntrinsicKind,
