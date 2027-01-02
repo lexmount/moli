@@ -2793,3 +2793,29 @@ fn custom_function_definitions_follow_owner_replacement_and_media_changes() {
         values.join(',');
     "#).unwrap(), "second/second,second/second,first/first,replacement/replacement,first/first");
 }
+
+#[test]
+fn registered_properties_respect_inheritance_across_shadow_boundaries() {
+    let mut vm = new_parsed_test_vm("https://css.test/", "<!doctype html><body><div></div>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector('div');
+  const root = host.attachShadow({mode:'open'});
+  const child = root.appendChild(document.createElement('span'));
+  for (const [name, inherits] of [['--shared',true], ['--local',false]]) {
+    CSS.registerProperty({name, syntax:'<integer>', inherits, initialValue:'7'});
+    host.style.setProperty(name, '3');
+  }
+  const style = getComputedStyle(child);
+  const read = () => ['--shared', '--local'].map(name => style.getPropertyValue(name)).join();
+  const before = read();
+  host.style.setProperty('--shared', '5');
+  return before + '|' + read();
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "3,7|5,7");
+}
