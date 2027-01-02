@@ -445,3 +445,29 @@ fn svg_std_deviation_pair_is_live_across_attribute_removal() {
         .unwrap();
     assert_eq!(result, "3|7|5|5|0|0");
 }
+
+#[test]
+fn svg_blend_mode_rejects_unknown_values_without_resetting_the_wrapper() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg.test/",
+        "<!doctype html><body><svg><filter><feBlend/></filter></svg>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const blend = document.querySelector('feBlend');
+  const mode = blend.mode;
+  mode.baseVal = SVGFEBlendElement.SVG_FEBLEND_MODE_MULTIPLY;
+  let failed = false;
+  try { mode.baseVal = 0; } catch (error) { failed = error instanceof TypeError; }
+  const previous = blend.getAttribute('mode');
+  blend.removeAttribute('mode');
+  return [failed, previous === 'multiply', mode === blend.mode,
+          mode.baseVal === SVGFEBlendElement.SVG_FEBLEND_MODE_NORMAL].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true|true");
+}
