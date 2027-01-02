@@ -1788,3 +1788,33 @@ fn svg_inert_attribute_does_not_hide_a_focusable_descendant() {
         .unwrap();
     assert_eq!(result, "true|true|true");
 }
+
+#[test]
+fn autofocus_inside_dialog_does_not_steal_focus_before_opening() {
+    let mut vm = new_parsed_test_vm(
+        "https://focus.test/",
+        "<!doctype html><body><button>start</button><dialog><input autofocus></dialog>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const before = document.querySelector('button');
+  const dialog = document.querySelector('dialog');
+  const input = document.querySelector('input');
+  before.focus();
+  input.focus();
+  const log = [document.activeElement === before];
+  dialog.show();
+  input.focus();
+  log.push(document.activeElement === input);
+  dialog.close();
+  before.focus();
+  input.focus();
+  return log.concat(document.activeElement === before).join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true");
+}
