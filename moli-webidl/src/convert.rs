@@ -685,6 +685,37 @@ impl<'s> WebIdlConverter<'s> for moli_webidl_callback::WebIdlCallbackFunction {
     }
 }
 
+/// A callback-interface argument used only as an identity key. This performs
+/// the same object conversion as an invocable callback, without capturing
+/// either realm. Do not use this type to retain or invoke a callback.
+pub struct CallbackInterfaceIdentity<'s>(v8::Local<'s, v8::Object>);
+
+impl<'s> CallbackInterfaceIdentity<'s> {
+    pub fn callback(self) -> v8::Local<'s, v8::Object> {
+        self.0
+    }
+}
+
+impl<'s> WebIdlConverter<'s> for CallbackInterfaceIdentity<'s> {
+    type Options = ();
+
+    fn convert(
+        _scope: &mut v8::PinScope<'s, '_>,
+        value: v8::Local<'s, v8::Value>,
+        context: Context,
+        _options: &Self::Options,
+    ) -> Result<Self, WebIdlError> {
+        v8::Local::<v8::Object>::try_from(value)
+            .map(Self)
+            .map_err(|_| {
+                WebIdlError::new(
+                    context,
+                    WebIdlErrorKind::CannotConvert("callback interface"),
+                )
+            })
+    }
+}
+
 impl<'s> WebIdlConverter<'s> for moli_webidl_callback::LocalWebIdlCallbackInterface<'s> {
     type Options = ();
 
@@ -692,14 +723,10 @@ impl<'s> WebIdlConverter<'s> for moli_webidl_callback::LocalWebIdlCallbackInterf
         scope: &mut v8::PinScope<'s, '_>,
         value: v8::Local<'s, v8::Value>,
         context: Context,
-        _options: &Self::Options,
+        options: &Self::Options,
     ) -> Result<Self, WebIdlError> {
-        let callback = v8::Local::<v8::Object>::try_from(value).map_err(|_| {
-            WebIdlError::new(
-                context,
-                WebIdlErrorKind::CannotConvert("callback interface"),
-            )
-        })?;
+        let callback =
+            CallbackInterfaceIdentity::convert(scope, value, context, options)?.callback();
         let current_context = scope.get_current_context();
         let relevant_context = callback
             .get_creation_context(scope)

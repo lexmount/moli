@@ -366,3 +366,38 @@ fn event_listener_conversion_keeps_the_original_object_through_reentry_and_gc() 
     )
     .unwrap();
 }
+
+#[test]
+fn removing_listeners_matches_the_object_even_if_options_revoke_it() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://listener-key.test/");
+    vm.eval(
+        r#"(() => {
+          let errors = 0;
+          window.addEventListener('error', event => { errors++; event.preventDefault(); });
+          for (const target of [new EventTarget(), document.createElement('div')]) {
+            let calls = 0;
+            for (const original of [() => ++calls, { handleEvent() { calls++; } }]) {
+              calls = 0;
+              target.addEventListener('probe', original, true);
+              const {proxy, revoke} = Proxy.revocable(original, {
+                get() { throw Error('read listener property during removal'); }
+              });
+              target.addEventListener('probe', proxy, true);
+              const order = [];
+              const type = { toString() { order.push('type'); return 'probe'; } };
+              target.removeEventListener(type, proxy, {
+                get capture() { order.push('capture'); revoke(); return true; }
+              });
+              if (order.join() !== 'type,capture') throw Error('conversion order ' + order);
+              target.dispatchEvent(new Event('probe'));
+              if (calls !== 1 || errors) throw Error('wrong listener removed');
+              target.removeEventListener('probe', original, true);
+              target.removeEventListener('probe', proxy, true);
+              target.dispatchEvent(new Event('probe'));
+              if (calls !== 1 || errors) throw Error('listener still registered');
+            }
+          }
+        })()"#,
+    )
+    .unwrap();
+}
