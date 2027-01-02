@@ -120,3 +120,25 @@ fn borrowed_svg_image_aspect_ratio_getter_keeps_its_original_wrapper() {
     ).unwrap();
     assert_eq!(result, "true|true|true");
 }
+
+#[test]
+fn svg_rect_setters_round_to_float_and_reject_non_finite_values() {
+    let mut vm = new_parsed_test_vm("https://svg.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const rect = root.createSVGRect();
+  rect.x = 1 / 3;
+  rect.width = 4;
+  const log = [rect.x === Math.fround(1 / 3), rect.height === 0];
+  try { rect.width = Infinity; } catch (e) { log.push(e.name); }
+  log.push(rect.width, root.createSVGRect().x === 0);
+  return log.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|TypeError|4|true");
+}
