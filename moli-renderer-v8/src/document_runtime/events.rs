@@ -332,6 +332,22 @@ impl DocumentRuntime {
         self.events.has_listener(target, event_type)
     }
 
+    /// Check registered listeners for a bubbling event without an on* handler.
+    pub(crate) fn has_listener_on_event_path(
+        &self,
+        host_ptr: *mut PageScriptHost,
+        target: DomHandle,
+        event_type: &str,
+        composed: bool,
+    ) -> bool {
+        let mut path = DispatchTargets::from_vec(
+            self.build_propagation_path(EventTargetHandle::Node(target), composed),
+        );
+        self.resolve_document_window_on_path(host_ptr, &mut path);
+        path.into_iter()
+            .any(|node| self.has_event_listener(node, event_type))
+    }
+
     #[cfg(test)]
     pub(crate) fn dispatch_document_event(
         &mut self,

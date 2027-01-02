@@ -36,6 +36,29 @@ impl<'s> FocusEventInit<'s> {
     }
 }
 
+pub fn construct_native_dom_activate_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    detail: i32,
+    composed: bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let flags = EventInit {
+        bubbles: true,
+        cancelable: true,
+        composed,
+    };
+    let view = scope.get_current_context().global(scope);
+    construct_trusted_subclass(
+        scope,
+        EventSubclassKind::UiEvent,
+        "DOMActivate",
+        SubclassInit::Basic(BasicEventInit::Ui(UiEventInit::from_native(
+            flags,
+            detail,
+            Some(view),
+        ))),
+    )
+}
+
 pub fn construct_native_focus_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event_type: &str,
