@@ -145,9 +145,9 @@ moli fetch \
 For visual output, enable on-demand layout and write a viewport PNG, a full-document PNG, or a paginated PDF:
 
 ```bash
-moli fetch --layout --dump screenshot https://example.com > page.png
-moli fetch --layout --dump screenshot_full https://example.com > full-page.png
-moli fetch --layout --dump pdf https://example.com > page.pdf
+moli fetch --lazy --dump screenshot https://example.com > page.png
+moli fetch --lazy --dump screenshot_full https://example.com > full-page.png
+moli fetch --lazy --dump pdf https://example.com > page.pdf
 ```
 
 Use `--eval` or `--eval-file` to run a script once after the page is ready.
@@ -177,10 +177,10 @@ tracing options.
 moli serve
 
 # Enable real geometry, coordinate input, and screenshot/screencast surfaces
-moli serve --layout
+moli serve --lazy
 
 # Also fetch optional image, font, audio, video, media, and text-track resources
-moli serve --layout --resource
+moli serve --lazy --resource
 ```
 
 The same endpoint serves all three protocols: CDP, WebDriver Classic, and
@@ -255,7 +255,7 @@ evaluation environments, and reinforcement-learning workloads.
 - **Unified automation binary** — CDP, WebDriver Classic, and WebDriver BiDi
   share the same kernel and scheduler. No separate ChromeDriver, geckodriver,
   or browser installation is required.
-- **Real visual capabilities on demand** — add `--layout` to enable complete box
+- **Real visual capabilities on demand** — add `--lazy` to enable complete box
   construction, Taffy layout, Parley text layout, layout-backed
   hit-testing/input, viewport
   screenshots, and low-frequency CPU-rendered DevTools screencast frames.
@@ -279,7 +279,7 @@ enabled by default:
 | Mode or option | Behavior |
 | --- | --- |
 | Default | `LayoutPolicy::Mock` — deterministic geometry in a compatible format, with no real layout or paint |
-| `--layout` | `LayoutPolicy::Lazy` — real layout, geometry, hit-testing, coordinate input, screenshots, screencast |
+| `--lazy` | `LayoutPolicy::Lazy` — real layout, geometry, hit-testing, coordinate input, screenshots, screencast |
 | `--realtime` | `LayoutPolicy::Realtime` — keeps observable screen geometry current and reuses valid layout work |
 | `--resource` | Fetch all optional visual/media resource families |
 | `--image`, `--font`, `--audio`, `--video`, `--media`, `--text-track` | Enable one specific optional resource family |
@@ -472,7 +472,7 @@ Its current intentional boundaries include:
   paint architecture.
 - It does not pursue pixel-for-pixel parity with Chrome or provide
   high-fidelity Canvas/WebGL/media playback.
-- `--layout` supports software screenshots and native CDP/CLI PDF with embedded fonts
+- `--lazy` supports software screenshots and native CDP/CLI PDF with embedded fonts
   generation, but not every Chrome screenshot or print mode is implemented.
 
 Unsupported protocol paths return explicit errors — Moli never pretends that a

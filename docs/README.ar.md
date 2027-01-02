@@ -163,9 +163,9 @@ moli fetch \
 <div dir="ltr">
 
 ```bash
-moli fetch --layout --dump screenshot https://example.com > page.png
-moli fetch --layout --dump screenshot_full https://example.com > full-page.png
-moli fetch --layout --dump pdf https://example.com > page.pdf
+moli fetch --lazy --dump screenshot https://example.com > page.png
+moli fetch --lazy --dump screenshot_full https://example.com > full-page.png
+moli fetch --lazy --dump pdf https://example.com > page.pdf
 ```
 
 </div>
@@ -198,10 +198,10 @@ moli fetch --eval 'document.querySelector("button.show-details").click()' \
 moli serve
 
 # تفعيل حساب مواضع العناصر وأبعادها، والإدخال بالإحداثيات، والتقاط الشاشة وبثّها
-moli serve --layout
+moli serve --lazy
 
 # جلب الموارد الاختيارية أيضًا، من صور وخطوط وصوت وفيديو ووسائط ومسارات نصية
-moli serve --layout --resource
+moli serve --lazy --resource
 ```
 
 </div>
@@ -276,7 +276,7 @@ await browser.close();
   وانتظار وجود عنصر يطابق محدّدًا أو تحقّق شرط برمجي أو وصول استجابة، وتتبّع نشاط الشبكة.
 - **ملف تنفيذي واحد للأتمتة** — تتشارك بروتوكولات CDP وWebDriver Classic وWebDriver BiDi
   النواة ومُجدوِل المهام، فلا حاجة إلى تثبيت ChromeDriver أو geckodriver أو متصفح منفصل.
-- **عرض مرئي عند الطلب** — يفعّل <span dir="ltr">`--layout`</span> بناء شجرة الصناديق كاملةً وتخطيطها عبر Taffy
+- **عرض مرئي عند الطلب** — يفعّل <span dir="ltr">`--lazy`</span> بناء شجرة الصناديق كاملةً وتخطيطها عبر Taffy
   وتخطيط النصوص عبر Parley. ويستند تحديد العناصر ومعالجة الإدخال إلى هذا التخطيط.
   ويمكن التقاط صور لمنطقة العرض وبثّ الشاشة في DevTools بمعدّل إطارات منخفض،
   وتتولّى وحدة المعالجة المركزية رسم الإطارات.
@@ -299,7 +299,7 @@ await browser.close();
 | الوضع أو الخيار | السلوك |
 | --- | --- |
 | الافتراضي | يُرجع `LayoutPolicy::Mock` قيمًا حتمية للمواضع والأبعاد بصيغة متوافقة، من دون تخطيط فعلي أو رسم |
-| <span dir="ltr">`--layout`</span> | يتيح `LayoutPolicy::Lazy` التخطيط الفعلي وحساب المواضع والأبعاد وتحديد العناصر والإدخال بالإحداثيات والتقاط الشاشة وبثّها |
+| <span dir="ltr">`--lazy`</span> | يتيح `LayoutPolicy::Lazy` التخطيط الفعلي وحساب المواضع والأبعاد وتحديد العناصر والإدخال بالإحداثيات والتقاط الشاشة وبثّها |
 | <span dir="ltr">`--realtime`</span> | يُحدّث `LayoutPolicy::Realtime` مواضع العناصر وأبعادها مع تغيّر المستند ويعيد استخدام نتائج التخطيط الصالحة |
 | <span dir="ltr">`--resource`</span> | يجلب جميع فئات الموارد المرئية والوسائط الاختيارية |
 | <span dir="ltr">`--image`، `--font`، `--audio`، `--video`، `--media`، `--text-track`</span> | يفعّل كل خيار فئة واحدة من الموارد الاختيارية |
@@ -490,7 +490,7 @@ await browser.close();
   معالج الرسوميات (GPU)، ولا يحتفظ ببيانات الرسم لعدّة إطارات.
 - لا يهدف إلى مطابقة Chrome بكسلًا ببكسل. ولا يوفّر عرضًا عالي الدقة لمحتوى
   Canvas وWebGL أو تشغيلًا عالي الدقة للوسائط.
-- يتيح <span dir="ltr">`--layout`</span> التقاط صور للشاشة بالرسم البرمجي وإنشاء ملفات PDF بخطوط مضمّنة
+- يتيح <span dir="ltr">`--lazy`</span> التقاط صور للشاشة بالرسم البرمجي وإنشاء ملفات PDF بخطوط مضمّنة
   مباشرةً عبر CDP أو سطر الأوامر. ولا يشمل ذلك جميع أوضاع الالتقاط والطباعة التي يتيحها Chrome.
 
 يُرجع Moli خطأً صريحًا إذا طلبت عبر البروتوكول عملية لا يدعمها.
