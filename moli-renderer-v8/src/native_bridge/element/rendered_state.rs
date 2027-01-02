@@ -185,6 +185,15 @@ impl ElementRenderedState {
     }
 
     pub(super) fn read_in_scope(scope: &mut StyleObservation<'_>, handle: DomHandle) -> Self {
+        let open_picker = scope.runtime().dom_host().open_select_picker();
+        Self::read_with_open_picker(scope, handle, open_picker)
+    }
+
+    pub(super) fn read_with_open_picker(
+        scope: &mut StyleObservation<'_>,
+        handle: DomHandle,
+        open_picker: Option<DomHandle>,
+    ) -> Self {
         let runtime = scope.runtime();
         let mut state = Self {
             display_box: ElementBoxState::Box,
@@ -219,6 +228,16 @@ impl ElementRenderedState {
                 dom.flat_tree_parent(current)
             };
             if let Some(parent) = parent {
+                // The picker has no DOM node in this walk. Only the display
+                // button is slotted outside it and stays visible on close.
+                if dom.is_html_element_named(parent, "select")
+                    && open_picker != Some(parent)
+                    && dom.select_display_button(parent) != Some(current)
+                    && runtime.uses_base_select_picker(parent)
+                {
+                    state.display_box = ElementBoxState::NoBox;
+                    state.has_content_visibility_lock = false;
+                }
                 current = parent;
             } else if is_active_render_tree_root(runtime, current) {
                 return state;

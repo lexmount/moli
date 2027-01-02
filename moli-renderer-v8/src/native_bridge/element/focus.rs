@@ -13,7 +13,7 @@ use super::forms::{
 };
 use super::geometry::{read_element_metrics, scroll_node_into_view_if_needed};
 use super::rendered_state::{ElementBoxState, ElementRenderedState};
-use super::styles::ComputedStyleRead;
+use super::styles::{ComputedStyleRead, StyleObservation};
 use super::{
     construct_element_focus_event, construct_interest_event, dispatch_popover_show_events,
     dispatch_public_event, resolved_reflected_element_attribute_handle,
@@ -185,7 +185,17 @@ fn can_focus_target(runtime: &PageScriptHost, target: FocusTarget) -> bool {
     }
 }
 
-pub(crate) fn focus_target_is_available(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+fn focus_target_is_available(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    focus_target_is_available_with_picker(runtime, handle, runtime.dom_host().open_select_picker())
+}
+
+// Arrow keys and type-ahead on a closed select consider the options that
+// would be available in its open picker, without opening it or moving focus.
+pub(crate) fn focus_target_is_available_with_picker(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    open_picker: Option<DomHandle>,
+) -> bool {
     let dom = runtime.dom_host();
     if dom.is_inert_in_document(handle)
         || std::iter::successors(Some(handle), |&node| dom.flat_tree_parent(node))
@@ -205,7 +215,11 @@ pub(crate) fn focus_target_is_available(runtime: &PageScriptHost, handle: DomHan
     } else {
         handle
     };
-    let rendered = ElementRenderedState::read(runtime, render_target);
+    let rendered = ElementRenderedState::read_with_open_picker(
+        &mut StyleObservation::new(runtime),
+        render_target,
+        open_picker,
+    );
     // Reading-flow items can participate in focus order with display: contents.
     let has_focus_area = match rendered.box_state() {
         ElementBoxState::Box => true,

@@ -66,13 +66,13 @@ use crate::native_bridge::element::{
     construct_touch_event_with_points, construct_wheel_event_for_target,
     contenteditable_editing_host, dispatch_click_event, dispatch_public_event,
     dispatch_selectstart, drag_start_frame_input_surface_hit_test, draggable_source_at_point,
-    focus_target_is_available, input_surface_hit_test, is_disabled_form_control, is_focusable,
-    light_dismiss_dialogs_for_pointer_event, light_dismiss_popovers_for_pointer_event,
-    observable_caret_position, observable_input_hit_test, perform_auxiliary_link_default_action,
-    perform_clipboard_key_default_action, perform_drop_default_action,
-    perform_implicit_submission_from_control, perform_latched_wheel_scroll_default_action,
-    perform_mouse_focus_default_action, perform_number_input_step,
-    perform_scrollbar_scroll_default_action, perform_text_input,
+    focus_target_is_available_with_picker, input_surface_hit_test, is_disabled_form_control,
+    is_focusable, light_dismiss_dialogs_for_pointer_event,
+    light_dismiss_popovers_for_pointer_event, observable_caret_position, observable_input_hit_test,
+    perform_auxiliary_link_default_action, perform_clipboard_key_default_action,
+    perform_drop_default_action, perform_implicit_submission_from_control,
+    perform_latched_wheel_scroll_default_action, perform_mouse_focus_default_action,
+    perform_number_input_step, perform_scrollbar_scroll_default_action, perform_text_input,
     perform_wheel_scroll_default_action, replace_contenteditable_selection,
     replace_text_control_selection, select_picker_tab_target, update_focus,
 };
@@ -859,15 +859,15 @@ fn select_keydown(
     } else {
         runtime.dom_host().select_picker_highlight()
     };
-    // A closed custom picker keeps focus on the select. Its options must
-    // still be visible to participate in keyboard navigation.
+    // Keep focus on the select while navigating the closed picker's choices.
     let closed_custom = open.is_none() && runtime.uses_base_select_picker(select);
     let enabled = |&option: &DomHandle| {
         if option_focused {
             is_focusable(runtime, option)
         } else {
             !option_is_disabled(runtime, option)
-                && (!closed_custom || focus_target_is_available(runtime, option))
+                && (!closed_custom
+                    || focus_target_is_available_with_picker(runtime, option, Some(select)))
         }
     };
     if let Some(option) =

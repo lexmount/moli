@@ -1,5 +1,7 @@
 use super::{DomHandle, PageScriptHost};
-use crate::native_bridge::element::{focus_target_is_available, is_focusable, update_focus};
+use crate::native_bridge::element::{
+    focus_target_is_available_with_picker, is_focusable, update_focus,
+};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -126,7 +128,7 @@ impl PageScriptHost {
                 );
             search.matches(&label)
                 && (!in_listbox || is_focusable(self, id))
-                && (!closed_custom || focus_target_is_available(self, id))
+                && (!closed_custom || focus_target_is_available_with_picker(self, id, Some(select)))
         })
     }
 

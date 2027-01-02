@@ -829,10 +829,7 @@ fn dismiss_unrelated_select_picker(
     {
         return;
     }
-    let button = dom
-        .node(select)
-        .and_then(|node| node.first_element_child(dom.dom()))
-        .filter(|&child| dom.is_html_element_named(child, "button"));
+    let button = dom.select_display_button(select);
     let in_picker = |node| {
         node != select
             && popover_flat_tree_contains(runtime, select, node)

@@ -349,8 +349,8 @@ pub(crate) use focus::{
 #[cfg(feature = "devtools")]
 pub(crate) use focus::{focus_live_element_for_inspector, focus_viewport_for_inspector};
 pub(crate) use focus::{
-    focus_target_is_available, initial_select_option, is_disabled_form_control, is_focusable,
-    select_picker_tab_target,
+    focus_target_is_available_with_picker, initial_select_option, is_disabled_form_control,
+    is_focusable, select_picker_tab_target,
 };
 pub(super) use focus::{node_blur_callback, node_focus_callback};
 #[cfg(feature = "devtools")]

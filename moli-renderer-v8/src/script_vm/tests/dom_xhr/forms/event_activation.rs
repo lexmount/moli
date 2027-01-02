@@ -1539,6 +1539,55 @@ fn select_picker_commits_once_and_handles_escape_before_dialog() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn base_select_picker_visibility_tracks_removal_and_state_preserving_moves() {
+    let mut vm = new_rendered_test_vm(
+        "https://select-picker.test/",
+        r#"<!doctype html><style>select, select::picker(select) { appearance:base-select }</style>
+        <select id="menu">
+          <button><span id="caption">Choose</span></button>
+          <optgroup label="Options"><option id="choice">One</option></optgroup>
+          <option hidden>Three</option><option>Two</option>
+          <button id="extra">More</button>
+        </select><div id="destination"></div>"#,
+    );
+    vm.eval(
+        r#"
+        const menu = document.getElementById('menu');
+        const visibility = () => [menu.matches(':open'), caption.checkVisibility(),
+                                  choice.checkVisibility(), extra.checkVisibility()].join();
+        menu.focus();
+    "#,
+    )
+    .unwrap();
+    let closed = "false,true,false,false";
+    let open = "true,true,true,true";
+    assert_eq!(vm.eval("visibility()").unwrap(), closed);
+    vm.dispatch_key_event("keydown", " ", " ", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("visibility()").unwrap(), open);
+    assert_eq!(
+        vm.eval("destination.moveBefore(menu, null); visibility()")
+            .unwrap(),
+        open
+    );
+    assert_eq!(
+        vm.eval("menu.remove(); document.body.append(menu); visibility()")
+            .unwrap(),
+        closed
+    );
+    vm.eval("menu.focus()").unwrap();
+    vm.dispatch_key_event("keydown", "t", "KeyT", "t", 0, false, true)
+        .unwrap();
+    assert_eq!(vm.eval("menu.value").unwrap(), "Two");
+    assert_eq!(vm.eval("visibility()").unwrap(), closed);
+    assert_eq!(
+        vm.eval("menu.size = 2; choice.checkVisibility()").unwrap(),
+        "true"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn base_select_picker_navigates_without_committing_and_restores_focus() {
     let mut vm = new_rendered_test_vm(
         "https://select-picker.test/",
