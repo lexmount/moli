@@ -140,7 +140,7 @@ pub fn build_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     kind: SpeechEventKind,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    v8::FunctionTemplate::builder(constructor)
+    v8::FunctionTemplate::builder(super::returning_event_constructor(constructor))
         .data(v8::Boolean::new(scope, matches!(kind, SpeechEventKind::Error)).into())
         .length(2)
         .build(scope)

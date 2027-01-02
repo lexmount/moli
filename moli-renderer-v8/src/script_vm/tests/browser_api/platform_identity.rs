@@ -414,6 +414,10 @@ fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
                 .unwrap_or_else(|| panic!("missing identity at {index}"));
             let target = instance.target();
             let name = instance.ty().name();
+            if matches!(name, "Event" | "Headers" | "Request" | "Response") {
+                assert_eq!(target.internal_field_count(), 0);
+                continue;
+            }
             let id = target
                 .get_internal_field(scope, 0)
                 .unwrap_or_else(|| panic!("missing field on {name} at {index}"));
@@ -447,4 +451,70 @@ fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
         .unwrap(),
         "true"
     );
+}
+#[test]
+fn event_wrappers_keep_their_native_identity_without_a_type_slot() {
+    let mut vm = new_storage_test_vm("https://event-identity.test/");
+    vm.eval(r#"(() => {
+        const target = new EventTarget();
+        const event = new Event("a");
+        class Click extends MouseEvent {}
+        const click = new Click("b");
+        const custom = Reflect.construct(CustomEvent, ["c", {detail: 12}], MouseEvent);
+        const pointer = new PointerEvent("d");
+        globalThis.events = [target, event, click, custom, pointer];
+        const type = Object.getOwnPropertyDescriptor(Event.prototype, "type").get;
+        const detail = Object.getOwnPropertyDescriptor(CustomEvent.prototype, "detail").get;
+        const x = Object.getOwnPropertyDescriptor(MouseEvent.prototype, "clientX").get;
+        const {addEventListener, dispatchEvent} = EventTarget.prototype;
+        const seen = [];
+        addEventListener.call(target, "c", e => seen.push(detail.call(e)));
+        Object.defineProperty(CustomEvent, "name", {value: "MouseEvent"});
+        for (const object of events) Object.setPrototypeOf(object, null);
+        dispatchEvent.call(target, custom);
+        if (seen.join() !== "12" || type.call(pointer) !== "d" || type.call(click) !== "b")
+            throw new Error("lost event state");
+        for (const [getter, object] of [
+            [type, target], [type, Object.create(event)], [type, new Proxy(click, {})],
+            [x, custom], [detail, pointer], [detail, event]
+        ]) {
+            let exception;
+            try { getter.call(object); } catch (e) { exception = e; }
+            if (!(exception instanceof TypeError)) throw new Error("accepted the wrong event");
+        }
+        const sentinel = {};
+        let failure;
+        try {
+            new Event({ toString() { dispatchEvent.call(target, custom); throw sentinel; } });
+        } catch (e) { failure = e; }
+        if (failure !== sentinel || seen.join() !== "12,12") throw new Error("lost conversion state");
+    })()"#).unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        use crate::web_api_interfaces as api;
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "events");
+        let values =
+            v8::Local::<v8::Array>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        for (index, descriptor) in [
+            api::EventTarget::DESCRIPTOR,
+            api::Event::DESCRIPTOR,
+            api::MouseEvent::DESCRIPTOR,
+            api::CustomEvent::DESCRIPTOR,
+            api::PointerEvent::DESCRIPTOR,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let obj =
+                v8::Local::<v8::Object>::try_from(values.get_index(scope, index as u32).unwrap())
+                    .unwrap();
+            assert_eq!(obj.internal_field_count(), 0, "{}", descriptor.name());
+            assert!(descriptor.is_instance(scope, obj));
+            assert_eq!(api::Event::DESCRIPTOR.is_instance(scope, obj), index > 0);
+            let ty = moli_webapi_declare::web_api_object_type(scope, obj).unwrap();
+            assert_eq!(ty.name(), descriptor.name());
+        }
+        Ok(())
+    })
+    .unwrap();
 }

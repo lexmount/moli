@@ -373,7 +373,7 @@ fn template<'s>(
     kind: EventSubclassKind,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
     let data: v8::Local<'s, v8::Value> = v8::Integer::new(scope, kind as i32).into();
-    v8::FunctionTemplate::builder(constructor_callback)
+    v8::FunctionTemplate::builder(super::returning_event_constructor(constructor_callback))
         .data(data)
         .length(kind.required_arguments())
         .build(scope)

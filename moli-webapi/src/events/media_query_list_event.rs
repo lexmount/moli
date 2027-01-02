@@ -109,12 +109,9 @@ fn constructor<'s>(
 pub fn build_media_query_list_event_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let template = v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-        web_api_interfaces::MediaQueryListEvent,
-        constructor
-    ))
-    .length(1)
-    .build(scope);
+    let template = v8::FunctionTemplate::builder(super::returning_event_constructor(constructor))
+        .length(1)
+        .build(scope);
     let prototype = template.prototype_template(scope);
     MediaQueryListEventPrototype::initialize_prototype_template(scope, prototype);
     template

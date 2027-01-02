@@ -91,10 +91,11 @@ pub fn build_audio_event_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     kind: AudioEventKind,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let template = v8::FunctionTemplate::builder(audio_event_constructor)
-        .data(v8::Integer::new(scope, kind as i32).into())
-        .length(2)
-        .build(scope);
+    let template =
+        v8::FunctionTemplate::builder(super::returning_event_constructor(audio_event_constructor))
+            .data(v8::Integer::new(scope, kind as i32).into())
+            .length(2)
+            .build(scope);
     let prototype = template.prototype_template(scope);
     match kind {
         AudioEventKind::Processing => {

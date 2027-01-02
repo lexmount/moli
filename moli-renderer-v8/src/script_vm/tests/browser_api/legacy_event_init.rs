@@ -13,6 +13,40 @@ fn legacy_event_initializers_preserve_creation_state_and_convert_before_dispatch
 }
 
 #[test]
+fn private_event_state_survives_shadowing_passive_dispatch_and_reuse() {
+    let mut vm = new_parsed_test_vm(
+        "https://event-state.test/",
+        "<!doctype html><iframe></iframe>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const other = document.querySelector("iframe").contentWindow;
+        const event = new other.CustomEvent("go", {cancelable: true, detail: 17});
+        const {preventDefault} = Event.prototype;
+        const {get} = Object.getOwnPropertyDescriptor(other.Event.prototype, "defaultPrevented");
+        const target = new EventTarget();
+        let calls = 0;
+        Object.defineProperty(event, "defaultPrevented", {
+          get() { ++calls; return false; }, set() { ++calls; }
+        });
+        Object.setPrototypeOf(event, Object.create(other.CustomEvent.prototype));
+        const cancel = e => preventDefault.call(e);
+        target.addEventListener("go", cancel, {passive: true, once: true});
+        if (!target.dispatchEvent(event) || get.call(event)) return false;
+        target.addEventListener("go", cancel, {once: true});
+        if (target.dispatchEvent(event) || !get.call(event)) return false;
+        cancel(event);
+        return calls === 0 && !target.dispatchEvent(event) &&
+               event.currentTarget === null && event.eventPhase === 0 && event.detail === 17;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn composition_reinitialization_converts_data_but_cannot_mutate_a_dispatching_event() {
     let mut vm = new_parsed_test_vm(
         "https://composition-dispatch-guard.test/base.html",

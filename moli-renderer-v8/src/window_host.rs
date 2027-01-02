@@ -377,7 +377,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     };
 
     // The callback handle scope already keeps the wrapper and backing live.
-    let state = EventState::new(scope, event);
+    let state = EventState::from_local(scope, event);
     match state.initialized(scope) {
         Some(true) => {}
         Some(false) => {
