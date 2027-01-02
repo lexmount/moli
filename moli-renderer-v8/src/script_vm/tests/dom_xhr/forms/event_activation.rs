@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn editable_html_links_dispatch_click_without_following_the_href() {
+    let mut vm = new_parsed_test_vm(
+        "https://editable-link.test/",
+        r##"<!doctype html><div><a href="#go"><span>link</span></a><map><area href="#go"></map></div>"##,
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const box = document.querySelector('div');
+  const link = box.querySelector('a');
+  const child = link.firstChild;
+  const area = box.querySelector('area');
+  const failures = [];
+  function check(label, target, follows, listener = () => {}) {
+    history.replaceState(null, '', location.pathname);
+    let clicks = 0;
+    target.onclick = () => {
+      clicks++;
+      listener();
+    };
+    target.click();
+    if (clicks !== 1 || location.hash !== (follows ? '#go' : ''))
+      failures.push([label, clicks, location.hash]);
+  }
+  link.contentEditable = 'true';
+  check('editable link', link, false);
+  child.contentEditable = 'false';
+  check('non-editable descendant', child, false);
+  link.contentEditable = 'inherit';
+  box.contentEditable = 'plaintext-only';
+  check('inherited plaintext', link, false);
+  check('editable area', area, false);
+  link.contentEditable = 'false';
+  check('non-editable link', child, true);
+  check('made editable during click', child, false, () => link.contentEditable = 'true');
+  check('made read-only during click', child, true, () => link.contentEditable = 'false');
+  link.contentEditable = 'inherit';
+  check('detached during click', link, true, () => link.remove());
+  return JSON.stringify(failures);
+})()
+"##,
+        )
+        .unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn command_interfaces_apply_reflection_and_webidl_conversion() {
     let mut vm = new_storage_test_vm("https://command-interface.test/");
 
