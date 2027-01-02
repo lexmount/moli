@@ -490,3 +490,25 @@ fn child_body_handlers_target_the_child_window_and_use_its_global() {
     ).unwrap();
     assert_eq!(result, "true|true|true");
 }
+
+#[test]
+fn legacy_event_names_do_not_duplicate_listener_delivery() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const node = document.createElement('div');
+  const log = [];
+  const legacy = () => log.push('legacy');
+  node.addEventListener('webkitTransitionEnd', legacy, {once:true});
+  node.addEventListener('transitionend', () => log.push('modern'));
+  for (const type of ['transitionend','webkitTransitionEnd','webkitTransitionEnd','transitionend'])
+    node.dispatchEvent(new Event(type));
+  return log.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "modern|legacy|modern");
+}
