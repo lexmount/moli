@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn computed_property_priority_ignores_important_inline_declarations() {
+    let mut vm = new_parsed_test_vm(
+        "https://computed-priority.test/",
+        "<!doctype html><div style='color: red !important; --tone: blue !important'></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const div = document.querySelector('div');
+  const computed = getComputedStyle(div);
+  const before = getComputedStyle(div, '::before');
+  let conversions = 0;
+  const name = { toString() { conversions++; return 'color'; } };
+  return JSON.stringify([
+    div.style.getPropertyPriority('color'), div.style.getPropertyPriority('--tone'),
+    computed.getPropertyPriority(name), computed.getPropertyPriority('--tone'),
+    before.getPropertyPriority('color'), before.getPropertyPriority('--tone'),
+    conversions
+  ]);
+})()
+"#,
+        )
+        .expect("read priorities on authored and computed declarations");
+    assert_eq!(result, r#"["important","important","","","","",1]"#);
+}
+
+#[test]
 fn custom_property_priority_survives_css_text_reparse_and_substitution() {
     let mut vm = new_parsed_test_vm(
         "https://custom-property-priority-survives-css.test/base.html",
