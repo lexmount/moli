@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn empty_media_ranges_reject_out_of_bounds_endpoints() {
+    let mut vm = new_parsed_test_vm("https://media.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const movie = document.createElement('video');
+  return [movie.buffered, movie.seekable, movie.played].map(ranges => {
+    const rejected = ['start','end'].every(method => {
+      try { ranges[method](0); } catch (e) { return e.name === 'IndexSizeError'; }
+      return false;
+    });
+    return ranges instanceof TimeRanges && ranges.length === 0 && rejected;
+  }).join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true");
+}
+
+#[test]
 fn out_of_range_volume_preserves_reentrant_valid_writes() {
     let mut vm = new_parsed_test_vm("https://media.test/", "<!doctype html><body>");
     let result = vm
