@@ -476,6 +476,101 @@ fn window_member_access_rejects_proxies_before_converting_arguments() {
 }
 
 #[test]
+fn rectangle_coordinates_never_select_the_native_type() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+        const {child, assert, check} = receiverChecks;
+        for (const realm of [window, child]) {
+          const other = realm === child ? window : child;
+          const x = Object.getOwnPropertyDescriptor(realm.DOMRectReadOnly.prototype, 'x').get;
+          const set = Object.getOwnPropertyDescriptor(realm.DOMRect.prototype, 'x').set;
+          const rect = new other.DOMRect(0, 8, -5, 6);
+          const readonly = new other.DOMRectReadOnly(1, 2, 3, 4);
+          check(realm, rect, x);
+          check(realm, rect, set);
+          Object.setPrototypeOf(rect, null);
+          Object.setPrototypeOf(readonly, realm.DOMRect.prototype);
+          let reads = 0;
+          try {
+            set.call(readonly, {valueOf(){ ++reads; return 3; }});
+            throw Error('read-only receiver accepted');
+          } catch (error) { assert(error instanceof realm.TypeError, 'wrong setter brand'); }
+          assert(reads === 0 && x.call(readonly) === 1, 'premature conversion');
+          for (const n of [0, 1, 317, -0, -1, 4294967295, NaN, Infinity]) {
+            set.call(rect, {valueOf() { return n; }});
+            assert(Object.is(x.call(rect), n), 'lost coordinate');
+            const [a, b] = realm.structuredClone([rect, readonly]);
+            assert(a instanceof realm.DOMRect && Object.is(a.x, n), 'mutable clone');
+            assert(a.width === -5 && a.height === 6 && a.y === 8, 'overlapping fields');
+            assert(!(b instanceof realm.DOMRect) && x.call(b) === 1, 'immutable clone');
+          }
+        }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn geometry_receivers_preserve_native_shape_after_conversion_and_cloning() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+        const {child, assert, check} = receiverChecks;
+        for (const realm of [window, child]) {
+          const other = realm === window ? child : window;
+          const attr = (name, key) => Object.getOwnPropertyDescriptor(realm[name].prototype, key);
+          const x = attr('DOMPointReadOnly', 'x').get;
+          const setX = attr('DOMPoint', 'x').set;
+          const e = attr('DOMMatrixReadOnly', 'e').get;
+          const p1 = attr('DOMQuad', 'p1').get;
+          const bounds = realm.DOMQuad.prototype.getBounds;
+          const point = Reflect.construct(other.DOMPoint, [3], other.DOMPointReadOnly);
+          const matrix = new other.DOMMatrix([1, 0, 0, 1, 9, 4]);
+          const quad = new other.DOMQuad({x: 3}, {x: 8});
+          check(realm, point, x);
+          check(realm, point, setX);
+          check(realm, matrix, e);
+          check(realm, quad, p1);
+          check(realm, quad, bounds);
+          let converted = false;
+          const readOnly = Reflect.construct(other.DOMPointReadOnly, [1], other.DOMPoint);
+          try {
+            setX.call(readOnly, {valueOf() { converted = true; return 0; }});
+            throw Error('wrote to read-only point');
+          } catch (error) { assert(error instanceof realm.TypeError, 'setter brand'); }
+          assert(!converted, 'converted argument on rejected receiver');
+          for (const item of [point, readOnly, matrix, quad]) Object.setPrototypeOf(item, null);
+          setX.call(point, {valueOf() { return x.call(new other.DOMPoint(6)); }});
+          assert(x.call(point) === 6 && x.call(readOnly) === 1, 'point mutability');
+          assert(e.call(matrix) === 9, 'matrix translation');
+          assert(x.call(p1.call(quad)) === 3 && bounds.call(quad).width === 8, 'quad coordinates');
+          const clone = realm.structuredClone([point, readOnly, matrix, quad]);
+          assert(clone[0] instanceof realm.DOMPoint && x.call(clone[0]) === 6, 'point clone');
+          assert(!(clone[1] instanceof realm.DOMPoint) && x.call(clone[1]) === 1, 'readonly clone');
+          assert(e.call(clone[2]) === 9 && bounds.call(clone[3]).width === 8, 'matrix and quad clone');
+          class Point extends other.DOMPoint {}
+          assert(x.call(new Point(7)) === 7, 'native subclass');
+          const marker = {};
+          const fail = () => { throw marker; };
+          for (const construct of [
+            () => new Point({valueOf: fail}),
+            () => new other.DOMMatrixReadOnly([1, 0, 0, 1, {valueOf: fail}, 0]),
+            () => new other.DOMQuad({get x() { fail(); }})
+          ]) {
+            let error;
+            try { construct(); } catch (cause) { error = cause; }
+            assert(error === marker, 'preserve conversion failure');
+          }
+        }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn set_matrix_value_checks_mutable_receivers_before_string_conversion() {
     let mut vm = receiver_test_vm();
     vm.eval(

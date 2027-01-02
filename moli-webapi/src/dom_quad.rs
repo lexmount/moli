@@ -39,28 +39,28 @@ struct DomQuadJsonDeclaration<'scope> {
 struct DomQuadPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        resolved_getter = dom_quad_point_getter_callback,
+        getter = dom_quad_point_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     p1: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_quad_point_getter_callback,
+        getter = dom_quad_point_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     p2: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_quad_point_getter_callback,
+        getter = dom_quad_point_getter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     p3: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_quad_point_getter_callback,
+        getter = dom_quad_point_getter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
@@ -68,7 +68,7 @@ struct DomQuadPrototypeDeclaration {
 
     #[webapi(
         method = "getBounds",
-        resolved_callback = dom_quad_get_bounds_callback,
+        callback = dom_quad_get_bounds_callback,
         length = 0,
         enumerable
     )]
@@ -76,7 +76,7 @@ struct DomQuadPrototypeDeclaration {
 
     #[webapi(
         method = "toJSON",
-        resolved_callback = dom_quad_to_json_callback,
+        callback = dom_quad_to_json_callback,
         length = 0,
         enumerable
     )]
@@ -202,7 +202,6 @@ fn dom_quad_from_quad_callback<'s>(
 
 fn dom_quad_point_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -211,7 +210,7 @@ fn dom_quad_point_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(point) = get_private_object(scope, instance.target(), slot) else {
+    let Some(point) = get_private_object(scope, args.this(), slot) else {
         rv.set_undefined();
         return;
     };
@@ -220,11 +219,10 @@ fn dom_quad_point_getter_callback<'s>(
 
 fn dom_quad_get_bounds_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(points) = dom_quad_points_from_instance(scope, instance) else {
+    let Some(points) = quad_points(scope, args.this()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -236,11 +234,10 @@ fn dom_quad_get_bounds_callback<'s>(
 
 fn dom_quad_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some([p1, p2, p3, p4]) = dom_quad_points_from_instance(scope, instance) else {
+    let Some([p1, p2, p3, p4]) = quad_points(scope, args.this()) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
@@ -279,8 +276,8 @@ pub fn dom_quad_points<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<[v8::Local<'s, v8::Object>; 4]> {
-    let instance = WebApiInstance::from_object(scope, receiver)?;
-    dom_quad_points_from_instance(scope, instance)
+    web_api_interfaces::DOMQuad::is_instance(scope, receiver).then_some(())?;
+    quad_points(scope, receiver)
 }
 
 pub(crate) fn dom_quad_points_from_instance<'s>(
@@ -290,7 +287,13 @@ pub(crate) fn dom_quad_points_from_instance<'s>(
     if !instance.implements(scope, web_api_interfaces::DOMQuad::DESCRIPTOR) {
         return None;
     }
-    let receiver = instance.target();
+    quad_points(scope, instance.target())
+}
+
+fn quad_points<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<[v8::Local<'s, v8::Object>; 4]> {
     Some([
         get_private_object(scope, receiver, DOM_QUAD_P1_SLOT)?,
         get_private_object(scope, receiver, DOM_QUAD_P2_SLOT)?,
@@ -303,7 +306,7 @@ pub fn dom_quad_clone_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<[[f64; 4]; 4]> {
-    let instance = WebApiInstance::from_object(scope, object)?;
+    let instance = web_api_interfaces::DOMQuad::DESCRIPTOR.resolve_instance(scope, object)?;
     dom_quad_clone_data_from_instance(scope, instance)
 }
 

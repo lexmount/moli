@@ -25,7 +25,17 @@ pub fn geometry_clone_payload_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<GeometryClonePayload> {
-    let instance = WebApiInstance::from_object(scope, object)?;
+    use crate::interfaces::{DOMMatrixReadOnly, DOMPointReadOnly, DOMQuad, DOMRectReadOnly};
+    let instance = WebApiInstance::resolve_any(
+        scope,
+        object,
+        &[
+            DOMPointReadOnly::DESCRIPTOR,
+            DOMRectReadOnly::DESCRIPTOR,
+            DOMQuad::DESCRIPTOR,
+            DOMMatrixReadOnly::DESCRIPTOR,
+        ],
+    )?;
     geometry_clone_payload_from_instance(scope, instance)
 }
 

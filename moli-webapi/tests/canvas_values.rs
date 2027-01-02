@@ -89,6 +89,68 @@ fn standalone_bitmap_metrics_and_gradient_bindings_need_no_pixel_host() {
 }
 
 #[test]
+fn native_text_metrics_use_all_three_fields_for_measurements() {
+    ensure_v8();
+    for signed in [false, true] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        interfaces::CATALOG.install(scope, []).unwrap();
+        let interface = interfaces::TextMetrics::DESCRIPTOR;
+        let owner = interface.illegal_constructor_template(scope);
+        moli_webapi_declare::register_web_api_constructor(
+            scope,
+            interface,
+            moli_webapi_declare::WebApiConstructor::Canonical(owner),
+        )
+        .unwrap();
+        if signed {
+            moli_webapi_declare::enable_web_api_signatures(scope);
+        }
+        text_metrics::install_text_metrics_template_bindings(scope, owner);
+        finish_template(scope, interface, owner);
+        let template = owner.instance_template(scope);
+        assert_eq!(template.internal_field_count(), 3);
+        let snapshot = template.new_instance(scope).unwrap();
+        for (index, value) in [0.0, -0.0, 1.5].into_iter().enumerate() {
+            assert!(snapshot.set_internal_field(index, v8::Number::new(scope, value).into()));
+        }
+        interface.initialize(scope, snapshot).unwrap();
+        let private = template.new_instance(scope).unwrap();
+        text_metrics::CanvasTextMetricsDeclaration {
+            width: 4.5,
+            actual_bounding_box_ascent: 2.5,
+            actual_bounding_box_descent: 1.0,
+        }
+        .initialize(scope, private)
+        .unwrap();
+        publish(scope, "metrics", snapshot);
+        publish(scope, "fallback", private);
+        eval(
+            scope,
+            r#"
+            const proto = TextMetrics.prototype;
+            Object.setPrototypeOf(metrics, null);
+            for (const [key, expected, stored] of [
+                ['width', 0, 4.5],
+                ['actualBoundingBoxAscent', -0, 2.5],
+                ['actualBoundingBoxDescent', 1.5, 1],
+            ]) {
+                const get = Object.getOwnPropertyDescriptor(proto, key).get;
+                if (!Object.is(get.call(metrics), expected) || get.call(fallback) !== stored)
+                    throw 'measurement ' + key;
+                for (const bad of [Object.create(proto), new Proxy(metrics, {})]) {
+                    try { get.call(bad); throw 'accepted ' + key; }
+                    catch (e) { if (!(e instanceof TypeError)) throw e; }
+                }
+            }
+        "#,
+        );
+    }
+}
+
+#[test]
 fn text_metrics_snapshot_getters_preserve_receiver_checks_and_slots() {
     ensure_v8();
     for signed in [false, true] {

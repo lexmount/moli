@@ -123,6 +123,9 @@ impl<'s> WebApiInstance<'s> {
         else {
             return false;
         };
+        if let Some(id) = registry.payload_id(scope, object) {
+            return types.implements_index(id, base);
+        }
         if let Some(value) = read_identity_field(scope, object) {
             // A typed argument needs only its declared interface. Check a
             // ready reflector against the native base without resolving its
@@ -290,6 +293,19 @@ fn type_id(value: v8::Local<'_, v8::Value>) -> Option<usize> {
     Some(v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize)
 }
 
+// Only guarded and concrete callbacks need an ID. An embedded coordinate
+// or other numeric datum can be a valid Uint32, even a sibling's ID.
+#[inline]
+fn signed_id<'s>(scope: &v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> Option<usize> {
+    if object.internal_field_count() > 1
+        && let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()
+        && let Some(id) = registry.borrow().payload_id(scope, object)
+    {
+        return Some(id);
+    }
+    read_id(scope, object)
+}
+
 // The choice of receiver adapter is fixed together with its V8 signature.
 // No isolate lookup or publication branch is needed on a call.
 #[derive(Clone, Copy)]
@@ -403,7 +419,7 @@ pub fn signed_receiver_ready<'s>(
     let Some((catalog, expected)) = interface.static_identity() else {
         return false;
     };
-    let Some(id) = read_id(scope, target) else {
+    let Some(id) = signed_id(scope, target) else {
         return signed_template_id(scope, target, expected).is_some();
     };
     if id == expected || catalog.implements(id, expected) {
@@ -450,7 +466,7 @@ pub fn signed_instance<'s>(
     #[cfg(test)]
     signature_tests::SIGNED.update(|n| n + 1);
     let (catalog, expected) = interface.static_identity()?;
-    let Some(id) = read_id(scope, target) else {
+    let Some(id) = signed_id(scope, target) else {
         return Some(WebApiInstance {
             target,
             id: signed_template_id(scope, target, expected)?,
@@ -593,6 +609,7 @@ struct TypeRegistry {
     shells: OnceCell<v8::Global<v8::FunctionTemplate>>,
     constructors: Vec<ConstructorTemplates>,
     factories: NativeTemplates,
+    payloads: Vec<(usize, NativeTemplates)>,
     handles: NativeTemplates,
     handle_roots: Vec<usize>,
 }
@@ -763,6 +780,7 @@ fn registry<C>(scope: &mut v8::PinScope<'_, '_, C>) -> Rc<RefCell<TypeRegistry>>
         shells: OnceCell::new(),
         constructors: Vec::new(),
         factories: NativeTemplates::default(),
+        payloads: Vec::new(),
         handles: NativeTemplates::default(),
         handle_roots: Vec::new(),
         types: RegisteredTypes::default(),
@@ -888,6 +906,111 @@ pub fn register_web_api_type_field(
         .families
         .push((count, v8::Global::new(scope, root)));
     Ok(())
+}
+
+/// A fixed block of business fields on a native template. Install the
+/// layout before publishing members or allocating instances. A canonical
+/// template owns its type. Guarded and standalone templates keep the type
+/// field ahead of the same payload.
+#[derive(Clone, Copy)]
+pub struct WebApiPayload(usize);
+
+impl WebApiPayload {
+    /// One-field layouts are reserved for type IDs and reflector handles.
+    pub const fn new(fields: usize) -> Self {
+        assert!(fields >= 2 && fields < i32::MAX as usize);
+        Self(fields)
+    }
+
+    pub fn install(
+        self,
+        scope: &mut v8::PinScope<'_, '_, ()>,
+        interface: WebApiInterfaceDescriptor,
+        template: v8::Local<'_, v8::FunctionTemplate>,
+    ) -> Result<(), BindError> {
+        let instance = template.instance_template(scope);
+        let conflict = || {
+            BindError::new(format!(
+                "conflicting payload layout for {}",
+                interface.name()
+            ))
+        };
+        let guarded = || {
+            let width = instance.internal_field_count();
+            if width == self.0 + 1 || (width <= 1 && instance.set_internal_field_count(self.0 + 1))
+            {
+                Ok(())
+            } else {
+                Err(conflict())
+            }
+        };
+        let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() else {
+            return guarded();
+        };
+        let mut registry = registry.borrow_mut();
+        let canonical = registry
+            .types
+            .catalog
+            .and_then(|catalog| interface.index_in(catalog))
+            .filter(|&id| {
+                registry.constructors.get(id).is_some_and(|owner| {
+                    owner.identity == Identity::Template
+                        && owner.exact.first().is_some_and(|t| *t == template)
+                })
+            });
+        let Some(id) = canonical else {
+            // Never resize a registered template for another interface or
+            // replace the sole field of a native reflector.
+            for (id, owner) in registry.constructors.iter().enumerate() {
+                if owner.exact.iter().any(|t| *t == template)
+                    && (owner.identity == Identity::Handle
+                        || registry
+                            .types
+                            .entry(id)
+                            .is_none_or(|ty| ty.name != interface.name()))
+                {
+                    return Err(conflict());
+                }
+            }
+            return guarded();
+        };
+        if let Some((width, _)) = registry
+            .payloads
+            .iter()
+            .find(|(_, set)| set.ids.contains(&id))
+        {
+            return (*width == self.0 && instance.internal_field_count() == self.0)
+                .then_some(())
+                .ok_or_else(conflict);
+        }
+        if instance.internal_field_count() != 0 || !instance.set_internal_field_count(self.0) {
+            return Err(conflict());
+        }
+        registry.factories.ids.retain(|&factory| factory != id);
+        registry.factories.last_leaf.set(None);
+        if let Some((_, set)) = registry
+            .payloads
+            .iter_mut()
+            .find(|(width, _)| *width == self.0)
+        {
+            set.insert(id);
+        } else {
+            let mut set = NativeTemplates::default();
+            set.insert(id);
+            registry.payloads.push((self.0, set));
+        }
+        Ok(())
+    }
+
+    /// Start of the payload for an already authenticated receiver. A generic
+    /// shell stores its business data privately, outside the internal fields.
+    #[inline]
+    pub fn offset(self, object: v8::Local<'_, v8::Object>) -> Option<usize> {
+        object
+            .internal_field_count()
+            .checked_sub(self.0)
+            .filter(|&offset| offset <= 1)
+    }
 }
 
 /// The construction contract travels with the template. A plain V8 callback
@@ -1350,6 +1473,23 @@ impl TypeRegistry {
         }
     }
 
+    // Never interpret a payload as an ID, including in generic lookups and
+    // attempts to reinitialize an existing object. Width only selects a set
+    // of candidates. The concrete native template provides the identity.
+    #[inline]
+    fn payload_id(
+        &self,
+        scope: &v8::PinScope<'_, '_>,
+        object: v8::Local<'_, v8::Object>,
+    ) -> Option<usize> {
+        let width = object.internal_field_count();
+        if width < 2 {
+            return None;
+        }
+        let (_, templates) = self.payloads.iter().find(|(fields, _)| *fields == width)?;
+        templates.resolve(self, scope, object, None)
+    }
+
     #[inline]
     fn field_id<'s>(
         &self,
@@ -1357,6 +1497,9 @@ impl TypeRegistry {
         object: v8::Local<'s, v8::Object>,
         slot: Option<v8::Local<'s, v8::Value>>,
     ) -> Option<usize> {
+        if let Some(id) = self.payload_id(scope, object) {
+            return Some(id);
+        }
         // The number alone never confers identity. Verify the native template
         // before using it as a type, even if the JS prototype was replaced.
         let id = if object.internal_field_count() == 1 {
@@ -1477,7 +1620,12 @@ impl WebApiObjectTemplate {
                 let registry = registry(scope);
                 let id = registry.borrow_mut().types.interface_id(self.interface);
                 let registry = registry.borrow();
-                let initialization = if object.internal_field_count() == 0 {
+                let initialization = if let Some(concrete) = registry.payload_id(scope, object) {
+                    if !registry.types.implements_index(concrete, id) {
+                        return Err(missing_field(name));
+                    }
+                    Initialization::NativeTemplate
+                } else if object.internal_field_count() == 0 {
                     if !registry.owns_template(scope, object, id) {
                         return Err(missing_field(name));
                     }
@@ -1579,6 +1727,13 @@ fn commit_identity<'s>(
     id: usize,
     interface: &str,
 ) -> Result<(), BindError> {
+    if let Some(concrete) = registry.payload_id(scope, object) {
+        return registry
+            .types
+            .implements_index(concrete, id)
+            .then_some(())
+            .ok_or_else(|| missing_field(interface));
+    }
     let Some(field) = object.get_internal_field(scope, TYPE_ID) else {
         return registry
             .owns_template(scope, object, id)

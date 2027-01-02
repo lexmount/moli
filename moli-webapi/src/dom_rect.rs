@@ -6,11 +6,12 @@ use moli_v8_util::{
     throw_type_error,
 };
 use moli_webapi_declare::{
-    WebApiFunctionTemplate, WebApiInstance, WebApiObject, WebApiObjectDeclaration,
+    WebApiFunctionTemplate, WebApiInstance, WebApiObject, WebApiObjectDeclaration, WebApiPayload,
 };
 use moli_webidl as webidl;
 use webidl::WebIdlDictionarySerialize;
 
+const PAYLOAD: WebApiPayload = WebApiPayload::new(RECT_FIELDS.len());
 const DOM_RECT_X_SLOT: &str = "__moliDomRectX";
 const DOM_RECT_Y_SLOT: &str = "__moliDomRectY";
 const DOM_RECT_WIDTH_SLOT: &str = "__moliDomRectWidth";
@@ -29,61 +30,61 @@ struct DomRectReadOnlyObjectDeclaration {}
 struct DomRectReadOnlyPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        resolved_getter = dom_rect_writable_getter_callback,
+        getter = dom_rect_writable_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     x: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_rect_writable_getter_callback,
+        getter = dom_rect_writable_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     y: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_rect_writable_getter_callback,
+        getter = dom_rect_writable_getter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     width: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_rect_writable_getter_callback,
+        getter = dom_rect_writable_getter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
     height: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_rect_readonly_getter_callback,
+        getter = dom_rect_readonly_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     top: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_rect_readonly_getter_callback,
+        getter = dom_rect_readonly_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     right: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_rect_readonly_getter_callback,
+        getter = dom_rect_readonly_getter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     bottom: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_rect_readonly_getter_callback,
+        getter = dom_rect_readonly_getter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
     left: (),
-    #[webapi(method = "toJSON", resolved_callback = dom_rect_to_json_callback, length = 0, enumerable)]
+    #[webapi(method = "toJSON", callback = dom_rect_to_json_callback, length = 0, enumerable)]
     to_json: (),
 }
 
@@ -92,32 +93,32 @@ struct DomRectReadOnlyPrototypeDeclaration {
 struct DomRectPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        resolved_getter = dom_rect_writable_getter_callback,
-        resolved_setter = dom_rect_setter_callback,
+        getter = dom_rect_writable_getter_callback,
+        setter = dom_rect_setter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     x: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_rect_writable_getter_callback,
-        resolved_setter = dom_rect_setter_callback,
+        getter = dom_rect_writable_getter_callback,
+        setter = dom_rect_setter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     y: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_rect_writable_getter_callback,
-        resolved_setter = dom_rect_setter_callback,
+        getter = dom_rect_writable_getter_callback,
+        setter = dom_rect_setter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     width: (),
     #[webapi(
         accessor_property,
-        resolved_getter = dom_rect_writable_getter_callback,
-        resolved_setter = dom_rect_setter_callback,
+        getter = dom_rect_writable_getter_callback,
+        setter = dom_rect_setter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
@@ -333,9 +334,9 @@ fn initialize_rectangle<'s>(
     let object = declaration
         .bind_or_initialize(scope, receiver)
         .expect("rectangle declaration should initialize object");
-    if object.internal_field_count() == 1 + values.len() {
+    if let Some(offset) = PAYLOAD.offset(object) {
         for (index, value) in values.into_iter().enumerate() {
-            object.set_internal_field(1 + index, v8::Number::new(scope, value).into());
+            object.set_internal_field(offset + index, v8::Number::new(scope, value).into());
         }
     } else {
         // Standalone embedders without a realm resolver allocate ordinary
@@ -360,13 +361,14 @@ pub fn install_dom_rect_template_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
-    if matches!(interface_name, "DOMRect" | "DOMRectReadOnly") {
-        assert!(
-            template
-                .instance_template(scope)
-                .set_internal_field_count(1 + RECT_FIELDS.len())
-        );
-    }
+    let interface = match interface_name {
+        "DOMRect" => web_api_interfaces::DOMRect::DESCRIPTOR,
+        "DOMRectReadOnly" => web_api_interfaces::DOMRectReadOnly::DESCRIPTOR,
+        _ => return,
+    };
+    PAYLOAD
+        .install(scope, interface, template)
+        .expect("rectangle payload");
     let prototype = template.prototype_template(scope);
     match interface_name {
         "DOMRectReadOnly" => {
@@ -428,7 +430,6 @@ pub fn dom_rect_init_arg<'s>(
 
 fn dom_rect_writable_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -441,7 +442,7 @@ fn dom_rect_writable_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = instance.target();
+    let receiver = args.this();
     rv.set(
         slot.get(scope, receiver)
             .unwrap_or_else(|| v8::undefined(scope).into()),
@@ -450,7 +451,6 @@ fn dom_rect_writable_getter_callback<'s>(
 
 fn dom_rect_readonly_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -463,14 +463,13 @@ fn dom_rect_readonly_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = instance.target();
+    let receiver = args.this();
     let value = dom_rect_readonly_attribute_value(scope, receiver, attribute);
     rv.set(v8::Number::new(scope, value).into());
 }
 
 fn dom_rect_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -483,7 +482,7 @@ fn dom_rect_setter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = instance.target();
+    let receiver = args.this();
     let value = match webidl::convert::<webidl::UnrestrictedDouble>(
         scope,
         args.get(0),
@@ -496,7 +495,9 @@ fn dom_rect_setter_callback<'s>(
         }
     };
     let value = v8::Number::new(scope, value);
-    if !receiver.set_internal_field(1 + slot as usize, value.into()) {
+    if let Some(offset) = PAYLOAD.offset(receiver) {
+        assert!(receiver.set_internal_field(offset + slot as usize, value.into()));
+    } else {
         set_private_value(scope, receiver, slot.key(), value.into());
     }
     rv.set_undefined();
@@ -504,11 +505,10 @@ fn dom_rect_setter_callback<'s>(
 
 fn dom_rect_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = instance.target();
+    let this = args.this();
     let declaration = DomRectJsonDeclaration {
         x: RectField::X.value(scope, this),
         y: RectField::Y.value(scope, this),
@@ -600,7 +600,8 @@ impl RectField {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<v8::Local<'s, v8::Value>> {
-        if let Some(value) = object.get_internal_field(scope, 1 + self as usize) {
+        if let Some(offset) = PAYLOAD.offset(object) {
+            let value = object.get_internal_field(scope, offset + self as usize)?;
             return v8::Local::<v8::Value>::try_from(value).ok();
         }
         get_private_value(scope, object, self.key())
@@ -618,7 +619,8 @@ pub fn dom_rect_clone_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(bool, [f64; 4])> {
-    let instance = WebApiInstance::from_object(scope, object)?;
+    let instance =
+        web_api_interfaces::DOMRectReadOnly::DESCRIPTOR.resolve_instance(scope, object)?;
     dom_rect_clone_data_from_instance(scope, instance)
 }
 

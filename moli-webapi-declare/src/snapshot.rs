@@ -1,5 +1,5 @@
 use crate::brand::signed_receiver_ready;
-use crate::{WebApiInterfaceDescriptor, callback::throw_illegal_invocation};
+use crate::{WebApiInterfaceDescriptor, WebApiPayload, callback::throw_illegal_invocation};
 use moli_v8_util::{get_private_value, js, throw_type_error};
 
 /// Data-only Web IDL results. A snapshot cannot run an implementation
@@ -9,6 +9,14 @@ pub enum WebApiSnapshot {
     Boolean(bool),
     /// An immutable internal field with a private slot for standalone hosts.
     Field {
+        index: usize,
+        slot: &'static str,
+        property: &'static str,
+    },
+    /// A field relative to the business data on both native and guarded
+    /// templates. A private binding may omit the block entirely.
+    PayloadField {
+        layout: WebApiPayload,
         index: usize,
         slot: &'static str,
         property: &'static str,
@@ -60,25 +68,36 @@ impl WebApiSnapshot {
         target: v8::Local<'s, v8::Object>,
         mut rv: v8::ReturnValue<'s>,
     ) {
-        match self {
-            Self::Boolean(value) => rv.set_bool(value),
+        let (index, slot, property) = match self {
+            Self::Boolean(value) => return rv.set_bool(value),
             Self::Field {
                 index,
                 slot,
                 property,
-            } => {
-                if let Some(value) = target
-                    .get_internal_field(scope, index)
-                    .and_then(|data| v8::Local::<v8::Value>::try_from(data).ok())
-                    .filter(|value| !value.is_undefined())
-                {
-                    rv.set(value);
-                } else {
-                    js::invoke_native(scope, |scope| {
-                        read_private(scope, target, rv, slot, property)
-                    });
-                }
-            }
+            } => (Some(index), slot, property),
+            Self::PayloadField {
+                layout,
+                index,
+                slot,
+                property,
+            } => (
+                layout
+                    .offset(target)
+                    .and_then(|offset| offset.checked_add(index)),
+                slot,
+                property,
+            ),
+        };
+        if let Some(value) = index
+            .and_then(|index| target.get_internal_field(scope, index))
+            .and_then(|data| v8::Local::<v8::Value>::try_from(data).ok())
+            .filter(|value| !value.is_undefined())
+        {
+            rv.set(value);
+        } else {
+            js::invoke_native(scope, |scope| {
+                read_private(scope, target, rv, slot, property)
+            });
         }
     }
 }

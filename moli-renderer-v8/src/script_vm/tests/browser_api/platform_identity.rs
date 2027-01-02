@@ -424,6 +424,27 @@ fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
             let id = target
                 .get_internal_field(scope, 0)
                 .unwrap_or_else(|| panic!("missing field on {name} at {index}"));
+            if name == "DOMRect" {
+                assert_eq!(v8::Local::<v8::Number>::try_from(id).unwrap().value(), 17.0);
+            }
+            let payload_width = match name {
+                "DOMRect" => Some(4),
+                _ => None,
+            };
+            if let Some(width) = payload_width {
+                // Clearing a business value must not erase the template's
+                // identity, even if that value happens to be a Uint32.
+                assert_eq!(target.internal_field_count(), width, "{name} at {index}");
+                assert!(target.set_internal_field(0, v8::undefined(scope).into()));
+                assert_eq!(
+                    moli_webapi_declare::web_api_object_type(scope, value)
+                        .unwrap()
+                        .name(),
+                    name
+                );
+                assert!(target.set_internal_field(0, id));
+                continue;
+            }
             if matches!(index, 0 | 11 | 12 | 26) {
                 assert_eq!(target.internal_field_count(), 1, "{name} at {index}");
                 assert!(instance.implements(scope, crate::web_api_interfaces::Node::DESCRIPTOR));
