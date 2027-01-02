@@ -66,7 +66,7 @@ pub(super) fn unregister_session_executor(route_id: RendererInspectorSessionExec
     });
 }
 
-pub(super) fn session_executor(
+fn session_executor(
     route_id: RendererInspectorSessionExecutorRouteId,
 ) -> Option<Rc<RendererInspectorSessionExecutorLocal>> {
     INSPECTOR_SESSION_EXECUTORS
@@ -129,7 +129,7 @@ fn terminate_entered_page_for_close(
             .is_some_and(|entered| *entered == executor.route_id)
     };
     if owns_entry {
-        executor.execution_stop.set(true);
+        executor.execution_stop.request();
         isolate.set_slot(InspectorPageCloseTermination);
         isolate.terminate_execution();
     }

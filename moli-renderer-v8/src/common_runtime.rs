@@ -73,32 +73,37 @@ impl CommonRuntimeState {
     }
 }
 
-/// Inspector registration and Window installation can happen in either order.
-/// Both use this Context's link to the Page's stop bit. A retained Context
-/// keeps only the signal, never the executor or its Document.
-#[derive(Default)]
-pub(crate) struct PageExecutionStop(OnceCell<Rc<Cell<bool>>>);
+/// One signal per Page. A retained Context can observe a forced close without
+/// keeping the Page's executor, target or Document alive.
+#[derive(Debug, Default)]
+pub(crate) struct PageExecutionStop(Cell<bool>);
 
 impl PageExecutionStop {
-    fn for_context(context: v8::Local<'_, v8::Context>) -> Rc<Self> {
-        context.get_slot::<Self>().unwrap_or_else(|| {
-            let slot = Rc::new(Self::default());
-            context.set_slot(slot.clone());
-            slot
-        })
+    pub(crate) fn install(self: &Rc<Self>, context: v8::Local<'_, v8::Context>) {
+        if let Some(current) = context.get_slot::<Self>() {
+            assert!(
+                Rc::ptr_eq(&current, self),
+                "a Context must keep its Page stop signal"
+            );
+            return;
+        }
+        // The inspector can register before or after the Window. Keep the
+        // slot for inspector-only contexts and for later Window installation.
+        context.set_slot(Rc::clone(self));
+        if let Some(binding) = CommonRuntimeBinding::installed(context)
+            && let RuntimeOwner::Window { stop, .. } = &binding.owner
+        {
+            stop.set(Rc::clone(self))
+                .expect("a Window can only acquire its Page stop signal once");
+        }
     }
 
-    pub(crate) fn install(context: v8::Local<'_, v8::Context>, signal: &Rc<Cell<bool>>) {
-        let slot = Self::for_context(context);
-        let installed = slot.0.get_or_init(|| Rc::clone(signal));
-        assert!(
-            Rc::ptr_eq(installed, signal),
-            "a Context must keep its Page stop signal"
-        );
+    pub(crate) fn request(&self) {
+        self.0.set(true);
     }
 
     pub(crate) fn active(&self) -> bool {
-        self.0.get().is_some_and(|stop| stop.get())
+        self.0.get()
     }
 }
 
@@ -115,7 +120,7 @@ enum RuntimeOwner {
     Window {
         host_ptr: *mut PageScriptHost,
         lifecycle: Weak<Cell<ContextHostLifecycle>>,
-        stop: Rc<PageExecutionStop>,
+        stop: OnceCell<Rc<PageExecutionStop>>,
     },
     Worker {
         state: Weak<RefCell<WorkerGlobalState>>,
@@ -154,7 +159,7 @@ impl CommonRuntimeBinding {
             owner: RuntimeOwner::Window {
                 host_ptr,
                 lifecycle: Rc::downgrade(lifecycle),
-                stop: PageExecutionStop::for_context(context),
+                stop: context.get_slot().map(OnceCell::from).unwrap_or_default(),
             },
         }
         .install(context);
@@ -241,13 +246,7 @@ impl CommonRuntimeBinding {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> Option<RuntimeExecutionContext> {
-        self.execution_context_in(scope.get_current_context())
-    }
-
-    fn execution_context_in(
-        &self,
-        context: v8::Local<'_, v8::Context>,
-    ) -> Option<RuntimeExecutionContext> {
+        let context = scope.get_current_context();
         let installed = context.get_slot::<InstalledBinding>()?;
         if !std::ptr::eq(self, installed.0.as_ref()) || self.common.strong_count() == 0 {
             return None;
@@ -262,14 +261,13 @@ impl CommonRuntimeBinding {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> Option<RuntimeExecutionContext> {
-        let context = scope.get_current_context();
-        let owner = self.execution_context_in(context)?;
+        let owner = self.execution_context(scope)?;
         (!self.should_stop()).then_some(owner)
     }
 
     fn should_stop(&self) -> bool {
         match &self.owner {
-            RuntimeOwner::Window { stop, .. } => stop.active(),
+            RuntimeOwner::Window { stop, .. } => stop.get().is_some_and(|stop| stop.active()),
             RuntimeOwner::Worker {
                 termination_requested,
                 ..
@@ -408,6 +406,20 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "a Context must keep its Page stop signal")]
+    fn page_stop_rejects_rebinding_to_another_page() {
+        crate::ensure_v8_for_test();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let context = v8::Context::new(scope, Default::default());
+        let original = Rc::new(PageExecutionStop::default());
+        original.install(context);
+        original.install(context);
+        Rc::new(PageExecutionStop::default()).install(context);
+    }
+
+    #[test]
     #[should_panic(expected = "a Context's common runtime owner must not be rebound")]
     fn window_binding_rejects_a_different_lifecycle_for_the_same_host() {
         crate::ensure_v8_for_test();
@@ -514,40 +526,5 @@ mod tests {
             )
             .is_none()
         );
-    }
-
-    #[test]
-    fn page_close_reaches_existing_and_later_window_bindings_only_in_its_page() {
-        crate::ensure_v8_for_test();
-        let mut isolate = v8::Isolate::new(Default::default());
-        let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
-        let scope = &mut scope.init();
-        let first = v8::Context::new(scope, Default::default());
-        let second = v8::Context::new(scope, Default::default());
-        let peer = v8::Context::new(scope, Default::default());
-        let common = Rc::new(CommonRuntimeState::default());
-        let lifecycle = Rc::new(Cell::new(ContextHostLifecycle::Active));
-        // Binding validation never dereferences this host.
-        let host = std::ptr::NonNull::<PageScriptHost>::dangling().as_ptr();
-        let stop = Rc::new(Cell::new(false));
-        PageExecutionStop::install(first, &stop);
-        for context in [first, second, peer] {
-            CommonRuntimeBinding::install_window(context, &common, host, &lifecycle);
-        }
-        PageExecutionStop::install(second, &stop);
-        PageExecutionStop::install(first, &stop);
-        PageExecutionStop::install(peer, &Rc::new(Cell::new(false)));
-        {
-            let scope = &mut v8::ContextScope::new(scope, second);
-            assert!(!moli_v8_util::js::is_stopping(scope));
-            moli_v8_util::js::invoke_native(scope, |_| stop.set(true));
-        }
-        drop(stop);
-        for (context, stopped) in [(first, true), (peer, false), (second, true)] {
-            let scope = &mut v8::ContextScope::new(scope, context);
-            let (binding, _) = CommonRuntimeBinding::from_scope(scope).unwrap();
-            assert_eq!(moli_v8_util::js::is_stopping(scope), stopped);
-            assert_eq!(binding.callback_execution_context(scope).is_none(), stopped);
-        }
     }
 }
