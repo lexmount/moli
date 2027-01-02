@@ -23,6 +23,7 @@ use crate::{
         LayoutPassFeedback, ScreenLayoutEnvironment, build_screen_document_layout,
         measure_screen_document_layout, screen_targets_allow_layout_reuse,
     },
+    native_bridge::animation::css::note_new_layout,
     style_engine::StyloStyleEnvironment,
 };
 
@@ -216,6 +217,7 @@ impl PageScriptHost {
         {
             return Ok(());
         }
+        let _previous_boxes = self.keep_boxes_before_layout_pass();
         let mut feedback = LayoutPassFeedback::new(self, true);
         let (retained, _) = {
             let mut layout = self.document_layout_state.borrow_mut();
@@ -245,6 +247,8 @@ impl PageScriptHost {
             .latest_layout
             .main
             .store_measurement(input, context.viewport, measured, feedback);
+        drop(layout);
+        note_new_layout(self, document);
         self.dom_host().track_layout_changes(Some(document));
         state.has_complete_publication.set(false);
         Ok(())
@@ -454,6 +458,7 @@ impl PageScriptHost {
             visible: path.is_none().then(HashSet::new),
             ..ScreenUpdate::default()
         };
+        let _previous_boxes = self.keep_boxes_before_layout_pass();
         let mut feedback = LayoutPassFeedback::new(self, true);
         let mut retained_embedded_boxes = 0;
         let mut pending = SmallVec::<[ScreenDocument; 4]>::new();
@@ -895,6 +900,7 @@ impl PageScriptHost {
         }
         if changes_geometry {
             for document in published {
+                note_new_layout(self, document);
                 self.clamp_screen_scroll_positions(document);
             }
             // Removing a rootless or hidden Document can also remove existing

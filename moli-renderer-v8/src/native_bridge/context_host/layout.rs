@@ -7,8 +7,9 @@ use std::{
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 use moli_layout::{
     DocumentLayoutServices, FramePlacement, FrozenLayoutTree, GeometryProvider, LayoutAnswers,
-    LayoutError, LayoutFlushReason, LayoutPassRequest, LayoutPassResult, LayoutPoint, LayoutQuery,
-    LayoutQueryAnswer, LayoutQueryBatch, LayoutSize, LayoutTransform2D, LayoutViewport,
+    LayoutError, LayoutFlushReason, LayoutPassRequest, LayoutPassResult, LayoutPoint, LayoutPseudo,
+    LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutSize, LayoutTransform2D,
+    LayoutViewport,
 };
 use moli_page_types::LayoutPolicy;
 use moli_selector::QueryContainerSizes;
@@ -27,7 +28,10 @@ use crate::{
         PublishedDocumentLayout, SvgViewportSample, SvgViewportSampleKey,
         layout_viewport_for_surface,
     },
-    native_bridge::element::iframe_handle_viewport,
+    native_bridge::{
+        animation::css::{awaits_first_css_lifecycle_scan, note_new_layout},
+        element::iframe_handle_viewport,
+    },
     script_vm::web_fonts::DocumentWebFontCompletion,
     style_engine::{StyleViewport, StyloStyleEnvironment},
 };
@@ -166,6 +170,18 @@ impl Drop for ActiveLayoutPass<'_> {
     }
 }
 
+/// The elements and pseudo-elements with a box in the last layout of each document.
+pub(super) type LayoutBoxes = HashMap<DomHandle, HashSet<(DomHandle, Option<LayoutPseudo>)>>;
+
+/// Keeps the previous boxes readable while a pass replaces the last layout.
+pub(super) struct BoxesBeforeLayoutPass<'a>(&'a RefCell<Option<LayoutBoxes>>);
+
+impl Drop for BoxesBeforeLayoutPass<'_> {
+    fn drop(&mut self) {
+        self.0.take();
+    }
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LayoutSnapshotCacheObservability {
@@ -245,6 +261,57 @@ impl PageScriptHost {
                 .bump_target_context_epoch_for_document(self.document_handle()),
             LayoutInputChange::Projection => self.invalidate_layout_projection(),
         }
+    }
+
+    /// Whether the last layout had a box for an element or its pseudo-element.
+    /// `None` without a layout of its document. A pass that replaces the layout
+    /// has kept the boxes of the documents that need this answer.
+    pub(in crate::native_bridge) fn had_box_in_last_layout(
+        &self,
+        handle: DomHandle,
+        pseudo: Option<LayoutPseudo>,
+    ) -> Option<bool> {
+        let document = self.dom_host().owner_document_handle(handle)?;
+        if let Some(boxes) = &*self.boxes_before_layout_pass.borrow() {
+            return Some(boxes.get(&document)?.contains(&(handle, pseudo)));
+        }
+
+        let state = self.document_layout_state.try_borrow().ok()?;
+        let main_layout = &state.latest_layout.main;
+        if let Some(has_box) = main_layout.has_measured_box(document, handle, pseudo) {
+            return Some(has_box);
+        }
+
+        let tree = state.latest_layout(document)?;
+        Some(match pseudo {
+            Some(pseudo) => tree.has_pseudo_box_for_source(handle, pseudo),
+            None => tree.has_box_for_source(handle),
+        })
+    }
+
+    /// Only a document whose first animation scan is still to come asks for its
+    /// previous boxes, so an ordinary pass copies nothing.
+    pub(super) fn keep_boxes_before_layout_pass(&self) -> BoxesBeforeLayoutPass<'_> {
+        let mut boxes = LayoutBoxes::new();
+        {
+            let state = self.document_layout_state.borrow();
+            let layout = &state.latest_layout;
+            for (document, member) in layout.members() {
+                if awaits_first_css_lifecycle_scan(self, document) {
+                    boxes.insert(document, member.tree.box_sources().collect());
+                }
+            }
+
+            let document = self.document_handle();
+            if let Some(measured) = layout.main.unpublished_measurement(document)
+                && awaits_first_css_lifecycle_scan(self, document)
+            {
+                boxes.insert(document, measured.box_sources().collect());
+            }
+        }
+        self.boxes_before_layout_pass.replace(Some(boxes));
+
+        BoxesBeforeLayoutPass(&self.boxes_before_layout_pass)
     }
 
     pub(crate) fn invalidate_layout_projection(&self) {
@@ -567,6 +634,7 @@ impl PageScriptHost {
             return Ok(None);
         };
         let _active = ActiveLayoutPass::enter(&self.layout_pass_active)?;
+        let _previous_boxes = self.keep_boxes_before_layout_pass();
         let realtime_screen = inputs == LayoutInputRetention::Realtime;
         let mut feedback = LayoutPassFeedback::new(self, realtime_screen);
         let (retained, measured) = if realtime_screen {
@@ -677,6 +745,7 @@ impl PageScriptHost {
             state.discard_full_screen_paint();
             for (document, member) in state.latest_layout.members() {
                 self.accept_image_layout(document, &member.tree);
+                note_new_layout(self, document);
             }
         }
         self.finish_layout_geometry_publication(document, viewport, Some(metrics), true);

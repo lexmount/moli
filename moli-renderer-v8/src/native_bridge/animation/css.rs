@@ -5,11 +5,15 @@ use crate::{
         EffectSample,
     },
     document_runtime::{DomHandle, EventTargetHandle},
+    dom::native::DomHost,
+    dom_presentation::{flat_children, layout_element_classification},
     native_bridge::{
         PageScriptHost, WindowDocumentOwner,
         element::{ComputedStyleRead, StyleObservation},
     },
-    style_engine::{AncestorQueries, AnimationRestyleScope, StyloComputedStyleSnapshot},
+    style_engine::{
+        AncestorQueries, AnimationRestyleScope, AnimationStyleContext, StyloComputedStyleSnapshot,
+    },
 };
 use moli_animation::{AdvanceMode, AnimationPhase, FillMode};
 use std::{collections::HashSet, time::Instant};
@@ -47,6 +51,31 @@ pub(crate) fn document_may_have_css_lifecycle(
         .is_some_and(|state| !state.elements.is_empty())
         || runtime.document_has_css_lifecycle_style_sources(document)
         || document_has_inline_css_lifecycle(runtime, document)
+}
+
+/// Before the first scan of a document, an element without a baseline can still
+/// have a box in the last layout.
+pub(crate) fn awaits_first_css_lifecycle_scan(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+) -> bool {
+    service::animation_owner_for_node(runtime, document).is_some_and(|owner| {
+        !has_scanned_document(runtime, owner)
+            && document_may_have_css_lifecycle(runtime, document, owner)
+    })
+}
+
+pub(crate) fn note_new_layout(runtime: &PageScriptHost, document: DomHandle) {
+    if let Some(owner) = service::animation_owner_for_node(runtime, document) {
+        runtime.animation_service().note_new_layout(owner);
+    }
+}
+
+fn has_scanned_document(runtime: &PageScriptHost, owner: WindowDocumentOwner) -> bool {
+    runtime
+        .animation_service()
+        .css(owner)
+        .is_some_and(|css| css.has_scanned_document)
 }
 
 pub(crate) fn element_has_inline_css_lifecycle(
@@ -340,6 +369,9 @@ struct CssStyleChange<'a> {
     marker: Option<Arc<ComputedValues>>,
     previous: Option<StyloComputedStyleSnapshot>,
     previous_marker: Option<Arc<ComputedValues>>,
+    /// A style read after the last layout shows which boxes the element had,
+    /// even if it had none.
+    has_known_boxes: bool,
 }
 
 impl CssStyleChange<'_> {
@@ -386,8 +418,14 @@ fn prepare_css_change<'a>(
             if let (Some(before), Some(after)) =
                 (document.before_styles.get(&handle), style.style_snapshot())
                 && before.same_animation_styles(after)
-                && (!has_effect || style.css_lifecycle_is_rendered())
+                && (!(has_effect || document.has_starting_styles)
+                    || style.css_lifecycle_is_rendered())
             {
+                let notes_boxes = !document.has_scanned_document && style.tracks_persistent_world();
+                drop(document);
+                if notes_boxes {
+                    state.css_mut(owner).boxes_known_since_layout.insert(handle);
+                }
                 return None;
             }
         }
@@ -410,8 +448,16 @@ fn prepare_css_change<'a>(
     if !reconcile && !style.tracks_persistent_world() {
         return None;
     }
-    let (previous, previous_marker) = {
+    // A scan visits the descendants itself.
+    let notes_descendants =
+        current.is_none() && mode == AdvanceMode::Observe && style.tracks_persistent_world();
+    let (previous, previous_marker, has_known_boxes, is_newly_hidden) = {
         let mut document = state.css_mut(owner);
+        if current.is_some() {
+            document.note_rendered(runtime.dom_host(), handle);
+        }
+        let is_newly_hidden = notes_descendants && document.hidden_subtrees.insert(handle);
+        let has_known_boxes = !document.boxes_known_since_layout.insert(handle);
         let previous = match current {
             Some(snapshot) => document.before_styles.insert(handle, snapshot.clone()),
             None => document.before_styles.remove(&handle),
@@ -420,13 +466,17 @@ fn prepare_css_change<'a>(
             Some(marker) => document.before_markers.insert(handle, marker.clone()),
             None => document.before_markers.remove(&handle),
         };
-        (previous, previous_marker)
+        (previous, previous_marker, has_known_boxes, is_newly_hidden)
     };
+    if is_newly_hidden {
+        note_descendants_without_box(runtime, owner, handle);
+    }
     let change = CssStyleChange {
         current,
         marker,
         previous,
         previous_marker,
+        has_known_boxes,
     };
     if reconcile {
         return Some(change);
@@ -440,6 +490,41 @@ fn prepare_css_change<'a>(
         change.remember_before_change(runtime, owner, handle, samples);
     }
     None
+}
+
+/// The boxes below a hidden element are gone too, even if nothing reads their
+/// styles before they return. Only running and finished effects need a read.
+fn note_descendants_without_box(
+    runtime: &PageScriptHost,
+    owner: WindowDocumentOwner,
+    hidden: DomHandle,
+) {
+    let host = runtime.dom_host();
+    let mut with_effects = Vec::new();
+    {
+        let mut css = runtime.animation_service().css_mut(owner);
+        let mut pending = flat_children(host, hidden, hidden);
+        while let Some(handle) = pending.pop() {
+            pending.extend(flat_children(host, hidden, handle));
+            if host.element(handle).is_none() {
+                continue;
+            }
+
+            css.boxes_known_since_layout.insert(handle);
+            css.hidden_subtrees.insert(handle);
+            if css.elements.contains_key(&handle) {
+                with_effects.push(handle);
+            } else {
+                css.before_styles.remove(&handle);
+                css.before_markers.remove(&handle);
+            }
+        }
+    }
+
+    // Descendants first, so that a read finds nothing left to do below it.
+    for handle in with_effects.into_iter().rev() {
+        let _style = ComputedStyleRead::new(runtime, handle);
+    }
 }
 
 /// Reconcile both CSS animation families at the same style-change time.
@@ -472,6 +557,7 @@ fn reconcile_css_element(
                 .previous
                 .as_ref()
                 .and_then(|s| s.animation_values(pseudo, change.previous_marker.as_ref())),
+            has_known_boxes: change.has_known_boxes,
         };
         if target.current.is_none() && target.previous.is_none() {
             continue;
@@ -504,6 +590,7 @@ struct CssTarget<'a> {
     pseudo: AnimationPseudo,
     current: Option<&'a style::servo_arc::Arc<style::properties::ComputedValues>>,
     previous: Option<&'a style::servo_arc::Arc<style::properties::ComputedValues>>,
+    has_known_boxes: bool,
 }
 
 fn scan_element_animations(
@@ -626,6 +713,59 @@ fn scan_element_animations(
     updates
 }
 
+/// Before the first scan of a document, a layout does not update the baselines.
+/// A box can be on the screen without one, and a baseline can outlive its box.
+/// So the last layout decides, unless the style was read after it. A new
+/// pseudo-element has no box there, even if its element has one.
+fn had_box_in_last_layout(
+    runtime: &PageScriptHost,
+    owner: WindowDocumentOwner,
+    target: &CssTarget<'_>,
+) -> Option<bool> {
+    if target.has_known_boxes || has_scanned_document(runtime, owner) {
+        return None;
+    }
+
+    let handle = target.style.handle_for_animation();
+    let had_box = runtime.had_box_in_last_layout(handle, target.pseudo.layout_pseudo())?;
+
+    (had_box || !is_inside_replaced_element(runtime.dom_host(), handle, target.pseudo))
+        .then_some(had_box)
+}
+
+/// The layout can leave out what is inside of replaced elements: SVG content,
+/// `<foreignObject>` included, and the pseudo-elements of an `<input>`.
+fn is_inside_replaced_element(host: &DomHost, handle: DomHandle, pseudo: AnimationPseudo) -> bool {
+    let mut container = match pseudo {
+        AnimationPseudo::Element => host.flat_tree_parent(handle),
+        _ => Some(handle),
+    };
+    while let Some(node) = container {
+        if host
+            .element(node)
+            .is_some_and(|element| layout_element_classification(element).1.is_some())
+        {
+            return true;
+        }
+        container = host.flat_tree_parent(node);
+    }
+    false
+}
+
+/// An empty element with `display: contents` is never in a layout. Only its old
+/// style can show that it was not hidden.
+fn was_empty_contents(
+    runtime: &PageScriptHost,
+    target: &CssTarget<'_>,
+    before: &ComputedValues,
+) -> bool {
+    let handle = target.style.handle_for_animation();
+
+    target.pseudo == AnimationPseudo::Element
+        && before.clone_display().is_contents()
+        && flat_children(runtime.dom_host(), handle, handle).is_empty()
+}
+
 fn scan_element_transitions(
     runtime: &PageScriptHost,
     target: &CssTarget<'_>,
@@ -665,6 +805,14 @@ fn scan_element_transitions(
     if !has_transitions && !values.get_ui().specifies_transitions() {
         return AnimationUpdates::default();
     }
+    let has_starting_style = crate::style_engine::has_starting_style(values);
+    // Without a starting style, transitions do not depend on new boxes here.
+    let had_box = has_starting_style
+        .then(|| had_box_in_last_layout(runtime, owner, target))
+        .flatten();
+    let previous = target
+        .previous
+        .filter(|before| had_box != Some(false) || was_empty_contents(runtime, target, before));
     // Compare before/after animation-origin values at one instant. Transitions
     // sit above those effects and are sampled separately when interrupted.
     // Keep the canonical baselines for declaration invalidation, not as the
@@ -674,14 +822,34 @@ fn scan_element_transitions(
         handle,
         owner,
         now,
-        target.previous.is_some(),
+        previous.is_some(),
         style
             .style_snapshot()
             .filter(|_| pseudo != AnimationPseudo::Element),
     );
-    let before_style = target.previous.map(|before| {
-        style.project_animation_samples_from(before, before_samples, before_parent.context())
-    });
+    if has_starting_style {
+        runtime
+            .animation_service()
+            .css_mut(owner)
+            .has_starting_styles = true;
+    }
+    let before_style = match previous {
+        Some(before) => Some(style.project_animation_samples_from(
+            before,
+            before_samples,
+            before_parent.context(),
+        )),
+        // A new box has no such style. It starts from its `@starting-style`.
+        None if has_starting_style && had_box != Some(true) => {
+            let context = AnimationStyleContext {
+                is_starting_style: true,
+                ..after_parent.context()
+            };
+            Some(style.project_animation_samples_from(values, before_samples, context))
+                .filter(|start| !start.computed_values().clone_display().is_none())
+        }
+        None => None,
+    };
     let current_style =
         style.project_animation_samples_from(values, before_samples, after_parent.context());
     let current_values = current_style.computed_values();

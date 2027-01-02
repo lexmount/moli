@@ -300,6 +300,7 @@ impl AnimationProjection {
             parent: self.style.as_ref(),
             device: self.root_device.as_deref(),
             container_sizes: None,
+            is_starting_style: false,
         }
     }
 

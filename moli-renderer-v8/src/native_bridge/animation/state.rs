@@ -449,7 +449,10 @@ impl AnimationService {
                 if let Some(sources) = &mut css.inline_sources {
                     sources.remove(&handle);
                 }
-                if css.before_styles.contains_key(&handle) || css.elements.contains_key(&handle) {
+                if css.before_styles.contains_key(&handle)
+                    || css.boxes_known_since_layout.contains(&handle)
+                    || css.elements.contains_key(&handle)
+                {
                     css.detached.insert(handle);
                 }
             }
@@ -465,7 +468,15 @@ impl AnimationService {
             debug_assert!(document.css.elements.is_empty());
             // No lifecycle tick will run to discard the preceding change.
             document.css.before_change_styles.clear();
+            document.css.has_scanned_document = false;
             document.css.take_disconnected(keep);
+        }
+    }
+
+    /// A new layout knows the boxes better than earlier style reads.
+    pub(super) fn note_new_layout(&self, owner: WindowDocumentOwner) {
+        if let Some(document) = self.documents.borrow_mut().get_mut(&owner) {
+            document.css.forget_known_boxes();
         }
     }
 
@@ -493,6 +504,16 @@ pub(super) struct CssAnimationState {
     detached: HashSet<DomHandle>,
     style_change_time: StyleChangeTime,
     reconciling_style: bool,
+    // Every rendered element has a baseline from the first scan on.
+    pub(super) has_scanned_document: bool,
+    // Before that scan the last layout tells which boxes are not new. For these
+    // elements a later style read tells it, with or without a baseline.
+    pub(super) boxes_known_since_layout: HashSet<DomHandle>,
+    // Elements without a box since then, whose descendants are noted as well.
+    pub(super) hidden_subtrees: HashSet<DomHandle>,
+    // An element with transitions and a starting style was seen. An unchanged
+    // style matters then as well: a hidden ancestor makes the boxes new again.
+    pub(super) has_starting_styles: bool,
     pub(super) elements: HashMap<DomHandle, ElementAnimationState>,
     // Baselines also cover idle elements. Keep them separate so those elements
     // do not pay for empty animation/transition vectors.
@@ -638,6 +659,25 @@ impl CssAnimationState {
         self.reconciling_style
     }
 
+    /// The ancestors of a rendered element are rendered too, even if nothing
+    /// has read their styles since they were hidden.
+    pub(super) fn note_rendered(&mut self, host: &crate::dom::native::DomHost, handle: DomHandle) {
+        if self.hidden_subtrees.is_empty() {
+            return;
+        }
+
+        let mut rendered = Some(handle);
+        while let Some(handle) = rendered {
+            self.hidden_subtrees.remove(&handle);
+            rendered = host.flat_tree_parent(handle);
+        }
+    }
+
+    fn forget_known_boxes(&mut self) {
+        self.boxes_known_since_layout.clear();
+        self.hidden_subtrees.clear();
+    }
+
     pub(super) fn finish_reconciliation(
         &mut self,
         handles: impl IntoIterator<Item = DomHandle>,
@@ -645,6 +685,8 @@ impl CssAnimationState {
     ) -> Vec<(DomHandle, Animation)> {
         self.reconciling_style = false;
         if mode == AdvanceMode::Tick {
+            self.has_scanned_document = true;
+            self.forget_known_boxes();
             self.before_change_styles.clear();
         }
         handles
@@ -682,6 +724,8 @@ impl CssAnimationState {
             if !keep(handle) {
                 self.before_styles.remove(&handle);
                 self.before_markers.remove(&handle);
+                self.boxes_known_since_layout.remove(&handle);
+                self.hidden_subtrees.remove(&handle);
                 self.before_change_styles.remove(&handle);
                 if let Some(state) = self.elements.remove(&handle) {
                     removed.push((handle, state));

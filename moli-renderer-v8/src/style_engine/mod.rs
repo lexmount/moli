@@ -22,8 +22,9 @@ pub(crate) use ancestry::AncestorQueries;
 #[cfg(test)]
 pub(crate) use ancestry::take_ancestor_steps_for_test;
 pub(crate) use animation::{
-    AnimationStyleContext, TransitionDeclaration, sampled_root_font_basis_changed,
-    transition_declarations, transition_endpoint, transition_endpoints,
+    AnimationStyleContext, TransitionDeclaration, has_starting_style,
+    sampled_root_font_basis_changed, transition_declarations, transition_endpoint,
+    transition_endpoints,
 };
 pub(crate) use animation_restyles::AnimationRestyleScope;
 mod cache;

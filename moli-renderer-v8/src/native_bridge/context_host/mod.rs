@@ -952,6 +952,7 @@ pub(crate) struct PageScriptHost {
     media_queries: RefCell<media_queries::MediaQueryState>,
     realtime_layout_state: Option<Box<realtime_layout::RealtimeLayoutState>>,
     layout_pass_active: Cell<bool>,
+    boxes_before_layout_pass: RefCell<Option<layout::LayoutBoxes>>,
     completed_layout_pass_count: Cell<u64>,
     completed_layout_pass_time: Cell<std::time::Duration>,
     last_layout_pass_metrics: Cell<Option<moli_layout::LayoutPassMetrics>>,

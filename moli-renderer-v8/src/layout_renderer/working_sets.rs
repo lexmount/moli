@@ -5,8 +5,8 @@ use std::{
 };
 
 use moli_layout::{
-    DocumentLayoutServices, FrozenLayoutTree, LayoutQuery, LayoutQueryAnswer, LayoutSize,
-    LayoutTransform2D, LayoutViewport, MeasuredLayoutPass, RetainedLayoutWorld,
+    DocumentLayoutServices, FrozenLayoutTree, LayoutPseudo, LayoutQuery, LayoutQueryAnswer,
+    LayoutSize, LayoutTransform2D, LayoutViewport, MeasuredLayoutPass, RetainedLayoutWorld,
 };
 
 use super::{LayoutPassFeedback, ScreenLayoutFeedback};
@@ -178,6 +178,31 @@ impl DocumentLayout {
             .filter(|current| current.input.document == document)?
             .measured
             .answer_numeric_query(query)
+    }
+
+    /// Whether a measurement that is not published yet has a box. `None` if
+    /// the published layout is the newest one.
+    pub(crate) fn has_measured_box(
+        &self,
+        document: DomHandle,
+        source: DomHandle,
+        pseudo: Option<LayoutPseudo>,
+    ) -> Option<bool> {
+        let measured = self.unpublished_measurement(document)?;
+
+        Some(match pseudo {
+            Some(pseudo) => measured.has_pseudo_box(source, pseudo),
+            None => measured.has_box(source),
+        })
+    }
+
+    pub(crate) fn unpublished_measurement(
+        &self,
+        document: DomHandle,
+    ) -> Option<&MeasuredLayoutPass<DomHandle>> {
+        self.pending_measurement()
+            .filter(|current| current.input.document == document)
+            .map(|current| &current.measured)
     }
 
     pub(crate) fn take_measurement_for_publication(

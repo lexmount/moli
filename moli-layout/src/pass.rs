@@ -628,6 +628,37 @@ where
         self.prepared.world.source_mapping.contains_key(&source)
     }
 
+    /// Whether this layout has a box for the source. With `display: contents`,
+    /// that is any box of its content.
+    pub fn has_box(&self, source: N) -> bool {
+        !self.prepared.world.source_boxes(source).is_empty()
+    }
+
+    pub fn has_pseudo_box(&self, source: N, pseudo: crate::LayoutPseudo) -> bool {
+        self.prepared
+            .world
+            .boxes
+            .values()
+            .any(|layout_box| layout_box.pseudo == Some(pseudo) && layout_box.owner == Some(source))
+    }
+
+    /// Every element and pseudo-element that has a box in this layout, also if
+    /// it is a box of its content.
+    pub fn box_sources(&self) -> impl Iterator<Item = (N, Option<crate::LayoutPseudo>)> + '_ {
+        let world = &self.prepared.world;
+        let elements = world
+            .source_mapping
+            .keys()
+            .chain(world.display_contents_mapping.keys())
+            .map(|&source| (source, None));
+        let pseudo_elements = world
+            .boxes
+            .values()
+            .filter_map(|layout_box| Some((layout_box.owner?, Some(layout_box.pseudo?))));
+
+        elements.chain(pseudo_elements)
+    }
+
     /// Commit the constraints against the source whose damage was just handled.
     pub fn accept_layout(&mut self, source: &impl LayoutSource<NodeId = N>) {
         let world = &mut self.prepared.world;
