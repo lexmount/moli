@@ -2063,3 +2063,23 @@ fn fragment_prepend_moves_existing_children_in_argument_order() {
         .unwrap();
     assert_eq!(result, "C|one|B|A|true");
 }
+
+#[test]
+fn failed_parent_insertion_does_not_empty_the_document_fragment() {
+    let mut vm = new_parsed_test_vm("https://dom.test/", "<!doctype html><body>");
+    let result = vm.eval(
+        r#"
+(() => {
+  const doc = document.implementation.createDocument(null, null);
+  const frag = doc.createDocumentFragment();
+  const a = doc.createElement('a');
+  const b = doc.createElement('b');
+  frag.append(a, b);
+  let name;
+  try { doc.appendChild(frag); } catch (error) { name = error.name; }
+  return [name, frag.childNodes.length, a.nextSibling === b, doc.documentElement === null].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "HierarchyRequestError|2|true|true");
+}
