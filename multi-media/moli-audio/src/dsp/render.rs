@@ -190,7 +190,13 @@ pub fn render(
                 }
                 Processor::BufferSource(source) => {
                     if quantum_offset == 0 {
-                        source.begin_quantum(start, start + frames.quantum);
+                        // Mixing and output storage still cover the whole render.
+                        // Only active buffer channels need sample interpolation.
+                        let playing = source.begin_quantum(start, start + frames.quantum);
+                        let work = frames.quantum.saturating_mul(playing).saturating_mul(5);
+                        remaining_work = remaining_work
+                            .checked_sub(work)
+                            .ok_or(RenderError::Capacity)?;
                     }
                     source.render(start, block_length, buffer);
                 }
@@ -384,10 +390,7 @@ fn prepare(
         }
         let retained = match &node.processor {
             Processor::Analyser => processing_length.min(MAX_FFT_SIZE),
-            Processor::BufferSource(source) => {
-                work_per_frame = work_per_frame.saturating_add(5 * output);
-                source.sample_count()
-            }
+            Processor::BufferSource(source) => source.sample_count(),
             Processor::WaveShaper(shaper) => {
                 work_per_frame =
                     work_per_frame.saturating_add(shaper.work_per_channel().saturating_mul(output));
