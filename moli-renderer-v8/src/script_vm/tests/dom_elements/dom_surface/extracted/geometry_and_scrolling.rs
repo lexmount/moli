@@ -386,6 +386,238 @@ fn overlay_scrollbars_preserve_layout_and_route_thumb_and_track_events() {
     assert_eq!(result["events"], serde_json::json!([]));
 }
 #[cfg(feature = "devtools")]
+fn press_scroll_key(vm: &mut StandaloneScriptVmHarness, key: &str, modifiers: u8) {
+    let text = if key == " " { " " } else { "" };
+    vm.dispatch_key_event(
+        "keydown",
+        key,
+        key,
+        text,
+        modifiers,
+        false,
+        !text.is_empty(),
+    )
+    .expect("scroll key should dispatch");
+}
+#[cfg(feature = "devtools")]
+#[test]
+fn keys_scroll_the_page_by_lines_pages_and_to_its_ends() {
+    const ALT: u8 = 1;
+    const CONTROL: u8 = 2;
+    const META: u8 = 4;
+    const SHIFT: u8 = 8;
+
+    let mut vm = new_rendered_test_vm(
+        "https://keyboard-page-scroll.test/",
+        r#"<!doctype html><style>body { margin: 0; }</style>
+        <div style="width: 5000px; height: 5000px"></div>"#,
+    );
+    vm.eval(
+        "globalThis.page = Math.floor(innerHeight * 0.875); globalThis.end = 5000 - innerHeight; 0",
+    )
+    .unwrap();
+
+    for (key, modifiers, expected) in [
+        ("PageDown", 0, "[2000, 2000 + page]"),
+        ("PageUp", 0, "[2000, 2000 - page]"),
+        (" ", 0, "[2000, 2000 + page]"),
+        (" ", SHIFT, "[2000, 2000 - page]"),
+        ("ArrowDown", 0, "[2000, 2040]"),
+        ("ArrowUp", 0, "[2000, 1960]"),
+        ("ArrowLeft", 0, "[1960, 2000]"),
+        ("ArrowRight", 0, "[2040, 2000]"),
+        ("Home", 0, "[2000, 0]"),
+        ("End", 0, "[2000, end]"),
+        ("Home", CONTROL, "[2000, 0]"),
+        ("End", CONTROL, "[2000, end]"),
+        ("ArrowDown", ALT, "[2000, 2000 + page]"),
+        ("ArrowUp", ALT, "[2000, 2000 - page]"),
+        ("PageDown", SHIFT, "[2000, 2000]"),
+        ("PageDown", CONTROL, "[2000, 2000]"),
+        ("ArrowDown", META, "[2000, 2000]"),
+        (" ", CONTROL, "[2000, 2000]"),
+    ] {
+        vm.eval("scrollTo(2000, 2000)").unwrap();
+        press_scroll_key(&mut vm, key, modifiers);
+        let position = vm.eval("[scrollX, scrollY].join()").unwrap();
+        let expected = vm.eval(&format!("{expected}.join()")).unwrap();
+        assert_eq!(position, expected, "{key:?} with modifiers {modifiers}");
+    }
+
+    vm.eval("scrollTo(0, 0); onkeydown = () => scrollTo(0, 1000); 0")
+        .unwrap();
+    press_scroll_key(&mut vm, "PageDown", 0);
+    assert_eq!(vm.eval("scrollY === 1000 + page").unwrap(), "true");
+
+    vm.eval("scrollTo(0, 0); onkeydown = event => event.preventDefault(); 0")
+        .unwrap();
+    press_scroll_key(&mut vm, "PageDown", 0);
+    vm.eval("onkeydown = null; onkeypress = event => event.preventDefault(); 0")
+        .unwrap();
+    press_scroll_key(&mut vm, " ", 0);
+    assert_eq!(vm.eval("scrollY").unwrap(), "0");
+}
+#[cfg(feature = "devtools")]
+#[test]
+fn keys_scroll_the_focused_or_last_pressed_scroller_before_the_page() {
+    let mut vm = new_rendered_test_vm(
+        "https://keyboard-inner-scroll.test/",
+        r#"<!doctype html><style>body { margin: 0; }
+        #scroller { width: 200px; height: 300px; overflow: auto; }</style>
+        <div id="scroller" tabindex="0"><div style="width: 500px; height: 1000px"></div></div>
+        <button>outside</button><div style="height: 5000px"></div>"#,
+    );
+    vm.eval(
+        "globalThis.scroller = document.getElementById('scroller');
+        globalThis.outside = document.querySelector('button');
+        globalThis.page = Math.floor(innerHeight * 0.875);
+        globalThis.positions = () => [scroller.scrollLeft, scroller.scrollTop, scrollY].join(); 0",
+    )
+    .unwrap();
+
+    press_scroll_key(&mut vm, "ArrowDown", 0);
+    assert_eq!(vm.eval("positions()").unwrap(), "0,0,40", "no focus");
+
+    vm.eval("scrollTo(0, 0); scroller.focus()").unwrap();
+    press_scroll_key(&mut vm, "PageDown", 0);
+    press_scroll_key(&mut vm, "ArrowRight", 0);
+    assert_eq!(vm.eval("positions()").unwrap(), "40,262,0", "focus");
+
+    press_scroll_key(&mut vm, "End", 0);
+    assert_eq!(vm.eval("positions()").unwrap(), "40,700,0", "end");
+
+    vm.eval("scroller.style.overscrollBehavior = 'contain'")
+        .unwrap();
+    publish_layout_for_test(&mut vm);
+    press_scroll_key(&mut vm, "ArrowDown", 0);
+    assert_eq!(vm.eval("positions()").unwrap(), "40,700,0", "contained");
+
+    vm.eval("scroller.style.overscrollBehavior = ''").unwrap();
+    publish_layout_for_test(&mut vm);
+    press_scroll_key(&mut vm, "ArrowDown", 0);
+    assert_eq!(vm.eval("positions()").unwrap(), "40,700,40", "chained");
+
+    vm.eval("scrollTo(0, 0); scroller.scrollTo(0, 0); scroller.blur()")
+        .unwrap();
+    for (event, buttons) in [("mousedown", 1), ("mouseup", 0)] {
+        vm.dispatch_mouse_event_at_point(10.0, 10.0, event, 0, Some(buttons), 0.0, 0.0)
+            .unwrap();
+    }
+    vm.eval("scroller.blur()").unwrap();
+    press_scroll_key(&mut vm, "ArrowDown", 0);
+    assert_eq!(vm.eval("positions()").unwrap(), "0,40,0", "press");
+
+    vm.eval("outside.focus()").unwrap();
+    press_scroll_key(&mut vm, "ArrowDown", 0);
+    assert_eq!(vm.eval("positions()").unwrap(), "0,40,40", "focus outside");
+}
+#[cfg(feature = "devtools")]
+#[test]
+fn space_stays_in_its_frame_when_a_listener_moves_the_focus_to_the_page() {
+    let mut vm = new_storage_html_test_vm("https://keyboard-frame-scroll.test/");
+    vm.eval(
+        r#"
+        document.body.style.cssText = 'margin: 0; min-height: 5000px';
+        const outside = document.body.appendChild(document.createElement('a'));
+        outside.href = '#';
+        outside.textContent = 'outside';
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const inside = frame.contentDocument.body.appendChild(
+            frame.contentDocument.createElement('a'));
+        inside.href = '#';
+        inside.textContent = 'inside';
+        inside.addEventListener('keypress', () => outside.focus({ preventScroll: true }));
+        inside.focus();
+        "#,
+    )
+    .unwrap();
+    publish_layout_for_test(&mut vm);
+
+    press_scroll_key(&mut vm, " ", 0);
+    assert_eq!(
+        vm.eval("[document.activeElement === outside, scrollY].join()")
+            .unwrap(),
+        "true,0"
+    );
+
+    press_scroll_key(&mut vm, " ", 0);
+    assert_eq!(vm.eval("scrollY > 0").unwrap(), "true");
+}
+#[cfg(feature = "devtools")]
+#[test]
+fn focused_controls_keep_their_own_keys_from_scrolling() {
+    let mut vm = new_rendered_test_vm(
+        "https://keyboard-control-scroll.test/",
+        "<!doctype html><body></body>",
+    );
+    for (control, scrolling_keys) in [
+        (
+            "<a class=target href=#x>x</a>",
+            "Space ArrowDown ArrowRight PageDown End",
+        ),
+        (
+            "<input class=target readonly value=x>",
+            "Space ArrowDown ArrowRight PageDown End",
+        ),
+        (
+            "<button class=target>x</button>",
+            "ArrowDown ArrowRight PageDown End",
+        ),
+        (
+            "<input class=target type=checkbox>",
+            "ArrowDown ArrowRight PageDown End",
+        ),
+        (
+            "<input class=target type=radio name=lone>",
+            "ArrowDown ArrowRight PageDown End",
+        ),
+        (
+            "<details><summary class=target>x</summary></details>",
+            "ArrowDown ArrowRight PageDown End",
+        ),
+        (
+            "<input class=target type=radio name=group><input type=radio name=group>",
+            "PageDown End",
+        ),
+        ("<input class=target>", "PageDown"),
+        ("<input class=target type=number>", "PageDown"),
+        ("<textarea class=target></textarea>", "PageDown"),
+        ("<div class=target contenteditable></div>", "PageDown"),
+        ("<div class=target contenteditable>text</div>", ""),
+        ("<input class=target type=range>", "Space"),
+        ("<select class=target><option>x</select>", ""),
+        (
+            "<select class=target size=3><option>x</select>",
+            "ArrowRight",
+        ),
+    ] {
+        vm.eval(&format!(
+            "document.body.innerHTML = {control:?} + '<div style=\"width:5000px;height:5000px\"></div>'"
+        ))
+        .unwrap();
+        publish_layout_for_test(&mut vm);
+
+        let mut scrolled = Vec::new();
+        for (name, key) in [
+            ("Space", " "),
+            ("ArrowDown", "ArrowDown"),
+            ("ArrowRight", "ArrowRight"),
+            ("PageDown", "PageDown"),
+            ("End", "End"),
+        ] {
+            vm.eval(
+                "scrollTo(0, 0); document.querySelector('.target').focus({preventScroll: true})",
+            )
+            .unwrap();
+            press_scroll_key(&mut vm, key, 0);
+            if vm.eval("scrollX + scrollY > 0").unwrap() == "true" {
+                scrolled.push(name);
+            }
+        }
+        assert_eq!(scrolled.join(" "), scrolling_keys, "{control}");
+    }
+}
+#[cfg(feature = "devtools")]
 #[test]
 fn viewport_scrollbar_drag_works_with_an_inert_document_root() {
     let mut vm = new_rendered_test_vm(

@@ -55,9 +55,10 @@ pub(in crate::native_bridge) use rects::{
 pub(crate) use scroll::queue_scroll_observable_effects;
 #[cfg(feature = "devtools")]
 pub(crate) use scroll::{
-    WheelScrollTarget, apply_scroll_observable_effects,
-    perform_latched_wheel_scroll_default_action, perform_scrollbar_scroll_default_action,
-    perform_wheel_scroll_default_action, select_wheel_scroll_target,
+    KeyboardScroll, KeyboardScrollStep, WheelScrollTarget, apply_scroll_observable_effects,
+    perform_keyboard_scroll_default_action, perform_latched_wheel_scroll_default_action,
+    perform_scrollbar_scroll_default_action, perform_wheel_scroll_default_action,
+    select_wheel_scroll_target,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use scroll_into_view::scroll_node_into_view_at_center;

@@ -53,6 +53,83 @@ pub(crate) fn perform_wheel_scroll_default_action(
     Ok(target.is_some_and(|target| scroll_wheel_target(scope, runtime_ptr, target, delta)))
 }
 
+/// How far one key press scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyboardScrollStep {
+    Line,
+    Page,
+    Document,
+}
+
+/// The scroll of one key press.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KeyboardScroll {
+    pub(crate) step: KeyboardScrollStep,
+    pub(crate) is_horizontal: bool,
+    pub(crate) is_forward: bool,
+    /// Space is typed text, which a frame doesn't hand on to its parent.
+    pub(crate) is_space: bool,
+}
+
+/// Keys use the scroll chain of a wheel turned in their direction. The box
+/// that takes the key then determines the distance.
+pub(crate) fn perform_keyboard_scroll_default_action(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    start: DomHandle,
+    scroll: KeyboardScroll,
+) -> Result<bool, LayoutError> {
+    let runtime = unsafe { &*runtime_ptr };
+    let along_axis = |distance: f64| {
+        let delta = if scroll.is_forward {
+            distance
+        } else {
+            -distance
+        };
+        if scroll.is_horizontal {
+            (delta, 0.0)
+        } else {
+            (0.0, delta)
+        }
+    };
+    let Some(node) = select_wheel_scroll_input(runtime, start, along_axis(1.0))? else {
+        return Ok(false);
+    };
+
+    let dom = runtime.dom_host();
+    let leaves_frame = dom.owner_document_handle(node.source) != dom.owner_document_handle(start);
+    if scroll.is_space && leaves_frame {
+        return Ok(false);
+    }
+
+    let distance = keyboard_scroll_distance(node, scroll.step);
+    Ok(scroll_wheel_target(
+        scope,
+        runtime_ptr,
+        node,
+        along_axis(distance),
+    ))
+}
+
+/// The steps of Blink's `cc::ScrollUtils`. Pages and documents are vertical.
+fn keyboard_scroll_distance(node: LayoutScrollInput<DomHandle>, step: KeyboardScrollStep) -> f64 {
+    const PIXELS_PER_LINE: f64 = 40.0;
+    const VISIBLE_FRACTION_PER_PAGE: f64 = 0.875;
+
+    match step {
+        KeyboardScrollStep::Line => PIXELS_PER_LINE,
+        KeyboardScrollStep::Page => {
+            let visible_height = f64::from(node.scrollport_size.height).round();
+            (visible_height * VISIBLE_FRACTION_PER_PAGE)
+                .floor()
+                .max(1.0)
+        }
+        KeyboardScrollStep::Document => {
+            f64::from(node.maximum_offset.y) - f64::from(node.minimum_offset.y)
+        }
+    }
+}
+
 fn wheel_delta(x: f64, y: f64) -> (f64, f64) {
     let finite = |delta: f64| if delta.is_finite() { delta } else { 0.0 };
     (finite(x), finite(y))
