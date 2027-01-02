@@ -162,8 +162,7 @@ pub(super) fn priority_cell<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     signal: v8::Local<'s, v8::Object>,
 ) -> Option<Rc<Cell<TaskPriority>>> {
-    // The Web IDL argument converter preserves the caller's wrapper.
-    let signal = moli_webapi_declare::web_api_object_target(scope, signal)?;
+    // Conversion checked AbortSignal. Only a TaskSignal has a priority cell.
     priority_state(scope, signal).map(|state| Rc::clone(&state.value))
 }
 

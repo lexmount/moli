@@ -66,15 +66,9 @@ pub fn build<'s>(
         .expect("TouchList declaration should bind")
 }
 
+// Indexed handlers receive the native holder. Methods receive the already
+// validated instance, including when borrowed across realms.
 fn values<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Array>> {
-    let target = moli_webapi_declare::web_api_object_target(scope, object)?;
-    values_from_target(scope, target)
-}
-
-fn values_from_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Array>> {
@@ -87,7 +81,7 @@ fn length_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let values = values_from_target(scope, instance.target()).expect("native TouchList receiver");
+    let values = values(scope, instance.target()).expect("native TouchList receiver");
     rv.set_uint32(values.length());
 }
 
@@ -100,7 +94,7 @@ fn item<'s>(
     let Some(parsed) = webidl::parse_args::<ItemArgs>(scope, &args) else {
         return;
     };
-    let values = values_from_target(scope, instance.target()).expect("native TouchList receiver");
+    let values = values(scope, instance.target()).expect("native TouchList receiver");
     if parsed.index < values.length() {
         rv.set(
             values

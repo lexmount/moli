@@ -773,9 +773,11 @@ pub(in crate::native_bridge) fn set_attribute_node<'s>(
     element: v8::Local<'s, v8::Object>,
     attr: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let backing = moli_webapi_declare::web_api_object_target(scope, element)?;
-    let (runtime_ptr, _) = node_runtime_and_handle_from_object_or_detached(scope, backing).ok()?;
-    if detached_native_handle_for_runtime(scope, runtime_ptr, backing).is_none() {
+    if !crate::web_api_interfaces::Element::is_instance(scope, element) {
+        return None;
+    }
+    let (runtime_ptr, _) = node_runtime_and_handle_from_object_or_detached(scope, element).ok()?;
+    if detached_native_handle_for_runtime(scope, runtime_ptr, element).is_none() {
         return live_set_attribute_node(scope, element, attr.into());
     }
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
@@ -788,9 +790,11 @@ pub(in crate::native_bridge) fn remove_attribute_node<'s>(
     element: v8::Local<'s, v8::Object>,
     attr: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let backing = moli_webapi_declare::web_api_object_target(scope, element)?;
-    let (runtime_ptr, _) = node_runtime_and_handle_from_object_or_detached(scope, backing).ok()?;
-    if detached_native_handle_for_runtime(scope, runtime_ptr, backing).is_none() {
+    if !crate::web_api_interfaces::Element::is_instance(scope, element) {
+        return None;
+    }
+    let (runtime_ptr, _) = node_runtime_and_handle_from_object_or_detached(scope, element).ok()?;
+    if detached_native_handle_for_runtime(scope, runtime_ptr, element).is_none() {
         return live_remove_attribute_node(scope, element, attr.into());
     }
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {

@@ -163,7 +163,10 @@ fn host_attribute<'s>(
     object: v8::Local<'s, v8::Object>,
     name: &str,
 ) -> Option<Result<v8::Local<'s, v8::Value>, IndexedDbError>> {
-    let kind = moli_webapi_declare::web_api_object_type(scope, object)?.name();
+    let kind = crate::web_api_interfaces::Blob::DESCRIPTOR
+        .resolve_instance(scope, object)?
+        .ty()
+        .name();
     let value = match (kind, name) {
         ("Blob" | "File", "size") => crate::blob::blob_size_from_object(scope, object)
             .map(|size| v8::Number::new(scope, size as f64).into()),

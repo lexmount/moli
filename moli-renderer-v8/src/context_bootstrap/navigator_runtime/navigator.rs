@@ -1727,7 +1727,11 @@ fn navigator_runtime_data_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     navigator: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let navigator = moli_webapi_declare::web_api_object_target(scope, navigator)?;
+    if !web_api_interfaces::Navigator::is_instance(scope, navigator)
+        && !web_api_interfaces::WorkerNavigator::is_instance(scope, navigator)
+    {
+        return None;
+    }
     navigator_receiver_data(scope, navigator)
 }
 

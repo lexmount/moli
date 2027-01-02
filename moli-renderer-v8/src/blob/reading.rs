@@ -129,8 +129,10 @@ pub(crate) fn stream_blob<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     blob: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let target = moli_webapi_declare::web_api_object_target(scope, blob)?;
-    stream_blob_receiver(scope, target)
+    if !crate::web_api_interfaces::Blob::is_instance(scope, blob) {
+        return None;
+    }
+    stream_blob_receiver(scope, blob)
 }
 
 // The Blob method adapter has already checked this receiver. Other callers

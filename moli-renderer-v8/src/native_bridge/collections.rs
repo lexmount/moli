@@ -78,7 +78,16 @@ pub(in crate::native_bridge::collections) fn collection_kind_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<CollectionKind> {
-    collection_kind_from_interface(moli_webapi_declare::web_api_object_type(scope, object)?.name())
+    let instance = moli_webapi_declare::WebApiInstance::resolve_any(
+        scope,
+        object,
+        &[
+            web_api_interfaces::NodeList::DESCRIPTOR,
+            web_api_interfaces::HTMLCollection::DESCRIPTOR,
+            web_api_interfaces::HTMLAllCollection::DESCRIPTOR,
+        ],
+    )?;
+    collection_kind_from_interface(instance.ty().name())
 }
 
 fn collection_kind_from_interface(interface: &str) -> Option<CollectionKind> {
