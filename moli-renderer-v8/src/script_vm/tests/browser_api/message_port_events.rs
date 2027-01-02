@@ -283,3 +283,33 @@ worker.onerror=e=>{{globalThis.portResult=String(e.message);}};
         assert_queue_rows(&value["queue"]);
     }
 }
+
+#[test]
+fn message_port_listener_removal_takes_effect_within_the_same_dispatch() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const {port1, port2} = new MessageChannel();
+  const log = [];
+  const removed = () => log.push('removed');
+  port1.addEventListener('message', () => {
+    log.push('first');
+    port1.removeEventListener('message', removed);
+    port1.addEventListener('message', function(event) {
+      log.push('late', this === port1, event.currentTarget === port1);
+    });
+  }, {once: true});
+  port1.addEventListener('message', removed);
+  port1.dispatchEvent(new MessageEvent('message'));
+  port1.dispatchEvent(new MessageEvent('message'));
+  port1.close();
+  port2.close();
+  return log.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "first|late|true|true");
+}
