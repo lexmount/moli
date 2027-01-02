@@ -855,6 +855,52 @@ async fn media_invalid_base_url_fails_before_csp_check() {
 }
 
 #[tokio::test]
+async fn invalid_media_src_queues_error_immediately_after_loadstart() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://media-selection.test/",
+        &loader,
+    );
+    for (tag, src) in [("audio", ""), ("video", "http://[")] {
+        let initial = vm
+            .eval(&format!(
+                r#"
+            (() => {{
+                const media = document.createElement("{tag}");
+                const events = globalThis.mediaEvents = [];
+                for (const name of ["volumechange", "loadstart", "error"]) {{
+                    media.addEventListener(name, () => {{
+                        events.push(name + ":" + media.error?.code);
+                        if (name === "volumechange") media.volume = 1;
+                    }});
+                }}
+                // Supersede an earlier selection before its microtask runs.
+                media.src = "http://[";
+                media.src = "{src}";
+                media.volume = 0;
+                return media.error === null && events.length === 0;
+            }})()
+        "#
+            ))
+            .unwrap();
+        assert_eq!(initial, "true");
+        for _ in 0..4 {
+            run_next_page_media_element_event_for_test(&mut vm, &loader, "invalid src").await;
+        }
+        assert_eq!(
+            vm.eval("mediaEvents.join()").unwrap(),
+            "volumechange:4,loadstart:4,error:4,volumechange:4",
+            "{tag}"
+        );
+        assert!(
+            !vm.run_one_media_element_event_executor_turn(&loader)
+                .await
+                .unwrap()
+        );
+    }
+}
+
+#[tokio::test]
 async fn media_invalid_request_url_fails_before_load() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(

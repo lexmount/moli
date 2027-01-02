@@ -7,13 +7,13 @@ use super::super::{
     html_media_element_setter_receiver, property_dom_string_value, property_usv_string_value,
     resolve_url_like_attribute, set_reflected_attribute, should_block_dangling_markup_subresource,
 };
-use crate::document_runtime::DocumentSubresourceCspKind;
+use crate::document_runtime::{DocumentSubresourceCspKind, DomHandle};
 use crate::dom::native::{Element, Node};
 use crate::native_bridge::{
     MediaLoadSequenceId, PageScriptHost, PendingMediaCanPlayFollowup,
     PendingMediaLoadTerminalFollowup,
 };
-use crate::util::v8_string;
+use crate::util::{context_host_ptr_from_global_bridge, v8_string};
 use anyhow::Context;
 
 pub(in crate::native_bridge::element) fn media_disable_remote_playback_getter<'s>(
@@ -562,6 +562,19 @@ fn start_media_load(
     let _ = unsafe { &mut *runtime_ptr }.set_media_error_code(handle, None);
     let _ = unsafe { &mut *runtime_ptr }.set_media_ready_state(handle, 0);
     let _ = unsafe { &mut *runtime_ptr }.set_media_network_state(handle, 2);
+    if selected_source.is_none()
+        && unsafe { &*runtime_ptr }
+            .dom_host()
+            .dom()
+            .element(handle)
+            .is_some_and(|media| media.attribute("src").is_some())
+    {
+        let runtime = unsafe { &mut *runtime_ptr };
+        if queue_invalid_src_selection(scope, runtime, handle, pending.id()).is_none() {
+            let _ = runtime.cancel_pending_media_load_sequence_if_matches(handle, pending.id());
+        }
+        return;
+    }
     if !queue_media_load_event_phase(
         scope,
         runtime_ptr,
@@ -696,6 +709,60 @@ impl MediaLoadEventPhase {
             Self::CanPlayThrough | Self::Suspend | Self::Error => None,
         }
     }
+}
+
+// Resource selection resumes at stable state. Bind the microtask to the
+// media element's document and distinguish reloads of the same element.
+fn queue_invalid_src_selection(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &mut PageScriptHost,
+    handle: DomHandle,
+    sequence: MediaLoadSequenceId,
+) -> Option<()> {
+    let target = runtime.window_document_task_target_for_node(scope, handle)?;
+    let dispatch_scope = target.dispatch_scope();
+    let owner = runtime.current_window_execution_context_owner(dispatch_scope)?;
+    let (_, context) = runtime.window_execution_context(scope, owner, dispatch_scope)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let data = v8::BigInt::new_from_words(scope, false, &[handle.index() as u64, sequence.get()])?;
+    let callback = v8::Function::builder(finish_invalid_src_selection)
+        .data(data.into())
+        .build(scope)?;
+    scope.enqueue_microtask(callback);
+    Some(())
+}
+
+fn finish_invalid_src_selection<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Ok(data) = v8::Local::<v8::BigInt>::try_from(args.data()) else {
+        return;
+    };
+    let mut words = [0; 2];
+    let (_, words) = data.to_words_array(&mut words);
+    let &[element, id] = &*words else {
+        return;
+    };
+    let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope) else {
+        return;
+    };
+    let handle = DomHandle::new(element as usize);
+    let sequence = MediaLoadSequenceId::new(id);
+    if !queue_media_load_event_phase(
+        scope,
+        runtime_ptr,
+        handle,
+        sequence,
+        MediaLoadEventPhase::LoadStart,
+    ) {
+        let _ = unsafe { &mut *runtime_ptr }
+            .cancel_pending_media_load_sequence_if_matches(handle, sequence);
+        return;
+    }
+    let followup = unsafe { &mut *runtime_ptr }.reject_invalid_media_src(handle, sequence);
+    queue_media_load_terminal_followup_if_ready(scope, runtime_ptr, handle, sequence, followup);
 }
 
 fn queue_media_load_event_phase(
