@@ -535,3 +535,22 @@ fn throwing_foreign_listener_keeps_the_dispatch_snapshot_live() {
     ).unwrap();
     assert_eq!(result, "child|parent|true|true");
 }
+
+#[test]
+fn onclick_cancels_only_for_the_boolean_false_value() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const node = document.createElement('div');
+  return [0, '', null, new Boolean(false), false].map(value => {
+    node.onclick = () => value;
+    return node.dispatchEvent(new MouseEvent('click', {cancelable:true}));
+  }).join(',');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true,true,true,true,false");
+}
