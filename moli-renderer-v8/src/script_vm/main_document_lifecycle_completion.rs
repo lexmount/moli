@@ -151,6 +151,9 @@ impl ScriptVm {
                         ._context_host
                         .borrow_mut()
                         .finish_current_main_document_load_dispatch(owner);
+                    self._context_host
+                        .borrow()
+                        .finish_waiting_to_restore_scroll_position();
                     if completion.is_none() {
                         execution.fail(
                             "current main load dispatch did not settle exactly once".to_owned(),

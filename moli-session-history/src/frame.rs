@@ -29,7 +29,10 @@ impl FrameHistory {
         self.changes[..end].last()?.entry.as_ref()
     }
 
-    fn entries(&self, length: usize) -> impl Iterator<Item = (Range<usize>, &SessionHistoryEntry)> {
+    pub fn entries(
+        &self,
+        length: usize,
+    ) -> impl Iterator<Item = (Range<usize>, &SessionHistoryEntry)> {
         self.changes
             .iter()
             .enumerate()

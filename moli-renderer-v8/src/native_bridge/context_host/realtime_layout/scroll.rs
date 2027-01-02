@@ -1,6 +1,6 @@
 //! Realtime scroll positions are live inputs to screen layout. A successful
 //! publication can narrow their range without a script or input command.
-use super::{DomHandle, PageScriptHost};
+use super::{DomHandle, PageScriptHost, RealtimeLayoutState};
 use moli_layout::LayoutPoint;
 
 impl PageScriptHost {
@@ -31,18 +31,22 @@ impl PageScriptHost {
     }
 
     // CSSOM must observe a range change even when no other geometry getter
-    // ran first. Zero is always in range. Input dispatch and layout itself
-    // sample scroll_position directly, without forcing a layout here.
+    // ran first. Zero is always in range, but a layout can still scroll a
+    // reloaded Document back. Input dispatch and layout itself sample
+    // scroll_position directly, without forcing a layout here.
     pub(crate) fn observable_scroll_position(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         node: DomHandle,
     ) -> (f64, f64) {
         let position = self.scroll_position(node);
-        if position != (0., 0.)
+        let may_scroll_back = self.is_waiting_to_restore_scroll_position();
+        if (position != (0., 0.) || may_scroll_back)
             && self.layout_policy().is_realtime()
             && let Some(document) = self.layout_document_for_source(node)
-            && (document != self.document_handle() || !self.realtime_main_layout_is_current())
+            && (document != self.document_handle()
+                || may_scroll_back
+                || !self.realtime_main_layout_is_current())
         {
             if let Err(error) = self.ensure_observable_document_layout(document) {
                 crate::native_bridge::element::throw_scroll_layout_error(
@@ -64,17 +68,26 @@ impl PageScriptHost {
 
     pub(crate) fn set_scroll_position(&mut self, node: DomHandle, x: f64, y: f64) -> bool {
         if let Some(state) = &self.realtime_layout_state {
-            let node = self.scroll_position_key(node);
-            let mut offsets = state.scroll_positions.borrow_mut();
-            if (x, y) == (0., 0.) {
-                return offsets.remove(&node).is_some();
-            }
-            return offsets.insert(node, (x, y)) != Some((x, y));
+            return self.set_realtime_scroll_position(state, node, (x, y));
         }
         self.dom_host_mut()
             .node_mut(node)
             .and_then(|node| node.data_mut().as_element_mut())
             .is_some_and(|element| element.set_scroll_left(x) | element.set_scroll_top(y))
+    }
+
+    pub(super) fn set_realtime_scroll_position(
+        &self,
+        state: &RealtimeLayoutState,
+        node: DomHandle,
+        position: (f64, f64),
+    ) -> bool {
+        let node = self.scroll_position_key(node);
+        let mut offsets = state.scroll_positions.borrow_mut();
+        if position == (0., 0.) {
+            return offsets.remove(&node).is_some();
+        }
+        offsets.insert(node, position) != Some(position)
     }
 
     // Only accepted screen geometry may commit a clamp. The published tree

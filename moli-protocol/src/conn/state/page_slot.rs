@@ -2123,6 +2123,7 @@ mod pending_renderer_page_tests {
             document_referrer: None,
             timestamp: 1.0,
             session_history_position: None,
+            reloads_or_traverses_history: false,
             browsing_context_group: None,
         })
     }

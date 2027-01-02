@@ -4,6 +4,7 @@ use super::{
         DocumentInspectorBinding, RendererInspectorIsolateBackend,
         RendererInspectorIsolateBackendHandle,
     },
+    retained_history::RetainedHistory,
     runtime_bindings::{
         PromiseRejectDispatchSlot, failed_access_check_callback, promise_reject_callback,
         promise_trace_hook,
@@ -293,6 +294,7 @@ struct RendererPageScriptEnvironmentInner {
     window_identity: crate::runtime::RendererPageWindowIdentity,
     opener: RefCell<Option<v8::Global<v8::Object>>>,
     document_host: RefCell<Weak<RefCell<PageScriptHost>>>,
+    retained_history: RefCell<RetainedHistory>,
     closed: Cell<bool>,
 }
 
@@ -375,6 +377,7 @@ impl RendererPageScriptEnvironment {
                 window_identity,
                 opener: RefCell::new(None),
                 document_host: RefCell::new(Weak::new()),
+                retained_history: RefCell::default(),
                 closed: Cell::new(false),
             }),
         };
@@ -389,6 +392,10 @@ impl RendererPageScriptEnvironment {
         allocator: crate::runtime::RendererAuxiliaryPageAllocator,
     ) {
         assert!(self.inner.auxiliary_allocator.set(allocator).is_ok());
+    }
+
+    pub(super) fn retained_history(&self) -> &RefCell<RetainedHistory> {
+        &self.inner.retained_history
     }
 
     pub(super) fn bind_document_host(&self, host: &Rc<RefCell<PageScriptHost>>) {

@@ -309,6 +309,13 @@ impl TargetNavigationHistoryState {
         )
     }
 
+    pub(crate) fn is_pending_traversal(&self) -> bool {
+        matches!(
+            self.pending_update,
+            Some(PendingNavigationHistoryUpdate::TraverseToEntry(_))
+        )
+    }
+
     pub(crate) fn entry_url(&self, entry_id: i32) -> Option<String> {
         self.entries
             .iter()

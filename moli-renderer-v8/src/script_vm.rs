@@ -752,6 +752,7 @@ mod font_resources;
 mod layout;
 mod prepared_scripts;
 mod rendering_update;
+mod retained_history;
 mod runtime_bindings;
 mod runtime_evaluation;
 mod runtime_observability;
@@ -882,6 +883,7 @@ pub(crate) use inspector::{
     RendererDomDebuggerPauseScheduler, RendererDomDebuggerScheduledPause,
 };
 use isolated_worlds::*;
+pub(crate) use retained_history::{RetainedHistory, RetainedHistoryEntry};
 pub(crate) use runtime_bindings::PromiseRejectDispatchSlot;
 use runtime_bindings::*;
 pub(crate) use runtime_bindings::{

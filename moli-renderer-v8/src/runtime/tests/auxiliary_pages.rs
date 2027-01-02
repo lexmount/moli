@@ -474,6 +474,7 @@ async fn selected_navigation_referrer_precedes_parser_and_document_start_scripts
                         document_referrer: Some(referrer.to_owned()),
                         timestamp: 0.0,
                         session_history_position: None,
+                        reloads_or_traverses_history: false,
                         browsing_context_group: None,
                     }),
                     document_start_scripts: vec![crate::DocumentStartScript {
