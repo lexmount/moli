@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn pre_metadata_current_time_stays_independent_between_media_elements() {
+    let mut vm = new_parsed_test_vm("https://media.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const a = document.createElement('audio');
+  const b = document.createElement('audio');
+  a.currentTime = 4;
+  b.currentTime = 2.5;
+  a.currentTime = 8;
+  return [a.currentTime, b.currentTime, a.readyState, a.seeking, a.played.length].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "8|2.5|0|false|0");
+}
+
+#[test]
 fn empty_media_ranges_reject_out_of_bounds_endpoints() {
     let mut vm = new_parsed_test_vm("https://media.test/", "<!doctype html><body>");
     let result = vm
