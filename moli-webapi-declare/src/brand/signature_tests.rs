@@ -1346,7 +1346,7 @@ fn fieldless_families_resolve_the_most_derived_template_even_after_a_base_lookup
 #[test]
 fn numeric_payloads_never_alias_an_interface_id_or_accept_rebranding() {
     ensure_v8();
-    for signed in [false, true] {
+    for (signed, width) in [(false, 1), (true, 1), (false, 2), (true, 2)] {
         let mut isolate = v8::Isolate::new(Default::default());
         v8::scope!(let scope, &mut isolate);
         interfaces::CATALOG.install(scope, []).unwrap();
@@ -1362,7 +1362,7 @@ fn numeric_payloads_never_alias_an_interface_id_or_accept_rebranding() {
         child.inherit(parent);
         other.inherit(parent);
         register_web_api_constructor(scope, base, parent).unwrap();
-        let layout = crate::WebApiPayload::new(2);
+        let layout = crate::WebApiPayload::new(width);
         for (interface, template) in [(sample, child), (sibling, other)] {
             crate::register_web_api_constructor(
                 scope,
@@ -1389,10 +1389,16 @@ fn numeric_payloads_never_alias_an_interface_id_or_accept_rebranding() {
         let wrong = crate::WebApiObjectTemplate::new(v8::Global::new(scope, template), sibling);
         assert!(wrong.new_instance(scope).is_err());
         let shell = crate::web_api_object(scope);
-        assert_eq!(layout.offset(shell), None);
+        if width > 1 {
+            assert_eq!(layout.offset(shell), None);
+        }
+        sample.initialize(scope, shell).unwrap();
+        assert!(sample.is_instance(scope, shell));
+        assert!(!sibling.is_instance(scope, shell));
+        assert!(sibling.initialize(scope, shell).is_err());
         for descriptor in [base, sibling, sample] {
             let object = factory.new_instance(scope).unwrap();
-            assert_eq!(object.internal_field_count(), 2);
+            assert_eq!(object.internal_field_count(), width);
             assert_eq!(layout.offset(object), Some(0));
             let field = descriptor.static_identity().unwrap().1 as u32;
             let numeric = v8::Integer::new_from_unsigned(scope, field);

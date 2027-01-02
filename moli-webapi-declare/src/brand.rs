@@ -123,7 +123,7 @@ impl<'s> WebApiInstance<'s> {
         else {
             return false;
         };
-        if let Some(id) = registry.payload_id(scope, object) {
+        if let Some(id) = registry.payload_id(scope, object, Some(base)) {
             return types.implements_index(id, base);
         }
         if let Some(value) = read_identity_field(scope, object) {
@@ -296,10 +296,14 @@ fn type_id(value: v8::Local<'_, v8::Value>) -> Option<usize> {
 // Only guarded and concrete callbacks need an ID. An embedded coordinate
 // or other numeric datum can be a valid Uint32, even a sibling's ID.
 #[inline]
-fn signed_id<'s>(scope: &v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> Option<usize> {
-    if object.internal_field_count() > 1
+fn signed_id<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    expected: usize,
+) -> Option<usize> {
+    if object.internal_field_count() != 0
         && let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()
-        && let Some(id) = registry.borrow().payload_id(scope, object)
+        && let Some(id) = registry.borrow().payload_id(scope, object, Some(expected))
     {
         return Some(id);
     }
@@ -419,7 +423,7 @@ pub fn signed_receiver_ready<'s>(
     let Some((catalog, expected)) = interface.static_identity() else {
         return false;
     };
-    let Some(id) = signed_id(scope, target) else {
+    let Some(id) = signed_id(scope, target, expected) else {
         return signed_template_id(scope, target, expected).is_some();
     };
     if id == expected || catalog.implements(id, expected) {
@@ -466,7 +470,7 @@ pub fn signed_instance<'s>(
     #[cfg(test)]
     signature_tests::SIGNED.update(|n| n + 1);
     let (catalog, expected) = interface.static_identity()?;
-    let Some(id) = signed_id(scope, target) else {
+    let Some(id) = signed_id(scope, target, expected) else {
         return Some(WebApiInstance {
             target,
             id: signed_template_id(scope, target, expected)?,
@@ -624,6 +628,9 @@ enum Identity {
 
 #[derive(Default)]
 struct ConstructorTemplates {
+    // Set on the concrete interface and its ancestors. Avoid checking
+    // unrelated one-field templates on ordinary Node and guarded receivers.
+    single_payload: bool,
     sealed: Cell<bool>,
     published: bool,
     identity: Identity,
@@ -916,9 +923,10 @@ pub fn register_web_api_type_field(
 pub struct WebApiPayload(usize);
 
 impl WebApiPayload {
-    /// One-field layouts are reserved for type IDs and reflector handles.
+    /// A single field can hold an owner or an opaque record. Only use
+    /// that layout for templates with no generic one-field fallback.
     pub const fn new(fields: usize) -> Self {
-        assert!(fields >= 2 && fields < i32::MAX as usize);
+        assert!(fields >= 1 && fields < i32::MAX as usize);
         Self(fields)
     }
 
@@ -993,6 +1001,13 @@ impl WebApiPayload {
     }
 
     fn record(self, registry: &mut TypeRegistry, id: usize) {
+        if self.0 == 1 {
+            let mut current = Some(id);
+            while let Some(index) = current {
+                registry.constructors[index].single_payload = true;
+                current = registry.types.entry(index).and_then(|entry| entry.parent);
+            }
+        }
         if let Some((_, set)) = registry
             .payloads
             .iter_mut()
@@ -1057,8 +1072,8 @@ impl WebApiPayload {
         Ok(template)
     }
 
-    /// Start of the payload for an already authenticated receiver. A generic
-    /// shell stores its business data privately, outside the internal fields.
+    /// Start of the payload on an authenticated receiver with this installed
+    /// layout. Width alone never identifies a wrapper or a generic shell.
     #[inline]
     pub fn offset(self, object: v8::Local<'_, v8::Object>) -> Option<usize> {
         object
@@ -1520,9 +1535,12 @@ impl TypeRegistry {
         }
         match object.internal_field_count() {
             0 => self.factories.resolve(self, scope, object, base),
-            1 if !self.handles.ids.is_empty() => {
+            1 => {
                 handle_ready(slot?).then_some(())?;
-                self.handles.resolve(self, scope, object, base)
+                self.handles.resolve(self, scope, object, base).or_else(|| {
+                    self.payload_id(scope, object, base)
+                        .filter(|&id| base.is_none_or(|base| self.types.implements_index(id, base)))
+                })
             }
             _ => None,
         }
@@ -1536,9 +1554,18 @@ impl TypeRegistry {
         &self,
         scope: &v8::PinScope<'_, '_>,
         object: v8::Local<'_, v8::Object>,
+        expected: Option<usize>,
     ) -> Option<usize> {
         let width = object.internal_field_count();
-        if width < 2 {
+        if width == 0
+            || (width == 1
+                && expected.is_some_and(|id| {
+                    !self
+                        .constructors
+                        .get(id)
+                        .is_some_and(|owner| owner.single_payload)
+                }))
+        {
             return None;
         }
         let (_, templates) = self.payloads.iter().find(|(fields, _)| *fields == width)?;
@@ -1552,7 +1579,12 @@ impl TypeRegistry {
         object: v8::Local<'s, v8::Object>,
         slot: Option<v8::Local<'s, v8::Value>>,
     ) -> Option<usize> {
-        if let Some(id) = self.payload_id(scope, object) {
+        // Encoded handles are disjoint from Uint32. Resolve the handle
+        // hierarchy first, without scanning unrelated payload templates.
+        if slot.is_some_and(handle_ready) {
+            return None;
+        }
+        if let Some(id) = self.payload_id(scope, object, None) {
             return Some(id);
         }
         // The number alone never confers identity. Verify the native template
@@ -1675,7 +1707,9 @@ impl WebApiObjectTemplate {
                 let registry = registry(scope);
                 let id = registry.borrow_mut().types.interface_id(self.interface);
                 let registry = registry.borrow();
-                let initialization = if let Some(concrete) = registry.payload_id(scope, object) {
+                let initialization = if let Some(concrete) =
+                    registry.payload_id(scope, object, None)
+                {
                     if !registry.types.implements_index(concrete, id) {
                         return Err(missing_field(name));
                     }
@@ -1782,7 +1816,7 @@ fn commit_identity<'s>(
     id: usize,
     interface: &str,
 ) -> Result<(), BindError> {
-    if let Some(concrete) = registry.payload_id(scope, object) {
+    if let Some(concrete) = registry.payload_id(scope, object, None) {
         return registry
             .types
             .implements_index(concrete, id)

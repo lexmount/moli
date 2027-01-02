@@ -101,7 +101,7 @@ pub(super) fn offsets<'s>(
 ) -> Option<Range<u32>> {
     // A live Range has its own record fields. StaticRange and OpaqueRange
     // share the standard layout and must be distinguished by their state.
-    if range.internal_field_count() == super::RANGE_WRAPPER_INTERNAL_FIELD_COUNT {
+    if super::RANGE_FIELDS.offset(range).is_some() {
         return None;
     }
     let (owner, control, id) = record(scope, range)?;

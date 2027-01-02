@@ -20,11 +20,13 @@ pub(super) fn range_constructor_callback<'s>(
         );
         return;
     }
-    let Some(document) = current_document_object(scope) else {
-        rv.set(args.this().into());
+    if current_document_object(scope)
+        .and_then(|document| initialize_range_object(scope, args.this(), document))
+        .is_none()
+    {
+        throw_type_error(scope, "Failed to construct 'Range': No active document.");
         return;
-    };
-    initialize_range_object(scope, args.this(), document);
+    }
     rv.set(args.this().into());
 }
 

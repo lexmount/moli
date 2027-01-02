@@ -589,7 +589,14 @@ fn canonical_layouts_do_not_force_lazy_descendant_construction() {
         ("DOMRectReadOnly", 4),
         ("TextMetrics", 3),
         ("CSSOKLab", 4),
+        ("Range", 2),
+        ("StaticRange", 0),
+        ("AbstractRange", 0),
+        ("OpaqueRange", 0),
+        ("Selection", 1),
+        ("NamedNodeMap", 1),
         ("Storage", 2),
+        ("XMLHttpRequest", 2),
         ("TreeWalker", 2),
         ("NodeIterator", 2),
         ("NodeList", 3),
@@ -609,6 +616,7 @@ fn canonical_layouts_do_not_force_lazy_descendant_construction() {
     }
     for (parent, child, count) in [
         ("IDBCursor", "IDBCursorWithValue", 0),
+        ("XMLHttpRequestEventTarget", "XMLHttpRequestUpload", 0),
         ("IDBRequest", "IDBOpenDBRequest", 0),
         ("CSSRule", "CSSStyleRule", 0),
         ("WebGLObject", "WebGLBuffer", 0),

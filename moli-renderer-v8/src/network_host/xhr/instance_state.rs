@@ -1,7 +1,7 @@
 use super::*;
 use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiObject, WebApiPayload};
 
 pub(crate) const XHR_METHOD_SLOT: &str = "__lmMethod";
 pub(crate) const XHR_OPEN_GENERATION_SLOT: &str = "__lmXhrOpenGeneration";
@@ -24,8 +24,9 @@ pub(super) const XHR_PROGRESS_STATE_SLOT: &str = "__lmXhrProgressState";
 pub(crate) const XHR_WITH_CREDENTIALS_SLOT: &str = "__lmXhrWithCredentials";
 const XHR_EXECUTION_CONTEXT_BINDING_SLOT: &str = "__lmXhrExecutionContextBinding";
 
-const XHR_STATE_FIELD_INDEX: usize = 1;
-const XHR_UPLOAD_FIELD_INDEX: usize = 2;
+const XHR_FIELDS: WebApiPayload = WebApiPayload::new(2);
+const XHR_STATE_FIELD_INDEX: usize = 0;
+const XHR_UPLOAD_FIELD_INDEX: usize = 1;
 
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
@@ -108,8 +109,13 @@ pub(crate) fn configure_xml_http_request_instance_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
-    let instance = template.instance_template(scope);
-    let _ = instance.set_internal_field_count(3);
+    XHR_FIELDS
+        .install(
+            scope,
+            web_api_interfaces::XMLHttpRequest::DESCRIPTOR,
+            template,
+        )
+        .expect("XHR fields");
 }
 
 pub(crate) fn initialize_xml_http_request_instance(
@@ -122,13 +128,14 @@ pub(crate) fn initialize_xml_http_request_instance(
     let state = XmlHttpRequestStateDeclaration::default()
         .bind(scope)
         .expect("XMLHttpRequest state declaration should bind");
-    let _ = xhr.set_internal_field(XHR_STATE_FIELD_INDEX, state.into());
+    let offset = XHR_FIELDS.offset(xhr).expect("XHR fields");
+    assert!(xhr.set_internal_field(offset + XHR_STATE_FIELD_INDEX, state.into()));
 
     let upload = XmlHttpRequestUploadDeclaration::default()
         .bind(scope)
         .expect("XMLHttpRequestUpload declaration should bind");
     crate::context_bootstrap::initialize_simple_event_target(scope, upload);
-    let _ = xhr.set_internal_field(XHR_UPLOAD_FIELD_INDEX, upload.into());
+    assert!(xhr.set_internal_field(offset + XHR_UPLOAD_FIELD_INDEX, upload.into()));
 
     if let Some(execution_context) = execution_context {
         let snapshot = XhrExecutionContextSnapshot::from_binding(execution_context)
@@ -364,7 +371,7 @@ pub(crate) fn xhr_upload_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     xhr: v8::Local<'_, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    xhr.get_internal_field(scope, XHR_UPLOAD_FIELD_INDEX)
+    xhr.get_internal_field(scope, XHR_FIELDS.offset(xhr)? + XHR_UPLOAD_FIELD_INDEX)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
@@ -372,6 +379,6 @@ fn xhr_state_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     xhr: v8::Local<'_, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    xhr.get_internal_field(scope, XHR_STATE_FIELD_INDEX)
+    xhr.get_internal_field(scope, XHR_FIELDS.offset(xhr)? + XHR_STATE_FIELD_INDEX)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }

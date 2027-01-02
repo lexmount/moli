@@ -528,6 +528,111 @@ fn typed_values_keep_channel_and_numeric_identity_across_realms() {
 }
 
 #[test]
+fn owner_and_selection_fields_follow_the_original_realm() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+        const {child, check, assert} = receiverChecks;
+        for (const realm of [window, child]) {
+          const other = realm === window ? child : window;
+          const el = other.document.createElement('span');
+          const attrs = el.attributes;
+          const selection = other.getSelection();
+          const map = realm.NamedNodeMap.prototype;
+          const proto = realm.Selection.prototype;
+          const count = Object.getOwnPropertyDescriptor(proto, 'rangeCount').get;
+          const length = Object.getOwnPropertyDescriptor(map, 'length').get;
+          check(realm, attrs, length);
+          check(realm, selection, count);
+          check(realm, attrs, map.getNamedItem);
+          check(realm, selection, proto.removeAllRanges);
+          el.setAttribute('id', 'before');
+          realm.document.adoptNode(el);
+          el.setAttribute('id', 'after');
+          assert(attrs === el.attributes && length.call(attrs) === 1, 'attribute owner');
+          assert(map.getNamedItem.call(attrs, 'id').value === 'after', 'stale attribute');
+          proto.removeAllRanges.call(selection);
+          proto.selectAllChildren.call(selection, other.document.body);
+          assert(count.call(selection) === 1, 'selection count');
+          proto.removeAllRanges.call(selection);
+          assert(count.call(selection) === 0 && length.call(attrs) === 1, 'selection clear');
+          try { length.call(selection); throw Error('selection accepted as map'); }
+          catch (e) { assert(e instanceof realm.TypeError, 'wrong map receiver error'); }
+        }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn abstract_range_receivers_keep_live_and_static_state_separate() {
+    let mut vm = receiver_test_vm();
+    vm.eval(r#"(() => {
+        const {child, check, assert} = receiverChecks;
+        for (const realm of [window, child]) {
+          const other = realm === window ? child : window;
+          const live = Reflect.construct(other.Range, [], other.DOMRect);
+          const proto = realm.Range.prototype;
+          const get = key => Object.getOwnPropertyDescriptor(realm.AbstractRange.prototype, key).get;
+          const start = get('startContainer'), end = get('endOffset');
+          check(realm, live, start);
+          check(realm, live, proto.selectNodeContents);
+          assert(start.call(live) === other.document, 'initial range');
+          const text = other.document.createTextNode('abc');
+          proto.selectNodeContents.call(live, text);
+          const snapshot = new other.StaticRange({
+            get startContainer() { assert(end.call(live) === 3, 'reentrant endpoint'); return text; },
+            startOffset: 0, endContainer: text, endOffset: 3,
+          });
+          check(realm, snapshot, end);
+          Object.setPrototypeOf(snapshot, proto);
+          Object.setPrototypeOf(live, null);
+          try { proto.selectNodeContents.call(snapshot, text); throw Error('static range accepted'); }
+          catch (e) { assert(e instanceof realm.TypeError, 'wrong range receiver error'); }
+          text.deleteData(1, 2);
+          assert(end.call(live) === 1 && end.call(snapshot) === 3, 'range records overlap');
+          assert(start.call(snapshot) === text && start.call(live) === text, 'range endpoints');
+          assert(realm.Range.START_TO_END === 1 && proto.END_TO_START === 3, 'range constants');
+        }
+    })()"#).unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn xhr_state_and_upload_keep_separate_identities_across_realms() {
+    let mut vm = receiver_test_vm();
+    vm.eval(r#"(() => {
+        const {child, check, assert} = receiverChecks;
+        for (const realm of [window, child]) {
+          const other = realm === window ? child : window;
+          const xhr = Reflect.construct(other.XMLHttpRequest, [], other.DOMRect);
+          const proto = realm.XMLHttpRequest.prototype;
+          const state = Object.getOwnPropertyDescriptor(proto, 'readyState').get;
+          const upload = Object.getOwnPropertyDescriptor(proto, 'upload').get;
+          const progress = Object.getOwnPropertyDescriptor(realm.XMLHttpRequestEventTarget.prototype, 'onprogress');
+          const target = upload.call(xhr);
+          assert(target instanceof other.XMLHttpRequestUpload, 'wrong upload realm');
+          check(realm, xhr, state);
+          check(realm, xhr, upload);
+          check(realm, target, progress.set);
+          Object.setPrototypeOf(xhr, null);
+          Object.setPrototypeOf(target, proto);
+          const listener = () => {};
+          progress.set.call(target, listener);
+          assert(progress.get.call(xhr) === null && progress.get.call(target) === listener, 'shared event state');
+          try { state.call(target); throw Error('upload accepted as XHR'); }
+          catch (e) { assert(e instanceof realm.TypeError, 'wrong XHR receiver error'); }
+          assert(state.call(xhr) === 0, 'initial readyState');
+          proto.open.call(xhr, 'GET', 'https://example.org/demo');
+          assert(state.call(xhr) === 1 && upload.call(xhr) === target, 'overlapping XHR fields');
+          proto.abort.call(xhr);
+        }
+    })()"#).unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn collection_payloads_do_not_confuse_live_and_snapshot_ids() {
     let mut vm = receiver_test_vm();
     vm.eval(r#"(() => {
