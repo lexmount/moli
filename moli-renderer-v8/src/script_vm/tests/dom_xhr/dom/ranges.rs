@@ -708,3 +708,28 @@ fn range_clone_contents_rebuilds_both_partial_ancestors() {
         .unwrap();
     assert_eq!(result, "<b>b</b><i>cd</i><u>e</u>|bcde|abcdef");
 }
+
+#[test]
+fn range_extract_moves_whole_siblings_and_retains_partial_edges() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom.test/",
+        "<!doctype html><body><p><span>xa</span><em>b</em><b>cy</b></p>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector('p');
+  const [a, b, c] = host.children;
+  const range = document.createRange();
+  range.setStart(a.firstChild, 1);
+  range.setEnd(c.firstChild, 1);
+  const frag = range.extractContents();
+  return [frag.children[1] === b, frag.textContent, host.textContent,
+          range.collapsed && range.startContainer === host, range.startOffset].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|abc|xy|true|1");
+}
