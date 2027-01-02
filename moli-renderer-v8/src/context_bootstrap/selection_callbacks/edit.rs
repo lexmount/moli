@@ -136,6 +136,7 @@ pub(in crate::context_bootstrap) fn selection_modify_callback<'s>(
                 focus_offset,
                 &parsed.direction,
                 &parsed.granularity,
+                false,
             ) else {
                 return;
             };
@@ -158,6 +159,7 @@ pub(in crate::context_bootstrap) fn selection_modify_callback<'s>(
                 focus_offset,
                 &parsed.direction,
                 &parsed.granularity,
+                true,
             ) else {
                 return;
             };
