@@ -554,3 +554,24 @@ fn onclick_cancels_only_for_the_boolean_false_value() {
         .unwrap();
     assert_eq!(result, "true,true,true,true,false");
 }
+
+#[test]
+fn popstate_visual_transition_is_snapshotted_during_construction() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const state = {step:1};
+  const init = {state, hasUAVisualTransition:true};
+  const event = new PopStateEvent('popstate', init);
+  init.hasUAVisualTransition = false;
+  init.state = null;
+  return [event.state === state, event.hasUAVisualTransition,
+          new PopStateEvent('popstate').hasUAVisualTransition].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|false");
+}
