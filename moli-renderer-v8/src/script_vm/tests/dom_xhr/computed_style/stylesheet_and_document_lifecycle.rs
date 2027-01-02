@@ -396,6 +396,36 @@ fn marker_content_distinguishes_automatic_and_suppressed_numbering() {
 }
 
 #[test]
+fn slotted_rule_priority_survives_deep_reassignment() {
+    let mut vm = new_parsed_test_vm(
+        "https://slotted-cascade.test/",
+        r#"<!doctype html><style>
+          .item { --normal: outer; --strong: outer !important; }
+        </style><div id="host"><span class="item"></span></div>"#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  let host = document.getElementById('host');
+  const item = host.firstElementChild;
+  const style = getComputedStyle(item);
+  const read = () => ['--normal', '--strong'].map(name => style.getPropertyValue(name).trim()).join('/');
+  for (let depth = 1; depth <= 16; ++depth) {
+    const root = host.attachShadow({mode: 'open'});
+    if (depth === 1) {
+      root.innerHTML = '<style>::slotted(.item) { --normal: slot; --strong: slot !important; }</style>';
+    }
+    host = root.appendChild(document.createElement('div'));
+    host.appendChild(document.createElement('slot'));
+    const value = read();
+    if (value !== 'outer/slot') return depth + ': ' + value;
+  }
+  return 'ok';
+})()
+"#).expect("nested slots should preserve the first slot's cascade level");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn computed_style_inherits_through_slotted_details_content() {
     let mut vm = new_parsed_test_vm(
         "https://details-inheritance.test/",
