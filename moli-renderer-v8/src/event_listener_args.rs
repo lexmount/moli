@@ -109,6 +109,7 @@ pub(crate) struct RemoveEventListenerArgs<'s> {
     pub(crate) options: webidl::EventListenerOptions,
 }
 
+#[derive(Default)]
 pub(crate) struct AddEventListenerOptions<'s> {
     pub(crate) options: webidl::EventListenerOptions,
     pub(crate) signal: Option<ResolvedAbortSignal<'s>>,
@@ -119,6 +120,9 @@ fn add_event_listener_options<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
     index: i32,
 ) -> Result<AddEventListenerOptions<'s>, webidl::WebIdlError> {
+    if args.length() <= index {
+        return Ok(AddEventListenerOptions::default());
+    }
     // Inherited members come first, followed by this dictionary's members in
     // lexical order. Finish conversion even when the callback is null.
     let value = args.get(index);

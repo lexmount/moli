@@ -24,7 +24,9 @@ impl<'s> SimpleEventListenerRegistry<'s> {
         owner: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
         // Read only the owner's own state; prototypes cannot supply a registry.
-        Listeners::get_object(scope, owner).map(|registry| Self(registry, owner))
+        let key = Listeners::key(scope)?;
+        let registry = v8::Local::<v8::Object>::try_from(owner.get_private(scope, key)?).ok()?;
+        Some(Self(registry, owner))
     }
 
     pub(crate) fn has_listeners_for(
