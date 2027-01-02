@@ -2083,3 +2083,28 @@ fn failed_parent_insertion_does_not_empty_the_document_fragment() {
     ).unwrap();
     assert_eq!(result, "HierarchyRequestError|2|true|true");
 }
+
+#[test]
+fn replace_children_batches_the_removed_subtree_in_document_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom.test/",
+        "<!doctype html><body><div><i></i><b></b><u></u></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.querySelector('div');
+  const observer = new MutationObserver(() => {});
+  observer.observe(parent, {childList:true});
+  parent.replaceChildren('new');
+  const records = observer.takeRecords();
+  const record = records[0];
+  return [records.length, Array.from(record.removedNodes, n => n.nodeName).join(','),
+          record.addedNodes[0].data, record.target === parent].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "1|I,B,U|new|true");
+}
