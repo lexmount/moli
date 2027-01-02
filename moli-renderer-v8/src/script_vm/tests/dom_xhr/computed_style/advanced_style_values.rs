@@ -1115,6 +1115,47 @@ fn computed_style_serializes_animation_timing_function_css_easing_math() {
 }
 
 #[test]
+fn random_item_resolves_only_the_selected_option_and_tracks_its_key() {
+    let mut vm = new_parsed_test_vm(
+        "https://random-item.test/",
+        r#"<!doctype html><div id="probe"></div>"#,
+    );
+    let actual = vm
+        .eval(
+            r#"
+(() => {
+  const probe = document.getElementById('probe');
+  probe.style.cssText = `
+    --key: fixed 0;
+    --selected: random-item(var(--key), red, var(--other));
+    --other: var(--selected);
+    color: var(--selected, blue);
+    --a: random-item(--shared, a, b, c);
+    --b: random-item(--shared, a, b, c);
+  `;
+  const computed = getComputedStyle(probe);
+  const read = name => computed.getPropertyValue(name).trim();
+  const first = read('--a');
+  const results = [computed.color, read('--other'), ['a', 'b', 'c'].includes(first),
+                   first === read('--b')];
+  probe.style.setProperty('--key', 'fixed 1');
+  results.push(computed.color);
+  probe.style.setProperty('--other', 'lime');
+  results.push(computed.color, first === read('--a'));
+  probe.style.color = 'random-item(fixed 0, blue, var(--missing))';
+  results.push(probe.style.color, computed.color, CSS.supports('color', 'random-item(, red)'));
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("random-item() should only follow dependencies of its selected item");
+    assert_eq!(
+        actual,
+        "rgb(255, 0, 0)|red|true|true|rgb(0, 0, 255)|rgb(0, 255, 0)|true|random-item(fixed 0, blue, var(--missing))|rgb(0, 0, 255)|false"
+    );
+}
+
+#[test]
 fn random_percentage_bounds_are_resolved_against_the_current_container() {
     let mut vm = new_parsed_test_vm(
         "https://random-percentage.test/",
