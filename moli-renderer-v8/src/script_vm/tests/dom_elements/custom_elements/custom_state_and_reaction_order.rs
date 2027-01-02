@@ -2157,3 +2157,34 @@ fn element_internals_aria_references_revalidate_roots_and_preserve_failed_writes
 
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn a_form_updates_validity_when_an_invalid_custom_field_upgrades() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms.test/",
+        "<!doctype html><body><form><x-field></x-field></form>",
+    );
+    let result = vm.eval(
+        r#"
+(() => {
+  const form = document.querySelector('form');
+  const field = form.firstElementChild;
+  const log = [form.matches(':valid')];
+  let state;
+  customElements.define('x-field', class extends HTMLElement {
+    static formAssociated = true;
+    constructor() {
+      super();
+      state = this.attachInternals();
+      state.setValidity({customError: true}, 'missing');
+    }
+  });
+  log.push(state.form === form, field.matches(':invalid'), form.matches(':invalid'), form.checkValidity());
+  state.setValidity({});
+  log.push(field.matches(':valid'), form.matches(':valid'));
+  return log.join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "true|true|true|true|false|true|true");
+}
