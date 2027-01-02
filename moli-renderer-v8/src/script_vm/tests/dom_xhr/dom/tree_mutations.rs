@@ -1994,3 +1994,25 @@ fn window_named_collection_remains_live_across_name_and_id_changes() {
         .unwrap();
     assert_eq!(result, "true|2|true|1|true|false");
 }
+
+#[test]
+fn adjacent_html_uses_the_table_row_parent_for_sibling_cells() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom.test/",
+        "<!doctype html><body><table><tr><th>middle</th></tr></table>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const row = document.querySelector('tr');
+  const middle = row.firstElementChild;
+  middle.insertAdjacentHTML('beforebegin', '<td>left');
+  middle.insertAdjacentHTML('afterend', '<td>right');
+  return Array.from(row.cells, c => c.nodeName + ':' + c.textContent).join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "TD:left|TH:middle|TD:right");
+}
