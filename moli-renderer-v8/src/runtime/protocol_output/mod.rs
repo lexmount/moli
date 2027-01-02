@@ -99,6 +99,15 @@ impl RendererOutputPublication {
         &self.records
     }
 
+    pub(crate) fn reports_page_crash(&self) -> bool {
+        self.records.iter().any(|record| {
+            matches!(
+                record.item(),
+                RendererOutputItem::OwnerAction(RendererOwnerAction::PageCrashed)
+            )
+        })
+    }
+
     pub fn into_records(self) -> Vec<RendererOutputRecord> {
         self.records
     }

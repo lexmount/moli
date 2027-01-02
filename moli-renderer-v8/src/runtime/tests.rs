@@ -30,6 +30,7 @@ mod auxiliary_pages;
 mod devtools;
 #[cfg(feature = "devtools")]
 use devtools::*;
+mod heap_limit;
 mod javascript_idle_admission;
 mod open_streaming;
 mod redirect_chain;

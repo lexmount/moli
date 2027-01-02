@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
+use crate::v8_heap_limit::V8HeapLimit;
+
 // Scripts, window timers and lifecycle dispatch share this wall-clock budget.
 // Runaway-script tests select a short timeout with override_timeout_for_test.
 const EXECUTION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -377,7 +379,7 @@ impl V8ExecutionWatchdog {
             .unwrap_or_else(|| {
                 moli_v8_util::js::install_isolate_termination_check(
                     scope,
-                    Self::callback_dispatch_has_timed_out,
+                    Self::must_stop_execution,
                 );
                 let slot = CallbackDispatchWatchdogs::default();
                 scope.set_slot(slot.clone());
@@ -410,6 +412,16 @@ impl V8ExecutionWatchdog {
         {
             budget.cleanup.push(Box::new(finish));
         }
+    }
+
+    /// A page or worker with a full heap has no time left either: each further
+    /// callback could fill the headroom that is there for unwinding.
+    pub(crate) fn must_stop_execution(scope: &v8::PinScope<'_, '_>) -> bool {
+        let is_heap_exhausted = scope
+            .get_slot::<Rc<V8HeapLimit>>()
+            .is_some_and(|limit| limit.is_exhausted());
+
+        is_heap_exhausted || Self::callback_dispatch_has_timed_out(scope)
     }
 
     fn callback_dispatch_has_timed_out(scope: &v8::PinScope<'_, '_>) -> bool {

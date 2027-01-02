@@ -130,10 +130,10 @@ pub fn install_termination_check_with_context(
 /// switch contexts, including to a context with no renderer binding.
 /// As with [`install_termination_check`], the check must only read state.
 pub fn install_isolate_termination_check(
-    scope: &mut PinScope<'_, '_>,
+    isolate: &mut v8::Isolate,
     check: fn(&PinScope<'_, '_>) -> bool,
 ) {
-    entry_state(scope).check.set(Some(check));
+    entry_state(isolate).check.set(Some(check));
 }
 
 /// V8 can also terminate without a page close or an expired deadline.

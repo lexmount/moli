@@ -1,5 +1,33 @@
 use super::*;
 
+pub(super) enum SyncFollowUp {
+    Refire { scope_url: Url, tag: String },
+    Retry { scope_url: Url, tag: String },
+}
+
+pub(super) fn fail_sync_dispatch_locked(
+    state: &mut ServiceWorkerRuntimeState,
+    sync_key: &(ServiceWorkerRegistrationId, String),
+    event_id: ServiceWorkerEventId,
+) -> Option<SyncFollowUp> {
+    let record = state.sync_registrations.get_mut(sync_key)?;
+    let has_refire = record.finish_active_dispatch(event_id)?;
+    if !has_refire && record.failed_attempts != 0 {
+        state.sync_registrations.remove(sync_key);
+        return None;
+    }
+
+    record.failed_attempts = u8::from(!has_refire);
+    let scope_url = state.registrations.get(&sync_key.0)?.scope_url.clone();
+    let tag = sync_key.1.clone();
+
+    Some(if has_refire {
+        SyncFollowUp::Refire { scope_url, tag }
+    } else {
+        SyncFollowUp::Retry { scope_url, tag }
+    })
+}
+
 impl ServiceWorkerRuntimeService {
     pub(crate) fn abort_controlled_fetch(&self, internal_id: u64) -> bool {
         self.abort_controlled_fetch_with_reason(internal_id, None)
@@ -160,11 +188,6 @@ impl ServiceWorkerRuntimeService {
     }
 
     pub(super) fn finish_sync_event_completed(&self, completion: ServiceWorkerSyncCompletion) {
-        enum SyncFollowUp {
-            Refire { scope_url: Url, tag: String },
-            Retry { scope_url: Url, tag: String },
-        }
-
         let (lifecycle_progress, follow_up) = {
             let mut state = self.inner.state.lock();
             let Some(version) = state.versions.get_mut(&completion.owner.version_id()) else {
@@ -202,40 +225,8 @@ impl ServiceWorkerRuntimeService {
                 }
                 Err(message) => {
                     version.last_start_error = Some(message);
-                    let dispatch_refire = state
-                        .sync_registrations
-                        .get_mut(&sync_key)
-                        .and_then(|record| record.finish_active_dispatch(completion.event_id));
-                    match dispatch_refire {
-                        Some(true) => {
-                            if let Some(record) = state.sync_registrations.get_mut(&sync_key) {
-                                record.failed_attempts = 0;
-                            }
-                            follow_up = state.registrations.get(&sync_key.0).map(|registration| {
-                                SyncFollowUp::Refire {
-                                    scope_url: registration.scope_url.clone(),
-                                    tag: sync_key.1.clone(),
-                                }
-                            });
-                        }
-                        Some(false) => match state.sync_registrations.get_mut(&sync_key) {
-                            Some(record) if record.failed_attempts == 0 => {
-                                record.failed_attempts = 1;
-                                follow_up =
-                                    state.registrations.get(&sync_key.0).map(|registration| {
-                                        SyncFollowUp::Retry {
-                                            scope_url: registration.scope_url.clone(),
-                                            tag: sync_key.1.clone(),
-                                        }
-                                    });
-                            }
-                            Some(_) => {
-                                state.sync_registrations.remove(&sync_key);
-                            }
-                            None => {}
-                        },
-                        None => {}
-                    }
+                    follow_up =
+                        fail_sync_dispatch_locked(&mut state, &sync_key, completion.event_id);
                 }
             }
             (
@@ -247,13 +238,17 @@ impl ServiceWorkerRuntimeService {
             self.run_lifecycle_progress(progress);
         }
         if let Some(follow_up) = follow_up {
-            match follow_up {
-                SyncFollowUp::Refire { scope_url, tag } => {
-                    let _ = self.register_sync_for_scope(&scope_url, tag);
-                }
-                SyncFollowUp::Retry { scope_url, tag } => {
-                    let _ = self.retry_sync_for_scope(&scope_url, &tag);
-                }
+            self.run_sync_follow_up(follow_up);
+        }
+    }
+
+    pub(super) fn run_sync_follow_up(&self, follow_up: SyncFollowUp) {
+        match follow_up {
+            SyncFollowUp::Refire { scope_url, tag } => {
+                let _ = self.register_sync_for_scope(&scope_url, tag);
+            }
+            SyncFollowUp::Retry { scope_url, tag } => {
+                let _ = self.retry_sync_for_scope(&scope_url, &tag);
             }
         }
     }

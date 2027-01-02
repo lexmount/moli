@@ -77,6 +77,21 @@ impl RendererOwnerHandle {
         {
             self.enqueue_parked_page_activity_turns(token, parked_turns, pending_turns);
         }
+        self.retire_crashed_pages(parked_turns, pending_turns);
+    }
+
+    /// Ends the pages that crashed in this dispatch, whether or not a protocol
+    /// client reads their output. The dispatch still needed them for its reply.
+    fn retire_crashed_pages(
+        &self,
+        parked_turns: &mut VecDeque<RenderRuntimeParkedTurn>,
+        pending_turns: &mut RenderRuntimePendingTurnQueue,
+    ) {
+        let crashed_pages = std::mem::take(&mut *self.state.crashed_pages.lock());
+        for token in crashed_pages {
+            remove_crashed_page_on_bound_owner_local_store(token);
+            self.enqueue_all_parked_turns_for_page(token, parked_turns, pending_turns);
+        }
     }
 
     #[cfg(feature = "devtools")]

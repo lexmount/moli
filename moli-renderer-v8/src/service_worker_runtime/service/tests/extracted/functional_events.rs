@@ -622,6 +622,65 @@ fn sync_register_for_active_scope_retains_tag_until_success_or_last_chance_failu
     );
 }
 #[test]
+fn worker_without_memory_hands_its_open_sync_events_to_one_new_run() {
+    let service = new_service_worker_runtime_service();
+    let registration_id = ServiceWorkerRegistrationId(1);
+    let version_id = ServiceWorkerVersionId(1);
+    let scope_url = url("https://example.test/app/");
+    insert_registered_version(
+        &service,
+        registration_id,
+        version_id,
+        url("https://example.test/app/sw.js"),
+        scope_url.clone(),
+        [],
+    );
+    let owner = {
+        let mut state = service.inner.state.lock();
+        let version = state.versions.get_mut(&version_id).unwrap();
+        let owner = version.run_owner();
+        version.running_state = ServiceWorkerVersionRunningState::Running {
+            host: new_running_test_host(version_id, owner.run_identity()),
+        };
+        owner
+    };
+
+    assert!(service.register_sync_for_scope(&scope_url, "first".to_owned()));
+    assert!(service.register_sync_for_scope(&scope_url, "second".to_owned()));
+    assert!(service.register_periodic_sync_for_scope(&scope_url, "periodic".to_owned(), 10));
+    assert!(service.dispatch_periodic_sync_for_scope(&scope_url, "periodic"));
+    service.finish_worker_out_of_memory(owner.clone());
+
+    let state = service.inner.state.lock();
+    let version = &state.versions[&version_id];
+    assert_ne!(version.run_owner(), owner);
+    assert!(matches!(
+        version.running_state,
+        ServiceWorkerVersionRunningState::Starting { .. }
+    ));
+    assert_eq!(version.in_flight_event_count, 2);
+    let mut retried_tags = version
+        .pending_start_events
+        .iter()
+        .map(|event| match event {
+            ServiceWorkerPendingStartEvent::Sync(event) => {
+                assert_eq!(event.owner, version.run_owner());
+                assert!(event.last_chance);
+                event.tag.as_str()
+            }
+            other => panic!("unexpected event {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    retried_tags.sort_unstable();
+    assert_eq!(retried_tags, ["first", "second"]);
+    let periodic_sync =
+        &state.periodic_sync_registrations[&(registration_id, "periodic".to_owned())];
+    assert_eq!(
+        periodic_sync.dispatch_state,
+        ServiceWorkerTagDispatchState::Idle
+    );
+}
+#[test]
 fn sync_registration_request_deduplicates_active_tag_and_refires_after_finish() {
     let service = new_service_worker_runtime_service();
     let registration_id = ServiceWorkerRegistrationId(1);

@@ -76,6 +76,15 @@ pub(super) enum ServiceWorkerTagDispatchState {
     },
 }
 
+impl ServiceWorkerTagDispatchState {
+    pub(super) fn active_event_id(&self) -> Option<ServiceWorkerEventId> {
+        match self {
+            Self::Idle => None,
+            Self::Active { event_id, .. } => Some(*event_id),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct ServiceWorkerPeriodicSyncRegistrationRecord {
     pub(super) min_interval_ms: u64,

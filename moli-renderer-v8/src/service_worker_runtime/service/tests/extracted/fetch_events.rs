@@ -1704,6 +1704,532 @@ fn check_aborted_fetch_diagnostic(subscribed: bool) {
         }
     );
 }
+/// The worker has reported an ordinary error, answered a fetch and filled its
+/// heap before the host reads the first of these messages.
+#[test]
+fn answered_fetch_keeps_its_response_when_the_worker_runs_out_of_memory_afterwards() {
+    use crate::{
+        service_worker_runtime::host::spawn_parent_message_pump,
+        worker::{
+            WorkerErrorPhase, WorkerErrorReport, WorkerErrorSource, WorkerHandle,
+            WorkerParentErrorEventKind, WorkerToParentMessage,
+        },
+    };
+
+    let service = new_service_worker_runtime_service();
+    let document_url = url("https://example.test/app/page.html");
+    let request_url = url("https://example.test/app/data.txt");
+    let mut queue = async_subresource_completion_queue();
+    let (version_id, job, request) = starting_controlled_fetch(
+        &service,
+        service.request_client(),
+        document_url.clone(),
+        request_url.clone(),
+        queue.sender(),
+    );
+    let run = exact_version_run(&service, version_id);
+
+    let (worker_tx, _worker_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (parent_tx, parent_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut handle = WorkerHandle::new_with_termination_requested(
+        worker_tx,
+        parent_rx,
+        std::thread::spawn(|| {}),
+        Arc::new(parking_lot::Mutex::new(None)),
+        Arc::new(true.into()),
+    );
+    let parent_rx = handle.take_receiver().unwrap();
+    let host = new_running_test_host_with_handle(version_id, &run, handle);
+    service
+        .inner
+        .state
+        .lock()
+        .versions
+        .get_mut(&version_id)
+        .unwrap()
+        .running_state = ServiceWorkerVersionRunningState::Running {
+        host: Arc::clone(&host),
+    };
+    assert!(service.dispatch_controlled_fetch_job(job, request).is_ok());
+    let event_id = *service
+        .inner
+        .state
+        .lock()
+        .pending_fetch_jobs
+        .keys()
+        .next()
+        .expect("the worker has the fetch event");
+
+    let error = |source| {
+        WorkerToParentMessage::Error(WorkerErrorReport::new(
+            "error".to_owned(),
+            document_url.to_string(),
+            (0, 0),
+            WorkerParentErrorEventKind::ErrorEvent,
+            WorkerErrorPhase::Runtime,
+            source,
+        ))
+    };
+    let answer = WorkerToParentMessage::ServiceWorkerFetchCompleted(ServiceWorkerFetchCompletion {
+        event_id,
+        owner: test_run_owner(version_id, &run),
+        result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
+            head: moli_fetch_types::FetchResponseHead {
+                metadata: moli_fetch_types::FetchResponseMetadata {
+                    response_type: moli_fetch_types::FetchResponseType::Default,
+                    timing_allow_passed: true,
+                    url_list: Vec::new(),
+                    redirected: false,
+                },
+                status: 200,
+                status_text: "OK".to_owned(),
+                headers: Vec::new(),
+            },
+            body: b"answer".to_vec(),
+        }),
+    });
+    for message in [
+        error(WorkerErrorSource::Runtime),
+        answer,
+        error(WorkerErrorSource::HeapExhausted),
+    ] {
+        parent_tx.send(message).unwrap();
+    }
+    drop(parent_tx);
+    let (_, start_reported) = std::sync::mpsc::channel();
+    spawn_parent_message_pump(service.clone(), host, parent_rx, start_reported)
+        .unwrap()
+        .join()
+        .unwrap();
+    service.drain_service_lane();
+
+    let completion = pop_async_subresource_completion(&mut queue);
+    assert!(matches!(
+        completion.result,
+        crate::types::AsyncSubresourceFetchResult::Response(_)
+    ));
+    assert!(matches!(
+        service.inner.state.lock().versions[&version_id].running_state,
+        ServiceWorkerVersionRunningState::Stopped
+    ));
+
+    assert_next_fetch_starts_the_worker_again(
+        &service,
+        version_id,
+        &run,
+        document_url,
+        request_url,
+        queue.sender(),
+    );
+}
+
+fn assert_next_fetch_starts_the_worker_again(
+    service: &ServiceWorkerRuntimeServiceOwner,
+    version_id: ServiceWorkerVersionId,
+    run: &RendererServiceWorkerRunIdentity,
+    document_url: Url,
+    request_url: Url,
+    completion_tx: crate::page_task_queue::RendererResourceCompletionSender,
+) {
+    let client_id = client_id_for_document(service, &document_url);
+    let job = test_fetch_job(
+        service,
+        10,
+        version_id,
+        run,
+        client_id,
+        document_url,
+        request_url.clone(),
+        completion_tx,
+        moli_fetch::FetchCancelHandle::new(),
+    );
+    let request = test_fetch_request(client_id, request_url);
+
+    assert!(service.dispatch_controlled_fetch_job(job, request).is_ok());
+    assert!(matches!(
+        service.inner.state.lock().versions[&version_id].running_state,
+        ServiceWorkerVersionRunningState::Starting { .. }
+    ));
+}
+
+/// Returns the messages that the started worker receives.
+fn finish_start_of_current_run(
+    service: &ServiceWorkerRuntimeServiceOwner,
+    version_id: ServiceWorkerVersionId,
+) -> tokio::sync::mpsc::UnboundedReceiver<crate::worker::WorkerMessage> {
+    let run = exact_version_run(service, version_id);
+    let (worker_tx, worker_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_parent_tx, parent_rx) = tokio::sync::mpsc::unbounded_channel();
+    let handle = crate::worker::WorkerHandle::new(
+        worker_tx,
+        parent_rx,
+        std::thread::spawn(|| {}),
+        Arc::new(parking_lot::Mutex::new(None)),
+    );
+    service
+        .inner
+        .state
+        .lock()
+        .versions
+        .get_mut(&version_id)
+        .unwrap()
+        .running_state = ServiceWorkerVersionRunningState::Starting {
+        host: new_running_test_host_with_handle(version_id, &run, handle),
+    };
+    service.finish_worker_start_completed(
+        version_id,
+        run,
+        "https://example.test/app/worker.js".to_owned(),
+    );
+
+    worker_rx
+}
+
+/// The worker fills its heap before it has started, and the first failed sync
+/// event is retried at once.
+#[test]
+fn failed_start_settles_all_its_events_before_it_retries_a_sync_event() {
+    use crate::worker::WorkerMessage;
+
+    let service = new_service_worker_runtime_service();
+    let scope_url = url("https://example.test/app/");
+    let document_url = url("https://example.test/app/page.html");
+    let request_url = url("https://example.test/app/data.txt");
+    let mut queue = async_subresource_completion_queue();
+    let (version_id, job, request) = starting_controlled_fetch(
+        &service,
+        service.request_client(),
+        document_url.clone(),
+        request_url.clone(),
+        queue.sender(),
+    );
+    let run = exact_version_run(&service, version_id);
+    assert!(service.register_sync_for_scope(&scope_url, "first".to_owned()));
+    assert!(service.dispatch_controlled_fetch_job(job, request).is_ok());
+    assert!(service.register_sync_for_scope(&scope_url, "second".to_owned()));
+
+    service.finish_worker_start_failed(
+        version_id,
+        run.clone(),
+        ServiceWorkerVersionStartFailure::BootstrapChannelClosed,
+    );
+    service.finish_worker_out_of_memory(test_run_owner(version_id, &run));
+
+    let completion = pop_async_subresource_completion(&mut queue);
+    assert!(completion.result.err().is_some());
+    assert!(!queue.has_ready_completion());
+    assert!(service.inner.state.lock().pending_fetch_jobs.is_empty());
+
+    let new_run = exact_version_run(&service, version_id);
+    assert_ne!(new_run, run);
+    assert_next_fetch_starts_the_worker_again(
+        &service,
+        version_id,
+        &run,
+        document_url,
+        request_url,
+        queue.sender(),
+    );
+    let mut worker_rx = finish_start_of_current_run(&service, version_id);
+
+    for expected_tag in ["first", "second"] {
+        match worker_rx.try_recv() {
+            Ok(WorkerMessage::ServiceWorkerSyncEvent(event)) => {
+                assert_eq!(event.tag, expected_tag);
+                assert!(event.last_chance);
+            }
+            other => panic!("expected the sync event {expected_tag}, got {other:?}"),
+        }
+    }
+    assert!(matches!(
+        worker_rx.try_recv(),
+        Ok(WorkerMessage::ServiceWorkerFetchEvent(_))
+    ));
+    assert!(worker_rx.try_recv().is_err());
+}
+
+/// The new fetch arrives when the first of the old ones has failed, and the
+/// others have not been reported yet.
+#[test]
+fn fetch_during_a_failed_start_does_not_strand_the_other_events() {
+    use crate::worker::WorkerMessage;
+    use std::{
+        pin::Pin,
+        task::{Context, Wake, Waker},
+    };
+
+    struct FetchOnWake {
+        service: ServiceWorkerRuntimeService,
+        fetch: parking_lot::Mutex<Option<(ServiceWorkerFetchJob, ServiceWorkerFetchRequest)>>,
+    }
+    impl Wake for FetchOnWake {
+        fn wake(self: Arc<Self>) {
+            let fetch = self.fetch.lock().take();
+            if let Some((job, request)) = fetch {
+                assert!(
+                    self.service
+                        .dispatch_controlled_fetch_job(job, request)
+                        .is_ok()
+                );
+            }
+        }
+    }
+
+    let service = new_service_worker_runtime_service();
+    let scope_url = url("https://example.test/app/");
+    let document_url = url("https://example.test/app/page.html");
+    let request_url = url("https://example.test/app/data.txt");
+    let mut queue = async_subresource_completion_queue();
+    let (version_id, mut first_job, request) = starting_controlled_fetch(
+        &service,
+        service.request_client(),
+        document_url.clone(),
+        request_url.clone(),
+        queue.sender(),
+    );
+    let run = exact_version_run(&service, version_id);
+    let [mut second_job, new_job] = [11, 12].map(|internal_id| {
+        test_fetch_job(
+            &service,
+            internal_id,
+            version_id,
+            &run,
+            request.client_id,
+            document_url.clone(),
+            request_url.clone(),
+            queue.sender(),
+            moli_fetch::FetchCancelHandle::new(),
+        )
+    });
+    let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+    let (second_tx, second_rx) = tokio::sync::oneshot::channel();
+    first_job.direct_completion_tx = Some(first_tx);
+    second_job.direct_completion_tx = Some(second_tx);
+
+    let new_fetch = (
+        new_job,
+        test_fetch_request(request.client_id, request_url.clone()),
+    );
+    let second_request = test_fetch_request(request.client_id, request_url);
+    assert!(
+        service
+            .dispatch_controlled_fetch_job(first_job, request)
+            .is_ok()
+    );
+    assert!(service.register_sync_for_scope(&scope_url, "sync".to_owned()));
+    assert!(
+        service
+            .dispatch_controlled_fetch_job(second_job, second_request)
+            .is_ok()
+    );
+
+    let on_wake = Arc::new(FetchOnWake {
+        service: service.service.clone(),
+        fetch: parking_lot::Mutex::new(Some(new_fetch)),
+    });
+    let waker = Waker::from(on_wake.clone());
+    let mut old_fetches = [first_rx, second_rx];
+    for fetch in &mut old_fetches {
+        assert!(
+            Pin::new(fetch)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+    }
+    service.finish_worker_start_failed(
+        version_id,
+        run.clone(),
+        ServiceWorkerVersionStartFailure::BootstrapChannelClosed,
+    );
+    service.finish_worker_out_of_memory(test_run_owner(version_id, &run));
+
+    for fetch in &mut old_fetches {
+        assert!(matches!(
+            fetch.try_recv(),
+            Ok(ServiceWorkerDirectFetchResult::Failure(_))
+        ));
+    }
+    assert!(on_wake.fetch.lock().is_none());
+    assert!(!queue.has_ready_completion());
+    {
+        let state = service.inner.state.lock();
+        let version = &state.versions[&version_id];
+        assert_ne!(version.run, run);
+        assert_eq!(version.in_flight_event_count, 2);
+        assert_eq!(state.pending_fetch_jobs.len(), 1);
+    }
+
+    let mut worker_rx = finish_start_of_current_run(&service, version_id);
+    assert!(matches!(
+        worker_rx.try_recv(),
+        Ok(WorkerMessage::ServiceWorkerFetchEvent(_))
+    ));
+    match worker_rx.try_recv() {
+        Ok(WorkerMessage::ServiceWorkerSyncEvent(event)) => {
+            assert_eq!(event.tag, "sync");
+            assert!(event.last_chance);
+        }
+        other => panic!("expected the retried sync event, got {other:?}"),
+    }
+    assert!(worker_rx.try_recv().is_err());
+}
+
+#[test]
+fn failed_start_of_an_activating_worker_activates_it_and_fails_its_waiting_fetch() {
+    let service = new_service_worker_runtime_service();
+    let mut queue = async_subresource_completion_queue();
+    let (version_id, job, request) = starting_controlled_fetch(
+        &service,
+        service.request_client(),
+        url("https://example.test/app/page.html"),
+        url("https://example.test/app/data.txt"),
+        queue.sender(),
+    );
+    let run = exact_version_run(&service, version_id);
+    {
+        let mut state = service.inner.state.lock();
+        let version = state.versions.get_mut(&version_id).unwrap();
+        version.lifecycle_state = ServiceWorkerVersionLifecycleState::Activating;
+        version.in_flight_event_count = 1;
+        version
+            .pending_start_events
+            .push_back(ServiceWorkerPendingStartEvent::Lifecycle(
+                ServiceWorkerLifecycleEvent {
+                    event_id: ServiceWorkerEventId(18),
+                    owner: test_run_owner(version_id, &run),
+                    kind: ServiceWorkerLifecycleEventKind::Activate,
+                },
+            ));
+    }
+    assert!(service.dispatch_controlled_fetch_job(job, request).is_ok());
+
+    service.finish_worker_start_failed(
+        version_id,
+        run,
+        ServiceWorkerVersionStartFailure::BootstrapChannelClosed,
+    );
+
+    let completion = pop_async_subresource_completion(&mut queue);
+    assert!(completion.result.err().is_some());
+    assert!(!queue.has_ready_completion());
+    let state = service.inner.state.lock();
+    let version = &state.versions[&version_id];
+    assert_eq!(
+        version.lifecycle_state,
+        ServiceWorkerVersionLifecycleState::Activated
+    );
+    assert!(matches!(
+        version.running_state,
+        ServiceWorkerVersionRunningState::Stopped
+    ));
+    assert!(!version.has_pending_events());
+    assert!(state.pending_fetch_jobs.is_empty());
+}
+
+/// The body comes from the network and stays open after the worker is gone.
+#[tokio::test]
+async fn half_sent_response_fails_when_the_worker_runs_out_of_memory() {
+    use crate::types::AsyncSubresourceFetchEvent;
+
+    async fn next_event(
+        queue: &mut crate::page_task_queue::RendererResourceCompletionTestHarness,
+    ) -> AsyncSubresourceFetchEvent {
+        let has_arrived = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            queue.wait_for_arrival_without_timeout(),
+        );
+        assert!(has_arrived.await.unwrap());
+        queue.pop_next_async_subresource_event().unwrap()
+    }
+
+    let service = new_service_worker_runtime_service();
+    let document_url = url("https://example.test/app/page.html");
+    let request_url = url("https://example.test/app/data.txt");
+    let mut queue = async_subresource_completion_queue();
+    let (version_id, job, _) = starting_controlled_fetch(
+        &service,
+        service.request_client(),
+        document_url.clone(),
+        request_url.clone(),
+        queue.sender(),
+    );
+    let run = exact_version_run(&service, version_id);
+    let owner = test_run_owner(version_id, &run);
+    let event_id = ServiceWorkerEventId(18);
+    {
+        let mut state = service.inner.state.lock();
+        let version = state.versions.get_mut(&version_id).unwrap();
+        version.running_state = ServiceWorkerVersionRunningState::Running {
+            host: new_running_test_host(version_id, &run),
+        };
+        version.in_flight_event_count = 1;
+        state.pending_fetch_jobs.insert(event_id, job);
+    }
+
+    let (chunks, received_chunks) = tokio::sync::mpsc::channel(1);
+    let (_upstream, upstream_end) = tokio::sync::oneshot::channel();
+    service.finish_fetch_stream_started(
+        crate::service_worker_runtime::events::ServiceWorkerFetchStreamStarted {
+            body: crate::network::ResourceInterceptionBody::from_pipe(
+                received_chunks,
+                upstream_end,
+                moli_fetch::FetchCancelHandle::new(),
+                None,
+            ),
+            drained: None,
+            event_id,
+            owner: owner.clone(),
+            body_source_id: 77,
+            response_head: moli_fetch_types::FetchResponseHead {
+                metadata: moli_fetch_types::FetchResponseMetadata {
+                    response_type: moli_fetch_types::FetchResponseType::Default,
+                    timing_allow_passed: true,
+                    url_list: vec![request_url.clone()],
+                    redirected: false,
+                },
+                status: 200,
+                status_text: "OK".to_owned(),
+                headers: Vec::new(),
+            },
+        },
+    );
+    assert!(matches!(
+        next_event(&mut queue).await,
+        AsyncSubresourceFetchEvent::StreamingStarted(_)
+    ));
+    chunks.send(b"half".to_vec()).await.unwrap();
+    match next_event(&mut queue).await {
+        AsyncSubresourceFetchEvent::StreamingChunk(chunk) => assert_eq!(chunk.bytes, b"half"),
+        other => panic!("expected the first half, got {other:?}"),
+    }
+
+    service.finish_worker_out_of_memory(owner);
+
+    match next_event(&mut queue).await {
+        AsyncSubresourceFetchEvent::StreamingFinished(finished) => {
+            assert_eq!(finished.body_source_id, 77);
+            assert_eq!(
+                finished.result,
+                Err("service worker ran out of memory".to_owned())
+            );
+        }
+        other => panic!("expected the end of the stream, got {other:?}"),
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), chunks.closed())
+        .await
+        .expect("nothing should read the body any more");
+    assert!(!queue.has_ready_completion());
+
+    assert_next_fetch_starts_the_worker_again(
+        &service,
+        version_id,
+        &run,
+        document_url,
+        request_url,
+        queue.sender(),
+    );
+}
+
 #[test]
 fn abort_controlled_fetch_cancels_running_stream_reader() {
     let service = new_service_worker_runtime_service();

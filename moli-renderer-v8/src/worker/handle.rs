@@ -593,6 +593,8 @@ pub(crate) enum WorkerErrorPhase {
 pub(crate) enum WorkerErrorSource {
     Runtime,
     InitialScriptEvaluation,
+    /// The last report of a worker that its full heap has ended.
+    HeapExhausted,
 }
 
 #[cfg(test)]

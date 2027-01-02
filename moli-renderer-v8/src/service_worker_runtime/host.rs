@@ -21,8 +21,8 @@ use crate::runtime::{
 };
 use crate::types::{NetworkBodySourceId, SubresourcePolicyContext};
 use crate::worker::{
-    WorkerBootstrapCompletion, WorkerBootstrapSuccess, WorkerFetchHandlerType, WorkerHandle,
-    WorkerSpawnOptions, WorkerToParentMessage,
+    WorkerBootstrapCompletion, WorkerBootstrapSuccess, WorkerErrorSource, WorkerFetchHandlerType,
+    WorkerHandle, WorkerSpawnOptions, WorkerToParentMessage,
 };
 
 use super::{
@@ -736,8 +736,14 @@ impl RendererServiceWorkerHost {
             handle: Some(handle),
         };
         drop(state);
+        let (_start_reported_tx, start_reported_rx) = std::sync::mpsc::channel();
         if let Some(receiver) = receiver {
-            spawn_parent_message_pump(service.clone(), Arc::clone(self), receiver);
+            let _ = spawn_parent_message_pump(
+                service.clone(),
+                Arc::clone(self),
+                receiver,
+                start_reported_rx,
+            );
         }
         #[cfg(feature = "devtools")]
         if service.take_devtools_evaluation_release_for_version(params.run_owner.version_id()) {
@@ -753,14 +759,16 @@ impl RendererServiceWorkerHost {
     }
 }
 
-fn spawn_parent_message_pump(
+/// `start_reported` closes once the service knows whether the worker has started.
+pub(super) fn spawn_parent_message_pump(
     service: ServiceWorkerRuntimeService,
     source_host: SharedRendererServiceWorkerHost,
     mut receiver: mpsc::UnboundedReceiver<WorkerToParentMessage>,
-) {
+    start_reported: std::sync::mpsc::Receiver<()>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     let version_id = source_host.version_id();
     let source_run = source_host.run_identity();
-    let _ = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name(format!("service-worker-pump-{}", version_id.as_u64()))
         .spawn(move || {
             while let Some(message) = receiver.blocking_recv() {
@@ -910,6 +918,11 @@ fn spawn_parent_message_pump(
                             error.phase,
                             error.source,
                         );
+
+                        if error.source == WorkerErrorSource::HeapExhausted {
+                            let _ = start_reported.recv();
+                            service.enqueue_worker_out_of_memory(source_host.run_owner());
+                        }
                     }
                     WorkerToParentMessage::Console(message) => {
                         service.enqueue_target_console_message(
@@ -937,7 +950,7 @@ fn spawn_parent_message_pump(
                     | WorkerToParentMessage::SubresourceNetwork(_) => {}
                 }
             }
-        });
+        })
 }
 
 fn report_bootstrap_completion(

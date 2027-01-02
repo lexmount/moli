@@ -135,6 +135,7 @@ pub(crate) mod types;
 mod util;
 mod v8_execution_watchdog;
 mod v8_finalizer;
+mod v8_heap_limit;
 pub(crate) mod v8_platform;
 mod v8_traced_webidl_callback;
 mod wasm_module_support;
