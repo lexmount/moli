@@ -15,10 +15,11 @@ pub(super) fn selection_modify_target<'s>(
     offset: u32,
     direction: &str,
     granularity: &str,
+    extend: bool,
 ) -> Option<(v8::Local<'s, v8::Object>, u32)> {
     let direction = normalized_modify_direction(direction)?;
     if let Some(result) =
-        selection_modify_target_in_editing_host(scope, node, offset, direction, granularity)
+        selection_modify_target_in_editing_host(scope, node, offset, direction, granularity, extend)
     {
         return result;
     }
@@ -56,6 +57,7 @@ fn selection_modify_target_in_editing_host<'s>(
     offset: u32,
     direction: &str,
     granularity: &str,
+    extend: bool,
 ) -> Option<Option<(v8::Local<'s, v8::Object>, u32)>> {
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     let node_handle = callback_value_dom_handle(scope, node.into())?;
@@ -69,6 +71,7 @@ fn selection_modify_target_in_editing_host<'s>(
             offset,
             direction,
             granularity,
+            extend,
         )
     };
     Some(target.and_then(|(handle, offset)| {
@@ -101,6 +104,7 @@ fn native_selection_modify_target_in_editing_host(
     offset: u32,
     direction: &str,
     granularity: &str,
+    extend: bool,
 ) -> Option<(DomHandle, u32)> {
     if runtime
         .dom_host()
@@ -135,6 +139,16 @@ fn native_selection_modify_target_in_editing_host(
                     .chars()
                     .count() as u32;
                 return Some((previous, offset.min(previous_len)));
+            }
+            (_, "paragraphboundary") => {
+                return inline_paragraph_edge(
+                    runtime,
+                    editing_host,
+                    node,
+                    offset,
+                    direction == "forward",
+                    extend,
+                );
             }
             (_, "character") => {
                 if let Some(target) = inline_character_target(
@@ -171,15 +185,23 @@ fn native_selection_modify_target_in_editing_host(
     )
 }
 
+#[derive(Clone, Copy)]
+enum InlineStep {
+    Character,
+    MoveToParagraphEdge,
+    ExtendToParagraphEdge,
+}
+
 // At an inline boundary the end of one text node and the start of the
 // next represent the same caret position. Stop at a line break, atomic
-// inline, or non-editable subtree so the ordinary boundary rules apply.
+// inline, or editing boundary unless moving across an uneditable inline.
 fn adjacent_inline_text(
     runtime: &PageScriptHost,
     styles: &mut StyleObservation<'_>,
     host: DomHandle,
     mut node: DomHandle,
     forward: bool,
+    step: InlineStep,
 ) -> Option<DomHandle> {
     let dom = runtime.dom_host().dom();
     let mut descend = false;
@@ -215,17 +237,75 @@ fn adjacent_inline_text(
             if !text.data().is_empty() {
                 return Some(node);
             }
-        } else if let Some(element) = current.as_element()
-            && (node == host
+        } else if let Some(element) = current.as_element() {
+            if node == host
                 || element.is_html_element("br")
-                || !node_belongs_to_editing_host(runtime, host, node)
                 || !matches!(
                     selection_text_style(styles, node)?.display,
                     ComputedDisplayKind::Inline | ComputedDisplayKind::Contents
-                ))
-        {
-            return None;
+                )
+            {
+                return None;
+            }
+            // A nested contenteditable=true inline stays editable even though
+            // it has an explicit editing state of its own.
+            let boundary = match step {
+                InlineStep::Character => !node_belongs_to_editing_host(runtime, host, node),
+                InlineStep::MoveToParagraphEdge | InlineStep::ExtendToParagraphEdge => {
+                    element.has_attribute("inert") || !dom.is_content_editable(node)
+                }
+            };
+            if boundary {
+                if !matches!(step, InlineStep::MoveToParagraphEdge) {
+                    return None;
+                }
+                descend = false;
+            }
         }
+    }
+}
+
+// A move can pass an uneditable inline without entering it. An extension
+// stays on the anchor's side of that boundary.
+fn inline_paragraph_edge(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    mut node: DomHandle,
+    mut offset: u32,
+    forward: bool,
+    extend: bool,
+) -> Option<(DomHandle, u32)> {
+    let dom = runtime.dom_host().dom();
+    let mut styles = StyleObservation::new(runtime);
+    let step = if extend {
+        InlineStep::ExtendToParagraphEdge
+    } else {
+        InlineStep::MoveToParagraphEdge
+    };
+    loop {
+        let text = dom.node(node)?.as_text()?.data();
+        let len = text.encode_utf16().count() as u32;
+        if selection_text_style(&mut styles, dom.parent_node(node)?)?.preserve_spaces {
+            let mut breaks = text
+                .encode_utf16()
+                .enumerate()
+                .filter(|(_, unit)| *unit == u16::from(b'\n'))
+                .map(|(i, _)| i as u32);
+            let edge = if forward {
+                breaks.find(|&i| i >= offset)
+            } else {
+                breaks.take_while(|&i| i < offset).last().map(|i| i + 1)
+            };
+            if let Some(edge) = edge {
+                return Some((node, edge));
+            }
+        }
+        let Some(next) = adjacent_inline_text(runtime, &mut styles, host, node, forward, step)
+        else {
+            return Some((node, if forward { len } else { 0 }));
+        };
+        node = next;
+        offset = if forward { 0 } else { u32::MAX };
     }
 }
 
@@ -277,7 +357,14 @@ fn inline_character_target(
         if let Some(next) = character_boundary(text, offset, forward) {
             return Some((node, next));
         }
-        let Some(next) = adjacent_inline_text(runtime, &mut styles, host, node, forward) else {
+        let Some(next) = adjacent_inline_text(
+            runtime,
+            &mut styles,
+            host,
+            node,
+            forward,
+            InlineStep::Character,
+        ) else {
             return collapsed;
         };
         node = next;
