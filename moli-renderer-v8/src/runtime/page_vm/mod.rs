@@ -4603,6 +4603,9 @@ impl PageVm {
             {
                 self.vm_mut().install_session_history_position(position);
             }
+            if let Some(commit) = &env.main_document_commit {
+                self.vm_mut().set_navigation_type(commit.navigation_type);
+            }
         }
         Ok(())
     }

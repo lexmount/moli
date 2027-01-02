@@ -149,6 +149,7 @@ impl ProtocolWorkflowState<'_> {
                 document_referrer: None,
                 timestamp: monotonic_timestamp_seconds(),
                 session_history_position: None,
+                navigation_type: Default::default(),
                 browsing_context_group: None,
             });
         }

@@ -183,6 +183,7 @@ pub(crate) struct TargetNavigationLoadInputs {
     pub(crate) permission_overrides: Vec<moli_core::page::PermissionOverrideRegistration>,
     main_document_commit_seed: Option<RendererMainDocumentCommitSeed>,
     session_history_position: Option<moli_session_history::SessionHistoryPosition>,
+    navigation_type: moli_session_history::NavigationType,
     pub(crate) document_replacement: Option<crate::conn::CapturedPageReplacement>,
 }
 
@@ -221,6 +222,7 @@ impl TargetNavigationLoadInputs {
         self.main_document_commit_seed.as_ref().map(|seed| {
             let mut commit = seed.resolve(final_url, network_error_page);
             commit.session_history_position = self.session_history_position;
+            commit.navigation_type = self.navigation_type;
             commit
         })
     }
@@ -372,6 +374,7 @@ impl TargetNavigationLoadInputs {
             permission_overrides: Vec::new(),
             main_document_commit_seed: None,
             session_history_position: Some(target.navigation_history.position_after_navigation()),
+            navigation_type: target.navigation_history.pending_navigation_type(),
             document_replacement: None,
         }
     }
@@ -445,6 +448,7 @@ impl TargetNavigationLoadInputs {
             permission_overrides: Vec::new(),
             main_document_commit_seed: None,
             session_history_position: None,
+            navigation_type: Default::default(),
             document_replacement: None,
         }
     }
@@ -2988,6 +2992,7 @@ mod tests {
                 document_referrer: None,
                 timestamp: 0.0,
                 session_history_position: None,
+                navigation_type: Default::default(),
                 browsing_context_group: None,
             };
             let slot = conn
@@ -3871,6 +3876,7 @@ mod tests {
             document_referrer: None,
             timestamp: 0.0,
             session_history_position: None,
+            navigation_type: Default::default(),
             browsing_context_group: None,
         };
         background
@@ -4101,6 +4107,7 @@ mod tests {
             document_referrer: None,
             timestamp: 1.0,
             session_history_position: None,
+            navigation_type: Default::default(),
             browsing_context_group: None,
         });
         assert!(slot.register_renderer_document_commit(

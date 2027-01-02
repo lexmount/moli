@@ -27,6 +27,26 @@ impl SessionHistoryPosition {
     }
 }
 
+/// How the browser arrived at the entry of a new Document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NavigationType {
+    /// The entry is new or replaces another one.
+    #[default]
+    Navigate,
+    Reload,
+    Traverse,
+}
+
+impl NavigationType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Navigate => "navigate",
+            Self::Reload => "reload",
+            Self::Traverse => "traverse",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionHistoryEntry {
     pub key: NavigationHistoryEntryKey,

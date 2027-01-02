@@ -528,7 +528,7 @@ pub(crate) use self::performance_runtime::{
     FetchResourceTiming, ResourcePerformanceEntry, bind_document_performance,
     bind_window_performance_seed, increment_performance_event_count,
     project_document_lifecycle_timing, record_resource_performance_entry,
-    run_resource_timing_buffer_full_task,
+    run_resource_timing_buffer_full_task, set_window_navigation_type,
 };
 use self::range_live::{
     update_live_ranges_for_character_data_edit, update_live_ranges_for_character_data_reset,
