@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn out_of_range_volume_preserves_reentrant_valid_writes() {
+    let mut vm = new_parsed_test_vm("https://media.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const media = document.createElement('video');
+  const log = [];
+  for (const [inner, outer] of [[0.25, -1], [0.75, NaN]]) {
+    try {
+      media.volume = {valueOf() { media.volume = inner; return outer; }};
+    } catch (error) { log.push(error.name); }
+    log.push(media.volume);
+  }
+  return log.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "IndexSizeError|0.25|TypeError|0.75");
+}
+
+#[test]
 fn readding_an_existing_cue_repositions_it_among_equal_time_peers() {
     let mut vm = new_parsed_test_vm(
         "https://cue-tied-readd-order.test/base.html",
