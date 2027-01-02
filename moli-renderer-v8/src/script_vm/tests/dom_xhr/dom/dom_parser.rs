@@ -691,3 +691,24 @@ fn xml_parsing_retains_cdata_comments_and_processing_instructions() {
     ).unwrap();
     assert_eq!(result, "7,1|3,4,8,7,3|a<b>c|inside|yes");
 }
+
+#[test]
+fn adopted_noscript_fragment_contexts_use_their_current_document() {
+    let mut vm = new_parsed_test_vm("https://parser.test/", "<!doctype html><body>");
+    let result = vm.eval(
+        r#"
+(() => {
+  const inactive = new DOMParser().parseFromString('<body></body>', 'text/html');
+  const container = document.createElement('div');
+  const populate = doc => {
+    doc.adoptNode(container);
+    container.innerHTML = '<noscript><b>text</b></noscript>';
+    return container.firstChild.firstChild;
+  };
+  const live = populate(document), inert = populate(inactive), restored = populate(document);
+  return [live.nodeType, inert.nodeType, inert.nodeName, inert.textContent, restored.nodeType].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "3|1|B|text|3");
+}
