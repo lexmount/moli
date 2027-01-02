@@ -5,8 +5,8 @@ use crate::util::v8str;
 
 // Window globals have their own template. Only reflected Window objects
 // and lightweight popup shells need this second set of member templates.
-// The host and reflector live on each instance, so pages can share the
-// template without sharing their Window state.
+// Pages share the template. The private host and the context's wrapper
+// cache keep the Window state local to its owner.
 struct WindowWrapperTemplate(v8::Global<v8::ObjectTemplate>);
 
 pub(crate) fn cached_window_wrapper_template<'s>(
@@ -32,11 +32,6 @@ pub(super) fn window_wrapper_template<'s, 'i>(
         v8::FunctionTemplate::new(scope, moli_webapi_declare::illegal_constructor_callback);
     wrapper.inherit(window);
     let template = wrapper.instance_template(scope);
-    assert!(template.set_internal_field_count(3));
-    // Unlike the high-cardinality Node wrappers, Window wrappers retain an
-    // object-local host pointer for cross-realm WebIDL brand checks. Field 1
-    // distinguishes a reflected Window (positive id) from a synthetic shell
-    // (zero).
     // Synthetic same-origin Window wrappers (for example the lightweight
     // popup shell) are concrete Window objects too. They cannot inherit the
     // global interface surface from Window.prototype because [Global]

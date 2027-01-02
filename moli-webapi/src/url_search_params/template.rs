@@ -62,7 +62,10 @@ struct UrlSearchParamsTemplateDeclaration {
 pub fn build_url_search_params_constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let template = UrlSearchParamsTemplateDeclaration::build(scope);
+    let template = UrlSearchParamsTemplateDeclaration::build_with_constructor(
+        scope,
+        moli_webapi_declare::WebApiConstructor::Canonical,
+    );
     super::UrlSearchParamsPrototypeAccessorsDeclaration::initialize_prototype_template(
         scope,
         template.prototype_template(scope),

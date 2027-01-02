@@ -454,13 +454,12 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(0)
             .build(scope)
         }
+        // Underlying source and sink callbacks receive initialized
+        // controllers. The provisional constructor receiver is never passed
+        // to script. The stream follows the ordinary native allocation path.
         ConstructorKind::Stream => {
-            // A source or sink can run script with a controller during
-            // setup. Keep the stream library's callback contract.
-            let template =
-                moli_webapi::streams::build_constructor_template(scope, spec.interface.name())
-                    .expect("constructible stream interface must have a template");
-            return finalize_constructor_template(scope, spec, template.into(), profile);
+            moli_webapi::streams::build_constructor_template(scope, spec.interface.name())
+                .expect("constructible stream interface must have a template")
         }
         ConstructorKind::Blob => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
@@ -519,16 +518,12 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .build(scope)
         }
         ConstructorKind::ImageData => {
-            let template =
-                v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-                    web_api_interfaces::ImageData,
-                    image_data_constructor_callback
-                ))
-                .length(2)
-                .build(scope);
-            let instance = template.instance_template(scope);
-            let _ = instance.set_internal_field_count(1);
-            template
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::ImageData,
+                image_data_constructor_callback
+            ))
+            .length(2)
+            .build(scope)
         }
         ConstructorKind::Path2D => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(

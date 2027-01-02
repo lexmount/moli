@@ -414,7 +414,10 @@ fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
                 .unwrap_or_else(|| panic!("missing identity at {index}"));
             let target = instance.target();
             let name = instance.ty().name();
-            if matches!(name, "Event" | "Headers" | "Request" | "Response") {
+            if matches!(
+                name,
+                "Event" | "Window" | "Headers" | "Request" | "Response" | "URL"
+            ) {
                 assert_eq!(target.internal_field_count(), 0);
                 continue;
             }
@@ -513,6 +516,76 @@ fn event_wrappers_keep_their_native_identity_without_a_type_slot() {
             assert_eq!(api::Event::DESCRIPTOR.is_instance(scope, obj), index > 0);
             let ty = moli_webapi_declare::web_api_object_type(scope, obj).unwrap();
             assert_eq!(ty.name(), descriptor.name());
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn constructed_interfaces_keep_immutable_native_identity_during_conversion() {
+    let mut vm = new_storage_test_vm("https://canonical-construction.test/");
+    vm.eval(r#"(() => {
+        const signal = {};
+        const bad = { toString() { throw signal; } };
+        for (const construct of [
+            () => new URL(bad),
+            () => new URLSearchParams([[bad, 'value']]),
+            () => new ReadableStream({start(controller) {
+                if (controller.desiredSize !== 1) throw new Error('incomplete source');
+                throw signal;
+            }}),
+            () => new WritableStream({start() { throw signal; }}),
+            () => new TransformStream({start() { throw signal; }}),
+        ]) {
+            let thrown;
+            try { construct(); } catch (error) { thrown = error; }
+            if (thrown !== signal) throw new Error('lost exception from ' + construct);
+        }
+        class Address extends URL {}
+        const address = new Address('https://example.org/?a=1');
+        const params = address.searchParams;
+        params.set('a', '2');
+        if (address.search !== '?a=2') throw new Error('lost search params owner');
+        Object.setPrototypeOf(address, null);
+        const href = Object.getOwnPropertyDescriptor(URL.prototype, 'href').get;
+        if (href.call(address) !== 'https://example.org/?a=2') throw new Error('changed identity');
+        let controller;
+        const stream = new ReadableStream({start(c) { controller = c; c.enqueue(4); }});
+        const reader = stream.getReader();
+        if (!stream.locked || controller.desiredSize !== 0) throw new Error('stream state');
+        globalThis.constructed = [address, params, new URLPattern({pathname: '/a'}), new FormData(),
+            new ImageData(2, 1), stream, reader, controller,
+            new WritableStream(), new TransformStream(), new CountQueuingStrategy({highWaterMark: 2})];
+    })()"#).unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        use crate::web_api_interfaces as api;
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "constructed");
+        let values =
+            v8::Local::<v8::Array>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        for (index, descriptor) in [
+            api::URL::DESCRIPTOR,
+            api::URLSearchParams::DESCRIPTOR,
+            api::URLPattern::DESCRIPTOR,
+            api::FormData::DESCRIPTOR,
+            api::ImageData::DESCRIPTOR,
+            api::ReadableStream::DESCRIPTOR,
+            api::ReadableStreamDefaultReader::DESCRIPTOR,
+            api::ReadableStreamDefaultController::DESCRIPTOR,
+            api::WritableStream::DESCRIPTOR,
+            api::TransformStream::DESCRIPTOR,
+            api::CountQueuingStrategy::DESCRIPTOR,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let obj =
+                v8::Local::<v8::Object>::try_from(values.get_index(scope, index as u32).unwrap())
+                    .unwrap();
+            assert_eq!(obj.internal_field_count(), 0, "{}", descriptor.name());
+            let instance = descriptor.resolve_instance(scope, obj).unwrap();
+            assert_eq!(instance.ty().name(), descriptor.name());
         }
         Ok(())
     })

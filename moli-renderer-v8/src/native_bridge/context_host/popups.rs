@@ -821,9 +821,6 @@ impl PageScriptHost {
             .bridge
             .bindings
             .instantiate_window_shell(scope, host_ptr);
-        crate::web_api_interfaces::Window::DESCRIPTOR
-            .initialize(scope, window)
-            .ok()?;
         // A lightweight popup shares the opener's V8 realm and exposes the
         // constructors used by its native callbacks and style declarations.
         for name in [

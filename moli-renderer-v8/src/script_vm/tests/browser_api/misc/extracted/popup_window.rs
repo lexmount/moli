@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn popup_event_getter_uses_the_receiving_window_during_dispatch() {
+    let mut vm = new_storage_test_vm("https://example.com/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+              const popup = open('about:blank#event', '');
+              const read = Object.getOwnPropertyDescriptor(window, 'event').get;
+              const active = new Event('outer');
+              const trace = [];
+              const record = () => trace.push(
+                read.call(window) === active && popup.event === undefined &&
+                read.call(popup) === undefined);
+              // Both listeners were created in the opener's realm.
+              for (const target of [window, popup]) {
+                target.addEventListener('outer', record, {once: true});
+                target.dispatchEvent(active);
+              }
+              try { read.call(Object.create(popup)); return false; }
+              catch (e) { if (!(e instanceof TypeError)) return false; }
+              return trace.join(',') === 'true,true' &&
+                window.event === undefined && popup.event === undefined;
+            })()"#,
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn window_open_empty_url_reuses_lightweight_document_without_navigation() {
     let mut vm = new_storage_test_vm("https://example.com/");
     assert_eq!(

@@ -349,7 +349,13 @@ impl NativeBridgeTemplates {
                 }
                 return wrapper;
             }
-            WrapperKind::Window => window::window_wrapper_template(scope).new_instance(scope),
+            WrapperKind::Window => {
+                // Window identity lives in the context's Window cache. No
+                // consumer unwraps it as a DOM reflector.
+                let wrapper = self.instantiate_window_shell(scope, host_ptr);
+                window::sync_window_wrapper_function_identity(scope, wrapper);
+                return wrapper;
+            }
             WrapperKind::ClassList => {
                 let wrapper = web_api_interfaces::DOMTokenList::DESCRIPTOR
                     .new_instance(scope)
@@ -367,30 +373,10 @@ impl NativeBridgeTemplates {
             }
         }
         .unwrap_or_else(|| panic!("failed to instantiate `{prototype_name}` wrapper"));
-        if matches!(wrapper_kind, WrapperKind::Window) {
-            // Window brand checks can cross realm boundaries, so the small
-            // number of Window wrappers retain their object-local host marker.
-            let host_external = v8::External::new(scope, host_ptr as *mut c_void);
-            assert!(
-                wrapper.set_internal_field(super::WRAPPER_HOST_FIELD, host_external.into()),
-                "Window wrapper must expose its runtime field"
-            );
-            assert!(
-                wrapper.set_internal_field(
-                    1,
-                    v8::Number::new(scope, reflector_id.raw() as f64).into(),
-                ),
-                "Window wrapper must expose its reflector identity field"
-            );
-        } else {
-            set_reflector_id(scope, wrapper, reflector_id);
-        }
+        set_reflector_id(scope, wrapper, reflector_id);
         web_api_interfaces::initialize(scope, wrapper, prototype_name)
             .expect("native wrapper identity should initialize");
         set_named_constructor_prototype(scope, wrapper, prototype_name);
-        if matches!(wrapper_kind, WrapperKind::Window) {
-            window::sync_window_wrapper_function_identity(scope, wrapper);
-        }
         wrapper
     }
 
@@ -403,17 +389,10 @@ impl NativeBridgeTemplates {
             .new_instance(scope)
             .expect("failed to instantiate synthetic Window wrapper");
         let host_external = v8::External::new(scope, host_ptr as *mut c_void);
-        assert!(
-            wrapper.set_internal_field(super::WRAPPER_HOST_FIELD, host_external.into()),
-            "synthetic Window wrapper must expose its runtime field"
-        );
-        assert!(
-            wrapper.set_internal_field(1, v8::Number::new(scope, 0.0).into()),
-            "synthetic Window wrapper must expose its shell marker"
-        );
+        crate::util::set_window_wrapper_host(scope, wrapper, host_external);
         web_api_interfaces::Window::DESCRIPTOR
             .initialize(scope, wrapper)
-            .expect("synthetic Window identity should initialize");
+            .expect("Window wrapper identity should initialize");
         set_named_constructor_prototype(scope, wrapper, "Window");
         wrapper
     }

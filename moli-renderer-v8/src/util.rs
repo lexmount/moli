@@ -1,5 +1,6 @@
 use super::document_runtime::DomHandle;
 use super::native_bridge::PageScriptHost;
+use moli_v8_util::CachedPrivateSlot;
 pub(crate) use moli_v8_util::v8_string_from_utf16_units;
 pub use moli_v8_util::{
     array_contains_strict, array_push_value, call_object_method, callback_data_index_value,
@@ -481,6 +482,23 @@ pub(crate) const NATIVE_BRIDGE_SLOT: &str = "__moliNativeBridge";
 pub(crate) const NATIVE_BRIDGE_HOST_SLOT: &str = "__moliNativeBridgeHost";
 pub(crate) const NATIVE_BRIDGE_RC_SLOT: &str = "__moliNativeBridgeRc";
 
+// Globals and synthetic windows carry the same private host. A host
+// field on a collection or iterator does not make it a Window.
+struct WindowHost;
+
+impl CachedPrivateSlot for WindowHost {
+    const NAME: &'static str = NATIVE_BRIDGE_HOST_SLOT;
+}
+
+pub(super) fn set_window_wrapper_host(
+    scope: &mut v8::PinScope<'_, '_>,
+    wrapper: v8::Local<'_, v8::Object>,
+    host: v8::Local<'_, v8::External>,
+) {
+    let key = WindowHost::key(scope).expect("Window host key");
+    assert_eq!(wrapper.set_private(scope, key, host.into()), Some(true));
+}
+
 pub(super) fn global_bridge_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
@@ -495,7 +513,7 @@ pub(super) fn global_bridge_object<'s>(
 
     // Ordinary Window and document lookups only need the host. Instantiate
     // the bridge's method table when the first internal helper is called.
-    let host = get_private_value(scope, global, NATIVE_BRIDGE_HOST_SLOT)?;
+    let host = WindowHost::get(scope, global)?;
     let rc = get_private_value(scope, global, NATIVE_BRIDGE_RC_SLOT)?;
     let bridge =
         crate::native_bridge::bindings::native_bridge_template(scope).new_instance(scope)?;
@@ -731,17 +749,8 @@ pub(super) fn context_host_ptr_from_window_object(
     {
         return None;
     }
-    if let Some(value) = object.get_internal_field(scope, crate::native_bridge::WRAPPER_HOST_FIELD)
-        && let Ok(external) = v8::Local::<v8::External>::try_from(value)
-    {
-        let ptr = external.value() as *mut PageScriptHost;
-        if !ptr.is_null() {
-            return Some(ptr);
-        }
-    }
-
     let object = v8::Local::new(scope, object);
-    let value = get_private_value(scope, object, NATIVE_BRIDGE_HOST_SLOT)?;
+    let value = WindowHost::get(scope, object)?;
     let external = v8::Local::<v8::External>::try_from(value).ok()?;
     let ptr = external.value() as *mut PageScriptHost;
     if ptr.is_null() { None } else { Some(ptr) }
