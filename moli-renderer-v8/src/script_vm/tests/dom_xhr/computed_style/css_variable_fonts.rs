@@ -88,3 +88,28 @@ fn font_alternate_values_can_be_copied_between_detached_elements() {
         "historical-forms|true|styleset(alt)|historical-forms"
     );
 }
+
+#[test]
+fn computed_font_style_snapshots_keep_oblique_angles_after_keyword_replacement() {
+    let mut vm = new_parsed_test_vm("https://typed-om.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.body, property = 'font-style';
+  const values = target.computedStyleMap();
+  target.style.fontStyle = 'oblique 23deg';
+  const angle = values.get(property);
+  target.attributeStyleMap.set(property, new CSSKeywordValue('italic'));
+  const keyword = values.get(property);
+  const log = [angle.constructor === CSSStyleValue, String(angle), keyword.value,
+    keyword instanceof CSSKeywordValue];
+  target.attributeStyleMap.set(property, angle);
+  log.push(getComputedStyle(target).fontStyle);
+  return log.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|oblique 23deg|italic|true|oblique 23deg");
+}
