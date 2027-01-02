@@ -1925,3 +1925,25 @@ fn auto_direction_reacts_to_changes_in_assigned_text() {
         .unwrap();
     assert_eq!(result, "true|true|true");
 }
+
+#[test]
+fn object_fallback_reflection_does_not_create_a_detached_window() {
+    let mut vm = new_parsed_test_vm("https://html.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const object = document.createElement('object');
+  const fallback = object.appendChild(document.createElement('strong'));
+  const log = [object.contentDocument === null, object.contentWindow === null];
+  object.type = 'text/plain';
+  object.data = 'about:blank';
+  log.push(object.getAttribute('type'), object.firstChild === fallback);
+  object.removeAttribute('data');
+  return log.concat(object.contentWindow === null, object.firstChild === fallback).join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|text/plain|true|true|true");
+}
