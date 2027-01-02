@@ -2209,6 +2209,42 @@ fn indeterminate_state_change_invalidates_held_computed_style() {
 }
 
 #[test]
+fn scoped_group_edits_update_the_scope_root_and_child_selectors() {
+    let mut vm = new_parsed_test_vm(
+        "https://scoped-group-change.test/",
+        r#"<!doctype html><div class="root"><span></span></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@scope (.root) { .unused {} }');
+  document.adoptedStyleSheets = [sheet];
+  const scope = sheet.cssRules[0];
+  const root = document.querySelector('.root');
+  const read = () => [root, root.firstElementChild].map(e => getComputedStyle(e).zIndex).join('/');
+  const states = [read()];
+  scope.insertRule('@media all { z-index: 7; span { z-index: 8 } }', 0);
+  states.push(read());
+  const media = scope.cssRules[0].media;
+  media.mediaText = 'not all';
+  states.push(read());
+  media.mediaText = 'all';
+  states.push(read());
+  scope.deleteRule(0);
+  states.push(read());
+  return states.join('|');
+})()
+"#,
+        )
+        .expect("group edits should update scoped declarations and child selectors together");
+
+    assert_eq!(result, "auto/auto|7/8|auto/auto|7/8|auto/auto");
+}
+
+#[test]
 fn nested_media_changes_invalidate_enclosing_declarations_and_child_selectors() {
     let mut vm = new_parsed_test_vm(
         "https://nested-media-change.test/",

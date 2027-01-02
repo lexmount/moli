@@ -1,8 +1,8 @@
 use super::{rule_operations::*, *};
 use style::stylesheets::{FunctionDeclarations, FunctionRule};
 
-// Only grouping rules forward the parent selector. A nested style rule
-// starts a new selector context and has its own invalidation path.
+// Only traverse groups that forward the enclosing selector. Style rules
+// and @scope rules establish their own target for nested declarations.
 fn group_has_declarations_for_parent(rule: &CssRule, lock: &SharedRwLock) -> bool {
     fn is_group(rule: &CssRule) -> bool {
         matches!(
@@ -12,7 +12,6 @@ fn group_has_declarations_for_parent(rule: &CssRule, lock: &SharedRwLock) -> boo
                 | CssRule::Supports(_)
                 | CssRule::LayerBlock(_)
                 | CssRule::Document(_)
-                | CssRule::Scope(_)
         )
     }
     if !is_group(rule) {
@@ -862,7 +861,7 @@ impl LiveStylesheet {
                 RuleChangeKind::Generic,
             );
         }
-        // Direct declaration edits only need the selector-bearing rule.
+        // Direct declaration edits only need the rule that owns the declarations.
         if matches!(&rule, CssRule::NestedDeclarations(_) | CssRule::Private(_))
             && let Some(change) = Self::declaration_owner_change(&ancestors)
         {
@@ -872,13 +871,22 @@ impl LiveStylesheet {
     }
 
     fn declaration_owner_change(ancestors: &[CssRule]) -> Option<LiveStylesheetRuleMutation> {
-        let index = ancestors
-            .iter()
-            .rposition(|rule| matches!(rule, CssRule::Style(_)))?;
+        // A declaration directly inside @scope (possibly through a group)
+        // applies to the scope root, even when the scope is nested in a style rule.
+        let (index, kind) =
+            ancestors
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, rule)| match rule {
+                    CssRule::Style(_) => Some((index, RuleChangeKind::StyleRuleDeclarations)),
+                    CssRule::Scope(_) => Some((index, RuleChangeKind::Generic)),
+                    _ => None,
+                })?;
         Some(LiveStylesheetRuleMutation::new(
             ancestors[index].clone(),
             ancestors[..index].to_vec(),
-            RuleChangeKind::StyleRuleDeclarations,
+            kind,
         ))
     }
 
