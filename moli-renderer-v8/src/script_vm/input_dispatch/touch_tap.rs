@@ -118,7 +118,16 @@ pub(super) fn dispatch_touch_tap_activation(
     release: TouchTapRelease,
     completed_tap: &mut Option<TouchTapState>,
 ) -> Result<RendererInputDispatchOutcome> {
-    if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
+    // The original touch target is required for activation. For compatibility
+    // mouse events, pointerup may have reached another live element.
+    let can_send_mouse = |host: &PageScriptHost| {
+        let dom = host.dom_host();
+        touch_tap_document_is_live(host, tap)
+            && (dom.is_connected(tap.target)
+                || (dom.is_connected(release.target)
+                    && dom.owner_document_handle(release.target) == Some(tap.document)))
+    };
+    if !can_send_mouse(unsafe { &*runtime_ptr }) {
         return Ok(input_dispatch_outcome(true));
     }
     unsafe { &mut *runtime_ptr }.set_hover_sample(None);
@@ -142,7 +151,7 @@ pub(super) fn dispatch_touch_tap_activation(
     }
     let pressed;
     if !tap.suppress_mouse {
-        if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
+        if !can_send_mouse(unsafe { &*runtime_ptr }) {
             return Ok(input_dispatch_outcome(true));
         }
         let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
@@ -161,7 +170,7 @@ pub(super) fn dispatch_touch_tap_activation(
         ) {
             let _ = dispatch_public_event(scope, runtime_ptr, hit, event);
         }
-        if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
+        if !can_send_mouse(unsafe { &*runtime_ptr }) {
             return Ok(input_dispatch_outcome(true));
         }
         (hover, fallback_sample) = update_tap_hover(scope, runtime_ptr, position)?;
@@ -169,7 +178,7 @@ pub(super) fn dispatch_touch_tap_activation(
             return Ok(input_dispatch_outcome(true));
         };
         hit = next;
-        if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap)
+        if !can_send_mouse(unsafe { &*runtime_ptr })
             || is_disabled_form_control(unsafe { &*runtime_ptr }, hit)
         {
             return Ok(input_dispatch_outcome(true));
