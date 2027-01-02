@@ -1760,3 +1760,31 @@ fn focus_events_observe_their_own_target_and_related_target() {
         .unwrap();
     assert_eq!(result, "blur:a:b:BODY|focus:b:a:INPUT");
 }
+
+#[test]
+fn svg_inert_attribute_does_not_hide_a_focusable_descendant() {
+    let mut vm = new_parsed_test_vm(
+        "https://focus.test/",
+        r#"<!doctype html><body><section><svg inert><text tabindex="0">label</text></svg></section>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector('section');
+  const text = document.querySelector('text');
+  text.focus();
+  const log = [document.activeElement === text];
+  text.blur();
+  host.inert = true;
+  text.focus();
+  log.push(document.activeElement !== text);
+  host.inert = false;
+  text.focus();
+  return log.concat(document.activeElement === text).join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true");
+}
