@@ -207,3 +207,34 @@ fn image_bitmap_close_updates_dimensions_seen_by_borrowed_getters() {
     "###).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn bitmap_clones_retain_pixels_when_the_original_is_closed() {
+    let mut vm = new_parsed_test_vm("https://canvas.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 4;
+  canvas.height = 2;
+  const ctx = canvas.getContext('2d');
+  const pixel = x => Array.from(ctx.getImageData(x, 0, 1, 1).data);
+
+  const source = new OffscreenCanvas(2, 1);
+  const paint = source.getContext('2d');
+  paint.fillStyle = 'red';
+  paint.fillRect(0, 0, 1, 1);
+  const original = source.transferToImageBitmap();
+  const copy = structuredClone(original);
+  original.close();
+  ctx.drawImage(copy, 0, 0);
+  const result = [original.width, copy.width, pixel(0), pixel(1)].join('|');
+  copy.close();
+  return result;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "0|2|255,0,0,255|0,0,0,0");
+}
