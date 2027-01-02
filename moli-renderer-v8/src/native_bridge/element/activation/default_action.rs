@@ -2065,15 +2065,51 @@ pub(crate) fn scroll_to_url_fragment_or_top(
     document: DomHandle,
     target_url: &url::Url,
 ) -> Result<(), moli_layout::LayoutError> {
-    let fragment = target_url.fragment().unwrap_or_default();
+    let target = resolve_url_fragment_target(unsafe { &*runtime_ptr }, document, target_url);
+    if let Some(FragmentTarget::Element(element)) = target {
+        reveal_details_ancestors_for_fragment_target(scope, runtime_ptr, element);
+    }
+    scroll_to_fragment_target(scope, runtime_ptr, document, target)
+}
+
+/// Follows a fragment that was scrolled to before. As in Chrome, a `<details>` that was
+/// closed since stays closed, and the scroll position stays too.
+pub(crate) fn scroll_to_moved_url_fragment(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    target_url: &url::Url,
+) -> Result<(), moli_layout::LayoutError> {
     let runtime = unsafe { &*runtime_ptr };
-    match runtime
+    let target = resolve_url_fragment_target(runtime, document, target_url);
+    if let Some(FragmentTarget::Element(element)) = target
+        && !closed_details_ancestors_to_reveal(runtime, element).is_empty()
+    {
+        return Ok(());
+    }
+    scroll_to_fragment_target(scope, runtime_ptr, document, target)
+}
+
+fn resolve_url_fragment_target(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    target_url: &url::Url,
+) -> Option<FragmentTarget> {
+    let fragment = target_url.fragment().unwrap_or_default();
+    runtime
         .dom_host()
         .resolve_fragment_target(document, fragment)
-    {
-        Some(FragmentTarget::Element(target)) => {
-            reveal_details_ancestors_for_fragment_target(scope, runtime_ptr, target);
-            scroll_node_into_view_at_start(scope, runtime_ptr, target)?;
+}
+
+fn scroll_to_fragment_target(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    target: Option<FragmentTarget>,
+) -> Result<(), moli_layout::LayoutError> {
+    match target {
+        Some(FragmentTarget::Element(element)) => {
+            scroll_node_into_view_at_start(scope, runtime_ptr, element)?;
         }
         Some(FragmentTarget::Top) => scroll_document_to_start(scope, runtime_ptr, document)?,
         None => {}

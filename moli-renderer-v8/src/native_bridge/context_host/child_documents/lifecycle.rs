@@ -1,4 +1,4 @@
-use super::super::PageScriptHost;
+use super::super::{PageScriptHost, child_frames::ParsedFragmentScroll};
 use crate::{
     context_bootstrap::{
         dispatch_beforeunload_for_runtime_owner, dispatch_pagehide_for_runtime_owner,
@@ -14,8 +14,9 @@ use crate::{
         FrameDocumentTaskOwner, FrameRealmId,
     },
     native_bridge::{
-        PendingWindowMessageEndpoint, document::DETACHED_STATE_SLOT,
-        element::scroll_to_url_fragment_or_top,
+        PendingWindowMessageEndpoint,
+        document::DETACHED_STATE_SLOT,
+        element::{scroll_to_moved_url_fragment, scroll_to_url_fragment_or_top},
     },
     util::{context_host_ptr_from_global_bridge, get_private_object, v8_string, v8str},
 };
@@ -728,6 +729,12 @@ impl PageScriptHost {
                     false,
                 )
             });
+        if self
+            .frame_owner_store
+            .child_document_task_owner_is_current(child_handle, action.owner())
+        {
+            self.scroll_parsed_child_document_to_fragment(scope, child_handle, action.owner());
+        }
         if event_dispatched {
             FrameDocumentLifecycleTaskEffect::EventDispatched
         } else {
@@ -773,7 +780,53 @@ impl PageScriptHost {
             "applied document-owned child complete transition"
         );
         self.apply_child_document_initial_scroll(scope, child_handle);
+        // The scroll can start a lazy image. If a policy blocks it, a script runs at once
+        // and can open a new document.
+        if !self
+            .frame_owner_store
+            .child_document_task_owner_is_current(child_handle, action.owner())
+        {
+            return FrameDocumentLifecycleTaskEffect::ConsumedWithoutEvent;
+        }
         self.publish_child_document_readiness(scope, child_handle, DocumentReadyState::Complete)
+    }
+
+    /// Runs when parsing has finished. As in Blink, the fragment is that of the current
+    /// address, which a script can have changed, and earlier script scrolls do not count.
+    /// Reloads and traversals restore their position at `load` instead.
+    fn scroll_parsed_child_document_to_fragment(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        child: DomHandle,
+        owner: FrameDocumentTaskOwner,
+    ) {
+        let Some(document) = self.child_browsing_context_document_handle(child) else {
+            return;
+        };
+        let is_new_navigation = self
+            .child_browsing_contexts
+            .get(&child)
+            .is_some_and(|entry| entry.performance_navigation_type() == "navigate");
+        let url = self.document_url_for_handle(document);
+        let has_target = url.fragment().is_some_and(|fragment| {
+            self.dom_host()
+                .resolve_fragment_target(document, fragment)
+                .is_some()
+        });
+        if !is_new_navigation || !has_target {
+            return;
+        }
+
+        self.scroll_child_document_to_fragment(scope, document, &url);
+
+        // Opening a `<details>` around the target can run a script that replaces the document.
+        if self
+            .frame_owner_store
+            .child_document_task_owner_is_current(child, owner)
+            && let Some(entry) = self.child_browsing_contexts.get_mut(&child)
+        {
+            entry.parsed_fragment_scroll = Some(ParsedFragmentScroll { owner, url });
+        }
     }
 
     // At this transition the parser and load blockers have finished, and the
@@ -786,9 +839,22 @@ impl PageScriptHost {
         let Some(document) = self.child_browsing_context_document_handle(child) else {
             return;
         };
-        let Some(entry) = self.child_browsing_contexts.get(&child) else {
+        let Some(entry) = self.child_browsing_contexts.get_mut(&child) else {
             return;
         };
+        let parsed_scroll = entry.parsed_fragment_scroll.take();
+        if entry.performance_navigation_type() == "navigate" {
+            // The target can have moved since parsing.
+            if let Some(ParsedFragmentScroll { owner, url }) = parsed_scroll
+                && self
+                    .frame_owner_store
+                    .child_document_task_owner_is_current(child, owner)
+                && let Err(error) = scroll_to_moved_url_fragment(scope, self, document, &url)
+            {
+                tracing::warn!(%error, "failed to follow the fragment of a child document");
+            }
+            return;
+        }
         let automatic = entry.automatic_scroll_restoration();
         if !automatic && entry.performance_navigation_type() == "traverse" {
             return;
@@ -809,9 +875,18 @@ impl PageScriptHost {
             return;
         }
         let url = self.document_url_for_handle(document);
-        if url.fragment().is_some()
-            && let Err(error) = scroll_to_url_fragment_or_top(scope, self, document, &url)
-        {
+        if url.fragment().is_some() {
+            self.scroll_child_document_to_fragment(scope, document, &url);
+        }
+    }
+
+    fn scroll_child_document_to_fragment(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        document: DomHandle,
+        url: &url::Url,
+    ) {
+        if let Err(error) = scroll_to_url_fragment_or_top(scope, self, document, url) {
             tracing::warn!(%error, "failed to scroll a newly loaded child document");
         }
     }

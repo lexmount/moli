@@ -303,3 +303,232 @@ async fn same_url_link_replaces_the_entry_and_loads_a_document() -> Result<()> {
     );
     Ok(())
 }
+
+/// The nested frame holds `load` back until the timer of `afterParsing` has run.
+/// `c` starts at 1000 px.
+const SLOW_FRAME: &str = "<!doctype html>
+    <style>* { margin:0 } body { height:6000px } p { position:absolute }</style>
+    <p id=c style='top:1000px'>c</p><p id=d style='top:2000px'>d</p>
+    <div id=box style='position:absolute; top:3000px; width:200px; height:100px; overflow:auto'>
+      <p id=e style='top:700px'>e</p><p style='top:2000px'>end</p>
+    </div>
+    <details id=fold><p id=f style='top:1200px'>f</p></details>
+    <iframe src='/wait-until-very-slow-data' style='position:absolute; top:0'></iframe>
+    <script>
+      const positions = [];
+      let position = () => scrollY;
+      const note = () => positions.push(document.readyState, position());
+      const inContentLoaded = action => document.addEventListener('DOMContentLoaded', action);
+      const afterParsing = action => inContentLoaded(() => setTimeout(() => { note(); action() }));
+      addEventListener('load', () => {
+        note();
+        parent.postMessage([NAME, positions.join(' ')], '*');
+      });
+    </script>";
+
+// The expected positions are those of Chrome 156, also for a main document.
+#[tokio::test]
+async fn a_frame_goes_to_its_fragment_after_parsing_and_again_at_load_if_nothing_scrolled()
+-> Result<()> {
+    let cases = [
+        ("plain", "#c", "afterParsing(() => {})", 1000, 1000),
+        (
+            "scroll in DOMContentLoaded",
+            "#c",
+            "inContentLoaded(() => scrollTo(0, 345)); afterParsing(() => {})",
+            1000,
+            1000,
+        ),
+        (
+            "scroll after parsing",
+            "#c",
+            "afterParsing(() => scrollTo(0, 345))",
+            1000,
+            345,
+        ),
+        (
+            "top with a scroll in DOMContentLoaded",
+            "#top",
+            "inContentLoaded(() => scrollTo(0, 345)); afterParsing(() => {})",
+            0,
+            0,
+        ),
+        (
+            "top with a scroll after parsing",
+            "#top",
+            "afterParsing(() => scrollTo(0, 345))",
+            0,
+            345,
+        ),
+        (
+            "hash and scroll in DOMContentLoaded",
+            "",
+            "inContentLoaded(() => { location.hash = 'c'; scrollTo(0, 345) }); afterParsing(() => {})",
+            1000,
+            1000,
+        ),
+        (
+            "replaceState in DOMContentLoaded",
+            "",
+            "inContentLoaded(() => history.replaceState(null, '', '#c')); afterParsing(() => {})",
+            1000,
+            1000,
+        ),
+        (
+            "replaceState after parsing",
+            "",
+            "afterParsing(() => history.replaceState(null, '', '#c'))",
+            0,
+            0,
+        ),
+        (
+            "target moves",
+            "#c",
+            "afterParsing(() => { c.style.top = '1500px' })",
+            1000,
+            1500,
+        ),
+        (
+            "target moves after a scroll",
+            "#c",
+            "afterParsing(() => { scrollTo(0, 345); c.style.top = '1500px' })",
+            1000,
+            345,
+        ),
+        (
+            "target moves after a scroll away and back",
+            "#c",
+            "afterParsing(() => { scrollTo(0, 0); scrollTo(0, 1000); c.style.top = '1500px' })",
+            1000,
+            1000,
+        ),
+        (
+            "target in a box",
+            "#e",
+            "position = () => box.scrollTop; afterParsing(() => { e.style.top = '900px' })",
+            700,
+            900,
+        ),
+        (
+            "scroll of the box of the target",
+            "#e",
+            "position = () => box.scrollTop; afterParsing(() => { box.scrollTop = 50 })",
+            700,
+            50,
+        ),
+        (
+            "target moves after a scroll of another box",
+            "#c",
+            "afterParsing(() => { box.scrollTop = 50; c.style.top = '1500px' })",
+            1000,
+            1000,
+        ),
+        (
+            "target moves after a scroll of the page around the frame",
+            "#c",
+            "afterParsing(() => { parent.scrollTo(0, 50); c.style.top = '1500px' })",
+            1000,
+            1500,
+        ),
+        (
+            "target moves in a details element",
+            "#f",
+            "afterParsing(() => { f.style.top = '1500px' })",
+            1200,
+            1500,
+        ),
+        (
+            "target moves after its details element is closed",
+            "#f",
+            "position = () => fold.open ? scrollY : -scrollY;
+             afterParsing(() => { fold.open = false; f.style.top = '1500px' })",
+            1200,
+            -1200,
+        ),
+        (
+            "target added after parsing",
+            "#late",
+            "afterParsing(() => { d.id = 'late' })",
+            0,
+            0,
+        ),
+    ];
+    let server = FixtureServer::spawn().await?;
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut markup = "<!doctype html><script>
+          const traces = {};
+          onmessage = event => { traces[event.data[0]] = event.data[1] };
+        </script>"
+        .to_owned();
+    for (name, fragment, script, _, _) in cases {
+        let frame = SLOW_FRAME.replace("NAME", &serde_json::to_string(name)?);
+        let url = server.url(&markup_path(&format!("{frame}<script>{script}</script>")));
+        let source = format!("{url}{fragment}").replace('&', "&amp;");
+        markup.push_str(&format!(
+            "<iframe src=\"{source}\" style='width:400px; height:220px; border:0'></iframe>"
+        ));
+    }
+
+    let mut page = browser.fetch(&server.url(&markup_path(&markup))).await?;
+    let is_done = format!("Object.keys(traces).length === {}", cases.len());
+    browser
+        .wait_for_script_truthy(&mut page, &is_done, Duration::from_secs(20))
+        .await?;
+    let result = page
+        .evaluate_runtime_expression_async("JSON.stringify(traces)")
+        .await?;
+    let traces: serde_json::Value =
+        serde_json::from_str(result["value"].as_str().context("missing traces")?)?;
+    for (name, _, _, after_parsing, at_load) in cases {
+        let expected = format!("interactive {after_parsing} complete {at_load}");
+        assert_eq!(traces[name], expected, "{name}");
+    }
+
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_document_opened_by_a_script_during_the_scroll_at_load_stays_loading() -> Result<()> {
+    // Following the target starts the lazy image, which the policy blocks.
+    let frame = "<!doctype html>
+        <meta http-equiv=Content-Security-Policy content=\"img-src 'none'\">
+        <style>* { margin:0 } body { height:12000px } p, img { position:absolute }</style>
+        <p id=c style='top:1000px'>c</p>
+        <img src=/blocked.png loading=lazy width=10 height=10 style='top:10000px'>
+        <iframe src='/wait-until-very-slow-data'></iframe>
+        <script>
+          document.addEventListener('securitypolicyviolation', () => {
+            document.open();
+            document.write('<p>new</p>');
+            setTimeout(() => {
+              parent.postMessage(document.readyState + ' ' + document.body.textContent, '*');
+              document.close();
+            }, 50);
+          });
+          document.addEventListener('DOMContentLoaded', () => setTimeout(() => {
+            c.style.top = '10000px';
+          }));
+        </script>";
+    let server = FixtureServer::spawn().await?;
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let source = server.url(&markup_path(frame)).replace('&', "&amp;");
+    let markup = format!(
+        "<!doctype html><script>onmessage = event => {{ window.result = event.data }}</script>
+         <iframe src=\"{source}#c\" style='width:400px; height:220px'></iframe>"
+    );
+
+    let mut page = browser.fetch(&server.url(&markup_path(&markup))).await?;
+    browser
+        .wait_for_script_truthy(&mut page, "window.result", Duration::from_secs(20))
+        .await?;
+    let result = page
+        .evaluate_runtime_expression_async("window.result")
+        .await?;
+    assert_eq!(result["value"], "loading new");
+
+    server.shutdown().await;
+    Ok(())
+}

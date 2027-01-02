@@ -204,7 +204,8 @@ pub(crate) use activation::{
     finish_legacy_activation_for_dispatched_click,
     perform_click_default_action_for_dispatched_event,
     prepare_legacy_activation_for_dispatched_click, replace_contenteditable_selection,
-    replace_contenteditable_selection_after_beforeinput, scroll_to_url_fragment_or_top,
+    replace_contenteditable_selection_after_beforeinput, scroll_to_moved_url_fragment,
+    scroll_to_url_fragment_or_top,
 };
 pub(super) use activation::{
     input_show_picker_callback, node_click_callback, select_show_picker_callback,

@@ -525,6 +525,9 @@ impl PageScriptHost {
                         pending_document_load_id: existing.as_ref().and_then(|entry| {
                             entry.pending_document_load_id_for_refresh(attribute_bootstrap_changed)
                         }),
+                        parsed_fragment_scroll: existing
+                            .as_ref()
+                            .and_then(|entry| entry.parsed_fragment_scroll.clone()),
                         classic_script_document_state: existing
                             .as_ref()
                             .map(|entry| entry.classic_script_document_state.clone())
