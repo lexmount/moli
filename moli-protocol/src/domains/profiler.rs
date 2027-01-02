@@ -28,7 +28,10 @@ mod tests {
         BrowserContext, CdpCommandTaskStep, PendingCdpCommandDispatch, ProfilerAction,
         ProfilerInspectorCommand,
     };
-    use crate::testing::{TestContext, wait_until_messages, wait_until_scheduler_message};
+    use crate::testing::{
+        TestContext, wait_until_messages, wait_until_renderer_document_load,
+        wait_until_scheduler_message,
+    };
 
     async fn with_loaded_document_async(ctx: &mut TestContext, html: &str) {
         ctx.with_fixture(|conn| {
@@ -1275,10 +1278,16 @@ let browser_context =
             53,
         )
         .await;
-        assert!(
-            navigate["result"]["frameId"].is_string(),
-            "Page.navigate should succeed before coverage collection: {navigate:?}"
-        );
+        // Page.navigate can return before the parser defines afterNavCoverage.
+        let (Some(frame_id), Some(loader_id)) = (
+            navigate["result"]["frameId"].as_str(),
+            navigate["result"]["loaderId"].as_str(),
+        ) else {
+            panic!(
+                "Page.navigate should commit a new document before coverage collection: {navigate:?}"
+            );
+        };
+        wait_until_renderer_document_load(&mut ctx, None, frame_id, loader_id).await;
 
         let run_script = process_and_take_response(
             &mut ctx,
