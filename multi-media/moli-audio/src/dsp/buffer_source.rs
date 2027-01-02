@@ -113,12 +113,13 @@ impl BufferSource {
         (end <= frames).then_some(end)
     }
 
+    /// Returns the number of channels that need interpolation this quantum.
     pub(super) fn begin_quantum(&mut self, start: usize, end: usize) -> usize {
         for param in &mut self.parameters {
             param.begin_quantum(start);
         }
         if !self.generates_signal() || self.schedule.first >= end || self.schedule.stop <= start {
-            return 1;
+            return 0;
         }
         let [rate, detune] = self.parameter_values().map(f64::from);
         self.step = if rate == 0.0 {
@@ -139,7 +140,7 @@ impl BufferSource {
         }
         if !self.can_play() {
             self.finished_at = Some(start.max(self.schedule.first));
-            return 1;
+            return 0;
         }
         self.channel_count()
     }
@@ -244,6 +245,37 @@ fn interpolate(a: f64, b: f64, fraction: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffer_interpolation_counts_only_playing_channels() {
+        let rate = 8192.0;
+        let quantum = 128;
+        for channels in [1, 2] {
+            let mut source = BufferSource::new(
+                vec![vec![1.0; quantum]; channels],
+                [Param::new(1.0, vec![], true), Param::new(0.0, vec![], true)],
+                BufferSourceOptions {
+                    schedule: BufferSourceSchedule::new(quantum as f64 / rate, f64::INFINITY, rate),
+                    sample_rate: rate,
+                    context_rate: rate,
+                    offset: 0.0,
+                    duration: f64::INFINITY,
+                    loop_points: None,
+                },
+            );
+            let mut output = [[0.0; 128]; 2];
+            assert_eq!(source.begin_quantum(0, quantum), 0);
+            assert_eq!(source.begin_quantum(quantum, 2 * quantum), channels);
+            source.render(quantum, quantum, &mut output);
+            assert!(
+                output[..channels]
+                    .iter()
+                    .flatten()
+                    .all(|&sample| sample == 1.0)
+            );
+            assert_eq!(source.begin_quantum(2 * quantum, 3 * quantum), 0);
+        }
+    }
 
     #[test]
     fn shared_buffer_source_channels_do_not_share_playback_cursors() {
