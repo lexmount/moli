@@ -93,6 +93,7 @@ Use `--wait domcontentloaded` for Toutiao, Sogou Weixin, and Naver.
 2. Start with the [fast path](#fast-path); read
    [keyword recipes](references/websearch.md) or
    [image recipes](references/imagesearch.md) as needed.
+   Search the engine tables and CDP/API recipes by engine name when known.
 3. Expand through the full [web engine](references/websearch-engines.md) or
    [image engine](references/imagesearch-engines.md) tables for other scopes,
    languages, inputs, or indexes, or when a route fails. Follow the
