@@ -172,7 +172,10 @@ impl<'s> WebApiInstance<'s> {
         // consulting its JavaScript prototype, target or handler.
         let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
         let types = &registry.types;
-        let id = if let Some(id) = registry.field_id(scope, object) {
+        // The receiver does not change during native lookup. Inspect its
+        // single slot once even when a union tries several interfaces.
+        let slot = single_slot(scope, object);
+        let id = if let Some(id) = registry.field_id(scope, object, slot) {
             let accepts = |&interface| types.implements_descriptor(id, interface);
             match filter {
                 ReceiverFilter::Any => true,
@@ -182,17 +185,17 @@ impl<'s> WebApiInstance<'s> {
             }
             .then_some(id)?
         } else {
-            let by_index = |id| registry.template_id(scope, object, Some(id));
+            let by_index = |id| registry.match_template(scope, object, id, slot);
             let by_interface = |interface: &WebApiInterfaceDescriptor| {
                 let id = types
                     .catalog
                     .and_then(|c| interface.index_in(c))
                     .or_else(|| types.lookup(interface.name()))?;
-                by_index(id)
+                by_index(Some(id))
             };
             match filter {
-                ReceiverFilter::Any => registry.template_id(scope, object, None),
-                ReceiverFilter::Named(name) => by_index(types.lookup(name)?),
+                ReceiverFilter::Any => by_index(None),
+                ReceiverFilter::Named(name) => by_index(Some(types.lookup(name)?)),
                 ReceiverFilter::Interface(interface) => by_interface(&interface),
                 ReceiverFilter::OneOf(interfaces) => interfaces.iter().find_map(by_interface),
             }?
@@ -245,6 +248,20 @@ pub fn web_api_object_handle(
 ) -> Option<u64> {
     let field = object.get_internal_field(scope, 0)?;
     decode_handle(field)
+}
+
+#[inline]
+fn single_slot<'s>(
+    scope: &v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Value>> {
+    if object.internal_field_count() != 1 {
+        return None;
+    }
+    #[cfg(test)]
+    signature_tests::SINGLE_READS.update(|n| n + 1);
+    let field = object.get_internal_field(scope, 0)?;
+    v8::Local::<v8::Value>::try_from(field).ok()
 }
 
 #[inline]
@@ -1243,6 +1260,14 @@ impl TypeRegistry {
         base: Option<usize>,
     ) -> Option<usize> {
         let catalog = self.types.catalog?;
+        if let Some(base) = base
+            && !self
+                .handle_roots
+                .iter()
+                .any(|&root| catalog.implements(base, root) || catalog.implements(root, base))
+        {
+            return None;
+        }
         let matches = |&id: &usize| {
             base.is_none_or(|base| catalog.implements(id, base))
                 && v8::Local::new(scope, &self.constructors[id].exact[0])
@@ -1267,15 +1292,25 @@ impl TypeRegistry {
         object: v8::Local<'_, v8::Object>,
         base: Option<usize>,
     ) -> Option<usize> {
+        let slot = single_slot(scope, object);
+        self.match_template(scope, object, base, slot)
+    }
+
+    #[inline]
+    fn match_template(
+        &self,
+        scope: &v8::PinScope<'_, '_>,
+        object: v8::Local<'_, v8::Object>,
+        base: Option<usize>,
+        slot: Option<v8::Local<'_, v8::Value>>,
+    ) -> Option<usize> {
         if !object.is_api_wrapper() {
             return None;
         }
         match object.internal_field_count() {
             0 if !self.template_ids.is_empty() => {}
             1 if !self.handle_ids.is_empty() => {
-                let field = object.get_internal_field(scope, 0)?;
-                let value = v8::Local::<v8::Value>::try_from(field).ok()?;
-                handle_ready(value).then_some(())?;
+                handle_ready(slot?).then_some(())?;
                 return self.handle_id(scope, object, base);
             }
             _ => return None,
@@ -1309,10 +1344,17 @@ impl TypeRegistry {
         &self,
         scope: &v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
+        slot: Option<v8::Local<'s, v8::Value>>,
     ) -> Option<usize> {
         // The number alone never confers identity. Verify the native template
         // before using it as a type, even if the JS prototype was replaced.
-        let id = read_id(scope, object)?;
+        let id = if object.internal_field_count() == 1 {
+            #[cfg(test)]
+            signature_tests::READ_IDS.update(|n| n + 1);
+            type_id(slot?)?
+        } else {
+            read_id(scope, object)?
+        };
         (id < self.types.len() && self.owns_field(scope, object, id)).then_some(id)
     }
 }

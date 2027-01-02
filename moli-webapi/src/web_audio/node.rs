@@ -101,7 +101,7 @@ fn set_port_counts<'s>(
 }
 
 pub fn initialize<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8::Object>) {
-    let instance = WebApiInstance::from_object(scope, node);
+    let instance = web_api_interfaces::AudioNode::DESCRIPTOR.resolve_instance(scope, node);
     let source = instance.is_some_and(|i| {
         i.implements(
             scope,
@@ -452,7 +452,9 @@ impl AudioNodeOptions {
         node: v8::Local<'s, v8::Object>,
     ) -> bool {
         if self.channel_count.is_some() || self.channel_count_mode.is_some() {
-            let Some(instance) = WebApiInstance::from_object(scope, node) else {
+            let Some(instance) =
+                web_api_interfaces::AudioNode::DESCRIPTOR.resolve_instance(scope, node)
+            else {
                 return false;
             };
             if let Some(count) = self.channel_count

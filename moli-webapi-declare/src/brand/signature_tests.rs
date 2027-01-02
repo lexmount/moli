@@ -12,6 +12,7 @@ thread_local! {
     pub(super) static RESOLVED: Cell<usize> = const { Cell::new(0) };
     pub(super) static SIGNED: Cell<usize> = const { Cell::new(0) };
     pub(super) static OWNERSHIP_CHECKS: Cell<usize> = const { Cell::new(0) };
+    pub(super) static SINGLE_READS: Cell<usize> = const { Cell::new(0) };
 }
 
 mod interfaces {
@@ -1194,9 +1195,17 @@ fn native_handles_are_never_type_numbers_and_require_the_registered_template() {
         sample.initialize(scope, obj).unwrap();
         assert!(sibling.initialize(scope, obj).is_err());
         assert!(sibling.resolve_instance(scope, obj).is_none());
+        SINGLE_READS.set(0);
+        let resolved = crate::WebApiInstance::resolve_any(scope, obj, &[sibling, base]).unwrap();
+        assert_eq!(resolved.ty().name(), "Sample");
+        assert_eq!(SINGLE_READS.get(), 1);
+        SINGLE_READS.set(0);
+        assert!(crate::WebApiInstance::resolve_any(scope, obj, &[sibling]).is_none());
+        assert_eq!(SINGLE_READS.get(), 1);
         let unrelated = crate::web_api_object(scope);
         let field = obj.get_internal_field(scope, 0).unwrap();
         assert!(unrelated.set_internal_field(0, field));
+        assert!(crate::WebApiInstance::resolve_any(scope, unrelated, &[sibling, base]).is_none());
         assert!(crate::web_api_object_type(scope, unrelated).is_none());
         assert!(sample.initialize(scope, unrelated).is_err());
         context

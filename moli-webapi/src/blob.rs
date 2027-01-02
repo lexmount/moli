@@ -457,7 +457,7 @@ pub fn blob_mime_type_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    let instance = WebApiInstance::from_object(scope, object)?;
+    let instance = web_api_interfaces::Blob::DESCRIPTOR.resolve_instance(scope, object)?;
     blob_mime_type_from_instance(scope, instance)
 }
 

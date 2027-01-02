@@ -664,8 +664,14 @@ pub fn webgl_get_extension_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(instance) = moli_webapi_declare::WebApiInstance::from_object(scope, args.this())
-    else {
+    let Some(instance) = moli_webapi_declare::WebApiInstance::resolve_any(
+        scope,
+        args.this(),
+        &[
+            web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR,
+            web_api_interfaces::WebGLRenderingContext::DESCRIPTOR,
+        ],
+    ) else {
         return throw_type_error(scope, "Illegal invocation");
     };
     if instance.implements(
@@ -673,10 +679,8 @@ pub fn webgl_get_extension_callback<'s>(
         web_api_interfaces::WebGL2RenderingContext::DESCRIPTOR,
     ) {
         webgl2_get_extension(scope, instance, args, rv);
-    } else if instance.implements(scope, web_api_interfaces::WebGLRenderingContext::DESCRIPTOR) {
-        webgl1_get_extension(scope, instance, args, rv);
     } else {
-        throw_type_error(scope, "Illegal invocation");
+        webgl1_get_extension(scope, instance, args, rv);
     }
 }
 

@@ -24,7 +24,17 @@ pub(super) fn in_realm<'s>(
         return Some(window.into());
     }
     let scope = &mut v8::ContextScope::new(scope, context);
-    let Some(instance) = moli_webapi_declare::WebApiInstance::from_object(scope, object) else {
+    let Some(instance) = moli_webapi_declare::WebApiInstance::resolve_any(
+        scope,
+        object,
+        &[
+            web_api_interfaces::AbortSignal::DESCRIPTOR,
+            web_api_interfaces::MediaMetadata::DESCRIPTOR,
+            web_api_interfaces::FormData::DESCRIPTOR,
+            web_api_interfaces::Node::DESCRIPTOR,
+            web_api_interfaces::Blob::DESCRIPTOR,
+        ],
+    ) else {
         return Some(value);
     };
     let wrapper = if instance.implements(scope, web_api_interfaces::AbortSignal::DESCRIPTOR) {

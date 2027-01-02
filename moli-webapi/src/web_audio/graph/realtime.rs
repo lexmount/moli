@@ -363,7 +363,7 @@ fn refresh<'s>(
             });
             outputs.push(index);
         }
-        let instance = WebApiInstance::from_object(scope, node);
+        let instance = web_api_interfaces::AudioNode::DESCRIPTOR.resolve_instance(scope, node);
         let processor = if new_source
             .as_ref()
             .is_some_and(|(object, _)| *object == node)
