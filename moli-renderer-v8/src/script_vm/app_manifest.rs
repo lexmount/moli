@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, Request, RequestCredentialsMode, RequestMode,
     RequestRedirectMode, RequestResourceType,
@@ -6,9 +8,8 @@ use moli_fetch::{
 use super::ScriptVm;
 use crate::{
     app_manifest::{
-        RendererAppManifestLinkIdentity, RendererAppManifestLoadPreparation,
-        RendererAppManifestLoadPublication, RendererAppManifestNetworkObservation,
-        RendererAppManifestQueryResult, RendererPreparedAppManifestLoad,
+        AppManifestLink, RendererAppManifestLoadPreparation, RendererAppManifestLoadPublication,
+        RendererAppManifestNetworkObservation, RendererPreparedAppManifestLoad,
         complete_default_app_manifest,
     },
     document_runtime::DocumentSubresourceCspKind,
@@ -20,25 +21,20 @@ use crate::{
     },
 };
 
-pub(super) struct ScriptVmAppManifestCache {
-    link_identity: RendererAppManifestLinkIdentity,
-    result: RendererAppManifestQueryResult,
-}
-
 impl ScriptVm {
     pub(crate) fn prepare_app_manifest_load(&mut self) -> RendererAppManifestLoadPreparation {
         let document_url = self.document_runtime.document_url().clone();
-        let Some((link_identity, manifest_url, use_credentials)) = self.app_manifest_link() else {
-            self.app_manifest_cache = None;
+        let Some((link, use_credentials)) = self.app_manifest_link() else {
+            self._context_host.borrow_mut().app_manifest_cache = Default::default();
             return complete_default_app_manifest(&document_url, None);
         };
-        if let Some(cache) = self.app_manifest_cache.as_ref()
-            && cache.link_identity == link_identity
-        {
-            return RendererAppManifestLoadPreparation::Complete(Box::new(cache.result.clone()));
+        let mut host = self._context_host.borrow_mut();
+        let entry = host.app_manifest_cache.lookup(link);
+        if let Some(result) = entry.result.get() {
+            return RendererAppManifestLoadPreparation::Complete(result.clone());
         }
-        self.app_manifest_cache = None;
-
+        let manifest_url = entry.link.resolved_url.clone();
+        let entry = Arc::downgrade(entry);
         if moli_url::is_opaque_origin(&document_url)
             || !matches!(manifest_url.scheme(), "http" | "https" | "data" | "blob")
         {
@@ -53,7 +49,6 @@ impl ScriptVm {
             return complete_default_app_manifest(&document_url, Some(&manifest_url));
         }
 
-        let host = self._context_host.borrow();
         let Some(resource_loader) = host.current_main_document_resource_loader() else {
             return complete_default_app_manifest(&document_url, Some(&manifest_url));
         };
@@ -85,7 +80,7 @@ impl ScriptVm {
             document_url,
             resource_loader.fetch_context().request_origin(),
             manifest_url,
-            link_identity,
+            entry,
             RendererPreparedNetworkResourceLoad::new(
                 resource_loader.frozen_request_client(),
                 request,
@@ -100,7 +95,7 @@ impl ScriptVm {
         )))
     }
 
-    fn app_manifest_link(&self) -> Option<(RendererAppManifestLinkIdentity, url::Url, bool)> {
+    fn app_manifest_link(&self) -> Option<(AppManifestLink, bool)> {
         let dom_host = self.document_runtime.dom_host();
         let document = dom_host.document_handle();
         let base_url = dom_host
@@ -112,32 +107,23 @@ impl ScriptVm {
             .into_iter()
             .find_map(|handle| {
                 let element = dom_host.node(handle)?.as_element()?;
-                element
-                    .attribute("rel")?
-                    .split_ascii_whitespace()
-                    .any(|token| token.eq_ignore_ascii_case("manifest"))
-                    .then_some((handle, element))
+                rel_contains_manifest(element.attribute("rel")?).then_some((handle, element))
             })?;
-        let rel = link.attribute("rel")?.to_owned();
-        let href = link.attribute("href")?.to_owned();
-        let manifest_url = base_url.join(&href).ok()?;
-        let host = self._context_host.borrow();
-        let link_change_epoch = host.app_manifest_link_change_epoch();
-        let document_resource_loader = host
+        let resolved_url = base_url.join(link.attribute("href")?).ok()?;
+        let document_resource_loader = self
             .current_main_document_resource_loader()
             .map(|loader| loader.identity());
-        let link_identity = RendererAppManifestLinkIdentity::new(
-            link_handle.encoded(),
-            rel,
-            href,
-            manifest_url.clone(),
-            link_change_epoch,
-            document_resource_loader,
-        );
         let use_credentials = link
             .attribute("crossorigin")
             .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials"));
-        Some((link_identity, manifest_url, use_credentials))
+        Some((
+            AppManifestLink {
+                node_id: link_handle.encoded(),
+                resolved_url,
+                document_resource_loader,
+            },
+            use_credentials,
+        ))
     }
 
     pub(crate) fn publish_app_manifest_load(
@@ -148,17 +134,13 @@ impl ScriptVm {
         self._context_host
             .borrow_mut()
             .record_subresource_network(record);
-        let Some((link_identity, result)) = successful_result else {
-            return;
-        };
-        if self
-            .app_manifest_link()
-            .is_some_and(|(current_identity, _, _)| current_identity == link_identity)
+        if let Some((entry, result)) = successful_result
+            && self
+                .app_manifest_link()
+                .is_some_and(|(link, _)| entry.link == link)
         {
-            self.app_manifest_cache = Some(ScriptVmAppManifestCache {
-                link_identity,
-                result,
-            });
+            // Concurrent queries for the same link share the first success.
+            let _ = entry.result.set(Box::new(result));
         }
     }
 }
@@ -169,9 +151,8 @@ impl PageScriptHost {
         dom_host: &DomHost,
         effects: &DomMutationEffects,
     ) {
-        self.advance_app_manifest_link_change_epoch_if(|| {
-            app_manifest_link_changed(dom_host, effects)
-        });
+        self.app_manifest_cache
+            .invalidate_if(|| app_manifest_link_changed(dom_host, effects));
     }
 }
 
@@ -285,65 +266,46 @@ mod tests {
     }
 
     #[test]
-    fn transient_href_change_invalidates_manifest_link_identity() {
-        let mut vm = new_test_vm();
-        install_manifest_link(&mut vm);
-        let (before_identity, before_url, _) = vm
-            .app_manifest_link()
-            .expect("manifest link should be discoverable");
-
-        vm.eval(
-            r#"
-(() => {
-  const link = document.getElementById('app-manifest');
-  const href = link.getAttribute('href');
-  link.setAttribute('href', '/other.webmanifest');
-  link.setAttribute('href', href);
-})()
-"#,
-        )
-        .expect("transient manifest href mutation should evaluate");
-
-        let (after_identity, after_url, _) = vm
-            .app_manifest_link()
-            .expect("restored manifest link should remain discoverable");
-        assert_eq!(after_url, before_url);
-        assert_ne!(after_identity, before_identity);
-    }
-
-    #[test]
-    fn first_manifest_lookup_reads_the_live_link_without_prior_change_tracking() {
+    fn manifest_mutations_only_need_checking_while_a_load_or_cached_result_exists() {
         let mut vm = new_test_vm();
         install_manifest_link(&mut vm);
         vm.eval("document.getElementById('app-manifest').href = '/selected.webmanifest'")
             .expect("manifest href mutation should evaluate");
-        vm._context_host
-            .borrow()
-            .advance_app_manifest_link_change_epoch_if(|| {
-                panic!("no manifest identity has been issued yet")
-            });
-
-        let (_, url, _) = vm
+        let (link, _) = vm
             .app_manifest_link()
             .expect("the first lookup should see the current link");
-        assert_eq!(url.path(), "/selected.webmanifest");
+        assert_eq!(link.resolved_url.path(), "/selected.webmanifest");
+
+        let mut host = vm._context_host.borrow_mut();
+        let cache = &mut host.app_manifest_cache;
+        cache.invalidate_if(|| panic!("discovery alone should not start tracking mutations"));
+        let load = std::sync::Arc::downgrade(cache.lookup(link));
+        cache.invalidate_if(|| false);
+        assert!(load.upgrade().is_some());
+        drop(load);
+        cache.invalidate_if(|| panic!("an abandoned load should not keep tracking mutations"));
     }
 
     #[test]
-    fn crossorigin_change_preserves_manifest_link_identity() {
+    fn crossorigin_change_preserves_an_in_flight_manifest_load() {
         let mut vm = new_test_vm();
         install_manifest_link(&mut vm);
-        let (before_identity, _, before_credentials) = vm
-            .app_manifest_link()
-            .expect("manifest link should be discoverable");
+        let (link, before_credentials) = vm.app_manifest_link().unwrap();
+        let pending = std::sync::Arc::downgrade(
+            vm._context_host
+                .borrow_mut()
+                .app_manifest_cache
+                .lookup(link),
+        );
 
         vm.eval("document.getElementById('app-manifest').crossOrigin = 'use-credentials'")
             .expect("manifest crossorigin mutation should evaluate");
 
-        let (after_identity, _, after_credentials) = vm
-            .app_manifest_link()
-            .expect("manifest link should remain discoverable");
-        assert_eq!(after_identity, before_identity);
+        let (link, after_credentials) = vm.app_manifest_link().unwrap();
+        assert_eq!(
+            pending.upgrade().expect("link should remain live").link,
+            link
+        );
         assert!(!before_credentials);
         assert!(after_credentials);
     }

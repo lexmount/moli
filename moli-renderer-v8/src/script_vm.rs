@@ -1018,7 +1018,6 @@ pub(super) struct ScriptVm {
     pending_internal_runtime_evaluates:
         HashMap<i32, tokio::sync::oneshot::Receiver<RendererRuntimeInspectorAsyncCompletion>>,
     indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
-    app_manifest_cache: Option<app_manifest::ScriptVmAppManifestCache>,
     #[cfg(test)]
     test_next_timeout_failure: Option<String>,
     #[cfg(test)]
@@ -2603,7 +2602,6 @@ impl ScriptVmDefaultWorldBootstrap {
             next_internal_runtime_evaluate_call_id: 1,
             pending_internal_runtime_evaluates: HashMap::new(),
             indexed_db_manager: None,
-            app_manifest_cache: None,
             #[cfg(test)]
             test_next_timeout_failure: None,
             #[cfg(test)]

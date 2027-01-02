@@ -1027,7 +1027,7 @@ pub(crate) struct PageScriptHost {
     storage_bucket_store: Option<SharedStorageBucketStore>,
     stored_document_start_scripts: Vec<crate::DocumentStartScript>,
     stored_runtime_bindings: Vec<crate::protocol_types::RuntimeBindingRegistration>,
-    app_manifest_link_change_epoch: OnceCell<Cell<u64>>,
+    pub(crate) app_manifest_cache: crate::app_manifest::AppManifestCache,
     extra_http_headers: moli_fetch::RequestHeaders,
     permission_overrides: Vec<crate::protocol_types::PermissionOverrideRegistration>,
     idle_override: Option<crate::protocol_types::EmulatedIdleOverride>,
@@ -1464,22 +1464,6 @@ impl PageScriptHost {
     }
     pub(crate) fn animation_service(&self) -> &super::animation::state::AnimationService {
         &self.animation_service
-    }
-
-    pub(crate) fn advance_app_manifest_link_change_epoch_if(&self, changed: impl FnOnce() -> bool) {
-        // The first lookup reads the live DOM. Only an identity already
-        // issued to a load or cache needs to observe transient changes.
-        if let Some(epoch) = self.app_manifest_link_change_epoch.get()
-            && changed()
-        {
-            epoch.set(epoch.get().wrapping_add(1));
-        }
-    }
-
-    pub(crate) fn app_manifest_link_change_epoch(&self) -> u64 {
-        self.app_manifest_link_change_epoch
-            .get_or_init(Cell::default)
-            .get()
     }
 
     pub(crate) fn document_host_is_published(&self) -> bool {
