@@ -178,8 +178,10 @@ fn window_scheduler<'s>(
     let context = binding.context(scope);
     // The authorized realm identifies its exact global. Other wrappers,
     // including lightweight popups, still need their own native identity.
-    if !receiver.strict_equals(context.global(scope).into()) {
-        moli_webapi_declare::web_api_object_target(scope, receiver)?;
+    if !receiver.strict_equals(context.global(scope).into())
+        && !web_api_interfaces::Window::is_instance(scope, receiver)
+    {
+        return None;
     }
     let scope = &mut v8::ContextScope::new(scope, context);
     scheduler_object(scope, receiver, Some(identity))

@@ -34,7 +34,9 @@ pub(crate) fn registry_owner_host<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     registry: v8::Local<'s, v8::Object>,
 ) -> Option<*mut PageScriptHost> {
-    let registry = moli_webapi_declare::web_api_object_target(scope, registry)?;
+    if !web_api_interfaces::CustomElementRegistry::is_instance(scope, registry) {
+        return None;
+    }
     let owner = get_private_object(scope, registry, CUSTOM_ELEMENTS_REGISTRY_OWNER_SLOT)?;
     context_host_ptr_from_context_slot(owner.get_creation_context(scope)?)
 }

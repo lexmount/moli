@@ -343,9 +343,7 @@ pub fn is_key_chunk<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> bool {
-    let target = moli_webapi_declare::web_api_object_target(scope, object)
-        .expect("validated chunk argument");
-    get_private_value(scope, target, TYPE_SLOT)
+    get_private_value(scope, object, TYPE_SLOT)
         .expect("encoded chunk type")
         .strict_equals(v8str(scope, "key").into())
 }

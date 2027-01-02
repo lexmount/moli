@@ -193,7 +193,9 @@ impl<'s> AttrReference<'s> {
         scope: &mut v8::PinScope<'s, '_>,
         document: v8::Local<'s, v8::Object>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let document = moli_webapi_declare::web_api_object_target(scope, document)?;
+        if !web_api_interfaces::Document::is_instance(scope, document) {
+            return None;
+        }
         let context = crate::native_bridge::node_relevant_context(scope, document)?;
         self.clone_in_context(scope, context, Some(document))
     }

@@ -81,7 +81,9 @@ pub fn snapshot_image_bitmap<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let source = moli_webapi_declare::web_api_object_target(scope, source)?;
+    if !web_api_interfaces::ImageBitmap::is_instance(scope, source) {
+        return None;
+    }
     let width = get_private_value(scope, source, IMAGE_BITMAP_WIDTH_SLOT)?.uint32_value(scope)?;
     let height = get_private_value(scope, source, IMAGE_BITMAP_HEIGHT_SLOT)?.uint32_value(scope)?;
     if width == 0 || height == 0 {

@@ -594,7 +594,9 @@ fn message_port_slot_value<'s>(
     port: v8::Local<'s, v8::Object>,
     slot: &str,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    let port = moli_webapi_declare::web_api_object_target(scope, port)?;
+    if !web_api_interfaces::MessagePort::is_instance(scope, port) {
+        return None;
+    }
     get_private_value(scope, port, slot)
 }
 
@@ -604,10 +606,9 @@ fn set_message_port_slot_value<'s>(
     slot: &str,
     value: v8::Local<'s, v8::Value>,
 ) {
-    let Some(port) = moli_webapi_declare::web_api_object_target(scope, port) else {
-        return;
-    };
-    set_private_value(scope, port, slot, value);
+    if web_api_interfaces::MessagePort::is_instance(scope, port) {
+        set_private_value(scope, port, slot, value);
+    }
 }
 
 fn message_port_bool_slot<'s>(

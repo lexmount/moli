@@ -38,7 +38,7 @@ impl<'s> webidl::WebIdlConverter<'s> for Signal<'s> {
         let signal = v8::Local::<v8::Object>::try_from(value)
             .ok()
             .filter(|object| web_api_interfaces::AbortSignal::is_instance(scope, *object))
-            .and_then(|object| moli_webapi_declare::web_api_object_target(scope, object))
+            .filter(|&object| web_api_interfaces::AbortSignal::is_instance(scope, object))
             .and_then(|object| ResolvedAbortSignal::resolve(scope, object));
         signal
             .map(Self)

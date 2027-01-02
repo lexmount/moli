@@ -370,8 +370,7 @@ pub fn write_clone<'s>(
     serializer: &dyn v8::ValueSerializerHelper,
     kind: FrameKind,
 ) -> Option<bool> {
-    let object =
-        moli_webapi_declare::web_api_object_target(scope, object).expect("validated encoded frame");
+    // The serializer selected this codec using the concrete native interface.
     if matches!(kind, FrameKind::Video) {
         let value = get_private_value(scope, object, TYPE)?;
         if !serializer.write_value(scope.get_current_context(), value)? {

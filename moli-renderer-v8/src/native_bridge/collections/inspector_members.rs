@@ -36,7 +36,7 @@ fn collection_members_for_inspector<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<InspectorCollectionMembers<'s>> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
+    collection_kind_from_object(scope, object)?;
     let context = object.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(snapshot) = get_private_value(scope, object, COLLECTION_SNAPSHOT_SLOT)

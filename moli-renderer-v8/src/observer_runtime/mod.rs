@@ -2108,7 +2108,9 @@ fn mutation_observer_id_from_object(
     object: v8::Local<'_, v8::Object>,
 ) -> Option<u32> {
     let object = v8::Local::new(scope, object);
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
+    if !web_api_interfaces::MutationObserver::is_instance(scope, object) {
+        return None;
+    }
     observer_id_from_private_slot(scope, object, MUTATION_OBSERVER_ID_SLOT)
 }
 

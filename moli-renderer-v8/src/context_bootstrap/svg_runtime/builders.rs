@@ -1017,9 +1017,7 @@ pub(super) fn svg_value_list_item_or_throw<'s>(
     value: v8::Local<'s, v8::Value>,
     kind: SvgListKind,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = v8::Local::<v8::Object>::try_from(value)
-        .ok()
-        .and_then(|object| moli_webapi_declare::web_api_object_target(scope, object));
+    let object = v8::Local::<v8::Object>::try_from(value).ok();
     let valid = object.is_some_and(|object| match kind {
         SvgListKind::Length => web_api_interfaces::SVGLength::is_instance(scope, object),
         SvgListKind::Number => web_api_interfaces::SVGNumber::is_instance(scope, object),

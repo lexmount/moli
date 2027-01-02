@@ -1686,10 +1686,7 @@ pub(crate) fn canvas_context_is_point_in_path_callback<'s>(
         let Some(parsed) = webidl::parse_args::<CanvasPathPointArgs>(scope, &args) else {
             return;
         };
-        let Some(path) = moli_webapi_declare::web_api_object_target(scope, parsed.path) else {
-            return;
-        };
-        (Some(path), parsed.x, parsed.y, parsed.fill_rule)
+        (Some(parsed.path), parsed.x, parsed.y, parsed.fill_rule)
     } else {
         let Some(parsed) = webidl::parse_args::<CanvasPointArgs>(scope, &args) else {
             return;
@@ -1881,9 +1878,6 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     if !coordinates.is_finite() {
         return;
     }
-    let Some(source) = moli_webapi_declare::web_api_object_target(scope, source) else {
-        return;
-    };
     let frame_pixels = if web_api_interfaces::VideoFrame::is_instance(scope, source) {
         let Some(pixels) = moli_webapi::video_frame::draw_pixels(scope, source) else {
             return;

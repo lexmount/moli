@@ -29,7 +29,9 @@ pub(crate) fn text_track_cue_times<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     cue: v8::Local<'s, v8::Object>,
 ) -> Option<(f64, f64)> {
-    let cue = moli_webapi_declare::web_api_object_target(scope, cue)?;
+    if !web_api_interfaces::TextTrackCue::is_instance(scope, cue) {
+        return None;
+    }
     let start = get_private_value(scope, cue, TEXT_TRACK_CUE_START_TIME_SLOT)
         .and_then(|value| v8::Local::<v8::Number>::try_from(value).ok())?
         .value();
@@ -43,7 +45,9 @@ pub(crate) fn text_track_cue_track<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     cue: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let cue = moli_webapi_declare::web_api_object_target(scope, cue)?;
+    if !web_api_interfaces::TextTrackCue::is_instance(scope, cue) {
+        return None;
+    }
     get_private_value(scope, cue, TEXT_TRACK_CUE_TRACK_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
@@ -52,7 +56,9 @@ pub(crate) fn text_track_cue_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     cue: v8::Local<'s, v8::Object>,
 ) -> Option<Vec<u16>> {
-    let cue = moli_webapi_declare::web_api_object_target(scope, cue)?;
+    if !web_api_interfaces::TextTrackCue::is_instance(scope, cue) {
+        return None;
+    }
     let value = get_private_value(scope, cue, TEXT_TRACK_CUE_ID_SLOT)?;
     webidl::convert::<webidl::DomString16>(
         scope,

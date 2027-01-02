@@ -457,7 +457,8 @@ fn parse_transfer_values<'s>(
             continue;
         }
         if let Ok(object) = v8::Local::<v8::Object>::try_from(candidate) {
-            match moli_webapi_declare::web_api_object_type(scope, object).map(|kind| kind.name()) {
+            let instance = moli_webapi_declare::WebApiInstance::from_object(scope, object);
+            match instance.map(|entry| entry.ty().name()) {
                 #[cfg(feature = "webgpu")]
                 Some("OffscreenCanvas") => {
                     seen.push(object.into());
@@ -477,7 +478,7 @@ fn parse_transfer_values<'s>(
                     continue;
                 }
                 Some(kind @ ("AudioData" | "ImageBitmap")) => {
-                    let target = moli_webapi_declare::web_api_object_target(scope, object)?;
+                    let target = instance?.target();
                     if seen
                         .iter()
                         .any(|existing| existing.strict_equals(target.into()))
@@ -497,7 +498,7 @@ fn parse_transfer_values<'s>(
                     continue;
                 }
                 Some("MessagePort") => {
-                    let target = moli_webapi_declare::web_api_object_target(scope, object)?;
+                    let target = instance?.target();
                     if seen
                         .iter()
                         .any(|existing| existing.strict_equals(target.into()))
