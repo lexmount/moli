@@ -9,6 +9,7 @@ mod traversal_state;
 mod validation;
 mod wrappers;
 
+pub(in crate::native_bridge) use callbacks::host_at;
 pub(crate) use callbacks::{
     callback_arg_dom_handle, callback_value_dom_handle, runtime_ptr_from_object,
     set_wrapped_handle_array, set_wrapped_handle_or_null, set_wrapped_handle_or_null_for_receiver,

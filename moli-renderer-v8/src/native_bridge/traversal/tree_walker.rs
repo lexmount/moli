@@ -6,7 +6,7 @@ use super::{
         tree_walker_next_sibling, tree_walker_parent_node, tree_walker_previous_node,
         tree_walker_previous_sibling,
     },
-    identity::{TraversalSnapshot, traversal_identity, tree_walker_snapshot_from_object},
+    identity::{TraversalSnapshot, traversal_identity, tree_walker_snapshot_from_receiver},
 };
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
@@ -46,8 +46,7 @@ pub(super) fn tree_walker_root_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = instance.target();
-    let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
+    let Some(snapshot) = tree_walker_snapshot_from_receiver(scope, instance) else {
         rv.set_null();
         return;
     };
@@ -66,8 +65,7 @@ pub(super) fn tree_walker_what_to_show_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = instance.target();
-    let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
+    let Some(snapshot) = tree_walker_snapshot_from_receiver(scope, instance) else {
         rv.set_null();
         return;
     };
@@ -80,8 +78,7 @@ pub(super) fn tree_walker_filter_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = instance.target();
-    let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
+    let Some(snapshot) = tree_walker_snapshot_from_receiver(scope, instance) else {
         rv.set_null();
         return;
     };
@@ -98,8 +95,7 @@ pub(super) fn tree_walker_current_node_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = instance.target();
-    let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
+    let Some(snapshot) = tree_walker_snapshot_from_receiver(scope, instance) else {
         rv.set_null();
         return;
     };
@@ -118,8 +114,7 @@ pub(super) fn tree_walker_current_node_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = instance.target();
-    let Some((runtime_ptr, traversal_id)) = traversal_identity(scope, holder) else {
+    let Some((runtime_ptr, traversal_id)) = traversal_identity(scope, instance) else {
         return;
     };
     let value = args.get(0);
@@ -139,7 +134,7 @@ pub(super) fn tree_walker_current_node_setter<'s>(
 
 fn navigate_tree_walker<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    holder: v8::Local<'s, v8::Object>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
     step: impl FnOnce(
         &mut v8::PinScope<'s, '_>,
@@ -147,7 +142,7 @@ fn navigate_tree_walker<'s>(
         &TreeWalkerSnapshot,
     ) -> Result<Option<DomHandle>, ()>,
 ) {
-    let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
+    let Some(snapshot) = tree_walker_snapshot_from_receiver(scope, instance) else {
         rv.set_null();
         return;
     };
@@ -179,7 +174,7 @@ pub(super) fn tree_walker_parent_node_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, instance.target(), rv, tree_walker_parent_node);
+    navigate_tree_walker(scope, instance, rv, tree_walker_parent_node);
 }
 
 pub(super) fn tree_walker_first_child_callback<'s>(
@@ -188,7 +183,7 @@ pub(super) fn tree_walker_first_child_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, instance.target(), rv, |scope, runtime_ptr, state| {
+    navigate_tree_walker(scope, instance, rv, |scope, runtime_ptr, state| {
         first_accepted_descendant(
             scope,
             runtime_ptr,
@@ -205,7 +200,7 @@ pub(super) fn tree_walker_last_child_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, instance.target(), rv, |scope, runtime_ptr, state| {
+    navigate_tree_walker(scope, instance, rv, |scope, runtime_ptr, state| {
         last_accepted_descendant(
             scope,
             runtime_ptr,
@@ -222,7 +217,7 @@ pub(super) fn tree_walker_next_sibling_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, instance.target(), rv, tree_walker_next_sibling);
+    navigate_tree_walker(scope, instance, rv, tree_walker_next_sibling);
 }
 
 pub(super) fn tree_walker_previous_sibling_callback<'s>(
@@ -231,7 +226,7 @@ pub(super) fn tree_walker_previous_sibling_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, instance.target(), rv, tree_walker_previous_sibling);
+    navigate_tree_walker(scope, instance, rv, tree_walker_previous_sibling);
 }
 
 pub(super) fn tree_walker_next_node_callback<'s>(
@@ -240,7 +235,7 @@ pub(super) fn tree_walker_next_node_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, instance.target(), rv, tree_walker_next_node);
+    navigate_tree_walker(scope, instance, rv, tree_walker_next_node);
 }
 
 pub(super) fn tree_walker_previous_node_callback<'s>(
@@ -249,5 +244,5 @@ pub(super) fn tree_walker_previous_node_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    navigate_tree_walker(scope, instance.target(), rv, tree_walker_previous_node);
+    navigate_tree_walker(scope, instance, rv, tree_walker_previous_node);
 }

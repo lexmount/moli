@@ -8,6 +8,7 @@ use crate::{
 use moli_webapi_declare::WebApiFunctionTemplate;
 
 use super::filters::TraversalFilter;
+use super::identity::{HOST, STATE_ID, TRAVERSAL_FIELDS};
 use super::{
     node_iterator_detach_callback, node_iterator_filter_getter, node_iterator_next_node_callback,
     node_iterator_pointer_before_reference_node_getter, node_iterator_previous_node_callback,
@@ -78,22 +79,33 @@ pub(crate) fn install_traversal_template_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
-    if !matches!(interface_name, "NodeIterator" | "TreeWalker") {
-        return;
-    }
-    // Web IDL brand, traversal state ID and the page that owns that state.
-    let instance = template.instance_template(scope);
-    assert!(instance.set_internal_field_count(crate::native_bridge::WRAPPER_HOST_FIELD + 1));
+    let interface = match interface_name {
+        "NodeIterator" => web_api_interfaces::NodeIterator::DESCRIPTOR,
+        "TreeWalker" => web_api_interfaces::TreeWalker::DESCRIPTOR,
+        _ => return,
+    };
+    TRAVERSAL_FIELDS
+        .install(scope, interface, template)
+        .expect("traversal fields");
     let prototype = template.prototype_template(scope);
-    match interface_name {
-        "NodeIterator" => {
-            NodeIteratorPrototypeDeclaration::initialize_prototype_template(scope, prototype);
-        }
-        "TreeWalker" => {
-            TreeWalkerPrototypeDeclaration::initialize_prototype_template(scope, prototype);
-        }
-        _ => {}
+    if interface_name == "NodeIterator" {
+        NodeIteratorPrototypeDeclaration::initialize_prototype_template(scope, prototype);
+    } else {
+        TreeWalkerPrototypeDeclaration::initialize_prototype_template(scope, prototype);
     }
+}
+
+fn bind_traversal(
+    scope: &mut v8::PinScope<'_, '_>,
+    wrapper: v8::Local<'_, v8::Object>,
+    runtime_ptr: *mut PageScriptHost,
+    id: u32,
+) {
+    let offset = TRAVERSAL_FIELDS.offset(wrapper).expect("traversal fields");
+    let runtime = v8::External::new(scope, runtime_ptr as *mut c_void);
+    let id = v8::Integer::new_from_unsigned(scope, id);
+    assert!(wrapper.set_internal_field(offset + HOST, runtime.into()));
+    assert!(wrapper.set_internal_field(offset + STATE_ID, id.into()));
 }
 
 pub(in crate::native_bridge) fn build_node_iterator_wrapper<'s>(
@@ -109,18 +121,7 @@ pub(in crate::native_bridge) fn build_node_iterator_wrapper<'s>(
         .expect("failed to instantiate NodeIterator wrapper");
     let filter = filter.map(|filter| TraversalFilter::new(scope, runtime_ptr, wrapper, filter));
     let id = bridge.register_node_iterator(root, what_to_show, filter);
-    let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
-    assert!(
-        wrapper.set_internal_field(
-            crate::native_bridge::WRAPPER_HOST_FIELD,
-            runtime_external.into()
-        ),
-        "NodeIterator wrapper must expose its runtime field"
-    );
-    assert!(
-        wrapper.set_internal_field(1, v8::Number::new(scope, id as f64).into()),
-        "NodeIterator wrapper must expose its state id field"
-    );
+    bind_traversal(scope, wrapper, runtime_ptr, id);
     wrapper
 }
 
@@ -137,17 +138,6 @@ pub(in crate::native_bridge) fn build_tree_walker_wrapper<'s>(
         .expect("failed to instantiate TreeWalker wrapper");
     let filter = filter.map(|filter| TraversalFilter::new(scope, runtime_ptr, wrapper, filter));
     let id = bridge.register_tree_walker(root, what_to_show, filter);
-    let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
-    assert!(
-        wrapper.set_internal_field(
-            crate::native_bridge::WRAPPER_HOST_FIELD,
-            runtime_external.into()
-        ),
-        "TreeWalker wrapper must expose its runtime field"
-    );
-    assert!(
-        wrapper.set_internal_field(1, v8::Number::new(scope, id as f64).into()),
-        "TreeWalker wrapper must expose its state id field"
-    );
+    bind_traversal(scope, wrapper, runtime_ptr, id);
     wrapper
 }

@@ -427,8 +427,22 @@ fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
             if name == "DOMRect" {
                 assert_eq!(v8::Local::<v8::Number>::try_from(id).unwrap().value(), 17.0);
             }
+            if name == "Storage" {
+                assert!(
+                    v8::Local::<v8::String>::try_from(
+                        v8::Local::<v8::Value>::try_from(id).unwrap()
+                    )
+                    .is_ok()
+                );
+            }
+            if matches!(name, "TreeWalker" | "NodeIterator") {
+                assert!(v8::Local::<v8::Uint32>::try_from(id).unwrap().value() > 0);
+                let host = target.get_internal_field(scope, 1).unwrap();
+                assert!(v8::Local::<v8::External>::try_from(host).is_ok());
+            }
             let payload_width = match name {
                 "DOMRect" => Some(4),
+                "Storage" | "TreeWalker" | "NodeIterator" => Some(2),
                 _ => None,
             };
             if let Some(width) = payload_width {

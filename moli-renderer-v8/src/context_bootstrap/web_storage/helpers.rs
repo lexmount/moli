@@ -5,14 +5,20 @@ use crate::{
     native_bridge::{OwnerDispatchScope, WindowTaskTarget},
     page_task_queue::RendererPageStorageEventData,
 };
+use moli_v8_util::CachedPrivateSlot;
 use moli_web_storage::{WebStorageAreaKind, WebStorageMutationError, WebStorageStore};
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiObject, WebApiPayload};
 
 pub(super) const STORAGE_PROTOTYPE_INDEXED_DESCRIPTORS_SLOT: &str =
     "__moliStoragePrototypeIndexedDescriptors";
-pub(super) const STORAGE_KIND_INTERNAL_FIELD_INDEX: usize = 1;
-pub(super) const STORAGE_OWNER_INTERNAL_FIELD_INDEX: usize = 2;
-pub(super) const STORAGE_OWNER_CHILD_HANDLE_SLOT: &str = "__moliStorageOwnerChildHandle";
+pub(super) const STORAGE_FIELDS: WebApiPayload = WebApiPayload::new(2);
+pub(super) const KIND: usize = 0;
+pub(super) const OWNER: usize = 1;
+
+struct StorageChildHandle;
+impl CachedPrivateSlot for StorageChildHandle {
+    const NAME: &'static str = "__moliStorageOwnerChildHandle";
+}
 
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
@@ -55,27 +61,31 @@ pub(super) fn web_storage_owner_for_window<'s>(
         .unwrap_or(WebStorageOwner::ActiveDocument)
 }
 
-pub(super) fn storage_owner<'s>(
+fn storage_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    storage: v8::Local<'_, v8::Object>,
-) -> WebStorageOwner {
-    let storage = v8::Local::new(scope, v8::Global::new(scope, storage));
-    if let Some(handle) = get_private_value(scope, storage, STORAGE_OWNER_CHILD_HANDLE_SLOT)
-        .and_then(|value| {
+    storage: v8::Local<'s, v8::Object>,
+    offset: usize,
+) -> Option<WebStorageOwner> {
+    // The child-window installer is the only writer. A top-level area
+    // needs no private lookup until the isolate has created a child area.
+    if let Some(key) = StorageChildHandle::cached_key(scope)
+        && let Some(handle) = storage.get_private(scope, key).and_then(|value| {
             super::super::navigation_window::dom_handle_from_marker_value(scope, value)
         })
     {
-        return WebStorageOwner::Child(handle);
+        return Some(WebStorageOwner::Child(handle));
     }
-    storage
-        .get_internal_field(scope, STORAGE_OWNER_INTERNAL_FIELD_INDEX)
-        .and_then(|v| v8::Local::<v8::Value>::try_from(v).ok())
-        .and_then(|v| v8::Local::<v8::BigInt>::try_from(v).ok())
-        .and_then(|value| {
-            let (popup_id, lossless) = value.u64_value();
-            (lossless && popup_id != 0).then_some(WebStorageOwner::LightweightPopup(popup_id))
-        })
-        .unwrap_or(WebStorageOwner::ActiveDocument)
+    let value = storage.get_internal_field(scope, offset + OWNER)?;
+    let value = v8::Local::<v8::Value>::try_from(value).ok()?;
+    let (id, lossless) = v8::Local::<v8::BigInt>::try_from(value).ok()?.u64_value();
+    if !lossless {
+        return None;
+    }
+    Some(if id == 0 {
+        WebStorageOwner::ActiveDocument
+    } else {
+        WebStorageOwner::LightweightPopup(id)
+    })
 }
 
 pub(super) fn set_storage_owner_child_handle(
@@ -84,12 +94,7 @@ pub(super) fn set_storage_owner_child_handle(
     handle: DomHandle,
 ) {
     let value = v8::BigInt::new_from_u64(scope, handle.index() as u64);
-    set_private_value(
-        scope,
-        storage,
-        STORAGE_OWNER_CHILD_HANDLE_SLOT,
-        value.into(),
-    );
+    StorageChildHandle::set(scope, storage, value.into());
 }
 
 pub(super) fn storage_access_allows_web_storage_for_window<'s>(
@@ -153,23 +158,21 @@ pub(super) fn current_storage_host_for_owner(
     Some((origin, area_key, host_ptr))
 }
 
-pub(super) fn this_storage_kind(
-    scope: &mut v8::PinScope<'_, '_>,
-    this: v8::Local<'_, v8::Object>,
-) -> bool {
-    this.get_internal_field(scope, STORAGE_KIND_INTERNAL_FIELD_INDEX)
-        .and_then(|v| v8::Local::<v8::Value>::try_from(v).ok())
-        .and_then(|v| v.to_string(scope))
-        .is_some_and(|s| s.to_rust_string_lossy(scope) == "session")
-}
-
-pub(super) fn with_storage_store<'s, R>(
+// Get the receiver's area once, after conversion. Mutations must send
+// events to the same area that supplied the store.
+fn with_storage_area<'s, R>(
     scope: &mut v8::PinScope<'s, '_>,
     storage: v8::Local<'s, v8::Object>,
-    f: impl FnOnce(&WebStorageStore, &str) -> R,
-) -> Option<R> {
-    let is_session = this_storage_kind(scope, storage);
-    let owner = storage_owner(scope, storage);
+    f: impl FnOnce(&WebStorageStore, &str) -> Result<R, WebStorageMutationError>,
+) -> Option<(WebStorageOwner, bool, R)> {
+    let offset = STORAGE_FIELDS.offset(storage)?;
+    let value = storage.get_internal_field(scope, offset + KIND)?;
+    let value = v8::Local::<v8::Value>::try_from(value).ok()?;
+    if !value.is_string() {
+        return None;
+    }
+    let is_session = value.strict_equals(crate::util::v8str(scope, "session").into());
+    let owner = storage_owner(scope, storage, offset)?;
     let (_, area_key, host_ptr) = current_storage_host_for_owner(scope, owner)?;
     let host = unsafe { &mut *host_ptr };
     let store = if is_session {
@@ -199,16 +202,8 @@ pub(super) fn with_storage_store<'s, R>(
         throw_storage_persistence_error(scope, &error.to_string());
         return None;
     }
-    Some(f(&store, &area_key))
-}
-
-pub(super) fn with_storage_result<'s, R>(
-    scope: &mut v8::PinScope<'s, '_>,
-    storage: v8::Local<'s, v8::Object>,
-    f: impl FnOnce(&WebStorageStore, &str) -> Result<R, WebStorageMutationError>,
-) -> Option<R> {
-    match with_storage_store(scope, storage, f)? {
-        Ok(value) => Some(value),
+    match f(&store, &area_key) {
+        Ok(value) => Some((owner, is_session, value)),
         Err(WebStorageMutationError::QuotaExceeded) => {
             throw_storage_quota_exceeded(scope);
             None
@@ -218,6 +213,14 @@ pub(super) fn with_storage_result<'s, R>(
             None
         }
     }
+}
+
+pub(super) fn with_storage_result<'s, R>(
+    scope: &mut v8::PinScope<'s, '_>,
+    storage: v8::Local<'s, v8::Object>,
+    f: impl FnOnce(&WebStorageStore, &str) -> Result<R, WebStorageMutationError>,
+) -> Option<R> {
+    with_storage_area(scope, storage, f).map(|(_, _, result)| result)
 }
 
 fn queue_storage_change(
@@ -262,9 +265,7 @@ pub(super) fn storage_put_utf16<'s>(
     if storage_internal_name_utf16(key) {
         return false;
     }
-    let is_session = this_storage_kind(scope, storage);
-    let owner = storage_owner(scope, storage);
-    let Some(change) = with_storage_result(scope, storage, |store, origin| {
+    let Some((owner, is_session, change)) = with_storage_area(scope, storage, |store, origin| {
         store.try_set_change_utf16(origin, key, value)
     }) else {
         return false;
@@ -282,11 +283,11 @@ pub(super) fn storage_remove_utf16<'s>(
     if storage_internal_name_utf16(key) {
         return false;
     }
-    let is_session = this_storage_kind(scope, storage);
-    let owner = storage_owner(scope, storage);
-    let Some(Some(change)) = with_storage_result(scope, storage, |store, origin| {
-        store.try_remove_change_utf16(origin, key)
-    }) else {
+    let Some((owner, is_session, Some(change))) =
+        with_storage_area(scope, storage, |store, origin| {
+            store.try_remove_change_utf16(origin, key)
+        })
+    else {
         return false;
     };
     queue_storage_change(scope, owner, is_session, change);
@@ -296,11 +297,11 @@ pub(super) fn storage_clear<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     storage: v8::Local<'s, v8::Object>,
 ) {
-    let is_session = this_storage_kind(scope, storage);
-    let owner = storage_owner(scope, storage);
-    if let Some(Some(change)) = with_storage_result(scope, storage, |store, origin| {
-        store.try_clear_change(origin)
-    }) {
+    if let Some((owner, is_session, Some(change))) =
+        with_storage_area(scope, storage, |store, origin| {
+            store.try_clear_change(origin)
+        })
+    {
         queue_storage_change(scope, owner, is_session, change);
     }
 }

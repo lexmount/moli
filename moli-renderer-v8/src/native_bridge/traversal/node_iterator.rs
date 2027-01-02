@@ -1,7 +1,7 @@
 use super::set_wrapped_traversal_node_or_null;
 use super::{
     algorithms::{IteratorDirection, traverse_node_iterator},
-    identity::node_iterator_snapshot_from_object,
+    identity::node_iterator_snapshot_from_receiver,
 };
 use crate::native_bridge::bridge::throw_dom_exception;
 
@@ -11,8 +11,7 @@ pub(super) fn node_iterator_root_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = instance.target();
-    let Some(snapshot) = node_iterator_snapshot_from_object(scope, holder) else {
+    let Some(snapshot) = node_iterator_snapshot_from_receiver(scope, instance) else {
         rv.set_null();
         return;
     };
@@ -31,8 +30,7 @@ pub(super) fn node_iterator_what_to_show_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = instance.target();
-    let Some(snapshot) = node_iterator_snapshot_from_object(scope, holder) else {
+    let Some(snapshot) = node_iterator_snapshot_from_receiver(scope, instance) else {
         rv.set_null();
         return;
     };
@@ -45,8 +43,7 @@ pub(super) fn node_iterator_filter_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = instance.target();
-    let Some(snapshot) = node_iterator_snapshot_from_object(scope, holder) else {
+    let Some(snapshot) = node_iterator_snapshot_from_receiver(scope, instance) else {
         rv.set_null();
         return;
     };
@@ -63,8 +60,7 @@ pub(super) fn node_iterator_reference_node_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = instance.target();
-    let Some(snapshot) = node_iterator_snapshot_from_object(scope, holder) else {
+    let Some(snapshot) = node_iterator_snapshot_from_receiver(scope, instance) else {
         rv.set_null();
         return;
     };
@@ -83,8 +79,7 @@ pub(super) fn node_iterator_pointer_before_reference_node_getter<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = instance.target();
-    let Some(snapshot) = node_iterator_snapshot_from_object(scope, holder) else {
+    let Some(snapshot) = node_iterator_snapshot_from_receiver(scope, instance) else {
         rv.set_bool(false);
         return;
     };
@@ -97,7 +92,7 @@ pub(super) fn node_iterator_next_node_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    traverse_callback(scope, instance.target(), rv, IteratorDirection::Forward);
+    traverse_callback(scope, instance, rv, IteratorDirection::Forward);
 }
 
 pub(super) fn node_iterator_previous_node_callback<'s>(
@@ -106,16 +101,16 @@ pub(super) fn node_iterator_previous_node_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    traverse_callback(scope, instance.target(), rv, IteratorDirection::Backward);
+    traverse_callback(scope, instance, rv, IteratorDirection::Backward);
 }
 
 fn traverse_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    holder: v8::Local<'s, v8::Object>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
     direction: IteratorDirection,
 ) {
-    let Some(snapshot) = node_iterator_snapshot_from_object(scope, holder) else {
+    let Some(snapshot) = node_iterator_snapshot_from_receiver(scope, instance) else {
         rv.set_null();
         return;
     };
