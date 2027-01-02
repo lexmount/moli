@@ -1587,6 +1587,7 @@ service-workers/service-worker/secure-context.https.html
 service-workers/service-worker/srcdoc-iframe.https.html
 service-workers/service-worker/static-router-no-fetch-handler.https.html
 service-workers/service-worker/windowclient-ancestorOrigins.sub.https.html
+service-workers/service-worker/windowclient-navigate.https.html
 service-workers/service-worker/worker-interception.https.html
 service-workers/service-worker/xhr-response-url.https.html
 service-workers/service-worker/xsl-base-url.https.html

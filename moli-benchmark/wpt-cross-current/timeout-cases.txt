@@ -63,7 +63,6 @@ service-workers/service-worker/postmessage-to-client-message-queue.https.html
 service-workers/service-worker/resource-timing-cross-origin.https.html
 service-workers/service-worker/static-router-cross-origin-navigation.https.html
 service-workers/service-worker/unregister-immediately-during-extendable-events.https.html
-service-workers/service-worker/windowclient-navigate.https.html
 svg/linking/scripted/href-animate-element.html
 svg/linking/scripted/href-mpath-element.html
 trusted-types/DOMParser-parseFromString-regression.html
