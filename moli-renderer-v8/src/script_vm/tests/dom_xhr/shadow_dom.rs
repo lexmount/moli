@@ -7207,3 +7207,31 @@ fn declarative_shadow_custom_elements_upgrade_without_touching_template_contents
         .unwrap();
     assert_eq!(result, "true|true|1");
 }
+
+#[test]
+fn slotted_query_updates_on_default_text_removal() {
+    let mut vm = new_parsed_test_vm(
+        "https://shadow-dom.test/",
+        "<!doctype html><body><section></section>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector('section');
+  const root = host.attachShadow({mode: 'open'});
+  root.innerHTML = '<slot></slot>';
+  const slot = root.firstChild;
+  const assigned = () => root.querySelector('slot:has-slotted') === slot;
+  const log = [assigned()];
+  host.append('hello');
+  log.push(assigned(), slot.assignedNodes().length);
+  host.replaceChildren(document.createComment("empty"));
+  log.push(assigned(), slot.assignedNodes({flatten: true}).length);
+  return log.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "false|true|1|false|0");
+}
