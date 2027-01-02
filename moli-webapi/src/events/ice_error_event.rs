@@ -104,8 +104,13 @@ pub fn rtc_peer_connection_ice_error_event_constructor<'s>(
         parsed.init.base.cancelable,
     );
     if parsed.init.initialize_snapshot(scope, state).is_none()
-        || web_api_interfaces::initialize(scope, state, "RTCPeerConnectionIceErrorEvent").is_err()
-        || initialize_event_wrapper(scope, args.this(), state).is_none()
+        || initialize_event_wrapper(
+            scope,
+            args.this(),
+            state,
+            web_api_interfaces::RTCPeerConnectionIceErrorEvent::DESCRIPTOR,
+        )
+        .is_none()
     {
         return;
     }

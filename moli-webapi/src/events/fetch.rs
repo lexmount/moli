@@ -92,7 +92,14 @@ pub fn fetch_event_constructor_callback<'s>(
         v8::Boolean::new(scope, init.base.composed).into(),
     );
     let event = args.this();
-    if super::initialize_event_wrapper(scope, event, state).is_none() {
+    if super::initialize_event_wrapper(
+        scope,
+        event,
+        state,
+        web_api_interfaces::FetchEvent::DESCRIPTOR,
+    )
+    .is_none()
+    {
         return;
     }
     let preload_response = init.preload_response.unwrap_or_else(|| {

@@ -1,7 +1,6 @@
 use super::*;
 use crate::context_bootstrap::range;
 use crate::util::{get_private_value, set_private_value};
-use crate::web_api_interfaces;
 use moli_webapi::events::subclasses::InputEventInit;
 
 const INPUT_EVENT_TARGET_RANGES_SLOT: &str = "__moliInputEventTargetRanges";
@@ -11,7 +10,11 @@ pub(crate) fn clear_input_event_target_ranges<'s>(
     event: v8::Local<'s, v8::Object>,
 ) {
     let event = event_backing(scope, event);
-    if web_api_interfaces::InputEvent::is_instance(scope, event) {
+    // Only the InputEvent initializer stores live ranges here. The backing
+    // is a private record and has no public receiver identity.
+    if get_private_value(scope, event, INPUT_EVENT_TARGET_RANGES_SLOT)
+        .is_some_and(|value| value.is_array())
+    {
         set_private_value(
             scope,
             event,

@@ -99,9 +99,14 @@ fn constructor<'s>(
     );
     init.initialize_snapshot(scope, event)
         .expect("MediaQueryListEvent state should initialize");
-    web_api_interfaces::initialize(scope, event, "MediaQueryListEvent")
-        .expect("MediaQueryListEvent brand");
-    if initialize_event_wrapper(scope, wrapper, event).is_some() {
+    if initialize_event_wrapper(
+        scope,
+        wrapper,
+        event,
+        web_api_interfaces::MediaQueryListEvent::DESCRIPTOR,
+    )
+    .is_some()
+    {
         rv.set(wrapper.into());
     }
 }
@@ -132,10 +137,13 @@ pub fn create_media_query_list_event<'s>(
     }
     .initialize_snapshot(scope, event)
     .expect("MediaQueryListEvent state");
-    web_api_interfaces::initialize(scope, event, "MediaQueryListEvent")
-        .expect("MediaQueryListEvent brand");
     mark_event_trusted(scope, event);
-    super::new_event_wrapper(scope, event).expect("MediaQueryListEvent wrapper")
+    super::new_event_wrapper(
+        scope,
+        event,
+        web_api_interfaces::MediaQueryListEvent::DESCRIPTOR,
+    )
+    .expect("MediaQueryListEvent wrapper")
 }
 
 pub fn create_live_media_query_list_event<'s>(

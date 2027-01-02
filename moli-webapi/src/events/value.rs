@@ -243,8 +243,11 @@ pub fn construct_native_webgl_context_event<'s>(
     let state = new_event_state(scope);
     initialize_event_object_with_type(scope, state, event_type, false, name == "webglcontextlost");
     set_event_private_value(scope, state, STATUS_MESSAGE_SLOT, message.into());
-    web_api_interfaces::initialize(scope, state, "WebGLContextEvent").ok()?;
-    super::new_event_wrapper(scope, state)
+    super::new_event_wrapper(
+        scope,
+        state,
+        web_api_interfaces::WebGLContextEvent::DESCRIPTOR,
+    )
 }
 
 pub fn construct_native_animation_playback_event<'s>(
@@ -266,8 +269,11 @@ pub fn construct_native_animation_playback_event<'s>(
         );
         set_event_private_value(scope, state, slot, time);
     }
-    web_api_interfaces::initialize(scope, state, "AnimationPlaybackEvent").ok()?;
-    super::new_event_wrapper(scope, state)
+    super::new_event_wrapper(
+        scope,
+        state,
+        web_api_interfaces::AnimationPlaybackEvent::DESCRIPTOR,
+    )
 }
 
 #[derive(webidl::WebIdlDictionary)]
@@ -749,9 +755,9 @@ fn value_event_constructor<'s>(
         webidl::throw_error(scope, &error);
         return;
     }
-    web_api_interfaces::initialize(scope, state, kind.name())
-        .expect("value event brand should initialize");
-    if initialize_event_wrapper(scope, args.this(), state).is_some() {
+    let interface = web_api_interfaces::descriptor(kind.name())
+        .expect("event constructor must have a registered interface");
+    if initialize_event_wrapper(scope, args.this(), state, interface).is_some() {
         rv.set(args.this().into());
     }
 }
