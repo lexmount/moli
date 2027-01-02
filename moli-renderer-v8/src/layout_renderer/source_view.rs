@@ -688,7 +688,7 @@ mod tests {
 
         let cases = [
             (Some("button"), Input::Button),
-            (Some(" CHECKBOX "), Input::Checkbox),
+            (Some("CHECKBOX"), Input::Checkbox),
             (Some("color"), Input::Color),
             (Some("date"), Input::Date),
             (Some("datetime-local"), Input::DateTimeLocal),
@@ -709,7 +709,8 @@ mod tests {
             (Some("time"), Input::Time),
             (Some("url"), Input::Url),
             (Some("week"), Input::Week),
-            (Some(" SuBmIt "), Input::Submit),
+            (Some("SuBmIt"), Input::Submit),
+            (Some(" submit "), Input::Text),
             (Some("not-a-real-type"), Input::Text),
             (None, Input::Text),
         ];

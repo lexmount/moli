@@ -203,6 +203,16 @@ impl LayoutFormControlKind {
         )
     }
 
+    const fn is_date_or_time(self) -> bool {
+        use LayoutInputControlKind as Input;
+        matches!(
+            self,
+            Self::Input(
+                Input::Date | Input::DateTimeLocal | Input::Month | Input::Time | Input::Week
+            )
+        )
+    }
+
     const fn debug_name(self) -> &'static str {
         match self {
             Self::Button => "form-button",
@@ -250,12 +260,7 @@ pub enum LayoutInputControlKind {
 impl LayoutInputControlKind {
     pub fn from_type_attribute(value: Option<&str>) -> Self {
         use LayoutInputControlKind as Input;
-        match value
-            .map(str::trim)
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        match value.unwrap_or("").to_ascii_lowercase().as_str() {
             "button" => Input::Button,
             "checkbox" => Input::Checkbox,
             "color" => Input::Color,
@@ -363,6 +368,15 @@ pub struct LayoutListData {
     pub value: Option<i32>,
 }
 
+/// The smallest field that a `time` or `datetime-local` input shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LayoutTimePrecision {
+    #[default]
+    Minute,
+    Second,
+    Millisecond,
+}
+
 /// Typed state needed for deterministic, resource-independent form-control
 /// sizing and placeholder rendering.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -373,6 +387,7 @@ pub struct LayoutFormControlData {
     pub columns: u16,
     pub rows: u16,
     pub maximum_option_characters: u16,
+    pub time_precision: LayoutTimePrecision,
     pub checked: bool,
     pub disabled: bool,
     pub multiple: bool,
@@ -387,6 +402,7 @@ impl Default for LayoutFormControlData {
             columns: 20,
             rows: 2,
             maximum_option_characters: 0,
+            time_precision: LayoutTimePrecision::default(),
             checked: false,
             disabled: false,
             multiple: false,
@@ -483,6 +499,10 @@ impl LayoutElementSemantics {
             self.category,
             LayoutElementCategory::FormControl(LayoutFormControlKind::TextArea)
         )
+    }
+
+    pub(crate) const fn is_date_or_time_input(&self) -> bool {
+        matches!(self.category, LayoutElementCategory::FormControl(kind) if kind.is_date_or_time())
     }
 
     pub(crate) fn is_select_listbox(&self) -> bool {

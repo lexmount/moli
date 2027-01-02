@@ -3135,9 +3135,13 @@ impl InlineBuildInput {
                     color: world.boxes[self.root_style].style.caret_color(),
                 })
         });
-        // The anonymous editor and its placeholder always use white-space: pre.
-        // Apply it to the root and all runs without changing the host style.
-        let single_line = world.boxes[self.root_style].is_text_field_content();
+        // The anonymous editor, its placeholder and the fields of a date or time
+        // always use white-space: pre. Apply it to the root and all runs without
+        // changing the host style.
+        let single_line = world.boxes[self.root_style].is_text_field_content()
+            || world.boxes[self.root_style]
+                .parent
+                .is_some_and(|control| world.boxes[control].is_date_or_time_input());
         let text_style = |id: LayoutBoxId| {
             let mut style = world.boxes[id].style.parley_text_style();
             if single_line {
