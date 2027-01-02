@@ -488,8 +488,14 @@ async fn fetch_browser_subresource_raw_stream_with_preflight_headers_and_observe
         .fetch_resource_with_network_metadata(request, cancel_handle.child_for_subrequest())
         .await
         .map_err(format_network_error)?;
-    validate_redirect_mode_response_head(&result.response().payload.head(), redirect_mode)?;
-    cancel_handle.adopt_response_progress(&result.response().payload.cancellation_handle());
+    let response = &result.response().payload;
+    validate_redirect_mode_parts(
+        &response.final_url,
+        response.status,
+        &response.headers,
+        redirect_mode,
+    )?;
+    cancel_handle.adopt_response_progress(&response.cancellation_handle());
     Ok(result)
 }
 
@@ -615,8 +621,6 @@ pub(crate) fn spawn_async_subresource_fetch(
             CorsPreflightNetworkObserver::new(completion_tx.clone(), network_context);
         let redirect_mode = request.redirect_mode();
         let auth_requires_buffered_transport = request.auth_requires_buffered_transport();
-        let requires_manual_preflight_redirects =
-            browser_request_needs_manual_preflight_redirects(&request, &preflight_request_headers);
         let can_stream_subresource_body = matches!(
             request.browser_request_metadata(),
             Some(
@@ -633,6 +637,11 @@ pub(crate) fn spawn_async_subresource_fetch(
         let can_collect_image_body =
             parkable_image_manager.is_some() && request.transport_follows_redirects();
         if moli_trace::cdp_runtime_trace_enabled() {
+            let requires_manual_preflight_redirects =
+                browser_request_needs_manual_preflight_redirects(
+                    &request,
+                    &preflight_request_headers,
+                );
             tracing::info!(
                 target: "moli_cdp_nav_timing",
                 url = %request.url,
@@ -707,38 +716,20 @@ pub(crate) fn spawn_async_subresource_fetch(
             return;
         }
 
-        let request_url_for_event = request_url.clone();
-        let request_method_for_event = request_method.clone();
-        let request_headers_for_event = request_headers.clone();
-        let request_body_for_event = request_body.clone();
-        let result = fetch_browser_subresource_streaming_with_preflight_headers(
-            completion_tx.clone(),
+        fetch_browser_subresource_streaming_with_preflight_headers(
+            completion_tx,
             loader,
             request,
             cancel_handle,
             preflight_request_headers,
             Some(&preflight_observer),
             internal_id,
-            request_url_for_event,
-            request_method_for_event,
-            request_headers_for_event,
-            request_body_for_event,
+            request_url,
+            request_method,
+            request_headers,
+            request_body,
         )
         .await;
-        if let Err(error) = result {
-            let _ = completion_tx.send_async_subresource(AsyncSubresourceFetchCompletion {
-                internal_id,
-                request_url,
-                request_method,
-                request_headers,
-                request_body,
-                response_status_text: None,
-                skip_fetch_security_validation: false,
-                response_filter: None,
-                network_error_text: None,
-                result: crate::types::AsyncSubresourceFetchResult::Failure(error),
-            });
-        }
     });
 }
 
@@ -820,7 +811,7 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
     request_method: String,
     request_headers: moli_fetch::RequestHeaders,
     request_body: Option<moli_fetch::RequestBody>,
-) -> Result<(), String> {
+) {
     let body_source_id = new_network_body_source_id();
     let is_xhr = matches!(
         request.browser_request_metadata(),
@@ -836,7 +827,7 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
             preflight_request_headers,
             preflight_observer,
         )
-        .await?
+        .await
     } else {
         fetch_browser_subresource_raw_stream_with_preflight_headers_and_observer(
             &loader,
@@ -845,8 +836,28 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
             preflight_request_headers,
             preflight_observer,
         )
-        .await?
-        .map_response(Resource::into_inner)
+        .await
+        .map(|observed| observed.map_response(Resource::into_inner))
+    };
+    // A failure before headers and a streaming start are mutually exclusive.
+    // Move the original request metadata into the one event we send.
+    let observed = match observed {
+        Ok(observed) => observed,
+        Err(error) => {
+            let _ = completion_tx.send_async_subresource(AsyncSubresourceFetchCompletion {
+                internal_id,
+                request_url,
+                request_method,
+                request_headers,
+                request_body,
+                response_status_text: None,
+                skip_fetch_security_validation: false,
+                response_filter: None,
+                network_error_text: None,
+                result: crate::types::AsyncSubresourceFetchResult::Failure(error),
+            });
+            return;
+        }
     };
     let (response, request_observation) = observed.into_parts();
     let head = response.head();
@@ -872,7 +883,7 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
     );
     if started.is_err() {
         body.cancel();
-        return Ok(());
+        return;
     }
 
     let result = deliver_document_body(&completion_tx, body_source_id, &body, None).await;
@@ -883,7 +894,6 @@ async fn fetch_browser_subresource_streaming_with_preflight_headers(
             result,
         }),
     );
-    Ok(())
 }
 
 /// Read only after the Page's networking queue has room for another chunk.
@@ -895,17 +905,22 @@ pub(crate) async fn deliver_document_body(
     request_cancel: Option<&FetchCancelHandle>,
 ) -> Result<(), String> {
     let body_cancel = body.cancellation_handle();
-    let request_cancel = request_cancel.unwrap_or(&body_cancel);
+    // Keep each waiter registered while reading successive chunks. If the
+    // body owns cancellation, the first branch already watches that token.
+    let watch_body = request_cancel.is_some();
+    let cancelled = request_cancel.unwrap_or(&body_cancel).cancelled();
+    let body_cancelled = body_cancel.cancelled();
+    tokio::pin!(cancelled, body_cancelled);
     let capacity = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let mut delivered = 0;
     loop {
         let (permit, bytes, eof) = tokio::select! {
             biased;
-            () = request_cancel.cancelled() => {
+            () = &mut cancelled => {
                 body.cancel();
                 return Err(ABORTED_ERROR_TEXT.to_owned());
             }
-            () = body_cancel.cancelled() => return Err(ABORTED_ERROR_TEXT.to_owned()),
+            () = &mut body_cancelled, if watch_body => return Err(ABORTED_ERROR_TEXT.to_owned()),
             chunk = async {
                 let permit = capacity
                     .clone()
@@ -1017,13 +1032,6 @@ fn validate_redirect_mode_response(
         redirect_mode,
     )?;
     Ok(response)
-}
-
-fn validate_redirect_mode_response_head(
-    head: &ResponseHead,
-    redirect_mode: RequestRedirectMode,
-) -> Result<(), String> {
-    validate_redirect_mode_parts(&head.final_url, head.status, &head.headers, redirect_mode)
 }
 
 fn validate_redirect_mode_parts(
@@ -2207,6 +2215,129 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn streaming_cancellation_wakes_delivery_at_the_page_capacity_limit() -> Result<()> {
+        // Direct loads only have a body token. Intercepted loads can also
+        // be aborted by the request owner independently of the transport.
+        for (separate_request, cancel_request) in [(false, false), (true, false), (true, true)] {
+            let mut queue = RendererResourceCompletionTestHarness::new();
+            let sender = queue.sender();
+            let source = new_network_body_source_id();
+            let (tx, rx) = tokio::sync::mpsc::channel(9);
+            let (_done, completion) = tokio::sync::oneshot::channel();
+            let request = separate_request.then(FetchCancelHandle::new);
+            let transport = FetchCancelHandle::new();
+            let body = crate::network::ResourceInterceptionBody::from_pipe(
+                rx,
+                completion,
+                transport.clone(),
+                None,
+            );
+            for byte in 0..9 {
+                tx.try_send(vec![byte])?;
+            }
+            let delivery = deliver_document_body(&sender, source, &body, request.as_ref());
+            tokio::pin!(delivery);
+            tokio::task::yield_now().await;
+            assert!(futures_util::poll!(&mut delivery).is_pending());
+
+            // Keep the first eight permits alive, so delivery blocks before
+            // the ninth read. Cancellation must interrupt that wait.
+            let mut held = Vec::new();
+            for byte in 0..8 {
+                let Some(AsyncSubresourceFetchEvent::StreamingChunk(chunk)) =
+                    queue.pop_next_async_subresource_event()
+                else {
+                    anyhow::bail!("expected a queued streaming chunk");
+                };
+                assert_eq!(chunk.body_source_id, source);
+                assert_eq!(chunk.bytes, [byte]);
+                held.push(chunk);
+            }
+            assert_eq!(tx.capacity(), 8);
+            if cancel_request {
+                request.as_ref().unwrap().cancel();
+            } else {
+                transport.cancel();
+            }
+            let result = tokio::time::timeout(Duration::from_secs(2), &mut delivery).await?;
+            assert_eq!(result.unwrap_err(), ABORTED_ERROR_TEXT);
+            assert!(transport.is_cancelled());
+            assert_eq!(body.captured_len(), 8);
+            assert!(queue.pop_next_async_subresource_event().is_none());
+            drop(held);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn streaming_fetch_failure_before_headers_preserves_request_metadata() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = Url::parse(&format!("http://{}/upload", listener.local_addr()?))?;
+        let server = async move {
+            let (mut stream, _) = listener.accept().await?;
+            let request = read_http_request_bytes(&mut stream).await?;
+            assert!(request.starts_with(b"POST /upload HTTP/1.1"));
+            let mut upload = [0; 3];
+            stream.read_exact(&mut upload).await?;
+            assert_eq!(&upload, b"a\xffz");
+            // Close the connection without writing a response.
+            anyhow::Ok(())
+        };
+
+        let owner = ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut queue = RendererResourceCompletionTestHarness::new();
+        let origin = moli_url::WebOrigin::from_url(&url);
+        let headers =
+            moli_fetch::RequestHeaders::from(vec![("X-Upload".to_owned(), "once".to_owned())]);
+        let request = Request::new_browser(
+            "POST",
+            url.clone(),
+            Some(bytes::Bytes::from_static(b"a\xffz")),
+            headers.clone(),
+            origin.clone(),
+        )
+        .with_request_mode(RequestMode::Cors)
+        .with_browser_request_metadata(BrowserRequestMetadata::Fetch);
+        spawn_async_subresource_fetch(
+            crate::network::RendererResourceTaskRunner::from_current_tokio()?,
+            queue.sender(),
+            owner.handle(),
+            request,
+            Some(FetchCancelHandle::new()),
+            Vec::new(),
+            77,
+            AsyncSubresourceNetworkContext {
+                frame_id: None,
+                request_origin: origin,
+                document_url: url.join("/")?,
+                resource_type: SubresourceResourceType::Fetch,
+                policy_context: Default::default(),
+            },
+            url.clone(),
+            "POST".to_owned(),
+            headers.clone(),
+        );
+
+        tokio::time::timeout(Duration::from_secs(5), server).await??;
+        let event = next_async_subresource_event(&mut queue).await?;
+        let AsyncSubresourceFetchEvent::Completion(failed) = event else {
+            anyhow::bail!("expected fetch failure before headers, got {event:?}");
+        };
+        assert!(matches!(
+            failed.result,
+            crate::types::AsyncSubresourceFetchResult::Failure(_)
+        ));
+        assert_eq!(failed.internal_id, 77);
+        assert_eq!(failed.request_url, url);
+        assert_eq!(failed.request_method, "POST");
+        assert_eq!(failed.request_headers, headers);
+        let upload = failed.request_body.expect("preserved upload");
+        assert_eq!(upload.as_ref(), b"a\xffz");
+        assert_eq!(upload.text(), "a\u{fffd}z");
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn xhr_subresource_uses_streaming_events_until_body_finish() -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -2366,9 +2497,9 @@ mod tests {
                 resource_type: SubresourceResourceType::Xhr,
                 policy_context: Default::default(),
             },
-            request_url,
+            request_url.clone(),
             "POST".to_owned(),
-            request_headers.into(),
+            request_headers.clone().into(),
         );
 
         head_sent_rx
@@ -2383,6 +2514,13 @@ mod tests {
         {
             AsyncSubresourceFetchEvent::StreamingStarted(started) => {
                 assert_eq!(started.internal_id, 42);
+                assert_eq!(started.request_url, request_url);
+                assert_eq!(started.request_method, "POST");
+                assert_eq!(
+                    started.request_headers,
+                    moli_fetch::RequestHeaders::from(request_headers)
+                );
+                assert_eq!(started.request_body.as_deref(), Some(&b"payload"[..]));
                 assert_eq!(started.head.status, 200);
                 started.body_source_id
             }
