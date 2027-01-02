@@ -623,3 +623,24 @@ fn abort_listener_removal_applies_to_the_current_dispatch() {
         .unwrap();
     assert_eq!(result, "first:reason|true|reason");
 }
+
+#[test]
+fn custom_event_legacy_initializer_cannot_overwrite_an_active_dispatch() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = new EventTarget();
+  const event = new CustomEvent('old', {detail:{step:1}});
+  target.addEventListener('old', e => e.initCustomEvent('ignored', true, false, null));
+  target.dispatchEvent(event);
+  const before = [event.type, event.detail.step];
+  event.initCustomEvent('new', false, true, {step:2});
+  return [...before, event.type, event.detail.step, event.cancelable].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "old|1|new|2|true");
+}
