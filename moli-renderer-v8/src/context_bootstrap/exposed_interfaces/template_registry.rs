@@ -7,7 +7,7 @@ use super::metadata::{
     ExposedInterfaceMetadata, ExposedInterfaceMetadataTable, GlobalInstallation, InterfaceId,
     TemplateBuildProfile,
 };
-use crate::context_bootstrap::specs::ConstructorSpec;
+use crate::context_bootstrap::specs::{ConstructorKind, ConstructorSpec};
 use crate::context_bootstrap::{
     TemplateBuilder, build_profiled_exposed_interface_template, template_override,
 };
@@ -68,11 +68,23 @@ impl ExposedInterfaceTemplateRegistry {
         let mut templates = specs
             .iter()
             .map(|spec| {
-                let builder = template_override(*spec, profile)
-                    .map_or(TemplateBuilder::Native, TemplateBuilder::Override);
+                let builder = match template_override(*spec, profile) {
+                    Some(callback) => TemplateBuilder::Override(callback),
+                    None if spec.kind == ConstructorKind::Illegal => TemplateBuilder::Factory,
+                    None => TemplateBuilder::Native,
+                };
                 ExposedInterfaceTemplateEntry::new(builder)
             })
             .collect::<Vec<_>>();
+        // Wrapper descriptors reserve host storage even when the public
+        // interface has an illegal constructor.
+        for descriptor in crate::context_bootstrap::bridge_descriptor::node_bridge_descriptors() {
+            if let Some(id) = metadata.id_by_name(descriptor.interface.name())
+                && !matches!(templates[id.index()].builder, TemplateBuilder::Override(_))
+            {
+                templates[id.index()].builder = TemplateBuilder::Native;
+            }
+        }
         // Record callback ancestors before materializing any template.
         // Mixed parents retain initialization checks on inherited members
         // even when a callback child is loaded much later.
@@ -86,7 +98,10 @@ impl ExposedInterfaceTemplateRegistry {
             let mut parent = member.parent;
             while let Some(id) = parent {
                 let entry = &mut templates[id.index()];
-                if !matches!(entry.builder, TemplateBuilder::Native) {
+                if matches!(
+                    entry.builder,
+                    TemplateBuilder::Mixed | TemplateBuilder::Override(_)
+                ) {
                     break;
                 }
                 entry.builder = TemplateBuilder::Mixed;

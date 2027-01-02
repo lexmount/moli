@@ -328,6 +328,55 @@ fn shared_node_templates_use_the_creation_realms_intrinsic_prototype() {
 }
 
 #[test]
+fn canonical_factories_need_no_type_slot_for_native_identity() {
+    let mut vm = new_storage_test_vm("https://factory-identity.test/");
+    vm.eval(
+        r#"(() => {
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            const number = svg.createSVGNumber();
+            number.value = 23;
+            globalThis.factories = [menubar, number, svg.createSVGLength()];
+            Object.defineProperty(SVGNumber, 'name', {value: 'SVGLength'});
+            Object.setPrototypeOf(number, null);
+            for (const object of factories) {
+                let exception;
+                try { structuredClone(object); } catch (e) { exception = e; }
+                if (exception?.name !== 'DataCloneError') throw new Error('missing host identity');
+            }
+        })()"#,
+    )
+    .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        use crate::web_api_interfaces as api;
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "factories");
+        let values =
+            v8::Local::<v8::Array>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        for (index, descriptor) in [
+            api::BarProp::DESCRIPTOR,
+            api::SVGNumber::DESCRIPTOR,
+            api::SVGLength::DESCRIPTOR,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let obj =
+                v8::Local::<v8::Object>::try_from(values.get_index(scope, index as u32).unwrap())
+                    .unwrap();
+            assert_eq!(obj.internal_field_count(), 0, "{}", descriptor.name());
+            assert!(descriptor.is_instance(scope, obj));
+            let ty = moli_webapi_declare::web_api_object_type(scope, obj).unwrap();
+            assert_eq!(ty.name(), descriptor.name());
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(vm.eval(
+        r#"Object.getOwnPropertyDescriptor(SVGNumber.prototype, 'value').get.call(factories[1]) === 23"#
+    ).unwrap(), "true");
+}
+
+#[test]
 fn platform_wrappers_keep_their_type_in_the_first_field() {
     let mut vm = new_storage_test_vm("https://field-zero.test/");
     vm.eval(r#"(() => {

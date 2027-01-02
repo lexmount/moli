@@ -849,6 +849,7 @@ enum TemplateBuilder {
     // They cannot publish a provisional object, even on failure. A builder
     // which invokes script with that receiver must use an override instead.
     Native,
+    Factory,
     Mixed,
     Override(TemplateOverride),
 }
@@ -867,6 +868,12 @@ fn build_profiled_exposed_interface_template<'s>(
             spec,
             profile,
             WebApiConstructor::Initialized,
+        )?,
+        TemplateBuilder::Factory => build_constructor_template_for_profile(
+            scope,
+            spec,
+            profile,
+            WebApiConstructor::Canonical,
         )?,
         TemplateBuilder::Mixed => build_constructor_template_for_profile(
             scope,

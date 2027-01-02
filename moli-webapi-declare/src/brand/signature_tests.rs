@@ -917,7 +917,7 @@ fn published_signatures_skip_field_reads_only_for_ordinary_installed_callbacks()
           const regular = obj.regular;
           const invalid = [Object.create(obj), new Proxy(obj, {}), {}];
           obj.item = 0;
-          regular.call(obj) === undefined && obj.regularLate() === undefined &&
+          obj.snapshotValue === true && regular.call(obj) === undefined && obj.regularLate() === undefined &&
           obj.item === 12 && obj.original() === 11 && obj[Symbol.iterator]() === 11 &&
           invalid.every(o => {
             try { regular.call(o); } catch (e) { return e instanceof TypeError; }
@@ -929,7 +929,6 @@ fn published_signatures_skip_field_reads_only_for_ordinary_installed_callbacks()
         for call in [
             "obj.identify() === 'Sample'",
             "obj.excluded() === undefined",
-            "obj.snapshotValue === true",
         ] {
             READ_IDS.set(0);
             assert!(eval(scope, call));
@@ -1021,6 +1020,94 @@ fn provisional_descendants_cannot_invalidate_a_direct_signature() {
                 crate::WebApiConstructor::Initialized(derived),
             )
             .unwrap();
+        }
+    }
+}
+
+#[test]
+fn factory_identity_survives_borrowing_and_has_no_writable_type_slot() {
+    ensure_v8();
+    for enabled in [false, true] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        interfaces::CATALOG.install(scope, []).unwrap();
+        if enabled {
+            crate::enable_web_api_signatures(scope);
+        }
+        let base = interfaces::Base::DESCRIPTOR;
+        let sample = interfaces::Sample::DESCRIPTOR;
+        let sibling = interfaces::Sibling::DESCRIPTOR;
+        let parent = base.illegal_constructor_template(scope);
+        let child = sample.illegal_constructor_template(scope);
+        let other = sibling.illegal_constructor_template(scope);
+        child.inherit(parent);
+        other.inherit(parent);
+        for (interface, template) in [(base, parent), (sample, child), (sibling, other)] {
+            crate::register_web_api_constructor(
+                scope,
+                interface,
+                crate::WebApiConstructor::Canonical(template),
+            )
+            .unwrap();
+        }
+        let prototype = parent.prototype_template(scope);
+        Batch::initialize_prototype_template(scope, prototype);
+        let prototype = child.prototype_template(scope);
+        Properties::initialize_prototype_template(scope, prototype);
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let raw = parent.instance_template(scope).new_instance(scope).unwrap();
+        assert_eq!(raw.internal_field_count(), 1);
+        assert!(base.resolve_instance(scope, raw).is_none());
+        let template = child.instance_template(scope);
+        let factory = crate::WebApiObjectTemplate::new(v8::Global::new(scope, template), sample);
+        let wrong = crate::WebApiObjectTemplate::new(v8::Global::new(scope, template), sibling);
+        assert!(wrong.new_instance(scope).is_err());
+        for _ in 0..2 {
+            let obj = factory.new_instance(scope).unwrap();
+            assert_eq!(obj.internal_field_count(), 0);
+            sample.initialize(scope, obj).unwrap();
+            base.initialize(scope, obj).unwrap();
+            assert!(sibling.initialize(scope, obj).is_err());
+            assert!(sibling.resolve_instance(scope, obj).is_none());
+            let resolved =
+                crate::WebApiInstance::resolve_any(scope, obj, &[sibling, base]).unwrap();
+            assert_eq!(resolved.ty().name(), "Sample");
+            context
+                .global(scope)
+                .set(scope, v8str(scope, "obj").into(), obj.into())
+                .unwrap();
+            READ_IDS.set(0);
+            SIGNED.set(0);
+            assert!(eval(
+                scope,
+                "obj.value === obj && obj.other === 7 && obj[Symbol.iterator] === obj"
+            ));
+            if enabled {
+                assert_eq!(READ_IDS.get(), 0);
+                assert_eq!(SIGNED.get(), 0);
+            }
+            assert!(eval(
+                scope,
+                r#"(() => {
+                const proto = Object.getPrototypeOf(obj);
+                const {get} = Object.getOwnPropertyDescriptor(proto, "value");
+                const {identify, regular, excluded} = obj;
+                const bad = [Object.create(obj), new Proxy(obj, {}), {}];
+                Object.defineProperty(proto.constructor, "name", {value: "Sibling", configurable: true});
+                Object.setPrototypeOf(obj, null);
+                return get.call(obj) === obj && identify.call(obj) === "Sample" &&
+                    regular.call(obj) === undefined && excluded.call(obj) === undefined &&
+                    bad.every(x => [get, identify, regular, excluded].every(f => {
+                        try { f.call(x); } catch (e) { return e instanceof TypeError; }
+                        return false;
+                    }));
+            })()"#
+            ));
+            assert_eq!(
+                crate::web_api_object_type(scope, obj).unwrap().name(),
+                "Sample"
+            );
         }
     }
 }

@@ -40,7 +40,7 @@ impl CallbackMappings {
             let name = format_ident!("__webapi_callback_mapping_{}", self.helpers.len());
             let body = signed_callback_mapping(callback, attrs, setter);
             self.helpers.push(quote! {
-                fn #name(_published: bool) -> ::moli_webapi_declare::v8::FunctionCallback {
+                fn #name(_signature: ::moli_webapi_declare::__private::MemberSignature<'_>) -> ::moli_webapi_declare::v8::FunctionCallback {
                     #body
                 }
             });
@@ -1801,17 +1801,53 @@ fn signed_callback_mapping(
     let guarded = quote!(::moli_webapi_declare::v8::MapFnTo::<
         ::moli_webapi_declare::v8::FunctionCallback
     >::map_fn_to(#guarded));
-    if callback.resolved || attrs.snapshot {
-        return guarded;
+    if attrs.snapshot {
+        return quote! {
+            if _signature.published {
+                fn snapshot<'s>(
+                    scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_>,
+                    args: ::moli_webapi_declare::v8::FunctionCallbackArguments<'s>,
+                    rv: ::moli_webapi_declare::v8::ReturnValue<'s>,
+                ) {
+                    ::moli_webapi_declare::__private::return_published_snapshot(
+                        scope, args.this(), rv, const { #callback },
+                    );
+                }
+                ::moli_webapi_declare::v8::MapFnTo::<
+                    ::moli_webapi_declare::v8::FunctionCallback
+                >::map_fn_to(snapshot)
+            } else {
+                #guarded
+            }
+        };
     }
+    let (direct, invoke) = if callback.resolved {
+        let Some(ReceiverAttr::Interfaces(interfaces)) = &attrs.receiver else {
+            unreachable!("validated signature owner")
+        };
+        let [interface] = interfaces.as_slice() else {
+            unreachable!("validated signature owner")
+        };
+        (
+            quote!(_signature.exact_factory),
+            quote!(::moli_webapi_declare::__private::invoke_factory_callback(
+                scope, args, rv, #interface::DESCRIPTOR, #callback,
+            )),
+        )
+    } else {
+        (
+            quote!(_signature.published),
+            quote!(::moli_webapi_declare::__private::invoke_member_callback(
+                scope, args, rv, #callback,
+            )),
+        )
+    };
     quote! {
-        if _published {
+        if #direct {
             ::moli_webapi_declare::v8::MapFnTo::<
                 ::moli_webapi_declare::v8::FunctionCallback
             >::map_fn_to(::moli_webapi_declare::__private::member_adapter(
-                |scope, args, rv| ::moli_webapi_declare::__private::invoke_member_callback(
-                    scope, args, rv, #callback,
-                )
+                |scope, args, rv| #invoke
             ))
         } else {
             #guarded
@@ -1966,7 +2002,7 @@ fn expand_function_builder(
     let signed = if can_sign_callback(attrs, setter) {
         let mapping = signed_callback_mapping(callback, attrs, setter);
         quote!(__webapi_signature.map(|signature| {
-            let _published = signature.published;
+            let _signature = signature;
             (signature.signature, #mapping)
         }))
     } else {

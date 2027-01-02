@@ -130,19 +130,19 @@
 //! declarations. A template's optional `name` is only its display name and must
 //! not be used to infer the identity of a shared implementation fragment.
 //!
-//! # Native type field
+//! # Native identity
 //!
-//! Every platform instance stores its isolate-local interface number in V8
-//! internal field zero. Payload fields start at one. The receiver check also
-//! verifies the native template, since another embedder can store the same
-//! number in an unrelated object. Ordinary JS dictionaries have no type field.
+//! A guarded object stores its isolate-local interface number in field zero.
+//! The field records successful initialization. Raw receiver checks also
+//! verify its native template, since unrelated objects may contain the same
+//! number. Ordinary JS dictionaries cannot acquire a platform identity.
 //!
-//! Generated constructors and platform object declarations reserve the field.
-//! For a hand-written constructor, call [`register_web_api_constructor`] before
-//! creating its first instance. For a custom holder use [`web_api_object`] or
-//! [`web_api_object_template`]. When a constructor returns a replacement object,
-//! that object must also reserve the field. Attempting to brand an ordinary
-//! object fails and leaves its identity unchanged.
+//! Register hand-written constructors with [`register_web_api_constructor`]
+//! before creating instances. Custom holders can use [`web_api_object`] or
+//! [`web_api_object_template`]. A replacement result must likewise have
+//! a native identity. Native allocators which always use the concrete
+//! template can use [`WebApiConstructor::Canonical`]. V8 supplies the
+//! identity without a type field. Publish only fully initialized objects.
 //!
 //! Identity is independent of realm exposure and mutable JavaScript prototypes.
 //! Use `web_api_object_type` for the primary interface. Native factories can use
@@ -245,10 +245,11 @@
 //! By default, signed callbacks also check that initialization committed a
 //! compatible field. For [`WebApiConstructor::Initialized`] templates with
 //! no provisional receivers in their hierarchy, ordinary signed callbacks
-//! proceed directly from V8 to the implementation. Snapshots retain the
-//! initialization check. Choose a `resolved_*` handler when the implementation
-//! needs the concrete interface. These handlers also check subtype ownership
-//! before passing out a [`WebApiInstance`]. Guarded owners support late
+//! and snapshots proceed directly from V8 to the implementation.
+//! Choose a `resolved_*` handler when the implementation needs a
+//! [`WebApiInstance`]. A signed factory leaf already has an exact type.
+//! Other resolved callbacks verify subtype ownership before returning a
+//! concrete receiver. Guarded owners support late
 //! dynamic subtypes. Declare dynamic descendants before installation in an
 //! opted-in hierarchy so its callbacks retain their initialization checks.
 //! Ambiguous templates and isolate-local numbering disable new signatures.
