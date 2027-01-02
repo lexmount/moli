@@ -155,3 +155,29 @@ fn touch_release_closing_a_modal_does_not_activate_the_underlying_page() {
     tap(&mut vm, 60.0);
     assert_eq!(vm.eval(state).unwrap(), "false|true|up,input");
 }
+
+#[test]
+fn touch_lists_retain_their_snapshot_after_a_shadow_target_is_removed() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm.eval(
+        r#"
+(() => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = host.attachShadow({mode: 'open'});
+  const target = root.appendChild(document.createElement('span'));
+  const first = new Touch({identifier: 1, target});
+  const second = new Touch({identifier: 2, target});
+  const all = [first, second], changed = [second];
+  const event = new TouchEvent('touchstart', {touches: all, changedTouches: changed, targetTouches: [first]});
+  all.reverse();
+  changed.length = 0;
+  target.dispatchEvent(event);
+  target.remove();
+  return [event.targetTouches[0].target === target, event.touches[0] === first, event.targetTouches.length, event.changedTouches.length,
+    event.changedTouches.item(0).identifier, event.touches.item(2) === null,
+    event.touches !== event.targetTouches].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "true|true|1|1|2|true|true");
+}
