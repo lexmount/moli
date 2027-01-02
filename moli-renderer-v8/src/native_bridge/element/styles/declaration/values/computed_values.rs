@@ -302,7 +302,9 @@ fn horizontal_margin_fallback(
     let (runtime, handle) = (read.runtime, read.handle);
     let basis = || containing_block_dimension(handle, resolution, PhysicalAxis::Horizontal, 0);
     let px = match margin {
-        Margin::LengthPercentage(v) => css_length(style, v, basis)?,
+        // Absolute lengths already have a computed value. Let Stylo serialize
+        // them consistently with the vertical sides and the shorthand.
+        Margin::LengthPercentage(v) if v.has_percentage() => css_length(style, v, basis)?,
         Margin::Auto => {
             let parent_width = runtime
                 .dom_host()

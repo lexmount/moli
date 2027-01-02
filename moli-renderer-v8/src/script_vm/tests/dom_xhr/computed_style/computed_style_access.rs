@@ -2024,6 +2024,31 @@ fn computed_line_height_resolves_numbers_and_percentages() {
 }
 
 #[test]
+fn computed_absolute_margins_serialize_identically_on_every_side() {
+    let mut vm = new_parsed_test_vm(
+        "https://cssom-margin.test/",
+        r#"<!doctype html><div id="target"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const style = getComputedStyle(target);
+  const sides = ['marginTop', 'marginLeft', 'marginBottom', 'marginRight',
+                 'marginInlineStart', 'marginBlockEnd', 'margin'];
+  return ['123456.5px', '-41006.25px', '3.125px'].map(value => {
+    target.style.margin = value;
+    return [...new Set(sides.map(side => style[side]))].join(',');
+  }).join('|');
+})()
+"#,
+        )
+        .expect("physical and logical margins should use one length serializer");
+    assert_eq!(result, "123457px|-41006.3px|3.125px");
+}
+
+#[test]
 fn computed_margins_saturate_overflowing_percentages() {
     let mut vm = new_parsed_test_vm(
         "https://cssom-margin.test/",
