@@ -107,7 +107,7 @@ pub(super) fn update_mouse_boundary(
         sampled,
         ["mouseout", "mouseleave", "mouseover", "mouseenter"],
         |name, target, related, coordinates| {
-            let related = related_target_value(scope, related);
+            let related_value = related_target_value(scope, related);
             if let Some(event) = construct_mouse_event_with_related_target_for_target(
                 scope,
                 runtime_ptr,
@@ -116,11 +116,20 @@ pub(super) fn update_mouse_boundary(
                 coordinates,
                 button,
                 buttons,
-                related,
+                related_value,
                 modifiers,
             ) {
                 let _ = dispatch_public_event(scope, runtime_ptr, target, event);
             }
+            // Shared ancestors are excluded by the boundary walk. Canceling
+            // mouseover or mouseout does not cancel the interest event.
+            crate::native_bridge::element::update_hover_interest(
+                scope,
+                runtime_ptr,
+                name,
+                target,
+                related,
+            );
         },
     );
 }

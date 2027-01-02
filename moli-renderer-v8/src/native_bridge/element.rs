@@ -297,19 +297,18 @@ pub(crate) use events::{
     construct_wheel_event_for_target,
 };
 pub(crate) use events::{construct_element_focus_event, construct_window_focus_event};
-#[cfg(feature = "devtools")]
-pub(crate) use focus::focus_live_element_for_inspector;
 pub(crate) use focus::is_disabled_form_control;
 use focus::is_focusable;
 pub(crate) use focus::{
     clear_focused_element_if_unavailable, contenteditable_editing_host, focus_element,
     focused_target_remains_focusable, initial_contenteditable_caret,
     perform_access_key_default_action_for_dispatched_event,
-    perform_hover_interest_default_action_for_dispatched_event,
     perform_tab_focus_default_action_for_dispatched_event, post_parse_autofocus_is_pending,
     process_post_parse_autofocus, reset_focus_from_previous_handle, schedule_focus_blur_if_needed,
     schedule_focused_element_check, update_focus,
 };
+#[cfg(feature = "devtools")]
+pub(crate) use focus::{focus_live_element_for_inspector, update_hover_interest};
 pub(super) use focus::{node_blur_callback, node_focus_callback};
 #[cfg(feature = "devtools")]
 pub(crate) use focus::{perform_mouse_focus_default_action, update_focus_preserving_selection};

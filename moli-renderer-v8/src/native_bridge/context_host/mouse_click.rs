@@ -16,6 +16,8 @@ pub(crate) struct HoverSample {
 pub(super) struct MouseInputState {
     pub(super) presses: std::collections::BTreeMap<i32, DomHandle>,
     pub(super) origin: BoundaryOrigin,
+    // A nested invoker and its ancestor may both have active hover interest.
+    pub(super) hover_interests: Vec<(DomHandle, DomHandle)>,
     hover: Option<HoverSample>,
     pre_focus_range: Option<(DomHandle, u64)>,
     #[cfg(feature = "molio")]

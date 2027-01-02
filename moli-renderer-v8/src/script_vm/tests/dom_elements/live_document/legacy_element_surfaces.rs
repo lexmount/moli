@@ -562,6 +562,64 @@ fn interest_invoker_links_resolve_ids_and_keep_explicit_element_references() {
 }
 
 #[test]
+fn interest_invokers_require_a_button_or_a_current_hyperlink() {
+    let mut vm = new_parsed_test_vm(
+        "https://interest-invokers.test/",
+        "<!doctype html><body><div id=tip></div>",
+    );
+    vm.eval(
+        r##"
+(() => {
+  const tip = document.getElementById("tip");
+  const events = [];
+  for (const type of ["interest", "loseinterest"])
+    tip.addEventListener(type, event => events.push([type, event.source]));
+
+  function focus(source, expected) {
+    source.tabIndex = 0;
+    source.setAttribute("interestfor", "tip");
+    document.body.append(source);
+    source.focus({focusVisible: true});
+    if (document.activeElement !== source) throw Error("focus failed on " + source.outerHTML);
+    source.blur();
+    if (events.length !== (expected ? 2 : 0) || events.some(([, node]) => node !== source) ||
+        (expected && events.map(([type]) => type).join() !== "interest,loseinterest"))
+      throw Error("unexpected interest events for " + source.outerHTML);
+    events.length = 0;
+  }
+
+  focus(document.createElement("input"), false);
+  focus(document.createElement("div"), false);
+  focus(document.createElement("button"), true);
+  const html = document.createElement("a");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "a");
+  for (const link of [html, svg]) {
+    focus(link, false);
+    if (link.interestForElement !== tip) throw Error("missing reflected target");
+    link.setAttribute("href", "");
+    focus(link, true);
+    link.removeAttribute("href");
+    focus(link, false);
+  }
+  svg.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "#tip");
+  focus(svg, true);
+
+  const fieldset = document.body.appendChild(document.createElement("fieldset"));
+  fieldset.innerHTML = '<button interestfor="tip">Item</button>';
+  const button = fieldset.firstChild;
+  for (const control of [button, fieldset]) {
+    control.disabled = true;
+    button.dispatchEvent(new MouseEvent("mouseover"));
+    if (events.length) throw Error("disabled button expressed interest");
+    control.disabled = false;
+  }
+})()
+"##,
+    )
+    .expect("interest events should follow the current invoker, independently of IDL reflection");
+}
+
+#[test]
 fn ping_lists_preserve_raw_tokens_and_distinguish_attribute_namespaces() {
     let mut vm = new_storage_html_test_vm("https://elements.test/");
     let result = vm.eval(r###"
@@ -2279,4 +2337,68 @@ fn reflected_string_getters_read_live_null_namespace_values() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn canceled_or_interrupted_interest_does_not_activate_or_report_a_loss() {
+    let mut vm = new_parsed_test_vm(
+        "https://interest-cancellation.test/",
+        "<!doctype html><button id=show interestfor=tip>Show</button><div id=tip popover=hint></div><div id=other popover=hint></div>",
+    );
+    vm.eval(
+        r##"
+(() => {
+  const invoker = document.getElementById("show");
+  const tip = document.getElementById("tip");
+  const other = document.getElementById("other");
+  const log = [];
+  for (const target of [tip, other]) {
+    for (const type of ["interest", "beforetoggle", "loseinterest"])
+      target.addEventListener(type, event => log.push(target.id + ":" + event.type));
+  }
+  const focusAndBlur = () => {
+    invoker.focus({focusVisible: true});
+    invoker.blur();
+  };
+  const expectNoActivation = (expected = "tip:interest") => {
+    if (log.join() !== expected || tip.matches(":popover-open") ||
+        other.matches(":popover-open")) throw Error(JSON.stringify(log));
+    log.length = 0;
+  };
+  let canceled;
+  tip.addEventListener("interest", event => {
+    event.preventDefault();
+    canceled = event;
+  }, {once: true});
+  focusAndBlur();
+  if (!canceled?.isTrusted || !canceled.cancelable || !canceled.defaultPrevented ||
+      canceled.source !== invoker || new InterestEvent("interest").cancelable)
+    throw Error("unexpected interest flags");
+  expectNoActivation();
+
+  tip.addEventListener("interest", () => { invoker.interestForElement = other; }, {once: true});
+  focusAndBlur();
+  expectNoActivation();
+  invoker.interestForElement = tip;
+  tip.addEventListener("interest", () => invoker.blur(), {once: true});
+  focusAndBlur();
+  expectNoActivation();
+
+  tip.addEventListener("interest", () => {
+    invoker.blur();
+    tip.addEventListener("interest", event => event.preventDefault(), {once: true});
+    invoker.focus({focusVisible: true});
+  }, {once: true});
+  focusAndBlur();
+  expectNoActivation("tip:interest,tip:interest");
+
+  invoker.focus({focusVisible: true});
+  if (!tip.matches(":popover-open")) throw Error("next focus failed to open the popover");
+  invoker.blur();
+  if (log.slice(0, 3).join() !== "tip:interest,tip:beforetoggle,tip:loseinterest")
+    throw Error(JSON.stringify(log));
+})()
+"##,
+    )
+    .expect("only an accepted interest can open a popover or be lost on blur");
 }

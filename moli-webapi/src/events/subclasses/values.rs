@@ -311,7 +311,10 @@ pub fn construct_native_interest_event<'s>(
     source: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let init = InterestInit {
-        base: EventInit::default(),
+        base: EventInit {
+            cancelable: event_type == "interest",
+            ..EventInit::default()
+        },
         source: native_source_element(scope, source, "InterestEventInit")?,
     };
     construct_trusted_subclass(
