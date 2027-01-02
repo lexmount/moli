@@ -68,7 +68,7 @@ fn listener_abort_removes_only_the_exact_event_type() {
             r#"
 (() => {
   for (const target of [new EventTarget(), document.createElement('div')]) {
-    for (const [a, b] of [['load', 'LOAD'], ['value\0', 'value'], ['é', 'e\u0301']]) {
+    for (const [a, b] of [['load', 'LOAD'], ['value\0', 'value'], ['é', 'e\u0301'], ['test'.repeat(40), 'test'.repeat(39)], ['𐀀', 'å'.repeat(40)]]) {
       const seen = [];
       const signal = new AbortController();
       const listener = e => seen.push(e.type);
@@ -85,6 +85,36 @@ fn listener_abort_removes_only_the_exact_event_type() {
         )
         .expect("abort only the listener matching the exact event type");
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn listener_registry_keeps_exact_dom_strings_through_options_conversion() {
+    let mut vm = new_storage_test_vm("https://listener-string.test/");
+    vm.eval(
+        r#"
+        (() => {
+            const receiver = new EventTarget();
+            const hits = [];
+            const record = e => hits.push(e.type);
+            const label = '\ud800';
+            const replacement = '\ufffd';
+            let conversions = 0;
+            const key = {toString() { conversions++; return label; }};
+            receiver.addEventListener(key, record, { get capture() {
+                receiver.addEventListener(replacement, record);
+                return false;
+            }});
+            receiver.dispatchEvent(new Event(label));
+            receiver.removeEventListener(key, record);
+            receiver.dispatchEvent(new Event(label));
+            receiver.dispatchEvent(new Event(replacement));
+            if (conversions !== 2 || hits.length !== 2 ||
+                hits[0] !== label || hits[1] !== replacement)
+                throw new Error('listener keys lost their DOMString identity');
+        })()
+    "#,
+    )
+    .unwrap();
 }
 
 #[test]

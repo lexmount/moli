@@ -1444,11 +1444,26 @@ impl Deref for PageScriptHost {
 
 impl DerefMut for PageScriptHost {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        unsafe { &mut *self.document_runtime }
+        self.runtime_and_event_callbacks().0
     }
 }
 
 impl PageScriptHost {
+    fn runtime_and_event_callbacks(
+        &mut self,
+    ) -> (
+        &mut DocumentRuntime,
+        &event_callbacks::EventCallbackRegistry,
+    ) {
+        // SAFETY: the execution owner or retained host keeps this runtime
+        // alive and exclusively accessible through the host. The callback
+        // registry belongs to the host, outside the runtime allocation.
+        (
+            unsafe { &mut *self.document_runtime },
+            &self.event_callbacks,
+        )
+    }
+
     pub(crate) fn document_animation_origin(
         &self,
         document: DomHandle,

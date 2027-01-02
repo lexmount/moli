@@ -544,7 +544,14 @@ pub(super) fn call_global_bridge_method<'s>(
 pub(super) fn context_host_ptr_from_global_bridge(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<*mut PageScriptHost> {
-    let context = scope.get_current_context();
+    context_host_ptr_from_current_context(scope.get_current_context())
+}
+
+// Use a context obtained in the current scope. Foreign realms go through
+// the explicit context slot after a same-origin check.
+pub(super) fn context_host_ptr_from_current_context(
+    context: v8::Local<'_, v8::Context>,
+) -> Option<*mut PageScriptHost> {
     if let Some(slot) = context.get_slot::<ContextHostPointerSlot>() {
         // A retired slot is authoritative. Only a context without this slot
         // can obtain its host from the common runtime binding.

@@ -373,6 +373,7 @@ fn borrowed_event_methods_use_the_brand_of_the_listener_owner() {
         r#"
         globalThis.child = document.querySelector('iframe').contentWindow;
         globalThis.wrapper = new EventTarget();
+        globalThis.localWrapper = new EventTarget();
         "#,
     )
     .unwrap();
@@ -385,8 +386,10 @@ fn borrowed_event_methods_use_the_brand_of_the_listener_owner() {
             v8::Local::<v8::Object>::try_from(value).unwrap()
         };
         let wrapper = object("wrapper");
+        let local = object("localWrapper");
         let child = object("child");
         crate::context_bootstrap::bind_shared_target(scope, wrapper, child);
+        crate::context_bootstrap::bind_shared_target(scope, local, global);
         Ok(())
     })
     .unwrap();
@@ -397,7 +400,7 @@ fn borrowed_event_methods_use_the_brand_of_the_listener_owner() {
                     EventTarget.prototype;
                 const node = Object.setPrototypeOf(child.document.createElement('div'), null);
                 const calls = [];
-                for (const [receiver, owner] of [[node, node], [wrapper, child]]) {
+                for (const [receiver, owner] of [[node, node], [wrapper, child], [localWrapper, window]]) {
                     function listener(event) {
                         calls.push(this === owner && event.currentTarget === owner);
                     }
@@ -412,7 +415,8 @@ fn borrowed_event_methods_use_the_brand_of_the_listener_owner() {
             })()"#,
         )
         .unwrap(),
-        "[true,true,true,true]"
+        // The explicit Window dispatch reaches the local owner as well.
+        "[true,true,true,true,true,true,true]"
     );
 }
 
@@ -426,6 +430,16 @@ fn fixed_event_dispatch_targets_are_receiver_local_with_shared_listeners() {
             globalThis.wrapper = new EventTarget();
             globalThis.ownerTarget = new EventTarget();
             globalThis.wrapperTarget = new EventTarget();
+            // Read both overrides before either binding exists, then bind
+            // them independently below. The initial misses are not permanent.
+            for (const target of [owner, wrapper]) {
+                const listener = () => {};
+                target.addEventListener('before', listener);
+                target.removeEventListener('before', listener);
+                const before = new Event('before');
+                if (!target.dispatchEvent(before) || before.target !== target)
+                    throw Error('unexpected initial dispatch target');
+            }
             globalThis.traps = 0;
             globalThis.invalidWrapper = new Proxy(wrapper, {
                 get() {traps++; throw Error('get trap');},

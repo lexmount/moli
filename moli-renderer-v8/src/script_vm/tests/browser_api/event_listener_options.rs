@@ -158,6 +158,45 @@ fn aborting_and_readding_a_listener_during_dispatch_defers_the_new_entry() {
 }
 
 #[test]
+fn omitted_listener_options_match_an_undefined_dictionary_and_only_remove_non_capture() {
+    let mut vm = new_parsed_test_vm(
+        "https://event-listener-options.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const {addEventListener: add, removeEventListener: remove} = EventTarget.prototype;
+  const counts = [];
+  for (const target of [window, frame.contentWindow, document.body, new EventTarget()]) {
+    let count = 0;
+    const listener = () => ++count;
+    const fire = () => target.dispatchEvent(new Event('defaults'));
+    add.call(target, 'defaults', listener);
+    add.call(target, 'defaults', listener, undefined);
+    fire();
+    fire();
+    remove.call(target, 'defaults', listener, false);
+    fire();
+    add.call(target, 'defaults', listener, true);
+    add.call(target, 'defaults', listener, false);
+    remove.call(target, 'defaults', listener);
+    fire();
+    remove.call(target, 'defaults', listener, true);
+    fire();
+    counts.push(count);
+  }
+  return counts.join();
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "3,3,3,3");
+}
+
+#[test]
 fn event_listener_options_convert_in_order_and_stop_before_mutation() {
     let mut vm = new_parsed_test_vm(
         "https://event-listener-options.test/",

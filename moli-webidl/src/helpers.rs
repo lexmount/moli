@@ -1,7 +1,7 @@
 use crate::types::{AddEventListenerOptionsMembers, EventListenerOptionsMembers};
 use crate::{
-    Context, DomString, EventListenerOptions, UnrestrictedDouble, WebIdlError,
-    legacy_optional_member, parse_dictionary_object,
+    CallbackInterfaceArgument, Context, DomString, EventListenerOptions, UnrestrictedDouble,
+    WebIdlError, legacy_optional_member, parse_dictionary_object,
 };
 pub use moli_v8_util::{
     is_nullish, throw_dom_exception, throw_index_size_error, throw_type_error, v8_string, v8str,
@@ -167,6 +167,43 @@ pub fn optional_number_property<'s>(
         .map(Into::into)
 }
 
+/// Capture the callback before converting an options dictionary. A duplicate
+/// two-argument registration only needs object identity.
+#[inline]
+pub fn add_event_listener_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    index: i32,
+) -> Result<Option<CallbackInterfaceArgument<'s>>, WebIdlError> {
+    let value = args.get(index);
+    if value.is_null_or_undefined() {
+        return Ok(None);
+    }
+    let context = Context::argument("EventTarget.addEventListener", 2);
+    let object = crate::convert::callback_interface_object(value, context)?;
+    let callback = CallbackInterfaceArgument::Identity(object);
+    Ok(Some(if args.length() == index + 1 {
+        callback
+    } else {
+        CallbackInterfaceArgument::Captured(callback.resolve(scope))
+    }))
+}
+
+/// Removal compares the original JS object without capturing either realm.
+#[inline]
+pub fn remove_event_listener_callback<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    index: i32,
+) -> Result<Option<v8::Local<'s, v8::Object>>, WebIdlError> {
+    let value = args.get(index);
+    if value.is_null_or_undefined() {
+        return Ok(None);
+    }
+    let context = Context::argument("EventTarget.removeEventListener", 2);
+    crate::convert::callback_interface_object(value, context).map(Some)
+}
+
 /// Converts `(AddEventListenerOptions or boolean)` through `passive`.
 ///
 /// The caller must convert the platform-specific `signal` member next, before
@@ -196,6 +233,9 @@ pub fn event_listener_options<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
     index: i32,
 ) -> Result<EventListenerOptions, WebIdlError> {
+    if args.length() <= index {
+        return Ok(EventListenerOptions::default());
+    }
     event_listener_options_value(scope, args.get(index))
 }
 

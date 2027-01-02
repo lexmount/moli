@@ -366,3 +366,134 @@ fn event_listener_conversion_keeps_the_original_object_through_reentry_and_gc() 
     )
     .unwrap();
 }
+
+#[test]
+fn duplicate_listeners_keep_the_first_registration_after_option_reentry() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://listener-realms.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(
+        r#"(() => {
+          const child = document.querySelector('iframe').contentWindow;
+          for (const realm of [window, child]) {
+            for (const target of [new EventTarget(), document.createElement('div'), window]) {
+              const signal = new AbortController();
+              const calls = [];
+              const listener = new realm.Object();
+              listener.handleEvent = function(event) {
+                if (this !== listener || event.currentTarget !== target) throw Error('receiver');
+                calls.push(event.type);
+              };
+              const fire = () => target.dispatchEvent(new Event('test'));
+              target.addEventListener('test', listener, {
+                get capture() {
+                  child.EventTarget.prototype.addEventListener.call(target, 'test', listener);
+                  return false;
+                },
+                once: true,
+                signal: signal.signal
+              });
+              signal.abort();
+              fire();
+              fire();
+              target.removeEventListener('test', listener);
+              target.addEventListener('test', listener, {signal: signal.signal});
+              fire();
+              if (calls.join() !== 'test,test') throw Error('lost original registration');
+
+              // The options on the nested registration win even when the
+              // outer call ends after converting its second argument.
+              target.addEventListener({
+                toString() {
+                  target.addEventListener('test', listener, {once: true});
+                  return 'test';
+                }
+              }, listener);
+              fire();
+              fire();
+              if (calls.length !== 3) throw Error('changed the original once flag');
+            }
+          }
+        })()"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn removing_listeners_matches_the_object_even_if_options_revoke_it() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://listener-key.test/");
+    vm.eval(
+        r#"(() => {
+          let errors = 0;
+          window.addEventListener('error', event => { errors++; event.preventDefault(); });
+          for (const target of [new EventTarget(), document.createElement('div')]) {
+            let calls = 0;
+            for (const original of [() => ++calls, { handleEvent() { calls++; } }]) {
+              calls = 0;
+              target.addEventListener('probe', original, true);
+              const {proxy, revoke} = Proxy.revocable(original, {
+                get() { throw Error('read listener property during removal'); }
+              });
+              target.addEventListener('probe', proxy, true);
+              const order = [];
+              const type = { toString() { order.push('type'); return 'probe'; } };
+              target.removeEventListener(type, proxy, {
+                get capture() { order.push('capture'); revoke(); return true; }
+              });
+              if (order.join() !== 'type,capture') throw Error('conversion order ' + order);
+              target.dispatchEvent(new Event('probe'));
+              if (calls !== 1 || errors) throw Error('wrong listener removed');
+              target.removeEventListener('probe', original, true);
+              target.removeEventListener('probe', proxy, true);
+              target.dispatchEvent(new Event('probe'));
+              if (calls !== 1 || errors) throw Error('listener still registered');
+            }
+          }
+        })()"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn removing_a_listener_keeps_handlers_and_capture_registrations_separate() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://listener-removal.test/");
+    vm.eval(
+        r#"(() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          const remove = child.EventTarget.prototype.removeEventListener;
+          for (const target of [document.createElement('div'), document, window, child]) {
+            let calls = 0, otherCalls = 0;
+            function same(event) {
+              if (this === target && event.currentTarget === target) calls++;
+            }
+            const other = () => otherCalls++;
+            function check(expected, others) {
+              calls = otherCalls = 0;
+              target.dispatchEvent(new Event('click'));
+              if (calls !== expected || otherCalls !== others) throw Error('wrong listener removed');
+            }
+
+            const controller = new AbortController();
+            target.onclick = same;
+            target.addEventListener('click', other);
+            target.addEventListener('click', same, true);
+            target.addEventListener('click', same, {signal: controller.signal});
+            remove.call(target, 'click', same);
+            check(2, 1);
+            controller.abort();
+            target.addEventListener('click', same);
+            check(3, 1);
+            remove.call(target, 'click', same, true);
+            check(2, 1);
+            remove.call(target, 'click', same);
+            remove.call(target, 'click', same);
+            check(1, 1);
+            target.onclick = null;
+            check(0, 1);
+            remove.call(target, 'click', other);
+            check(0, 0);
+          }
+        })()"#,
+    )
+    .unwrap();
+}
