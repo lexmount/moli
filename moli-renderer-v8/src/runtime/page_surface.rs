@@ -2270,6 +2270,12 @@ pub(crate) struct RendererRuntimeObservableSourceQueue {
 }
 
 impl RendererRuntimeObservableSourceQueue {
+    /// Retained messages still need to be pruned when a context retires,
+    /// and pending ones may acquire an execution context on a later turn.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.source_items.is_empty() && self.pending_console_events.is_empty()
+    }
+
     pub(crate) fn record_lifecycle_error(&mut self, message: String) {
         let exception_index = source_item_next_lifecycle_error_index(&self.source_items);
         self.source_items

@@ -1,11 +1,17 @@
-use std::{collections::VecDeque, fmt, sync::Arc};
+use std::{
+    collections::VecDeque,
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use parking_lot::{Mutex, MutexGuard};
 
 #[derive(Debug)]
 struct OwnerReadyTaskState<T> {
     incoming: VecDeque<T>,
-    ready: bool,
     source_open: bool,
 }
 
@@ -13,7 +19,6 @@ impl<T> Default for OwnerReadyTaskState<T> {
     fn default() -> Self {
         Self {
             incoming: VecDeque::new(),
-            ready: false,
             source_open: true,
         }
     }
@@ -22,6 +27,10 @@ impl<T> Default for OwnerReadyTaskState<T> {
 #[derive(Debug)]
 struct OwnerReadyTaskShared<T, S> {
     state: Mutex<OwnerReadyTaskState<T>>,
+    // Only the owner may observe an empty source without locking. All
+    // transitions still hold the state lock. Publish readiness before
+    // signaling so an awakened owner waits for the producer to finish.
+    ready: AtomicBool,
     signal: S,
 }
 
@@ -93,7 +102,7 @@ impl<T, S: OwnerTaskReadySignal> OwnerReadyTaskRoute<T, S> {
     /// A drained or closed source has no pending work to follow.
     pub fn enqueue_after_pending(&self, task: T) -> bool {
         let mut state = lock_state(&self.shared.state);
-        if !state.ready {
+        if !self.shared.ready.load(Ordering::Relaxed) {
             drop(state);
             return false;
         }
@@ -135,8 +144,8 @@ impl<T, S: OwnerTaskReadySignal> OwnerReadyTaskRoute<T, S> {
             return Err(OwnerReadyTaskRouteClosed(first));
         }
         state.incoming.extend(tasks);
-        if !state.ready {
-            state.ready = true;
+        if !self.shared.ready.load(Ordering::Relaxed) {
+            self.shared.ready.store(true, Ordering::Release);
             self.shared.signal.signal_ready();
         }
         Ok(enqueued)
@@ -183,6 +192,7 @@ impl<T, S: OwnerTaskReadySignal> OwnerReadyTaskSource<T, S> {
             tasks: VecDeque::new(),
             shared: Arc::new(OwnerReadyTaskShared {
                 state: Mutex::new(OwnerReadyTaskState::default()),
+                ready: AtomicBool::new(false),
                 signal,
             }),
         }
@@ -200,17 +210,22 @@ impl<T, S: OwnerTaskReadySignal> OwnerReadyTaskSource<T, S> {
     /// producers must use [`OwnerReadyTaskRoute`] instead.
     pub fn enqueue_local(&mut self, task: T) {
         let Self { tasks, shared } = self;
-        let mut state = lock_state(&shared.state);
+        let _state = lock_state(&shared.state);
         tasks.push_back(task);
-        state.ready = true;
+        shared.ready.store(true, Ordering::Release);
     }
 
     pub fn front(&mut self) -> Option<&T> {
+        // An owner-side edit can unwind before it updates readiness.
+        // A local payload always goes through the normal rearm boundary.
+        if self.tasks.is_empty() && !self.shared.ready.load(Ordering::Acquire) {
+            return None;
+        }
         let Self { tasks, shared } = self;
         let mut state = lock_state(&shared.state);
         tasks.append(&mut state.incoming);
         let task = tasks.front();
-        state.ready = task.is_some();
+        shared.ready.store(task.is_some(), Ordering::Release);
         task
     }
 
@@ -219,17 +234,12 @@ impl<T, S: OwnerTaskReadySignal> OwnerReadyTaskSource<T, S> {
         let mut state = lock_state(&shared.state);
         tasks.append(&mut state.incoming);
         let task = tasks.pop_front();
-        state.ready = !tasks.is_empty();
+        shared.ready.store(!tasks.is_empty(), Ordering::Release);
         task
     }
 
     pub fn is_empty(&mut self) -> bool {
-        let Self { tasks, shared } = self;
-        let mut state = lock_state(&shared.state);
-        tasks.append(&mut state.incoming);
-        let is_empty = tasks.is_empty();
-        state.ready = !is_empty;
-        is_empty
+        self.front().is_none()
     }
 
     /// Inspect all currently accepted tasks under the same boundary used by
@@ -240,7 +250,7 @@ impl<T, S: OwnerTaskReadySignal> OwnerReadyTaskSource<T, S> {
         let mut state = lock_state(&shared.state);
         tasks.append(&mut state.incoming);
         let has_match = tasks.iter().any(&mut predicate);
-        state.ready = !tasks.is_empty();
+        shared.ready.store(!tasks.is_empty(), Ordering::Release);
         has_match
     }
 
@@ -254,7 +264,7 @@ impl<T, S: OwnerTaskReadySignal> OwnerReadyTaskSource<T, S> {
         let mut state = lock_state(&shared.state);
         tasks.append(&mut state.incoming);
         let result = operation(tasks);
-        state.ready = !tasks.is_empty();
+        shared.ready.store(!tasks.is_empty(), Ordering::Release);
         result
     }
 
@@ -272,7 +282,7 @@ impl<T, S: OwnerTaskReadySignal> OwnerReadyTaskSource<T, S> {
         {
             let mut state = lock_state(&shared.state);
             discarded.append(&mut state.incoming);
-            state.ready = false;
+            shared.ready.store(false, Ordering::Release);
         }
         drop(discarded);
     }
@@ -283,7 +293,7 @@ impl<T, S> Drop for OwnerReadyTaskSource<T, S> {
         let incoming = {
             let mut state = lock_state(&self.shared.state);
             state.source_open = false;
-            state.ready = false;
+            self.shared.ready.store(false, Ordering::Release);
             std::mem::take(&mut state.incoming)
         };
         drop(incoming);
@@ -321,6 +331,47 @@ mod tests {
             OwnerReadyTaskSource::new(CountingReadySignal(wakes.clone())),
             wakes,
         )
+    }
+
+    #[test]
+    fn interrupted_owner_edit_keeps_local_work_visible() {
+        let (mut source, wakes) = counting_source();
+        let route = source.route();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            source.with_tasks_mut(|tasks| {
+                tasks.push_back(1);
+                panic!("interrupted queue edit");
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(source.front(), Some(&1));
+        assert!(route.enqueue_after_pending(2));
+        assert_eq!(source.pop_front(), Some(1));
+        assert_eq!(source.pop_front(), Some(2));
+        assert!(source.is_empty());
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn empty_polls_accept_work_after_each_rearm() {
+        let (mut source, wakes) = counting_source();
+        let route = source.route();
+        for i in 1..=16 {
+            assert_eq!(source.front(), None);
+            assert!(source.is_empty());
+            let route = route.clone();
+            std::thread::spawn(move || route.send_and_signal_if_newly_ready(i).unwrap())
+                .join()
+                .unwrap();
+            assert_eq!(wakes.load(Ordering::Relaxed), i);
+            assert!(!source.is_empty());
+            assert_eq!(source.front(), Some(&i));
+            if i % 2 == 0 {
+                source.clear_local();
+            } else {
+                assert_eq!(source.pop_front(), Some(i));
+            }
+        }
     }
 
     #[test]
