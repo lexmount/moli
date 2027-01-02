@@ -13,7 +13,7 @@ async function fontFaceDescriptorsProbe(realm = globalThis) {
     ascentOverride: 'normal', descentOverride: 'normal', display: 'auto',
     featureSettings: 'normal', lineGapOverride: 'normal', sizeAdjust: '100%',
     stretch: 'normal', style: 'normal', unicodeRange: 'U+0-10FFFF',
-    variant: 'normal', variationSettings: 'normal', weight: 'normal',
+    variant: 'normal', variationSettings: 'normal', weight: 'normal', width: 'normal',
   };
   const names = Object.keys(defaults);
   const make = options => new realm.FontFace('Descriptors', 'url(unused.ttf)', options);
@@ -55,6 +55,14 @@ async function fontFaceDescriptorsProbe(realm = globalThis) {
     // CSS Font Loading clears the descriptor that failed to parse.
     check(bad[name] === '', name + ' invalid constructor descriptor');
   }
+  const alias = make({width: 'expanded', stretch: 'invalid'});
+  check(alias.status === initialStatus && alias.stretch === 'expanded', 'width takes precedence over stretch');
+  alias.width = '75% 125%';
+  check(alias.stretch === '75% 125%', 'width setter updates stretch');
+  alias.stretch = 'condensed';
+  check(alias.width === 'condensed', 'stretch setter updates width');
+  check(make({width: undefined, stretch: 'expanded'}).width === 'expanded',
+    'undefined width falls back to stretch');
   const partial = make({style: 'bad', weight: 'bad', stretch: 'condensed'});
   await partial.loaded.catch(() => {});
   partial.style = 'italic';
