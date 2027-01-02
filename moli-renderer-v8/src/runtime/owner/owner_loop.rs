@@ -1,5 +1,9 @@
 use super::*;
 
+/// Input must not hold back the page forever. This is enough for a double click
+/// and a few commands of other sessions between its events.
+const MAX_INPUTS_BEFORE_WAITING_TURNS: usize = 8;
+
 struct DispatchCompletion {
     page_turn_token: Option<RendererPageToken>,
     parser_continuation_admitted: bool,
@@ -112,6 +116,7 @@ impl RendererOwnerHandle {
             // hidden behind a continuously ready command queue or the other
             // admission reason.
             let mut page_admission_preference = PageTurnAdmissionPreference::ProducerWake;
+            let mut inputs_before_waiting_turns = 0;
             loop {
                 if self.context_shutdown_started() {
                     while let Some(pending_turn) = pending_turns.pop_front() {
@@ -211,8 +216,19 @@ impl RendererOwnerHandle {
                         // admitted before the same continuation runs another turn.
                         match rx.try_recv() {
                             Ok(envelope) => {
-                                pending_turn.allow_command_overtake = false;
+                                // Browsers handle the presses and releases that have
+                                // already arrived before any page task. Otherwise a task
+                                // of the press could take the target away from the
+                                // release. Commands that arrived earlier stay first.
+                                let input_runs_first = inputs_before_waiting_turns
+                                    < MAX_INPUTS_BEFORE_WAITING_TURNS
+                                    && pending_turn.can_wait_for_input()
+                                    && pending_turns.can_all_wait_for_input()
+                                    && envelope.is_mouse_button_input();
+
+                                pending_turn.allow_command_overtake = input_runs_first;
                                 pending_turns.push_front(pending_turn);
+                                let waiting_turn_count = pending_turns.turns.len();
                                 self.dispatch_envelope_on_owner_local_store(
                                     envelope,
                                     &mut owner_local_store,
@@ -220,11 +236,20 @@ impl RendererOwnerHandle {
                                     &mut parked_turns,
                                 )
                                 .await;
+
+                                if input_runs_first {
+                                    inputs_before_waiting_turns += 1;
+                                    pending_turns.move_added_turns_to_front(waiting_turn_count);
+                                }
                                 continue;
                             }
                             Err(mpsc::error::TryRecvError::Empty) => {}
                             Err(mpsc::error::TryRecvError::Disconnected) => {}
                         }
+                    }
+                    if pending_turn.is_page_owner_turn() || pending_turn.is_owner_maintenance_turn()
+                    {
+                        inputs_before_waiting_turns = 0;
                     }
                     if let RenderRuntimeTurn::LocationNavigationReady { token, key } =
                         pending_turn.turn
