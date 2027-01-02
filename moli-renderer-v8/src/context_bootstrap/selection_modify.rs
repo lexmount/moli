@@ -1,4 +1,4 @@
-use super::selection::{first_text_descendant, last_text_descendant, text_length};
+use super::selection::{first_text_descendant, last_text_descendant};
 use super::*;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::NodeType;
@@ -22,10 +22,16 @@ pub(super) fn selection_modify_target<'s>(
     let node_type = object_number_property(scope, node, "nodeType")? as u32;
     if node_type == 3 {
         let text = object_string_property(scope, node, "textContent").unwrap_or_default();
-        let len = text.chars().count() as u32;
+        let len = text.encode_utf16().count() as u32;
         let next_offset = match (direction, granularity) {
-            ("forward", "character") if offset < len => offset + 1,
-            ("backward", "character") if offset > 0 => offset - 1,
+            (_, "character") => {
+                if let Some(next) = character_boundary(&text, offset, direction == "forward") {
+                    return Some((node, next));
+                }
+                return selection_modify_target_from_element_boundary(
+                    scope, node, offset, direction,
+                );
+            }
             ("forward", "word") => next_word_forward(&text, offset as usize) as u32,
             ("backward", "word") => next_word_backward(&text, offset as usize) as u32,
             _ => {
@@ -105,7 +111,7 @@ fn native_selection_modify_target_in_editing_host(
         .is_some_and(|node| node.node_type() == NodeType::Text)
     {
         let text = runtime.dom_host().text_content(node).unwrap_or_default();
-        let len = text.chars().count() as u32;
+        let len = text.encode_utf16().count() as u32;
         match (direction, granularity) {
             ("forward", "line" | "paragraph") => {
                 let next =
@@ -114,7 +120,7 @@ fn native_selection_modify_target_in_editing_host(
                     .dom_host()
                     .text_content(next)
                     .unwrap_or_default()
-                    .chars()
+                    .encode_utf16()
                     .count() as u32;
                 return Some((next, offset.min(next_len)));
             }
@@ -129,7 +135,7 @@ fn native_selection_modify_target_in_editing_host(
                     .dom_host()
                     .text_content(previous)
                     .unwrap_or_default()
-                    .chars()
+                    .encode_utf16()
                     .count() as u32;
                 return Some((previous, offset.min(previous_len)));
             }
@@ -366,28 +372,52 @@ fn selection_modify_target_from_element_boundary<'s>(
     }
 }
 
+// DOM boundary offsets count UTF-16 code units, even when a word
+// includes supplementary characters. Walk to a boundary without splitting one.
 fn next_word_forward(text: &str, offset: usize) -> usize {
-    let chars: Vec<char> = text.chars().collect();
-    let mut index = offset.min(chars.len());
-    while index < chars.len() && chars[index].is_whitespace() {
-        index += 1;
+    let mut units = 0;
+    let mut in_word = false;
+    for ch in text.chars() {
+        let end = units + ch.len_utf16();
+        if end > offset {
+            if ch.is_whitespace() && in_word {
+                break;
+            }
+            in_word |= !ch.is_whitespace();
+        }
+        units = end;
     }
-    while index < chars.len() && !chars[index].is_whitespace() {
-        index += 1;
-    }
-    index
+    units
 }
 
 fn next_word_backward(text: &str, offset: usize) -> usize {
-    let chars: Vec<char> = text.chars().collect();
-    let mut index = offset.min(chars.len());
-    while index > 0 && chars[index - 1].is_whitespace() {
-        index -= 1;
+    let mut units = text.encode_utf16().count();
+    let mut in_word = false;
+    for ch in text.chars().rev() {
+        let start = units - ch.len_utf16();
+        if start < offset {
+            if ch.is_whitespace() && in_word {
+                break;
+            }
+            in_word |= !ch.is_whitespace();
+        }
+        units = start;
     }
-    while index > 0 && !chars[index - 1].is_whitespace() {
-        index -= 1;
-    }
-    index
+    units
+}
+
+fn text_entry_offset<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    forward: bool,
+) -> u32 {
+    let text = object_string_property(scope, node, "textContent").unwrap_or_default();
+    let edge = if forward {
+        0
+    } else {
+        text.encode_utf16().count() as u32
+    };
+    character_boundary(&text, edge, forward).unwrap_or(0)
 }
 
 fn next_text_position_after_boundary<'s>(
@@ -403,10 +433,10 @@ fn next_text_position_after_boundary<'s>(
             && let Ok(child) = v8::Local::<v8::Object>::try_from(child)
             && let Some(text) = first_text_descendant(scope, child)
         {
-            return Some((text, 1.min(text_length(scope, text))));
+            return Some((text, text_entry_offset(scope, text, true)));
         }
     }
-    next_text_node_after(scope, node).map(|text| (text, 1.min(text_length(scope, text))))
+    next_text_node_after(scope, node).map(|text| (text, text_entry_offset(scope, text, true)))
 }
 
 fn previous_text_position_before_boundary<'s>(
@@ -421,13 +451,9 @@ fn previous_text_position_before_boundary<'s>(
         && let Ok(child) = v8::Local::<v8::Object>::try_from(child)
         && let Some(text) = last_text_descendant(scope, child)
     {
-        let len = text_length(scope, text);
-        return Some((text, len.saturating_sub(1)));
+        return Some((text, text_entry_offset(scope, text, false)));
     }
-    previous_text_node_before(scope, node).map(|text| {
-        let len = text_length(scope, text);
-        (text, len.saturating_sub(1))
-    })
+    previous_text_node_before(scope, node).map(|text| (text, text_entry_offset(scope, text, false)))
 }
 
 fn next_text_node_after<'s>(

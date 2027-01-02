@@ -1,15 +1,5 @@
 use super::*;
 
-pub(in crate::context_bootstrap) fn text_length(
-    scope: &mut v8::PinScope<'_, '_>,
-    node: v8::Local<'_, v8::Object>,
-) -> u32 {
-    object_string_property(scope, node, "textContent")
-        .unwrap_or_default()
-        .chars()
-        .count() as u32
-}
-
 pub(in crate::context_bootstrap) fn first_text_descendant<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
