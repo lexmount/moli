@@ -192,9 +192,6 @@ impl ServiceWorkerRuntimeService {
             else {
                 return;
             };
-            if source_registration.active_version_id != Some(navigate.source_version_id) {
-                return;
-            }
             let Some(target_client) = state.live_clients.get(&navigate.target_client_id) else {
                 let result = ServiceWorkerClientNavigateResult {
                     request_id: navigate.request_id,
@@ -231,14 +228,18 @@ impl ServiceWorkerRuntimeService {
                 self.finish_client_navigate(navigate.source_version_id, run, result);
                 return;
             }
-            if !source_registration
-                .controlled_client_ids
-                .contains(&navigate.target_client_id)
+            // Installing and waiting workers can see uncontrolled clients.
+            // Their navigate() promises still need a reply, even if another
+            // version of this registration controls the window.
+            if source_registration.active_version_id != Some(navigate.source_version_id)
+                || !source_registration
+                    .controlled_client_ids
+                    .contains(&navigate.target_client_id)
             {
                 let result = ServiceWorkerClientNavigateResult {
                     request_id: navigate.request_id,
                     result: Err(ServiceWorkerClientNavigateError::type_error(
-                        "This service worker is not the client's active service worker.".to_owned(),
+                        "This service worker is not the client's active service worker.",
                     )),
                 };
                 drop(state);

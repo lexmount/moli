@@ -2473,6 +2473,55 @@ async fn navigator_service_worker_clients_query_nested_frame_type() {
         .expect("service worker nested frameType script server should finish");
 }
 #[tokio::test]
+async fn window_client_navigate_rejects_during_install_and_allows_activation() {
+    let (base_url, server) = spawn_service_worker_response_server(vec![(
+        "/app/worker.js",
+        "text/javascript; charset=utf-8",
+        r#"
+        self.addEventListener("install", event => {
+          event.waitUntil((async () => {
+            const [client] = await clients.matchAll({ includeUncontrolled: true });
+            const result = await client.navigate("./next.html").then(
+              () => "resolved",
+              error => error instanceof TypeError ? "TypeError" : String(error)
+            );
+            client.postMessage(result);
+          })());
+        });
+        "#,
+    )])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, context) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"
+        globalThis.installNavigation = "pending";
+        (async () => {
+          const sw = navigator.serviceWorker;
+          const reply = new Promise(resolve => { sw.onmessage = e => resolve(e.data); });
+          await sw.register("worker.js");
+          const registration = await __moliTestActivatedServiceWorker(sw);
+          installNavigation = (await reply) + "|" + registration.active.state;
+        })().catch(error => { installNavigation = String(error); });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &context,
+        &loader,
+        "installNavigation",
+        "TypeError|activated",
+    )
+    .await;
+    assert!(vm.take_pending_location_navigation_with_seed().is_none());
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn navigator_service_worker_window_client_navigate_rejects_during_pending_navigation() {
     let (base_url, server) = spawn_service_worker_response_server(vec![(
         "/app/worker.js",
