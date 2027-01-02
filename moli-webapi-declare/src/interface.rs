@@ -165,6 +165,17 @@ impl WebApiInterfaceDescriptor {
         Ok(object)
     }
 
+    /// Allocate an object whose prototype and members are supplied by the
+    /// host. This never consults an author-defined global constructor.
+    pub fn new_private_instance<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Result<v8::Local<'s, v8::Object>, BindError> {
+        let object = crate::brand::fallback_instance(scope, self)?;
+        self.initialize(scope, object)?;
+        Ok(object)
+    }
+
     /// Managed realms install indexed handlers on the interface template.
     /// Only standalone hosts need a private template with the same handlers.
     pub fn bind_indexed<'s>(

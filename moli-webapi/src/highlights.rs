@@ -51,8 +51,7 @@ pub fn build_highlight_runtime_state<'s>(
         .ok_or_else(|| anyhow!("failed to create Highlight range validator"))?;
     let check_highlight = v8::Function::new(scope, check_registry_highlight)
         .ok_or_else(|| anyhow!("failed to create HighlightRegistry value validator"))?;
-    let registry = moli_webapi_declare::web_api_object(scope);
-    let Ok(_) = moli_v8_util::js::pending::call(
+    let Ok(constructors) = moli_v8_util::js::pending::call(
         scope,
         initializer,
         v8::undefined(scope).into(),
@@ -63,14 +62,46 @@ pub fn build_highlight_runtime_state<'s>(
             allocate.into(),
             check_range.into(),
             check_highlight.into(),
-            registry.into(),
         ],
     ) else {
         return Err(anyhow!("failed to initialize Highlight runtime"));
     };
-    web_api_interfaces::HighlightRegistry::DESCRIPTOR.initialize(scope, registry)?;
-    let highlight_constructor = highlight_constructor(scope, registry)?;
-    let registry_constructor = highlight_registry_constructor(scope, registry)?;
+    // The initializer can run JavaScript. Keep the registry private until
+    // its prototype and constructor references are complete.
+    let constructors = v8::Local::<v8::Array>::try_from(constructors)
+        .map_err(|_| anyhow!("Highlight initializer did not return constructors"))?;
+    let highlight_constructor = constructors
+        .get_index(scope, 0)
+        .ok_or_else(|| anyhow!("missing Highlight constructor"))?;
+    let registry_constructor = constructors
+        .get_index(scope, 1)
+        .ok_or_else(|| anyhow!("missing HighlightRegistry constructor"))?;
+    let prototype = v8::Local::<v8::Object>::try_from(registry_constructor)
+        .ok()
+        .and_then(|ctor| ctor.get(scope, v8str(scope, "prototype").into()))
+        .ok_or_else(|| anyhow!("missing HighlightRegistry prototype"))?;
+    let registry = web_api_interfaces::HighlightRegistry::DESCRIPTOR.new_private_instance(scope)?;
+    if registry.set_prototype(scope, prototype) != Some(true) {
+        return Err(anyhow!("failed to install HighlightRegistry prototype"));
+    }
+    for (key, constructor) in [
+        ("__MoliHighlight", highlight_constructor),
+        ("__MoliHighlightRegistry", registry_constructor),
+    ] {
+        if registry.define_own_property(
+            scope,
+            v8str(scope, key).into(),
+            constructor,
+            v8::PropertyAttribute::DONT_ENUM
+                | v8::PropertyAttribute::DONT_DELETE
+                | v8::PropertyAttribute::READ_ONLY,
+        ) != Some(true)
+        {
+            return Err(anyhow!(
+                "failed to install HighlightRegistry constructor reference"
+            ));
+        }
+    }
     Ok(HighlightRuntimeState {
         registry,
         highlight_constructor,
@@ -90,9 +121,15 @@ fn allocate_highlight<'s>(
     let Some(prototype) = receiver.get_prototype(scope) else {
         return;
     };
-    let object = moli_webapi_declare::web_api_object_with_prototype(scope, prototype);
-    if let Err(error) = web_api_interfaces::Highlight::DESCRIPTOR.initialize(scope, object) {
-        throw_type_error(scope, &error.to_string());
+    let object = match web_api_interfaces::Highlight::DESCRIPTOR.new_private_instance(scope) {
+        Ok(value) => value,
+        Err(error) => {
+            throw_type_error(scope, &error.to_string());
+            return;
+        }
+    };
+    if object.set_prototype(scope, prototype) != Some(true) {
+        throw_type_error(scope, "Failed to set Highlight prototype");
         return;
     }
     rv.set(object.into());
@@ -132,26 +169,8 @@ fn highlight_callback_is_callable_callback<'s>(
     rv.set(v8::Boolean::new(scope, callable).into());
 }
 
-fn highlight_constructor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    registry: v8::Local<'s, v8::Object>,
-) -> Result<v8::Local<'s, v8::Value>> {
-    registry
-        .get(scope, v8str(scope, "__MoliHighlight").into())
-        .ok_or_else(|| anyhow!("failed to read Highlight constructor"))
-}
-
-fn highlight_registry_constructor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    registry: v8::Local<'s, v8::Object>,
-) -> Result<v8::Local<'s, v8::Value>> {
-    registry
-        .get(scope, v8str(scope, "__MoliHighlightRegistry").into())
-        .ok_or_else(|| anyhow!("failed to read HighlightRegistry constructor"))
-}
-
 const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
-((createIterator, callCallback, callbackIsCallable, allocateHighlight, checkRange, checkHighlight, registry) => {
+((createIterator, callCallback, callbackIsCallable, allocateHighlight, checkRange, checkHighlight) => {
   // Generated maplike/setlike forEach performs an ordinary Call. The caller
   // supplies the Reflect.apply intrinsic captured during Window bootstrap;
   // reading callback.call would instead invoke a page-observable property.
@@ -531,8 +550,6 @@ const HIGHLIGHT_RUNTIME_SOURCE: &str = r#"
     }
   });
 
-  Object.setPrototypeOf(registry, HighlightRegistry.prototype);
-  Object.defineProperty(registry, '__MoliHighlight', { value: Highlight });
-  Object.defineProperty(registry, '__MoliHighlightRegistry', { value: HighlightRegistry });
+  return [Highlight, HighlightRegistry];
 })
 "#;
