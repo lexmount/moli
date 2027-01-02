@@ -95,6 +95,49 @@ pub(super) fn word_boundary(
     if forward { end } else { previous_word }
 }
 
+pub(super) fn platform_word_boundary(value: &str, offset: u32, forward: bool) -> u32 {
+    let movement = if cfg!(target_os = "windows") {
+        WordMovement::SkipTrailingSpaces
+    } else {
+        WordMovement::StopAtEnd
+    };
+    word_boundary(value, offset, forward, movement)
+}
+
+/// Like a word step, but the deletion does not go past a line break. It removes one
+/// only right beside `offset`, forward together with an indented word behind it.
+pub(super) fn word_deletion_boundary(value: &str, offset: u32, forward: bool) -> u32 {
+    let word = platform_word_boundary(value, offset, forward);
+    let line = line_boundary(value, offset, forward);
+    if !forward {
+        return if word < line {
+            line.min(offset - 1)
+        } else {
+            word
+        };
+    }
+
+    // A step on Windows already stops there, and it takes the spaces behind the
+    // line break along.
+    if cfg!(target_os = "windows") || word <= line {
+        return word;
+    }
+    if offset < line {
+        return line;
+    }
+
+    let next_line = line + 1;
+    let is_indented = value
+        .encode_utf16()
+        .nth(next_line as usize)
+        .is_some_and(|unit| unit == u16::from(b' ') || unit == u16::from(b'\t'));
+    if is_indented {
+        word_deletion_boundary(value, next_line, true)
+    } else {
+        next_line
+    }
+}
+
 pub(super) fn line_boundary(value: &str, offset: u32, forward: bool) -> u32 {
     let mut start = 0;
     for line in value.split('\n') {
@@ -109,7 +152,7 @@ pub(super) fn line_boundary(value: &str, offset: u32, forward: bool) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{WordMovement::*, word_boundary};
+    use super::{WordMovement::*, word_boundary, word_deletion_boundary};
 
     #[test]
     fn windows_word_movement_stops_before_line_breaks() {
@@ -128,6 +171,44 @@ mod tests {
                 expected,
                 "{value:?} at {offset}"
             );
+        }
+    }
+
+    /// The offsets were measured in Chromium on Linux.
+    #[test]
+    fn word_deletion_removes_only_a_line_break_beside_it() {
+        for (value, offset, expected) in [
+            ("foo\n  bar", 9, 6),
+            ("foo\n  bar", 6, 4),
+            ("foo\n  bar", 5, 4),
+            ("foo\n  bar", 4, 3),
+            ("foo\n\tbar", 5, 4),
+            ("foo\n  ", 6, 4),
+            ("foo\n\nbar", 5, 4),
+            ("foo\n\n  bar", 7, 5),
+            ("foo  \nbar", 6, 5),
+            ("  bar", 2, 0),
+        ] {
+            let boundary = word_deletion_boundary(value, offset, false);
+            assert_eq!(boundary, expected, "backward from {offset} in {value:?}");
+        }
+
+        if cfg!(target_os = "windows") {
+            return;
+        }
+        for (value, offset, expected) in [
+            ("foo\n  bar", 3, 9),
+            ("foo\n  bar", 4, 9),
+            ("foo  \nbar", 3, 5),
+            ("foo  \nbar", 4, 5),
+            ("foo \n bar", 3, 4),
+            ("foo\nbar", 3, 4),
+            ("foo\n\nbar", 3, 4),
+            ("foo\n  ", 3, 6),
+            ("foo  ", 3, 5),
+        ] {
+            let boundary = word_deletion_boundary(value, offset, true);
+            assert_eq!(boundary, expected, "forward from {offset} in {value:?}");
         }
     }
 

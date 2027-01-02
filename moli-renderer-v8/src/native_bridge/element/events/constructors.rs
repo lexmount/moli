@@ -73,6 +73,10 @@ pub(crate) enum TextEditInputType {
     DeleteByCut,
     DeleteContentBackward,
     DeleteContentForward,
+    #[cfg(feature = "devtools")]
+    DeleteWordBackward,
+    #[cfg(feature = "devtools")]
+    DeleteWordForward,
 }
 
 impl TextEditInputType {
@@ -98,6 +102,10 @@ impl TextEditInputType {
             Self::DeleteByCut => "deleteByCut",
             Self::DeleteContentBackward => "deleteContentBackward",
             Self::DeleteContentForward => "deleteContentForward",
+            #[cfg(feature = "devtools")]
+            Self::DeleteWordBackward => "deleteWordBackward",
+            #[cfg(feature = "devtools")]
+            Self::DeleteWordForward => "deleteWordForward",
         }
     }
 
@@ -110,6 +118,8 @@ impl TextEditInputType {
             Self::InsertFromDrop => Some(text),
             #[cfg(feature = "molio")]
             Self::DeleteByCut | Self::HistoryUndo | Self::HistoryRedo => None,
+            #[cfg(feature = "devtools")]
+            Self::DeleteWordBackward | Self::DeleteWordForward => None,
             Self::None | Self::DeleteContentBackward | Self::DeleteContentForward => None,
             #[cfg(feature = "devtools")]
             Self::InsertLineBreak | Self::InsertParagraph => None,
