@@ -1744,8 +1744,8 @@ impl ScriptVm {
                                         streaming.pending.info.network_request_handle;
                                     let mut network_record =
                                         crate::types::SubresourceNetworkRecord::failure(
-                                            streaming.pending.info.frame_id.clone(),
-                                            streaming.pending.info.document_url.clone(),
+                                            streaming.pending.info.frame_id,
+                                            streaming.pending.info.document_url,
                                             streaming.request_url,
                                             streaming.request_method,
                                             streaming.request_headers,
@@ -1817,8 +1817,8 @@ impl ScriptVm {
                         } else {
                             let mut network_record =
                                 crate::types::SubresourceNetworkRecord::success_with_body(
-                                    streaming.pending.info.frame_id.clone(),
-                                    streaming.pending.info.document_url.clone(),
+                                    streaming.pending.info.frame_id,
+                                    streaming.pending.info.document_url,
                                     streaming.request_url,
                                     streaming.request_method,
                                     streaming.request_headers,
@@ -1840,7 +1840,7 @@ impl ScriptVm {
                                     streaming.head.network_metadata.clone(),
                                 )
                                 .with_network_request_headers(
-                                    streaming.network_request_headers.clone(),
+                                    streaming.network_request_headers,
                                 )
                                 .with_load_metadata(streaming.pending.info.load_metadata);
                             if let Some(handle) = request_handle {
@@ -1957,7 +1957,7 @@ impl ScriptVm {
                                             streaming.head.network_metadata.clone(),
                                         )
                                         .with_network_request_extra_info(
-                                            streaming.network_request_headers.clone().map(|headers| {
+                                            streaming.network_request_headers.map(|headers| {
                                                 moli_fetch::NetworkRequestExtraInfo {
                                                     headers,
                                                     cookie_report: streaming
@@ -1980,8 +1980,8 @@ impl ScriptVm {
                         } else {
                             context_host.borrow_mut().record_subresource_network(
                                 crate::types::SubresourceNetworkRecord::failure(
-                                    streaming.pending.info.frame_id.clone(),
-                                    streaming.pending.info.document_url.clone(),
+                                    streaming.pending.info.frame_id,
+                                    streaming.pending.info.document_url,
                                     streaming.request_url,
                                     streaming.request_method,
                                     streaming.request_headers,
