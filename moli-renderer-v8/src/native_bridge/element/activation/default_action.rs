@@ -584,6 +584,13 @@ enum ClickFocusBehavior {
     Preserve,
 }
 
+// A disabled fieldset still receives clicks. Its controls are subject to
+// the first-legend exception already handled by the DOM.
+pub(crate) fn disabled_control_blocks_click(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    is_disabled_form_control(runtime, handle)
+        && !runtime.dom_host().is_html_element_named(handle, "fieldset")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn click_handle_internal(
     scope: &mut v8::PinScope<'_, '_>,
@@ -599,7 +606,7 @@ fn click_handle_internal(
 ) -> RendererInputDispatchOutcome {
     let user_initiated = source.is_trusted();
     let runtime = unsafe { &*runtime_ptr };
-    if is_disabled_form_control(runtime, handle)
+    if disabled_control_blocks_click(runtime, handle)
         || runtime
             .document_execution_context_for_node(handle)
             .is_none()
@@ -627,7 +634,7 @@ fn click_handle_internal(
     // Focus can run author code. Reborrow and revalidate before legacy
     // preactivation changes checkedness, dirty flags or indeterminate state.
     let runtime = unsafe { &*runtime_ptr };
-    if is_disabled_form_control(runtime, handle)
+    if disabled_control_blocks_click(runtime, handle)
         || runtime
             .document_execution_context_for_node(handle)
             .is_none()
@@ -870,7 +877,7 @@ fn click_activation_default_action_handle(
 
     let mut current = Some(target);
     while let Some(handle) = current {
-        if is_disabled_form_control(runtime, handle) {
+        if disabled_control_blocks_click(runtime, handle) {
             return None;
         }
         if element_has_click_activation_behavior(runtime, handle) {
