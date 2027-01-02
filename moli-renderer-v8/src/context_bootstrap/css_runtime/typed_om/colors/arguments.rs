@@ -33,14 +33,18 @@ impl<'s> webidl::WebIdlConverter<'s> for Operand<'s> {
         context: webidl::Context,
         options: &OperandType,
     ) -> Result<Self, webidl::WebIdlError> {
-        let accepts_keyword = matches!(options, OperandType::Component | OperandType::Keywordish);
-        let accepts_numeric = !matches!(options, OperandType::Keywordish);
+        let numeric = web_api_interfaces::CSSNumericValue::DESCRIPTOR;
+        let keyword = web_api_interfaces::CSSKeywordValue::DESCRIPTOR;
         if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
-            && let Some(instance) = WebApiInstance::from_object(scope, object)
-            && ((accepts_numeric
-                && instance.implements(scope, web_api_interfaces::CSSNumericValue::DESCRIPTOR))
-                || (accepts_keyword
-                    && instance.implements(scope, web_api_interfaces::CSSKeywordValue::DESCRIPTOR)))
+            && let Some(instance) = match options {
+                OperandType::Component => {
+                    WebApiInstance::resolve_any(scope, object, &[numeric, keyword])
+                }
+                OperandType::Numberish | OperandType::Numeric => {
+                    numeric.resolve_instance(scope, object)
+                }
+                OperandType::Keywordish => keyword.resolve_instance(scope, object),
+            }
         {
             return Ok(Self::Object(instance));
         }
@@ -50,7 +54,9 @@ impl<'s> webidl::WebIdlConverter<'s> for Operand<'s> {
                 "CSSNumericValue",
             ));
         }
-        if matches!(options, OperandType::Numberish) || (accepts_numeric && value.is_number()) {
+        if matches!(options, OperandType::Numberish)
+            || (matches!(options, OperandType::Component) && value.is_number())
+        {
             return webidl::convert::<webidl::Double>(scope, value, context)
                 .map(|number| Self::Number(number.0));
         }

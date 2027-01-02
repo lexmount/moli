@@ -584,7 +584,12 @@ fn canonical_layouts_do_not_force_lazy_descendant_construction() {
     v8::scope!(let scope, &mut isolate);
     let _assets = crate::context_bootstrap::ContextBootstrapAssets::build(scope).unwrap();
     let registry = super::ExposedInterfaceTemplateRegistry::current(scope).unwrap();
-    for (name, width) in [("DOMRect", 4), ("DOMRectReadOnly", 4), ("TextMetrics", 3)] {
+    for (name, width) in [
+        ("DOMRect", 4),
+        ("DOMRectReadOnly", 4),
+        ("TextMetrics", 3),
+        ("CSSOKLab", 4),
+    ] {
         let id = registry.id_by_name(name).unwrap();
         let template = registry.get_or_build_template(scope, id).unwrap();
         assert_eq!(
@@ -599,6 +604,9 @@ fn canonical_layouts_do_not_force_lazy_descendant_construction() {
         ("CSSRule", "CSSStyleRule", 0),
         ("WebGLObject", "WebGLBuffer", 0),
         ("CSSStyleValue", "CSSUnitValue", 0),
+        ("CSSMathValue", "CSSMathProduct", 0),
+        ("CSSColorValue", "CSSRGB", 0),
+        ("CSSTransformComponent", "CSSScale", 0),
         ("PerformanceEntry", "PerformanceMark", 0),
     ] {
         let child = registry.id_by_name(child).unwrap();

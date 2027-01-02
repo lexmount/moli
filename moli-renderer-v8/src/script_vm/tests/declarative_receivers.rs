@@ -476,6 +476,58 @@ fn window_member_access_rejects_proxies_before_converting_arguments() {
 }
 
 #[test]
+fn typed_values_keep_channel_and_numeric_identity_across_realms() {
+    let mut vm = receiver_test_vm();
+    vm.eval(
+        r#"(() => {
+        const {child, assert, check} = receiverChecks;
+        for (const realm of [window, child]) {
+          const other = realm === child ? window : child;
+          const channel = Object.getOwnPropertyDescriptor(realm.CSSRGB.prototype, 'r');
+          const alpha = Object.getOwnPropertyDescriptor(realm.CSSRGB.prototype, 'alpha');
+          const number = Object.getOwnPropertyDescriptor(realm.CSSUnitValue.prototype, 'value');
+          const unit = new other.CSSUnitValue(8, 'number');
+          const rgb = Reflect.construct(other.CSSRGB, [unit, 2, 3, 0.5], other.DOMRect);
+          const hsl = new other.CSSHSL(other.CSS.deg(1), other.CSS.percent(2), other.CSS.percent(3));
+          check(realm, rgb, channel.get);
+          check(realm, rgb, channel.set);
+          check(realm, unit, number.get);
+          check(realm, unit, number.set);
+          Object.setPrototypeOf(rgb, null);
+          Object.setPrototypeOf(hsl, realm.CSSRGB.prototype);
+          Object.freeze(rgb);
+          const last = alpha.get.call(rgb);
+          assert(channel.get.call(rgb) === unit, 'first channel');
+          let conversions = 0;
+          try {
+            channel.set.call(hsl, {toString() { ++conversions; return 'none'; }});
+            throw Error('sibling accepted');
+          } catch (e) { assert(e instanceof realm.TypeError, 'sibling receiver'); }
+          assert(conversions === 0, 'sibling converted an argument');
+          channel.set.call(rgb, realm.CSS.number(5));
+          assert(number.get.call(channel.get.call(rgb)) === 5, 'replaced channel');
+          assert(alpha.get.call(rgb) === last, 'overlapping channels');
+          const calc = new other.CSSMathSum(other.CSS.px(2), realm.CSS.px(3));
+          assert(calc.values.length === 2 && calc.values[1].value === 3, 'math values');
+          const transform = new other.CSSTranslate(calc, realm.CSS.px(4));
+          assert(transform.x === calc && transform.y.value === 4, 'transform values');
+          const none = new realm.CSSKeywordValue('none');
+          const perspective = new other.CSSPerspective(none);
+          assert(String(new realm.CSSTransformValue([perspective])) === 'perspective(none)', 'keyword operand');
+          const thrown = new Error();
+          try {
+            new other.CSSUnitValue({ valueOf(){ throw thrown; } }, 'px');
+            throw Error('conversion succeeded');
+          } catch (e) { assert(e === thrown, 'conversion error lost'); }
+          assert(number.get.call(unit) === 8, 'failed construction changed receiver');
+        }
+    })()"#,
+    )
+    .unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn rectangle_coordinates_never_select_the_native_type() {
     let mut vm = receiver_test_vm();
     vm.eval(
