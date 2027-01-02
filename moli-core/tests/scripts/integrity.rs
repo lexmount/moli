@@ -806,6 +806,74 @@ async fn stylesheet_roundtrip_preserves_cors_validation_and_cssom_origin_clean()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn manifest_publication_cannot_restore_a_transiently_changed_link() -> Result<()> {
+    use moli_renderer_v8::RendererAppManifestLoadPreparation::{self, Complete, Ready};
+
+    async fn prepare(
+        page: &mut moli_core::page::Page,
+    ) -> Result<RendererAppManifestLoadPreparation> {
+        let completion = page.start_prepare_app_manifest_load()?.wait().await?;
+        page.finish_prepare_app_manifest_load(completion)
+    }
+
+    let servers = IntegrityServers::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser
+        .fetch(&format!(
+            "{}/manifest-page.html?same-origin",
+            servers.origin
+        ))
+        .await?;
+    let Ready(first) = prepare(&mut page).await? else {
+        anyhow::bail!("expected the initial manifest load");
+    };
+    let (result, late) = first.execute().await.into_parts();
+    assert_eq!(result.manifest.name.as_deref(), Some("Redirected manifest"));
+
+    // Restore the same DOM node and URL before the old success is published.
+    page.evaluate_runtime_expression_with_await_async(
+        r#"(() => {
+            const link = document.querySelector('link[rel=manifest]');
+            const href = link.getAttribute('href');
+            link.href = '/other.webmanifest';
+            link.setAttribute('href', href);
+        })()"#,
+        true,
+    )
+    .await?;
+    let Ready(current) = prepare(&mut page).await? else {
+        anyhow::bail!("expected a new manifest load after changing the link");
+    };
+    let completion = page.start_publish_app_manifest_load(late)?.wait().await?;
+    page.finish_publish_app_manifest_load(completion)?;
+    assert!(
+        matches!(prepare(&mut page).await?, Ready(_)),
+        "the old success was cached"
+    );
+
+    // A concurrent lookup for the unchanged link must not invalidate this load.
+    let (_, publication) = current.execute().await.into_parts();
+    let completion = page
+        .start_publish_app_manifest_load(publication)?
+        .wait()
+        .await?;
+    page.finish_publish_app_manifest_load(completion)?;
+    let Complete(hit) = prepare(&mut page).await? else {
+        anyhow::bail!("expected the current manifest to be cached");
+    };
+    assert_eq!(hit.manifest.name.as_deref(), Some("Redirected manifest"));
+    page.evaluate_runtime_expression_with_await_async(
+        "document.head.appendChild(document.head.removeChild(document.querySelector('link[rel=manifest]'))); true",
+        true,
+    ).await?;
+    assert!(
+        matches!(prepare(&mut page).await?, Ready(_)),
+        "reattaching the link must invalidate the cached result"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn manifest_roundtrip_checks_intermediate_and_final_cors_responses() -> Result<()> {
     let servers = IntegrityServers::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;

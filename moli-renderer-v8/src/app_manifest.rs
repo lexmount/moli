@@ -1,3 +1,5 @@
+use std::sync::{Arc, OnceLock, Weak};
+
 use moli_fetch::{FetchCancelHandle, RequestCredentialsMode};
 use moli_url::{origin_ascii_serialization, same_origin};
 use serde_json::{Map, Value};
@@ -116,38 +118,46 @@ pub struct RendererAppManifestLoadPublication {
 }
 
 struct RendererAppManifestSuccessfulResult {
-    link_identity: RendererAppManifestLinkIdentity,
+    entry: Weak<AppManifestCacheEntry>,
     result: RendererAppManifestQueryResult,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct RendererAppManifestLinkIdentity {
-    node_id: u32,
-    rel: String,
-    href: String,
-    resolved_url: Url,
-    link_change_epoch: u64,
-    // Async fetch publication must still belong to the Document that started it.
-    document_resource_loader: Option<DocumentResourceLoaderIdentity>,
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct AppManifestLink {
+    pub(crate) node_id: u32,
+    pub(crate) resolved_url: Url,
+    pub(crate) document_resource_loader: Option<DocumentResourceLoaderIdentity>,
 }
 
-impl RendererAppManifestLinkIdentity {
-    pub(crate) fn new(
-        node_id: u32,
-        rel: String,
-        href: String,
-        resolved_url: Url,
-        link_change_epoch: u64,
-        document_resource_loader: Option<DocumentResourceLoaderIdentity>,
-    ) -> Self {
-        Self {
-            node_id,
-            rel,
-            href,
-            resolved_url,
-            link_change_epoch,
-            document_resource_loader,
-        }
+// Only the document owns the entry. Loads get a weak reference to their
+// destination, so removing and restoring the same link cannot revive a write.
+#[derive(Default)]
+pub(crate) struct AppManifestCache {
+    entry: Option<Arc<AppManifestCacheEntry>>,
+}
+
+pub(crate) struct AppManifestCacheEntry {
+    pub(crate) link: AppManifestLink,
+    pub(crate) result: OnceLock<Box<RendererAppManifestQueryResult>>,
+}
+
+impl AppManifestCache {
+    pub(crate) fn lookup(&mut self, link: AppManifestLink) -> &Arc<AppManifestCacheEntry> {
+        // The base URL or document loader can change without a link mutation.
+        self.entry.take_if(|entry| entry.link != link);
+        self.entry.get_or_insert_with(|| {
+            Arc::new(AppManifestCacheEntry {
+                link,
+                result: OnceLock::new(),
+            })
+        })
+    }
+
+    pub(crate) fn invalidate_if(&mut self, changed: impl FnOnce() -> bool) {
+        self.entry.take_if(|entry| {
+            // Failed or abandoned loads leave no result and no pending writers.
+            (entry.result.get().is_none() && Arc::weak_count(entry) == 0) || changed()
+        });
     }
 }
 
@@ -167,14 +177,11 @@ impl RendererAppManifestLoadPublication {
         self,
     ) -> (
         SubresourceNetworkRecord,
-        Option<(
-            RendererAppManifestLinkIdentity,
-            RendererAppManifestQueryResult,
-        )>,
+        Option<(Arc<AppManifestCacheEntry>, RendererAppManifestQueryResult)>,
     ) {
         let successful_result = self
             .successful_result
-            .map(|successful| (successful.link_identity, successful.result));
+            .and_then(|success| Some((success.entry.upgrade()?, success.result)));
         (self.network_record, successful_result)
     }
 }
@@ -183,7 +190,7 @@ pub struct RendererPreparedAppManifestLoad {
     document_url: Url,
     request_origin: moli_url::WebOrigin,
     requested_manifest_url: Url,
-    link_identity: RendererAppManifestLinkIdentity,
+    entry: Weak<AppManifestCacheEntry>,
     resource: RendererPreparedNetworkResourceLoad,
     observation: RendererAppManifestNetworkObservation,
 }
@@ -219,7 +226,7 @@ impl RendererPreparedAppManifestLoad {
         document_url: Url,
         request_origin: moli_url::WebOrigin,
         requested_manifest_url: Url,
-        link_identity: RendererAppManifestLinkIdentity,
+        entry: Weak<AppManifestCacheEntry>,
         resource: RendererPreparedNetworkResourceLoad,
         observation: RendererAppManifestNetworkObservation,
     ) -> Self {
@@ -227,7 +234,7 @@ impl RendererPreparedAppManifestLoad {
             document_url,
             request_origin,
             requested_manifest_url,
-            link_identity,
+            entry,
             resource,
             observation,
         }
@@ -238,7 +245,7 @@ impl RendererPreparedAppManifestLoad {
             document_url,
             request_origin,
             requested_manifest_url,
-            link_identity,
+            entry,
             resource,
             observation,
         } = self;
@@ -334,7 +341,7 @@ impl RendererPreparedAppManifestLoad {
             }
         };
         let successful_result = cacheable.then(|| RendererAppManifestSuccessfulResult {
-            link_identity,
+            entry,
             result: result.clone(),
         });
         RendererAppManifestLoadOutcome {
