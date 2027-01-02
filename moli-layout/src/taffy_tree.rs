@@ -3552,11 +3552,11 @@ impl<N: Copy + Debug + Eq + Hash> taffy::LayoutContainingBlock for LayoutWorld<N
         }
 
         let item = &self.boxes[LayoutBoxId::from_taffy(node)];
-        if !item.kind.is_table_wrapper() {
+        if item.is_button_element() {
             // Buttons borrow the table's intrinsic width for normal flow only.
             // Between two insets they fill the space, as other boxes do.
             style.clear_table();
-        } else if item.style.uses_horizontal_writing_mode() {
+        } else if item.kind.is_table_wrapper() && item.style.uses_horizontal_writing_mode() {
             // An authored table height is a minimum for the rows. Let the OOF
             // solver request their used height before resolving the position.
             style.measure_table_height();

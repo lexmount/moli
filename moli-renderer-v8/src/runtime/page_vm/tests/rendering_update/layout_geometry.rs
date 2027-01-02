@@ -108,7 +108,7 @@ async fn positioned_buttons_fill_the_space_between_their_insets() {
             ("button", "fill", "", "display:flex", [0, 0, 300, 200]),
             ("button", "fill", "", "display:grid", [0, 0, 300, 200]),
             ("button", "fill", "", "direction:rtl", [0, 0, 300, 200]),
-            // One inset in an axis, or an alignment, keeps the size of the content.
+            // One inset in an axis, or center alignment, keeps the size of the content.
             ("button", "fill", "inset:0 0 auto 0", "", [0, 0, 300, 20]),
             ("button", "fill", "inset:0 auto 0 0", "", [0, 0, 40, 200]),
             ("button", "fill", "inset:10px auto auto 10px", "", [10, 10, 40, 20]),
@@ -142,6 +142,30 @@ async fn positioned_buttons_fill_the_space_between_their_insets() {
                 "<{tag} class='{class}' style='{style}'> in '{host_style}'",
             );
         }
+
+        // The same button in and out of flow, and a generated table.
+        let changes = page.vm_mut().eval(
+            r#"
+            document.head.insertAdjacentHTML('beforeend', `<style>
+                .generated::before {
+                    content: ''; display: table; position: absolute; inset: 0;
+                    border-left: 40px solid; border-top: 20px solid;
+                }
+            </style>`);
+            document.body.innerHTML =
+                '<div class=host><button><span></span></button></div><div class="host generated"></div>';
+            const button = document.querySelector('button');
+            const sizes = ['', 'fill', ''].map(className => {
+                button.className = className;
+                const { width, height } = button.getBoundingClientRect();
+                return [width, height];
+            });
+            const { width, height } =
+                getComputedStyle(document.querySelector('.generated'), '::before');
+            JSON.stringify([...sizes, [width, height]])
+            "#,
+        )?;
+        assert_eq!(changes, r#"[[40,20],[300,200],[40,20],["0px","0px"]]"#);
         Ok::<_, anyhow::Error>(())
     })
     .await
