@@ -141,9 +141,9 @@ moli fetch \
 画面出力を行う場合は、レイアウト計算を有効にすると、表示領域の PNG 画像、ページ全体の PNG 画像、またはページ分割した PDF を直接生成できます。
 
 ```bash
-moli fetch --layout --dump screenshot https://example.com > page.png
-moli fetch --layout --dump screenshot_full https://example.com > full-page.png
-moli fetch --layout --dump pdf https://example.com > page.pdf
+moli fetch --lazy --dump screenshot https://example.com > page.png
+moli fetch --lazy --dump screenshot_full https://example.com > full-page.png
+moli fetch --lazy --dump pdf https://example.com > page.pdf
 ```
 
 `fetch --help` を実行すると、出力形式、ページ読み込みや応答の待機条件、プロファイル（利用者設定）、プロキシ設定、取得対象の設定、動作追跡など、指定できる引数をすべて確認できます。
@@ -155,10 +155,10 @@ moli fetch --layout --dump pdf https://example.com > page.pdf
 moli serve
 
 # 実際の位置・寸法、座標入力、画面画像、連続画面配信（スクリーンキャスト）を有効化
-moli serve --layout
+moli serve --lazy
 
 # 通常は省略する画像、フォント、音声、動画、メディア、字幕などの文字情報も取得
-moli serve --layout --resource
+moli serve --lazy --resource
 ```
 
 同じ接続先で、CDP、WebDriver Classic、WebDriver BiDi の 3 つの通信規格を利用できます。Playwright からは CDP で直接接続できます。
@@ -209,7 +209,7 @@ Moli は、V8、CSS、レイアウト、文字組み、座標判定、ソフト�
 - **完全な Web 実行環境** — HTML の逐次解析、ブラウザ本来の DOM、V8 JavaScript、モジュール、タイマー、マイクロタスク、イベント、iframe、worker、CSS カスケード、Fetch、XHR、WebSocket、Cookie、WebCrypto、利用者設定ごとの保存領域（localStorage、IndexedDB、OPFS）を備えています。
 - **情報抽出に適した出力** — CLI から HTML、Markdown、JSON、意味構造を表す文字列、フレーム情報付きのデータを直接出力できます。指定した要素、JavaScript の判定、応答を待つ機能や、通信内容の追跡にも対応します。
 - **自動操作機能を一つに統合** — CDP、WebDriver Classic、WebDriver BiDi は、同じブラウザ中核と処理管理機構を共有します。ChromeDriver、geckodriver、ブラウザ本体を別途インストールする必要はありません。
-- **必要なときに使える実際の画面処理** — `--layout` を追加すると、完全なボックス構築、Taffy による配置、Parley による文字組み、レイアウトに基づく座標判定と入力、表示領域の画面画像、CPU 描画による低頻度の DevTools 向け連続画面配信を利用できます。
+- **必要なときに使える実際の画面処理** — `--lazy` を追加すると、完全なボックス構築、Taffy による配置、Parley による文字組み、レイアウトに基づく座標判定と入力、表示領域の画面画像、CPU 描画による低頻度の DevTools 向け連続画面配信を利用できます。
 - **運用に必要な設定** — プロファイル、Cookie、HTTP キャッシュ、プロキシ、取得するデータの種類、同時接続数、待ち時間、プライベートネットワークへの接続方針、User-Agent の変更、構造化ログ、通信診断を一通り備えています。
 
 ## Moli と Lexmount の関係
@@ -225,7 +225,7 @@ Moli では、処理負荷の高い機能は明示的に有効にした場合だ
 | 動作方式または引数 | 動作 |
 | --- | --- |
 | 標準 | `LayoutPolicy::Mock` — 再現可能な位置・寸法情報を互換形式で返します。実際のレイアウト計算や描画は行いません。 |
-| `--layout` | `LayoutPolicy::Lazy` — 実際のレイアウト、位置・寸法、座標判定、座標入力、画面画像、連続画面配信を提供します。 |
+| `--lazy` | `LayoutPolicy::Lazy` — 実際のレイアウト、位置・寸法、座標判定、座標入力、画面画像、連続画面配信を提供します。 |
 | `--realtime` | `LayoutPolicy::Realtime` — 画面上のジオメトリを更新し、有効なレイアウトの計算結果を再利用します。 |
 | `--resource` | 通常は省略する画像・音声などのデータをすべて取得します。 |
 | `--image`、`--font`、`--audio`、`--video`、`--media`、`--text-track` | 指定した種類のデータを取得します。 |
@@ -377,7 +377,7 @@ Moli のエージェント向けブラウザとしての対応範囲を検証す
 
 - GUI ブラウザ、常設のウィンドウ、GPU による画面合成は提供しません。複数の画面を保持し続ける描画方式も採用しません。
 - Chrome と画素単位で同じ描画結果を目指すものではありません。高精度な Canvas、WebGL、音声・動画再生も提供しません。
-- `--layout` では、ソフトウェア描画による画面画像と、画像方式の CDP PDF 生成に対応します。ただし、Chrome が備えるすべての画面取得・印刷方式には対応していません。
+- `--lazy` では、ソフトウェア描画による画面画像と、画像方式の CDP PDF 生成に対応します。ただし、Chrome が備えるすべての画面取得・印刷方式には対応していません。
 
 未対応の操作には、明確なエラーを返します。Moli は、実行していないブラウザ操作やイベント、通信状況の確認、画面出力を、実行済みであるかのように扱うことはありません。
 

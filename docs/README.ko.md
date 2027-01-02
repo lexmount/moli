@@ -145,9 +145,9 @@ moli fetch \
 또는 페이지 나눈 PDF를 작성합니다.
 
 ```bash
-moli fetch --layout --dump screenshot https://example.com > page.png
-moli fetch --layout --dump screenshot_full https://example.com > full-page.png
-moli fetch --layout --dump pdf https://example.com > page.pdf
+moli fetch --lazy --dump screenshot https://example.com > page.png
+moli fetch --lazy --dump screenshot_full https://example.com > full-page.png
+moli fetch --lazy --dump pdf https://example.com > page.pdf
 ```
 
 명시적 상호작용 뒤에 내보내려면 `--eval`(또는 `--eval-file`)과 `--dump`를 함께
@@ -173,10 +173,10 @@ moli fetch --eval 'document.querySelector("button.show-details").click()' \
 moli serve
 
 # 실제 기하 정보, 좌표 입력, 스크린샷·스크린캐스트 표면 활성화
-moli serve --layout
+moli serve --lazy
 
 # 선택적 이미지, 글꼴, 오디오, 비디오, 미디어, 텍스트 트랙 리소스도 가져오기
-moli serve --layout --resource
+moli serve --lazy --resource
 ```
 
 하나의 엔드포인트가 CDP, WebDriver Classic, WebDriver BiDi 세 프로토콜을 모두
@@ -247,7 +247,7 @@ Moli는 여전히 V8, CSS, 레이아웃, 텍스트 셰이핑, 히트 테스트, 
 - **통합 자동화 바이너리** — CDP, WebDriver Classic, WebDriver BiDi가 동일한
   커널과 스케줄러를 공유합니다. 별도의 ChromeDriver, geckodriver, 브라우저 설치가
   필요하지 않습니다.
-- **요청 시 실제 시각 기능** — `--layout`을 추가하면 전체 상자 구성, Taffy 레이아웃,
+- **요청 시 실제 시각 기능** — `--lazy`을 추가하면 전체 상자 구성, Taffy 레이아웃,
   Parley 텍스트 레이아웃, 레이아웃 기반 히트 테스트·입력, 뷰포트 스크린샷,
   저주기 CPU 렌더링 DevTools 스크린캐스트 프레임을 활성화합니다.
 - **제어 가능한 운영 옵션** — 프로필, 쿠키, HTTP 캐시, 프록시, 리소스 패밀리,
@@ -269,7 +269,7 @@ Moli에서 비용이 큰 브라우저 작업은 명시적으로 활성화해야 
 | 모드 또는 옵션 | 동작 |
 | --- | --- |
 | 기본값 | `LayoutPolicy::Mock` — 실제 레이아웃이나 페인트 없이 호환 가능한 형식의 결정론적 기하 정보를 반환 |
-| `--layout` | `LayoutPolicy::Lazy` — 실제 레이아웃, 기하 정보, 히트 테스트, 좌표 입력, 스크린샷, 스크린캐스트 |
+| `--lazy` | `LayoutPolicy::Lazy` — 실제 레이아웃, 기하 정보, 히트 테스트, 좌표 입력, 스크린샷, 스크린캐스트 |
 | `--realtime` | `LayoutPolicy::Realtime` — 화면의 관찰 가능한 기하 정보를 갱신하고 유효한 레이아웃 작업을 재사용 |
 | `--resource` | 선택적인 모든 시각·미디어 리소스 패밀리 가져오기 |
 | `--image`, `--font`, `--audio`, `--video`, `--media`, `--text-track` | 특정 선택적 리소스 패밀리 하나 활성화 |
@@ -442,7 +442,7 @@ Moli는 문서에서 정의한 에이전트 브라우저 시나리오 안에서 
 
 - GUI 브라우저, 영구 창, GPU 컴포지터, 보존형 다중 프레임 페인트 아키텍처
 - Chrome과의 픽셀 단위 일치, 고충실도 Canvas/WebGL/미디어 재생
-- `--layout`은 소프트웨어 스크린샷과 글꼴이 포함된 네이티브 CDP/CLI PDF 생성을
+- `--lazy`은 소프트웨어 스크린샷과 글꼴이 포함된 네이티브 CDP/CLI PDF 생성을
   지원하지만, 모든 Chrome 스크린샷 또는 인쇄 모드를 구현하지는 않음
 
 지원하지 않는 프로토콜 경로는 명시적 오류를 반환합니다. Moli는 브라우저 동작, 이벤트,

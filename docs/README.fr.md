@@ -142,9 +142,9 @@ moli fetch \
 Pour une sortie visuelle, activez la mise en page à la demande afin de générer une capture PNG du viewport, une capture PNG du document complet ou un PDF paginé :
 
 ```bash
-moli fetch --layout --dump screenshot https://example.com > page.png
-moli fetch --layout --dump screenshot_full https://example.com > full-page.png
-moli fetch --layout --dump pdf https://example.com > page.pdf
+moli fetch --lazy --dump screenshot https://example.com > page.png
+moli fetch --lazy --dump screenshot_full https://example.com > full-page.png
+moli fetch --lazy --dump pdf https://example.com > page.pdf
 ```
 
 Lancez `fetch --help` pour la liste complète des options : formats de sortie, conditions d'attente (chargement de page, réponse réseau), profils, configuration du proxy, politiques de ressources et options de traçage.
@@ -156,10 +156,10 @@ Lancez `fetch --help` pour la liste complète des options : formats de sortie, c
 moli serve
 
 # Activer la géométrie réelle, les entrées par coordonnées et les fonctions de capture/screencast
-moli serve --layout
+moli serve --lazy
 
 # Récupérer aussi les ressources facultatives d'image, de police, d'audio, de vidéo, de média et de piste de texte
-moli serve --layout --resource
+moli serve --lazy --resource
 ```
 
 Ce même point d'accès expose les trois protocoles — CDP, WebDriver Classic et WebDriver BiDi. Playwright peut donc s'y connecter directement via CDP :
@@ -211,7 +211,7 @@ Moli embarque toujours toutes les briques nécessaires : V8, CSS, mise en page, 
 - **Environnement Web complet** — parsing HTML en streaming, DOM natif, JavaScript V8, modules/timers/microtâches/événements, iframes et workers, cascade CSS, Fetch/XHR/WebSocket, cookies, WebCrypto et stockage par profil (localStorage, IndexedDB, OPFS).
 - **Sorties pensées pour l'extraction** — la CLI produit directement du HTML, du Markdown, du JSON, des arbres de texte sémantiques et des résultats sérialisés incluant les informations de frame, avec gestion des conditions d'attente (sélecteur, script, réponse) et traçage réseau.
 - **Pile d'automatisation unifiée** — CDP, WebDriver Classic et WebDriver BiDi partagent le même noyau et le même ordonnanceur : pas besoin d'installer séparément ChromeDriver, geckodriver, ni même un navigateur.
-- **Rendu visuel réel, à la demande** — l'option `--layout` active la construction complète des boîtes, la mise en page via Taffy, la composition de texte via Parley, le hit-testing et les entrées fondées sur la géométrie, ainsi que les captures du viewport et les screencasts DevTools, rendus côté CPU à basse fréquence.
+- **Rendu visuel réel, à la demande** — l'option `--lazy` active la construction complète des boîtes, la mise en page via Taffy, la composition de texte via Parley, le hit-testing et les entrées fondées sur la géométrie, ainsi que les captures du viewport et les screencasts DevTools, rendus côté CPU à basse fréquence.
 - **Configuration fine et maîtrisée** — profils, cookies, cache HTTP, proxys, familles de ressources, limites de connexions, timeouts, politique réseau privé, User-Agent personnalisé, logs structurés et diagnostics réseau : tout est configurable.
 
 ## Moli et Lexmount
@@ -227,7 +227,7 @@ Dans Moli, les opérations coûteuses du navigateur ne sont jamais activées par
 | Mode ou option | Comportement |
 | --- | --- |
 | Par défaut | `LayoutPolicy::Mock` — géométrie déterministe au format compatible, sans véritable mise en page ni rendu |
-| `--layout` | `LayoutPolicy::Lazy` — véritables mise en page, géométrie, hit-testing, entrées par coordonnées, captures d'écran et screencast |
+| `--lazy` | `LayoutPolicy::Lazy` — véritables mise en page, géométrie, hit-testing, entrées par coordonnées, captures d'écran et screencast |
 | `--realtime` | `LayoutPolicy::Realtime` — Actualise la géométrie observable à l’écran et réutilise les calculs de mise en page encore valides |
 | `--resource` | Récupère l'ensemble des familles de ressources optionnelles (visuelles et multimédias) |
 | `--image`, `--font`, `--audio`, `--video`, `--media`, `--text-track` | Active une famille spécifique de ressources optionnelles |
@@ -379,7 +379,7 @@ Voici les limites actuellement conservées de façon délibérée :
 
 - Pas de navigateur avec interface graphique, pas de fenêtre persistante, pas de compositeur GPU, pas d'architecture de rendu persistante multi-frame.
 - Moli ne vise pas une fidélité pixel-perfect avec Chrome, et ne propose pas de rendu haute fidélité pour Canvas, WebGL ou les médias.
-- Le mode `--layout` gère les captures d'écran logicielles et la génération de PDF CDP rastérisés, mais pas l'ensemble des modes de capture ou d'impression de Chrome.
+- Le mode `--lazy` gère les captures d'écran logicielles et la génération de PDF CDP rastérisés, mais pas l'ensemble des modes de capture ou d'impression de Chrome.
 
 Les chemins de protocole non pris en charge renvoient toujours une erreur explicite : Moli ne fait jamais semblant qu'une action du navigateur, un événement, une observation réseau ou un résultat visuel a eu lieu.
 

@@ -141,9 +141,9 @@ moli fetch \
 如果需要视觉输出，可以直接生成截图、长截图或 PDF：
 
 ```bash
-moli fetch --layout --dump screenshot https://example.com > page.png
-moli fetch --layout --dump screenshot_full https://example.com > full-page.png
-moli fetch --layout --dump pdf https://example.com > page.pdf
+moli fetch --lazy --dump screenshot https://example.com > page.png
+moli fetch --lazy --dump screenshot_full https://example.com > full-page.png
+moli fetch --lazy --dump pdf https://example.com > page.pdf
 ```
 
 运行 `fetch --help` 可以查看完整的参数列表，包括输出格式、页面加载/响应等待条件、配置文件、代理设置、资源策略和跟踪选项。
@@ -155,10 +155,10 @@ moli fetch --layout --dump pdf https://example.com > page.pdf
 moli serve
 
 # 启用真实几何信息、坐标输入以及截图/屏幕串流功能
-moli serve --layout
+moli serve --lazy
 
 # 同时获取可选的图片、字体、音频、视频、媒体和文本轨道资源
-moli serve --layout --resource
+moli serve --lazy --resource
 ```
 
 同一个端点会同时提供 CDP、WebDriver Classic 和 WebDriver BiDi 三种协议。Playwright 可以直接通过 CDP 连接：
@@ -209,7 +209,7 @@ Moli 依然内置了 V8、CSS、布局、文本排版、命中测试和软件绘
 - **完整的 Web 运行时**——流式 HTML 解析、原生 DOM、V8 JavaScript、模块/定时器/微任务/事件、iframe 与 worker、CSS 层叠、Fetch/XHR/WebSocket、Cookie、WebCrypto，以及按配置文件隔离的存储（localStorage、IndexedDB、OPFS）。
 - **面向提取优化的输出**——CLI 可以直接输出 HTML、Markdown、JSON、语义文本树，以及带帧信息的序列化结果，并支持按选择器/脚本/响应等待和网络跟踪。
 - **统一的自动化程序**——CDP、WebDriver Classic 和 WebDriver BiDi 共用同一套内核和调度器，不需要额外安装 ChromeDriver、geckodriver 或浏览器本体。
-- **按需开启真实视觉能力**——加上 `--layout` 参数后，即可使用完整的盒模型构建、Taffy 布局、Parley 文本排版、基于布局的命中测试与输入、视口截图，以及低频 CPU 渲染的 DevTools 屏幕串流。
+- **按需开启真实视觉能力**——加上 `--lazy` 参数后，即可使用完整的盒模型构建、Taffy 布局、Parley 文本排版、基于布局的命中测试与输入、视口截图，以及低频 CPU 渲染的 DevTools 屏幕串流。
 - **可控的运维选项**——配置文件、Cookie、HTTP 缓存、代理、资源类别、连接数限制、超时、专用网络策略、User-Agent 覆盖、结构化日志和网络诊断，一应俱全。
 
 ## Moli 与 Lexmount 的关系
@@ -225,7 +225,7 @@ Moli 是 Lexmount 旗下的开源无头浏览器；Lexmount Browser 则是围绕
 | 模式/选项 | 行为 |
 | --- | --- |
 | 默认 | `LayoutPolicy::Mock`——返回确定性的、格式兼容的几何信息，不执行真实的布局或绘制 |
-| `--layout` | `LayoutPolicy::Lazy`——提供真实的布局、几何信息、命中测试、坐标输入、截图和屏幕串流 |
+| `--lazy` | `LayoutPolicy::Lazy`——提供真实的布局、几何信息、命中测试、坐标输入、截图和屏幕串流 |
 | `--realtime` | `LayoutPolicy::Realtime`——更新可观察的屏幕几何并复用有效的布局工作 |
 | `--resource` | 拉取所有可选的视觉/媒体资源类别 |
 | `--image`、`--font`、`--audio`、`--video`、`--media`、`--text-track` | 单独启用某一类可选资源 |
@@ -378,7 +378,7 @@ Kitesurf 是远程服务，无法测量 CPU、内存和进程数，因此资源�
 - 不提供 GUI 浏览器、持久化窗口、GPU 合成器，也不实现保留式的多帧绘制架构。
 - 不追求与 Chrome 像素级一致的渲染效果，也不提供高保真的 Canvas/WebGL/媒体播放能力。
 - 环境模拟支持 offline 切换；CPU 节流、网络延迟/吞吐、丢包及连接类型覆盖暂不支持，请求会返回协议错误。CPU rate ≤ 1 和非正的网络延迟/吞吐值用于取消节流；不支持的组合会在改变 offline 状态前整体拒绝。
-- 在 `--layout` 模式下支持软件截图和基于光栅化的 CDP PDF 生成，但没有实现 Chrome 的全部截图/打印模式。
+- 在 `--lazy` 模式下支持软件截图和基于光栅化的 CDP PDF 生成，但没有实现 Chrome 的全部截图/打印模式。
 
 遇到不支持的协议路径，Moli 会直接明确报错——它不会假装某个浏览器操作、事件、网络观测或者视觉结果已经发生。
 
