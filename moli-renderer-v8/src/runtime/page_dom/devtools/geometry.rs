@@ -1,5 +1,5 @@
 use super::super::*;
-use crate::native_bridge::element::InputHitTestPolicy;
+use crate::native_bridge::{document::SVG_NS, element::InputHitTestPolicy};
 use crate::runtime::page_surface::RendererDocumentHitTestResult;
 use crate::runtime::page_surface::{
     RendererDocumentBoxModel, RendererDocumentNodeClientRect, RendererDocumentNodeGeometry,
@@ -61,7 +61,7 @@ impl PageVm {
         &mut self,
         handle: DomHandle,
     ) -> Result<RendererDocumentNodeGeometry> {
-        let (is_element, is_text, document) = {
+        let (is_element, is_text, is_svg, document) = {
             let host = self.vm().document_runtime.dom_host();
             let Some(node) = host.node(handle) else {
                 return Ok(RendererDocumentNodeGeometry::NoLayoutObject);
@@ -69,7 +69,8 @@ impl PageVm {
             let Some(document) = host.owner_document_handle(handle) else {
                 return Ok(RendererDocumentNodeGeometry::NoLayoutObject);
             };
-            (node.is_element(), node.is_text(), document)
+            let is_svg = node.namespace() == Some(SVG_NS);
+            (node.is_element(), node.is_text(), is_svg, document)
         };
         if !is_element && !is_text {
             return Ok(RendererDocumentNodeGeometry::NotElement);
@@ -122,13 +123,29 @@ impl PageVm {
         if !is_element {
             return Ok(RendererDocumentNodeGeometry::FoundNonElement { content_quads });
         }
-        let (Some(_), Some(element_metrics)) = (box_model, element_metrics) else {
+        if box_model.is_none() {
             return Ok(RendererDocumentNodeGeometry::NoLayoutObject);
-        };
+        }
         let [content, padding, border, margin] = composed_quads[..model_quad_count] else {
             return Err(anyhow::anyhow!(
                 "geometry provider returned an incomplete box model"
             ));
+        };
+        let (width, height) = match element_metrics {
+            Some(metrics) => (
+                rounded_css_integer(metrics.offset_size.width),
+                rounded_css_integer(metrics.offset_size.height),
+            ),
+            // SVG objects have no offset size. Chromium takes the size of the
+            // integer rectangle around the quad.
+            None if is_svg => {
+                let bounds = border.bounding_rect();
+                (
+                    rounded_css_integer(bounds.right().ceil() - bounds.x.floor()),
+                    rounded_css_integer(bounds.bottom().ceil() - bounds.y.floor()),
+                )
+            }
+            None => return Ok(RendererDocumentNodeGeometry::NoLayoutObject),
         };
         Ok(RendererDocumentNodeGeometry::FoundElement {
             box_model: Box::new(RendererDocumentBoxModel {
@@ -136,8 +153,8 @@ impl PageVm {
                 padding: renderer_geometry_quad(padding),
                 border: renderer_geometry_quad(border),
                 margin: renderer_geometry_quad(margin),
-                width: rounded_css_integer(element_metrics.offset_size.width),
-                height: rounded_css_integer(element_metrics.offset_size.height),
+                width,
+                height,
             }),
             content_quads,
         })
