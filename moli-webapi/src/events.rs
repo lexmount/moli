@@ -31,6 +31,43 @@ use state::{
     set_event_private_value,
 };
 
+/// An event constructor returns its wrapper only after attaching the private
+/// event state. Preserve conversion exceptions and never let V8 substitute a
+/// provisional receiver for a failed initialization that returned no object.
+pub fn returning_event_constructor<F>(
+    initialize: F,
+) -> impl Copy
++ for<'s, 'i> Fn(
+    &mut v8::PinScope<'s, 'i>,
+    v8::FunctionCallbackArguments<'s>,
+    v8::ReturnValue<'s>,
+)
+where
+    F: Copy
+        + for<'s, 'i> Fn(
+            &mut v8::PinScope<'s, 'i>,
+            v8::FunctionCallbackArguments<'s>,
+            v8::ReturnValue<'s>,
+        ),
+{
+    move |scope, args, rv| {
+        if moli_v8_util::js::is_stopping(scope) {
+            return;
+        }
+        v8::tc_scope!(let scope, scope);
+        initialize(scope, args, rv);
+        if moli_v8_util::js::propagate_termination(scope) {
+            return;
+        }
+        if scope.has_caught() {
+            scope.rethrow();
+        } else if !rv.get(scope).is_object() {
+            moli_v8_util::throw_type_error(scope, "Failed to initialize event wrapper.");
+            scope.rethrow();
+        }
+    }
+}
+
 pub fn event_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -50,7 +87,14 @@ pub fn event_constructor_callback<'s>(
         return;
     };
     let state = event_from_init(scope, event_type, init);
-    if initialize_event_wrapper(scope, args.this(), state).is_some() {
+    if initialize_event_wrapper(
+        scope,
+        args.this(),
+        state,
+        crate::interfaces::Event::DESCRIPTOR,
+    )
+    .is_some()
+    {
         rv.set(args.this().into());
     }
 }
@@ -63,7 +107,7 @@ pub fn construct_native_event<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let event_type = moli_v8_util::v8_string(scope, event_type)?;
     let state = event_from_init(scope, event_type, init);
-    new_event_wrapper(scope, state)
+    new_event_wrapper(scope, state, crate::interfaces::Event::DESCRIPTOR)
 }
 
 fn event_from_init<'s>(
@@ -82,25 +126,39 @@ fn event_from_init<'s>(
     event
 }
 
-/// Materialize browser-created event state through the same intrinsic and
-/// wrapper capability used by public event constructors.
+/// Build a public wrapper from an initialized private record. Only the
+/// native producer chooses the concrete interface.
 pub fn new_event_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     state: v8::Local<'s, v8::Object>,
+    interface: moli_webapi_declare::WebApiInterfaceDescriptor,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let state = state::event_backing(scope, state);
-    bind_event_wrapper(scope, None, state)
+    bind_event_wrapper(scope, None, state, interface)
 }
 
-// Both paths take the interface from the completed backing. A JavaScript
-// constructor keeps its original receiver, including a subclass prototype.
+/// Project an existing event into another world. On a wrapper cache miss
+/// derive the interface from the original wrapper, never its JS prototype.
+pub fn project_event_wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let source = crate::interfaces::Event::DESCRIPTOR.resolve_instance(scope, event)?;
+    let interface = crate::interfaces::descriptor(source.ty().name())?;
+    let backing = state::event_backing(scope, event);
+    new_event_wrapper(scope, backing, interface)
+}
+
+// Keep a JS constructor's original receiver and its subclass prototype.
+// Never rebrand the shared record during base or derived initialization.
 fn bind_event_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: Option<v8::Local<'s, v8::Object>>,
     state: v8::Local<'s, v8::Object>,
+    interface: moli_webapi_declare::WebApiInterfaceDescriptor,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let name = moli_webapi_declare::web_api_object_type(scope, state)?.name();
-    let interface = crate::interfaces::descriptor(name)?;
+    if !interface.is_or_inherits(crate::interfaces::Event::DESCRIPTOR) {
+        return None;
+    }
     let wrapper = match receiver {
         Some(wrapper) => {
             interface.initialize(scope, wrapper).ok()?;
@@ -108,7 +166,7 @@ fn bind_event_wrapper<'s>(
         }
         None => interface.new_instance(scope).ok()?,
     };
-    (runtime(scope).initialize_wrapper)(scope, wrapper, state, name)?;
+    (runtime(scope).initialize_wrapper)(scope, wrapper, state, interface.name())?;
     Some(wrapper)
 }
 
@@ -149,8 +207,9 @@ fn initialize_event_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     wrapper: v8::Local<'s, v8::Object>,
     state: v8::Local<'s, v8::Object>,
+    interface: moli_webapi_declare::WebApiInterfaceDescriptor,
 ) -> Option<()> {
-    bind_event_wrapper(scope, Some(wrapper), state).map(drop)
+    bind_event_wrapper(scope, Some(wrapper), state, interface).map(drop)
 }
 
 fn initialize_event_object_with_type<'s>(
@@ -179,3 +238,42 @@ fn initialize_event_object<'s>(
 
 pub mod idb_version_change_event;
 pub mod media_query_list_event;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_constructors_cannot_publish_the_provisional_event() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let constructor = v8::Function::new(
+            scope,
+            returning_event_constructor(|scope, args, mut rv| {
+                if args.length() != 0 {
+                    rv.set(args.get(0));
+                } else if args.is_construct_call() {
+                    rv.set(v8::undefined(scope).into());
+                }
+            }),
+        )
+        .unwrap();
+        for args in [
+            vec![],
+            vec![v8::null(scope).into()],
+            vec![v8::Integer::new(scope, 42).into()],
+        ] {
+            v8::tc_scope!(let tc, scope);
+            assert!(moli_v8_util::js::pending::construct(tc, constructor, &args).is_err());
+            assert!(tc.has_caught());
+        }
+        let object = v8::Object::new(scope);
+        assert_eq!(
+            moli_v8_util::js::pending::construct(scope, constructor, &[object.into()]).unwrap(),
+            object
+        );
+    }
+}

@@ -71,6 +71,7 @@ use crate::{
     xml_serializer,
 };
 use anyhow::{Result, anyhow};
+use moli_webapi::events::returning_event_constructor;
 use moli_webapi::rtc::{
     rtc_data_channel_event_constructor_callback, rtc_error_event_constructor_callback,
     rtc_ice_candidate_constructor_callback, rtc_peer_connection_constructor_callback,
@@ -102,12 +103,9 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
                 .build(scope)
         }
         ConstructorKind::Event => {
-            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-                web_api_interfaces::Event,
-                event_constructor_callback
-            ))
-            .length(1)
-            .build(scope)
+            v8::FunctionTemplate::builder(returning_event_constructor(event_constructor_callback))
+                .length(1)
+                .build(scope)
         }
         ConstructorKind::AnimationEvent => {
             build_value_event_template(scope, ValueEventKind::Animation)
@@ -238,16 +236,16 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::WheelEvent => {
             build_event_subclass_template(scope, EventSubclassKind::WheelEvent)
         }
-        ConstructorKind::DeviceMotionEvent => {
-            v8::FunctionTemplate::builder(device_motion_event_constructor)
-                .length(1)
-                .build(scope)
-        }
-        ConstructorKind::DeviceOrientationEvent => {
-            v8::FunctionTemplate::builder(device_orientation_event_constructor)
-                .length(1)
-                .build(scope)
-        }
+        ConstructorKind::DeviceMotionEvent => v8::FunctionTemplate::builder(
+            returning_event_constructor(device_motion_event_constructor),
+        )
+        .length(1)
+        .build(scope),
+        ConstructorKind::DeviceOrientationEvent => v8::FunctionTemplate::builder(
+            returning_event_constructor(device_orientation_event_constructor),
+        )
+        .length(1)
+        .build(scope),
         ConstructorKind::PointerEvent => {
             build_event_subclass_template(scope, EventSubclassKind::PointerEvent)
         }
@@ -351,14 +349,11 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(1)
             .build(scope)
         }
-        ConstructorKind::RtcErrorEvent => {
-            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-                web_api_interfaces::RTCErrorEvent,
-                rtc_error_event_constructor_callback
-            ))
-            .length(2)
-            .build(scope)
-        }
+        ConstructorKind::RtcErrorEvent => v8::FunctionTemplate::builder(
+            returning_event_constructor(rtc_error_event_constructor_callback),
+        )
+        .length(2)
+        .build(scope),
         ConstructorKind::DomError => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::DOMError,
@@ -423,14 +418,11 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(0)
             .build(scope)
         }
-        ConstructorKind::ProgressEvent => {
-            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-                web_api_interfaces::ProgressEvent,
-                network_host::progress_event_constructor_callback
-            ))
-            .length(1)
-            .build(scope)
-        }
+        ConstructorKind::ProgressEvent => v8::FunctionTemplate::builder(
+            returning_event_constructor(network_host::progress_event_constructor_callback),
+        )
+        .length(1)
+        .build(scope),
         ConstructorKind::DomParser => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::DOMParser,
@@ -724,24 +716,23 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(0)
             .build(scope)
         }
-        ConstructorKind::RtcPeerConnectionIceEvent => {
-            v8::FunctionTemplate::builder(rtc_peer_connection_ice_event_constructor_callback)
-                .length(1)
-                .build(scope)
-        }
+        ConstructorKind::RtcPeerConnectionIceEvent => v8::FunctionTemplate::builder(
+            returning_event_constructor(rtc_peer_connection_ice_event_constructor_callback),
+        )
+        .length(1)
+        .build(scope),
         ConstructorKind::RtcPeerConnectionIceErrorEvent => {
-            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-                web_api_interfaces::RTCPeerConnectionIceErrorEvent,
-                moli_webapi::rtc::rtc_peer_connection_ice_error_event_constructor
+            v8::FunctionTemplate::builder(returning_event_constructor(
+                moli_webapi::rtc::rtc_peer_connection_ice_error_event_constructor,
             ))
             .length(2)
             .build(scope)
         }
-        ConstructorKind::RtcDataChannelEvent => {
-            v8::FunctionTemplate::builder(rtc_data_channel_event_constructor_callback)
-                .length(2)
-                .build(scope)
-        }
+        ConstructorKind::RtcDataChannelEvent => v8::FunctionTemplate::builder(
+            returning_event_constructor(rtc_data_channel_event_constructor_callback),
+        )
+        .length(2)
+        .build(scope),
         ConstructorKind::Navigator
         | ConstructorKind::WorkerNavigator
         | ConstructorKind::Permissions
@@ -1283,9 +1274,8 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(0)
             .build(scope),
         ConstructorKind::IndexedDbVersionChangeEvent => {
-            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-                web_api_interfaces::IDBVersionChangeEvent,
-                crate::context_bootstrap::indexed_db::idb_version_change_event_constructor_callback
+            v8::FunctionTemplate::builder(returning_event_constructor(
+                crate::context_bootstrap::indexed_db::idb_version_change_event_constructor_callback,
             ))
             .length(1)
             .build(scope)

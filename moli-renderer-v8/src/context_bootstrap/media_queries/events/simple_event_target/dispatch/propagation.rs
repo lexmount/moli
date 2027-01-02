@@ -27,12 +27,12 @@ pub(crate) fn dispatch_simple_event_target_event_with_ancestors<'s>(
     }
     let state = EventState::new(scope, event);
     let projected =
-        event_target_dispatch::target_in_event_realm(scope, state, target.dispatch_target);
+        event_target_dispatch::target_in_event_realm(scope, state, target.dispatch_target());
     let stopped = state.begin(scope);
     state.set_target(scope, projected.into());
     let values = path
         .iter()
-        .map(|target| target.dispatch_target.into())
+        .map(|target| target.dispatch_target().into())
         .collect::<Vec<_>>();
     let composed_path = v8::Array::new_with_elements(scope, &values);
     state.set_path(scope, composed_path);
@@ -55,7 +55,7 @@ pub(crate) fn dispatch_simple_event_target_event_with_ancestors<'s>(
                 let current = event_target_dispatch::target_in_event_realm(
                     scope,
                     state,
-                    target.dispatch_target,
+                    target.dispatch_target(),
                 );
                 let phase = if index == 0 {
                     2

@@ -3018,7 +3018,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         owner: crate::native_bridge::LightweightPopupDocumentOwner,
-        event_type: &str,
+        event_type: &crate::event_listener_args::ListenerName<'_>,
         event: v8::Local<'s, v8::Object>,
         capture: bool,
     ) {

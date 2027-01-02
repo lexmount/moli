@@ -26,7 +26,11 @@ pub(in crate::context_bootstrap::indexed_db) fn dispatch_version_change_event_wi
         old_version,
         new_version,
     );
-    let Some(event) = events::new_event_wrapper(scope, state) else {
+    let Some(event) = events::new_event_wrapper(
+        scope,
+        state,
+        crate::web_api_interfaces::IDBVersionChangeEvent::DESCRIPTOR,
+    ) else {
         return IdbEventDispatchResult {
             uncanceled: true,
             did_listeners_throw: false,

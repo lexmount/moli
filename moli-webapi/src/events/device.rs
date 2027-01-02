@@ -298,9 +298,9 @@ fn device_event_constructor<'s>(
         "composed",
         v8::Boolean::new(scope, composed).into(),
     );
-    web_api_interfaces::initialize(scope, state, kind.name())
-        .expect("device event brand should initialize");
-    if initialize_event_wrapper(scope, args.this(), state).is_some() {
+    let interface = web_api_interfaces::descriptor(kind.name())
+        .expect("event constructor must have a registered interface");
+    if initialize_event_wrapper(scope, args.this(), state, interface).is_some() {
         rv.set(args.this().into());
     }
 }

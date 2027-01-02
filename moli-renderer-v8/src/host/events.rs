@@ -5,6 +5,7 @@ use crate::{
         error_event_handler_arguments, mark_event_trusted,
     },
     dom_parser::paired_foreign_node,
+    event_listener_args::ListenerName,
     native_bridge::{IsolatedWindowWorldId, element},
     util::{context_host_ptr_from_context_slot, get_private_value},
 };
@@ -293,7 +294,7 @@ impl ListenerDispatch {
     fn has_listeners(
         &self,
         path_target: EventTargetHandle,
-        event_type: &str,
+        event_type: &ListenerName<'_>,
         filter: Option<ListenerFilter>,
     ) -> bool {
         // Lightweight Window registrations live on the Window wrapper. The
@@ -320,7 +321,7 @@ impl ListenerDispatch {
         scope: &mut v8::PinScope<'s, '_>,
         target: EventTargetHandle,
         in_shadow_tree: bool,
-        event_type: &str,
+        event_type: &ListenerName<'_>,
         state: EventState<'s>,
     ) -> DispatchStatus {
         for filter in [ListenerFilter::Capturing, ListenerFilter::Bubbling] {
@@ -349,7 +350,7 @@ fn invoke_listener_phase<'s>(
     dispatch: &ListenerDispatch,
     path_target: EventTargetHandle,
     invocation_target_in_shadow_tree: bool,
-    event_type: &str,
+    name: &ListenerName<'_>,
     state: EventState<'s>,
     filter: ListenerFilter,
     at_target: bool,
@@ -363,7 +364,7 @@ fn invoke_listener_phase<'s>(
         unsafe { &mut *host_ptr }.invoke_popup_window_event_phase(
             scope,
             owner,
-            event_type,
+            name,
             event,
             filter == ListenerFilter::Capturing,
         );
@@ -379,7 +380,8 @@ fn invoke_listener_phase<'s>(
     if filter != ListenerFilter::Capturing {
         unsafe { &mut *host_ptr }.ensure_inline_handlers(target);
     }
-    let entries = unsafe { &*host_ptr }.events.entries(target, event_type);
+    let entries = unsafe { &*host_ptr }.events.entries(target, name);
+    let event_type = name.as_str_lossy();
     if entries.is_empty() {
         return DispatchStatus::Continue;
     }
@@ -412,10 +414,9 @@ fn invoke_listener_phase<'s>(
                 return DispatchStatus::StopImmediate;
             }
             let (mut host_ptr, mut target) = dispatch.location(path_target);
-            let Some(entry) =
-                unsafe { &*host_ptr }
-                    .events
-                    .registration(target, event_type, listener_id)
+            let Some(entry) = unsafe { &*host_ptr }
+                .events
+                .registration(target, name, listener_id)
             else {
                 continue;
             };
@@ -432,7 +433,7 @@ fn invoke_listener_phase<'s>(
                     (host_ptr, target) = dispatch.location(path_target);
                     let Some(registered) = unsafe { &*host_ptr }
                         .events
-                        .registration(target, event_type, listener_id)
+                        .registration(target, name, listener_id)
                         .and_then(|registration| registration.callback_id())
                     else {
                         continue;
@@ -452,8 +453,7 @@ fn invoke_listener_phase<'s>(
             };
             if entry.once {
                 let host = unsafe { &mut *host_ptr };
-                host.events
-                    .remove_registration(target, event_type, listener_id);
+                host.events.remove_registration(target, name, listener_id);
                 host.unregister_abort_target_listener(callback_id);
                 host.release_event_callback(callback_id);
             }
@@ -769,7 +769,7 @@ pub(crate) fn dispatch_host_event(
         scope,
         dispatch_target,
         invocation_target_in_shadow_tree,
-        event_type,
+        &event_type.into(),
         state,
     );
     let _ = state

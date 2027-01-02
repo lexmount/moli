@@ -41,12 +41,9 @@ struct TaskPriorityChangeEventInit {
 pub fn constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-        web_api_interfaces::TaskPriorityChangeEvent,
-        constructor
-    ))
-    .length(2)
-    .build(scope)
+    v8::FunctionTemplate::builder(super::returning_event_constructor(constructor))
+        .length(2)
+        .build(scope)
 }
 
 pub fn install_template<'s>(
@@ -74,7 +71,7 @@ fn event_state<'s>(
     event_type: v8::Local<'s, v8::String>,
     init: EventInit,
     priority: TaskPriority,
-) -> Option<v8::Local<'s, v8::Object>> {
+) -> v8::Local<'s, v8::Object> {
     let state = new_event_state(scope);
     initialize_event_object_with_type(scope, state, event_type, init.bubbles, init.cancelable);
     define_event_property(
@@ -89,8 +86,7 @@ fn event_state<'s>(
         PREVIOUS_PRIORITY_SLOT,
         v8str(scope, priority.snapshot_token()).into(),
     );
-    web_api_interfaces::initialize(scope, state, "TaskPriorityChangeEvent").ok()?;
-    Some(state)
+    state
 }
 
 fn constructor<'s>(
@@ -114,10 +110,15 @@ fn constructor<'s>(
     ) else {
         return;
     };
-    let Some(state) = event_state(scope, event_type, init.base, init.previous_priority) else {
-        return;
-    };
-    if initialize_event_wrapper(scope, args.this(), state).is_some() {
+    let state = event_state(scope, event_type, init.base, init.previous_priority);
+    if initialize_event_wrapper(
+        scope,
+        args.this(),
+        state,
+        web_api_interfaces::TaskPriorityChangeEvent::DESCRIPTOR,
+    )
+    .is_some()
+    {
         rv.set(args.this().into());
     }
 }
@@ -131,6 +132,10 @@ pub fn new_event<'s>(
         v8str(scope, "prioritychange"),
         EventInit::default(),
         previous,
-    )?;
-    super::new_event_wrapper(scope, state)
+    );
+    super::new_event_wrapper(
+        scope,
+        state,
+        web_api_interfaces::TaskPriorityChangeEvent::DESCRIPTOR,
+    )
 }

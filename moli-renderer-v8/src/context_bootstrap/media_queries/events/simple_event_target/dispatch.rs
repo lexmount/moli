@@ -3,7 +3,7 @@ pub(crate) use propagation::dispatch_simple_event_target_event_with_ancestors;
 
 use super::*;
 use crate::context_bootstrap::event_target_dispatch;
-use crate::context_bootstrap::shared_event_targets::resolve_event_target;
+use crate::context_bootstrap::shared_event_targets::{resolve_event_target, target_in_realm};
 use crate::event_listener_args::{EventType, EventTypeKey};
 use crate::{
     callback_invocation::{CallbackInvocation, CallbackInvocationOutcome, CallbackInvoker},
@@ -26,8 +26,7 @@ pub(in crate::context_bootstrap::media_queries::events::simple_event_target) fn 
         rv.set_bool(false);
         return;
     };
-    let projected =
-        event_target_dispatch::target_in_event_realm(scope, state, target.identity.dispatch_target);
+    let projected = target.project_script_target(scope, state);
     // The registry is private and has a null prototype. In the absence of
     // callbacks no script can observe an intermediate phase or add a listener.
     // Native dispatches with checkpoints still use the full dispatcher below.
@@ -48,6 +47,27 @@ pub(in crate::context_bootstrap::media_queries::events::simple_event_target) fn 
     let dispatch_result =
         dispatch_resolved_event(scope, target, &event_type, state, projected, None, None);
     rv.set_bool(dispatch_result.uncanceled);
+}
+
+impl<'s> ResolvedSimpleEventTarget<'s> {
+    fn project_script_target(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        state: EventState<'s>,
+    ) -> v8::Local<'s, v8::Object> {
+        let target = self.identity.dispatch_target();
+        let Some(context) = state.backing().get_creation_context(scope) else {
+            return target;
+        };
+        // An object-local listener table has already selected this wrapper.
+        // Without either override, an event in that same realm sees it directly.
+        // Shared targets, fixed dispatch targets and foreign events retain
+        // their owner and wrapper-world projection.
+        if !self.identity.has_override() && target.get_creation_context(scope) == Some(context) {
+            return target;
+        }
+        target_in_realm(scope, target, context)
+    }
 }
 
 pub(crate) fn dispatch_simple_event_target_event<'s>(
@@ -107,7 +127,7 @@ fn dispatch_object_event<'s>(
     };
     let state = EventState::new(scope, event);
     let projected =
-        event_target_dispatch::target_in_event_realm(scope, state, target.dispatch_target);
+        event_target_dispatch::target_in_event_realm(scope, state, target.dispatch_target());
     let Some(target) = ResolvedSimpleEventTarget::from_identity(scope, target) else {
         // A native producer may dispatch before listener state is initialized.
         // It still owes the event its target, checkpoint and dispatch cleanup.
@@ -167,7 +187,7 @@ fn dispatch_resolved_event<'s>(
 pub(crate) fn invoke_simple_event_target_phase<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
     capture: bool,
 ) {
@@ -186,7 +206,7 @@ fn invoke_simple_event_listeners<'s>(
     mut callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
 ) -> SimpleEventDispatchResult {
     let registry = target.registry;
-    let target = target.identity.dispatch_target;
+    let target = target.identity.dispatch_target();
     let event = state.event;
     let mut dispatched = false;
     let mut did_listeners_throw = false;

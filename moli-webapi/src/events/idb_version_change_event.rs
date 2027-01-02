@@ -110,9 +110,14 @@ pub fn idb_version_change_event_constructor_callback<'s>(
         .init
         .initialize_snapshot(scope, event)
         .expect("IDBVersionChangeEvent state");
-    web_api_interfaces::initialize(scope, event, "IDBVersionChangeEvent")
-        .expect("IDBVersionChangeEvent brand");
-    if initialize_event_wrapper(scope, wrapper, event).is_some() {
+    if initialize_event_wrapper(
+        scope,
+        wrapper,
+        event,
+        web_api_interfaces::IDBVersionChangeEvent::DESCRIPTOR,
+    )
+    .is_some()
+    {
         rv.set(wrapper.into());
     }
 }
@@ -132,7 +137,5 @@ pub fn new_state<'s>(
     }
     .initialize_snapshot(scope, state)
     .expect("IDBVersionChangeEvent state");
-    web_api_interfaces::initialize(scope, state, "IDBVersionChangeEvent")
-        .expect("IDBVersionChangeEvent brand");
     state
 }

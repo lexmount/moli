@@ -6,7 +6,7 @@ impl EventPath<'_> {
         scope: &mut v8::PinScope<'s, '_>,
         host: *mut PageScriptHost,
         state: EventState<'s>,
-        event_type: Option<&str>,
+        event_type: Option<&ListenerName<'_>>,
     ) -> Result<PublicEventDispatchResult, String> {
         let node_dispatch = matches!(self.dispatch_target, EventTargetHandle::Node(_));
         let result = self.dispatch_inner(scope, host, state, event_type);
@@ -23,7 +23,7 @@ impl EventPath<'_> {
         scope: &mut v8::PinScope<'s, '_>,
         host: *mut PageScriptHost,
         state: EventState<'s>,
-        event_type: Option<&str>,
+        event_type: Option<&ListenerName<'_>>,
     ) -> Result<PublicEventDispatchResult, String> {
         unsafe { &*host }.debug_assert_not_in_structural_mutation("public event dispatch");
         if let EventTargetHandle::Node(node) = self.dispatch_target
@@ -41,9 +41,14 @@ impl EventPath<'_> {
         let event_type = event_type.ok_or_else(|| {
             "Failed to execute 'dispatchEvent': event type is required.".to_owned()
         })?;
-        normalize_public_event_record(scope, state, target_object.into(), event_type);
+        normalize_public_event_record(
+            scope,
+            state,
+            target_object.into(),
+            event_type.as_str_lossy(),
+        );
         // A listener may adopt the target before the keyboard default action.
-        let keyboard_document = if event_type == "keydown" {
+        let keyboard_document = if event_type.as_str_lossy() == "keydown" {
             self.dispatch_document(unsafe { &*host })
         } else {
             None
@@ -178,7 +183,7 @@ impl<'s> Projection<'s> {
 struct Propagation<'a, 's> {
     listeners: ListenerDispatch,
     state: EventState<'s>,
-    event_type: &'a str,
+    event_type: &'a ListenerName<'a>,
     targets: &'a [EventTargetHandle],
     dispatch_target: EventTargetHandle,
     original_target: EventTargetHandle,
@@ -280,7 +285,7 @@ impl<'s> Propagation<'_, 's> {
                 host,
                 self.original_target,
                 current,
-                self.event_type,
+                self.event_type.as_str_lossy(),
             )
         {
             return Ok(DispatchStatus::StopPropagation);
@@ -394,7 +399,7 @@ impl<'s> Propagation<'_, 's> {
     ) {
         let host = self.listeners.host;
         let event = self.state.event;
-        if self.event_type == "mouseover"
+        if self.event_type.as_str_lossy() == "mouseover"
             && !self.state.boolean(scope, "defaultPrevented")
             && let EventTargetHandle::Node(handle) = self.dispatch_target
         {
@@ -402,7 +407,7 @@ impl<'s> Propagation<'_, 's> {
                 scope, host, handle,
             );
         }
-        if self.event_type == "keydown"
+        if self.event_type.as_str_lossy() == "keydown"
             && self.state.boolean(scope, "isTrusted")
             && !self.state.boolean(scope, "defaultPrevented")
         {

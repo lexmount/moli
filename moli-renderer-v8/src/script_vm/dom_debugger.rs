@@ -356,7 +356,7 @@ fn rooted_registered_event_listener_snapshots<'s>(
             let callback = v8::Local::<v8::Object>::try_from(original).ok()?;
             let function = effective_listener_function(scope, callback)?;
             Some(RootedEventListenerSnapshot {
-                event_type,
+                event_type: event_type.as_str_lossy().to_owned(),
                 original,
                 function,
                 use_capture: entry.capture,

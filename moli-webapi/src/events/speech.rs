@@ -140,7 +140,7 @@ pub fn build_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     kind: SpeechEventKind,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    v8::FunctionTemplate::builder(constructor)
+    v8::FunctionTemplate::builder(super::returning_event_constructor(constructor))
         .data(v8::Boolean::new(scope, matches!(kind, SpeechEventKind::Error)).into())
         .length(2)
         .build(scope)
@@ -206,9 +206,9 @@ fn constructor<'s>(
         "composed",
         v8::Boolean::new(scope, init.composed).into(),
     );
-    web_api_interfaces::initialize(scope, state, kind.name())
-        .expect("speech event brand should initialize");
-    if initialize_event_wrapper(scope, args.this(), state).is_some() {
+    let interface = web_api_interfaces::descriptor(kind.name())
+        .expect("event constructor must have a registered interface");
+    if initialize_event_wrapper(scope, args.this(), state, interface).is_some() {
         rv.set(args.this().into());
     }
 }

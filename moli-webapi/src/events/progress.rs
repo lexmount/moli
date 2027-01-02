@@ -55,10 +55,7 @@ pub fn construct_native_progress_event<'s>(
         ..Default::default()
     }
     .initialize_snapshot(scope, state)?;
-    web_api_interfaces::ProgressEvent::DESCRIPTOR
-        .initialize(scope, state)
-        .ok()?;
-    let event = new_event_wrapper(scope, state)?;
+    let event = new_event_wrapper(scope, state, web_api_interfaces::ProgressEvent::DESCRIPTOR)?;
     mark_event_trusted(scope, event);
     Some(event)
 }
@@ -101,8 +98,14 @@ pub fn progress_event_constructor_callback<'s>(
         .init
         .initialize_snapshot(scope, obj)
         .expect("ProgressEvent state");
-    web_api_interfaces::initialize(scope, obj, "ProgressEvent").expect("ProgressEvent brand");
-    if initialize_event_wrapper(scope, wrapper, obj).is_some() {
+    if initialize_event_wrapper(
+        scope,
+        wrapper,
+        obj,
+        web_api_interfaces::ProgressEvent::DESCRIPTOR,
+    )
+    .is_some()
+    {
         rv.set(wrapper.into());
     }
 }

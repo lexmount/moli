@@ -31,6 +31,19 @@ fn initialize_wrapper<'s>(
     backing: v8::Local<'s, v8::Object>,
     interface: &'static str,
 ) -> Option<()> {
+    assert_eq!(backing.internal_field_count(), 0, "{interface}");
+    assert!(
+        backing.get_prototype(scope).unwrap().is_null(),
+        "{interface}"
+    );
+    assert!(
+        moli_webapi_declare::web_api_object_type(scope, backing).is_none(),
+        "{interface}"
+    );
+    assert!(
+        interfaces::Event::is_instance(scope, wrapper),
+        "{interface}"
+    );
     state::attach_event_backing(scope, wrapper, backing)?;
     state::define_event_is_trusted_accessor(scope, wrapper);
     // Minimal value projection. DOM targets and isolated-world wrappers are

@@ -1,4 +1,5 @@
 use super::{PageScriptHost, WindowExecutionContextIdentity};
+use crate::event_listener_args::ListenerName;
 use crate::util::context_host_ptr_from_context_slot;
 use moli_webidl_callback::{PreparedWebIdlCallbackInterface, WebIdlCallbackInterface};
 use std::collections::{HashMap, HashSet};
@@ -164,7 +165,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         target: crate::document_runtime::EventTargetHandle,
-        event_type: &str,
+        event_type: &ListenerName<'_>,
         listener: crate::webidl::CallbackInterfaceArgument<'s>,
         capture: bool,
         once: bool,
@@ -206,7 +207,7 @@ impl PageScriptHost {
             tracing::info!(
                 target: "moli_cdp_nav_timing",
                 stage = "event_listener_registered",
-                id, event_type, ?target, capture, passive,
+                id, event_type = event_type.as_str_lossy(), ?target, capture, passive,
                 function_name = function_name.as_str(), script_id,
                 script_url = script_url.as_deref().unwrap_or(""),
                 line_number = line_number.map(u64::from),
@@ -220,7 +221,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         target: crate::document_runtime::EventTargetHandle,
-        event_type: &str,
+        event_type: &ListenerName<'_>,
         callback: v8::Local<'s, v8::Object>,
         capture: bool,
     ) -> bool {

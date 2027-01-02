@@ -246,15 +246,14 @@ pub fn construct_subclass<'s>(
     if !initialize(scope, event) {
         return None;
     }
-    web_api_interfaces::initialize(scope, event, kind.constructor_name())
-        .expect("event primary interface should initialize");
+    let interface = web_api_interfaces::descriptor(kind.constructor_name())?;
     set_private_value(
         scope,
         event,
         EVENT_SUBCLASS_KIND_SLOT,
         v8::Integer::new(scope, kind as i32).into(),
     );
-    super::bind_event_wrapper(scope, wrapper, event)
+    super::bind_event_wrapper(scope, wrapper, event, interface)
 }
 
 fn construct_trusted_subclass<'s>(
@@ -373,7 +372,7 @@ fn template<'s>(
     kind: EventSubclassKind,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
     let data: v8::Local<'s, v8::Value> = v8::Integer::new(scope, kind as i32).into();
-    v8::FunctionTemplate::builder(constructor_callback)
+    v8::FunctionTemplate::builder(super::returning_event_constructor(constructor_callback))
         .data(data)
         .length(kind.required_arguments())
         .build(scope)

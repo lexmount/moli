@@ -71,8 +71,7 @@ pub(in crate::context_bootstrap) fn new_uninitialized_text_event<'s>(
         v8::Integer::new(scope, EventSubclassKind::TextEvent as i32).into(),
     );
     base::set_event_initialized(scope, event, false);
-    web_api_interfaces::initialize(scope, event, "TextEvent").ok()?;
-    new_event_wrapper(scope, event)
+    new_event_wrapper(scope, event, web_api_interfaces::TextEvent::DESCRIPTOR)
 }
 
 #[cfg(feature = "devtools")]

@@ -66,7 +66,11 @@ pub(crate) fn create_security_policy_violation_event<'s>(
         scope, event, fields,
     )?;
     mark_event_trusted(scope, event);
-    crate::context_bootstrap::new_event_wrapper(scope, event)
+    crate::context_bootstrap::new_event_wrapper(
+        scope,
+        event,
+        crate::web_api_interfaces::SecurityPolicyViolationEvent::DESCRIPTOR,
+    )
 }
 
 pub(crate) fn content_security_policy_report_requests(
