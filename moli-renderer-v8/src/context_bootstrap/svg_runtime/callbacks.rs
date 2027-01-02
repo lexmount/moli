@@ -1,4 +1,3 @@
-use moli_webapi_declare::WebApiInstance;
 use std::cell::RefCell;
 
 use super::builders::*;
@@ -198,7 +197,6 @@ fn require_svg_fit_to_view_box_receiver<'s>(
 
 pub(super) fn svg_fit_to_view_box_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -211,7 +209,7 @@ pub(super) fn svg_fit_to_view_box_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let owner = instance.target();
+    let owner = args.this();
     if !require_svg_fit_to_view_box_receiver(scope, owner, member) {
         return;
     }
@@ -275,13 +273,12 @@ pub(super) fn svg_element_class_name_getter<'s>(
 
 pub(super) fn svg_a_target_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_animated_string_attribute_getter(
         scope,
-        instance.target(),
+        args.this(),
         rv,
         "__moliSvgAAnimatedTarget",
         "target",
@@ -312,11 +309,10 @@ pub(super) fn svg_mpath_href_getter<'s>(
 
 pub(super) fn svg_fe_convolve_matrix_preserve_alpha_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let owner = instance.target();
+    let owner = args.this();
     let Some(context) = owner.get_creation_context(scope) else {
         return;
     };
@@ -376,13 +372,12 @@ pub(super) fn svg_animated_string_attribute_getter<'s>(
 
 pub(super) fn svg_rect_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_RECT_ANIMATED_LENGTH_ATTRIBUTES,
@@ -392,13 +387,12 @@ pub(super) fn svg_rect_animated_length_getter<'s>(
 
 pub(super) fn svg_circle_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_CIRCLE_ANIMATED_LENGTH_ATTRIBUTES,
@@ -408,13 +402,12 @@ pub(super) fn svg_circle_animated_length_getter<'s>(
 
 pub(super) fn svg_ellipse_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_ELLIPSE_ANIMATED_LENGTH_ATTRIBUTES,
@@ -424,13 +417,12 @@ pub(super) fn svg_ellipse_animated_length_getter<'s>(
 
 pub(super) fn svg_line_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_LINE_ANIMATED_LENGTH_ATTRIBUTES,
@@ -440,13 +432,12 @@ pub(super) fn svg_line_animated_length_getter<'s>(
 
 pub(super) fn svg_box_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
@@ -456,13 +447,12 @@ pub(super) fn svg_box_animated_length_getter<'s>(
 
 pub(super) fn svg_filter_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
@@ -472,13 +462,12 @@ pub(super) fn svg_filter_animated_length_getter<'s>(
 
 pub(super) fn svg_filter_primitive_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
@@ -488,13 +477,12 @@ pub(super) fn svg_filter_primitive_animated_length_getter<'s>(
 
 pub(super) fn svg_pattern_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
@@ -504,13 +492,12 @@ pub(super) fn svg_pattern_animated_length_getter<'s>(
 
 pub(super) fn svg_linear_gradient_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_LINE_ANIMATED_LENGTH_ATTRIBUTES,
@@ -520,13 +507,12 @@ pub(super) fn svg_linear_gradient_animated_length_getter<'s>(
 
 pub(super) fn svg_radial_gradient_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_RADIAL_GRADIENT_ANIMATED_LENGTH_ATTRIBUTES,
@@ -536,13 +522,12 @@ pub(super) fn svg_radial_gradient_animated_length_getter<'s>(
 
 pub(super) fn svg_marker_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_MARKER_ANIMATED_LENGTH_ATTRIBUTES,
@@ -552,13 +537,12 @@ pub(super) fn svg_marker_animated_length_getter<'s>(
 
 pub(super) fn svg_mask_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
@@ -568,13 +552,12 @@ pub(super) fn svg_mask_animated_length_getter<'s>(
 
 pub(super) fn svg_svg_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_BOX_ANIMATED_LENGTH_ATTRIBUTES,
@@ -584,13 +567,12 @@ pub(super) fn svg_svg_animated_length_getter<'s>(
 
 pub(super) fn svg_text_path_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_element_animated_length_getter(
         scope,
-        instance.target(),
+        args.this(),
         &args,
         rv,
         SVG_TEXT_PATH_ANIMATED_LENGTH_ATTRIBUTES,
@@ -669,11 +651,10 @@ fn svg_marker_runtime_and_handle<'s>(
 
 pub(super) fn svg_marker_orient_angle_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let owner = instance.target();
+    let owner = args.this();
     if svg_marker_runtime_and_handle(scope, owner, "orientAngle").is_none() {
         return;
     }
@@ -706,18 +687,16 @@ fn set_svg_marker_orient_attribute<'s>(
 
 pub(super) fn svg_marker_set_orient_to_auto_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if set_svg_marker_orient_attribute(scope, instance.target(), "setOrientToAuto", "auto") {
+    if set_svg_marker_orient_attribute(scope, args.this(), "setOrientToAuto", "auto") {
         rv.set_undefined();
     }
 }
 
 pub(super) fn svg_marker_set_orient_to_angle_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -737,7 +716,7 @@ pub(super) fn svg_marker_set_orient_to_angle_callback<'s>(
         return;
     };
     let value = svg_angle_value(scope, angle.target()).serialize();
-    if set_svg_marker_orient_attribute(scope, instance.target(), "setOrientToAngle", &value) {
+    if set_svg_marker_orient_attribute(scope, args.this(), "setOrientToAngle", &value) {
         rv.set_undefined();
     }
 }
@@ -789,13 +768,12 @@ pub(super) fn svg_test_string_list_getter<'s>(
 
 pub(super) fn svg_pattern_transform_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     svg_transform_attribute_getter(
         scope,
-        instance.target(),
+        args.this(),
         rv,
         SVG_PATTERN_TRANSFORM_SLOT,
         "patternTransform",
@@ -857,7 +835,6 @@ pub(super) fn svg_geometry_path_length_getter<'s>(
 
 pub(super) fn svg_animated_points_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -870,7 +847,7 @@ pub(super) fn svg_animated_points_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let owner = instance.target();
+    let owner = args.this();
     let Ok((runtime_ptr, handle)) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
     else {
@@ -948,7 +925,6 @@ pub(super) fn svg_element_animated_enumeration_getter<'s>(
 
 pub(super) fn svg_element_animated_number_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -961,7 +937,7 @@ pub(super) fn svg_element_animated_number_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let holder = instance.target();
+    let holder = args.this();
     let Some(context) = holder.get_creation_context(scope) else {
         return;
     };
@@ -978,7 +954,6 @@ pub(super) fn svg_element_animated_number_getter<'s>(
 
 pub(super) fn svg_element_animated_integer_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -991,7 +966,7 @@ pub(super) fn svg_element_animated_integer_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let holder = instance.target();
+    let holder = args.this();
     let Some(context) = holder.get_creation_context(scope) else {
         return;
     };
@@ -1041,7 +1016,6 @@ pub(super) fn svg_text_positioning_list_getter<'s>(
 
 pub(super) fn svg_animated_string_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1062,7 +1036,7 @@ pub(super) fn svg_animated_string_getter<'s>(
             return;
         }
     };
-    let animated = instance.target();
+    let animated = args.this();
     sync_svg_animated_string_from_owner_attribute(scope, animated);
     rv.set(
         get_private_value(scope, animated, slot).unwrap_or_else(|| v8::String::empty(scope).into()),
@@ -1071,7 +1045,6 @@ pub(super) fn svg_animated_string_getter<'s>(
 
 pub(super) fn svg_animated_boolean_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1092,15 +1065,13 @@ pub(super) fn svg_animated_boolean_getter<'s>(
             return;
         }
     };
-    sync_svg_animated_boolean_from_owner_attribute(scope, instance.target());
-    let value =
-        get_private_value(scope, instance.target(), slot).is_some_and(|value| value.is_true());
+    sync_svg_animated_boolean_from_owner_attribute(scope, args.this());
+    let value = get_private_value(scope, args.this(), slot).is_some_and(|value| value.is_true());
     rv.set(v8::Boolean::new(scope, value).into());
 }
 
 pub(super) fn svg_animated_boolean_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1126,17 +1097,16 @@ pub(super) fn svg_animated_boolean_setter<'s>(
             return;
         }
     };
-    set_svg_animated_boolean_values(scope, instance.target(), value);
-    reflect_svg_animated_boolean_to_owner_attribute(scope, instance.target());
+    set_svg_animated_boolean_values(scope, args.this(), value);
+    reflect_svg_animated_boolean_to_owner_attribute(scope, args.this());
 }
 
 pub(super) fn svg_animated_string_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let animated = instance.target();
+    let animated = args.this();
     let Some(owner) = get_private_value(scope, animated, SVG_ANIMATED_STRING_OWNER_ELEMENT_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1163,7 +1133,6 @@ pub(super) fn svg_animated_string_setter<'s>(
 
 pub(super) fn svg_animated_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1185,14 +1154,12 @@ pub(super) fn svg_animated_length_getter<'s>(
         }
     };
     rv.set(
-        get_private_value(scope, instance.target(), slot)
-            .unwrap_or_else(|| v8::undefined(scope).into()),
+        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
 
 pub(super) fn svg_animated_angle_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1205,7 +1172,7 @@ pub(super) fn svg_animated_angle_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let angle = instance.target();
+    let angle = args.this();
     let slot = match name {
         "baseVal" => SVG_ANIMATED_ANGLE_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_ANGLE_ANIM_VAL_SLOT,
@@ -1219,7 +1186,6 @@ pub(super) fn svg_animated_angle_getter<'s>(
 
 pub(super) fn svg_animated_rect_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1232,7 +1198,7 @@ pub(super) fn svg_animated_rect_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = instance.target();
+    let receiver = args.this();
     let slot = match name {
         "baseVal" => SVG_ANIMATED_RECT_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_RECT_ANIM_VAL_SLOT,
@@ -1246,7 +1212,6 @@ pub(super) fn svg_animated_rect_getter<'s>(
 
 pub(super) fn svg_animated_preserve_aspect_ratio_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1268,14 +1233,12 @@ pub(super) fn svg_animated_preserve_aspect_ratio_getter<'s>(
         }
     };
     rv.set(
-        get_private_value(scope, instance.target(), slot)
-            .unwrap_or_else(|| v8::undefined(scope).into()),
+        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
 
 pub(super) fn svg_preserve_aspect_ratio_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1288,7 +1251,7 @@ pub(super) fn svg_preserve_aspect_ratio_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let aspect_ratio = instance.target();
+    let aspect_ratio = args.this();
     sync_svg_preserve_aspect_ratio_from_owner_attribute(scope, aspect_ratio);
     let (slot, initial_value) = match name {
         "align" => (
@@ -1310,7 +1273,6 @@ pub(super) fn svg_preserve_aspect_ratio_getter<'s>(
 
 pub(super) fn svg_preserve_aspect_ratio_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1322,7 +1284,7 @@ pub(super) fn svg_preserve_aspect_ratio_setter<'s>(
     ) else {
         return;
     };
-    let aspect_ratio = instance.target();
+    let aspect_ratio = args.this();
     if get_private_value(
         scope,
         aspect_ratio,
@@ -1373,7 +1335,6 @@ pub(super) fn svg_preserve_aspect_ratio_setter<'s>(
 
 pub(super) fn svg_animated_length_list_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1394,17 +1355,16 @@ pub(super) fn svg_animated_length_list_getter<'s>(
             return;
         }
     };
-    let animated = instance.target();
+    let animated = args.this();
     rv.set(get_private_value(scope, animated, slot).unwrap_or_else(|| v8::undefined(scope).into()));
 }
 
 pub(super) fn svg_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = instance.target();
+    let length = args.this();
     let Some(name) = callback_data_item(
         scope,
         &args,
@@ -1443,7 +1403,6 @@ pub(super) fn svg_length_getter<'s>(
 
 pub(super) fn svg_angle_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1456,7 +1415,7 @@ pub(super) fn svg_angle_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let value = svg_angle_value(scope, instance.target());
+    let value = svg_angle_value(scope, args.this());
     match name {
         "unitType" => {
             rv.set(v8::Integer::new_from_unsigned(scope, svg_angle_unit_type(value.unit)).into())
@@ -1495,7 +1454,6 @@ fn svg_angle_is_read_only<'s>(
 
 pub(super) fn svg_angle_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1507,7 +1465,7 @@ pub(super) fn svg_angle_setter<'s>(
     ) else {
         return;
     };
-    let angle = instance.target();
+    let angle = args.this();
     if svg_angle_is_read_only(scope, angle) {
         return;
     }
@@ -1559,11 +1517,10 @@ pub(super) fn svg_angle_setter<'s>(
 
 pub(super) fn svg_length_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = instance.target();
+    let length = args.this();
     let Some(name) = callback_data_item(
         scope,
         &args,
@@ -1645,18 +1602,16 @@ fn require_writable_svg_length<'s>(
 
 pub(super) fn svg_number_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let number = instance.target();
+    let number = args.this();
     let value = svg_number_slot(scope, number, SVG_NUMBER_VALUE_SLOT).unwrap_or(0.0);
     rv.set(v8::Number::new(scope, value).into());
 }
 
 pub(super) fn svg_number_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1671,7 +1626,7 @@ pub(super) fn svg_number_setter<'s>(
             return;
         }
     };
-    let number = instance.target();
+    let number = args.this();
     if svg_value_list_item_is_read_only(scope, number, SvgListKind::Number) {
         throw_dom_exception(
             scope,
@@ -1692,7 +1647,6 @@ pub(super) fn svg_number_setter<'s>(
 
 pub(super) fn svg_animated_number_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1706,13 +1660,12 @@ pub(super) fn svg_animated_number_getter<'s>(
     {
         return;
     }
-    let value = svg_animated_number_value(scope, instance.target()).unwrap_or_default();
+    let value = svg_animated_number_value(scope, args.this()).unwrap_or_default();
     rv.set(v8::Number::new(scope, f64::from(value as f32)).into());
 }
 
 pub(super) fn svg_animated_integer_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1725,7 +1678,7 @@ pub(super) fn svg_animated_integer_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = instance.target();
+    let receiver = args.this();
     let slot = match name {
         "baseVal" => SVG_ANIMATED_INTEGER_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_INTEGER_ANIM_VAL_SLOT,
@@ -1746,7 +1699,6 @@ pub(super) fn svg_animated_integer_getter<'s>(
 
 pub(super) fn svg_animated_number_list_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1768,19 +1720,16 @@ pub(super) fn svg_animated_number_list_getter<'s>(
         }
     };
     rv.set(
-        get_private_value(scope, instance.target(), slot)
-            .unwrap_or_else(|| v8::undefined(scope).into()),
+        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }
 
 pub(super) fn svg_animated_enumeration_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((owner, property)) = svg_animated_enumeration_property(scope, instance.target())
-    else {
+    let Some((owner, property)) = svg_animated_enumeration_property(scope, args.this()) else {
         return;
     };
     let value = svg_owner_attribute_value(scope, owner, property.attribute)
@@ -1797,7 +1746,6 @@ pub(super) fn svg_animated_enumeration_getter<'s>(
 
 pub(super) fn svg_animated_enumeration_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1815,7 +1763,7 @@ pub(super) fn svg_animated_enumeration_setter<'s>(
     let Some(parsed) = webidl::parse_args::<SvgAnimatedEnumerationBaseValArgs>(scope, &args) else {
         return;
     };
-    let receiver = instance.target();
+    let receiver = args.this();
     let value = u32::from(parsed.value);
     let Some((owner, property)) = svg_animated_enumeration_property(scope, receiver) else {
         webidl::throw_type_error(
@@ -1837,7 +1785,6 @@ pub(super) fn svg_animated_enumeration_setter<'s>(
 
 pub(super) fn svg_animated_number_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1852,7 +1799,7 @@ pub(super) fn svg_animated_number_setter<'s>(
     if name != "baseVal" {
         return;
     }
-    let animated = instance.target();
+    let animated = args.this();
     let value = match webidl::convert::<webidl::Float>(
         scope,
         args.get(0),
@@ -1869,7 +1816,6 @@ pub(super) fn svg_animated_number_setter<'s>(
 
 pub(super) fn svg_animated_integer_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1881,7 +1827,7 @@ pub(super) fn svg_animated_integer_setter<'s>(
     ) else {
         return;
     };
-    let receiver = instance.target();
+    let receiver = args.this();
     if name != "baseVal" {
         return;
     }
@@ -1902,7 +1848,6 @@ pub(super) fn svg_animated_integer_setter<'s>(
 
 pub(super) fn svg_animated_transform_list_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1923,18 +1868,16 @@ pub(super) fn svg_animated_transform_list_getter<'s>(
             return;
         }
     };
-    let animated = instance.target();
+    let animated = args.this();
     rv.set(get_private_value(scope, animated, slot).unwrap_or_else(|| v8::undefined(scope).into()));
 }
 
 pub(super) fn svg_string_list_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(items) = require_svg_string_list_items(scope, instance.target(), "length getter")
-    else {
+    let Some(items) = require_svg_string_list_items(scope, args.this(), "length getter") else {
         return;
     };
     rv.set_uint32(items.length());
@@ -1942,25 +1885,23 @@ pub(super) fn svg_string_list_length_getter<'s>(
 
 pub(super) fn svg_string_list_clear_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_svg_string_list_items(scope, instance.target(), "clear").is_none() {
+    if require_svg_string_list_items(scope, args.this(), "clear").is_none() {
         return;
     }
-    set_svg_string_list_items(scope, instance.target(), v8::Array::new(scope, 0));
-    reflect_svg_string_list_to_owner_attribute(scope, instance.target());
+    set_svg_string_list_items(scope, args.this(), v8::Array::new(scope, 0));
+    reflect_svg_string_list_to_owner_attribute(scope, args.this());
     rv.set_undefined();
 }
 
 pub(super) fn svg_string_list_initialize_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_svg_string_list_items(scope, instance.target(), "initialize").is_none() {
+    if require_svg_string_list_items(scope, args.this(), "initialize").is_none() {
         return;
     }
     let Some(parsed) = webidl::parse_args::<SvgListItemArgs>(scope, &args) else {
@@ -1972,18 +1913,17 @@ pub(super) fn svg_string_list_initialize_callback<'s>(
     };
     let items = v8::Array::new(scope, 1);
     let _ = items.set_index(scope, 0, item);
-    set_svg_string_list_items(scope, instance.target(), items);
-    reflect_svg_string_list_to_owner_attribute(scope, instance.target());
+    set_svg_string_list_items(scope, args.this(), items);
+    reflect_svg_string_list_to_owner_attribute(scope, args.this());
     rv.set(item);
 }
 
 pub(super) fn svg_string_list_get_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(items) = require_svg_string_list_items(scope, instance.target(), "getItem") else {
+    let Some(items) = require_svg_string_list_items(scope, args.this(), "getItem") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<SvgListIndexArgs>(scope, &args) else {
@@ -1997,12 +1937,10 @@ pub(super) fn svg_string_list_get_item_callback<'s>(
 
 pub(super) fn svg_string_list_insert_item_before_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(items) = require_svg_string_list_items(scope, instance.target(), "insertItemBefore")
-    else {
+    let Some(items) = require_svg_string_list_items(scope, args.this(), "insertItemBefore") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<SvgListItemIndexArgs>(scope, &args) else {
@@ -2028,18 +1966,17 @@ pub(super) fn svg_string_list_insert_item_before_callback<'s>(
         }
     }
     let _ = next.set_index(scope, index, item);
-    set_svg_string_list_items(scope, instance.target(), next);
-    reflect_svg_string_list_to_owner_attribute(scope, instance.target());
+    set_svg_string_list_items(scope, args.this(), next);
+    reflect_svg_string_list_to_owner_attribute(scope, args.this());
     rv.set(item);
 }
 
 pub(super) fn svg_string_list_replace_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(items) = require_svg_string_list_items(scope, instance.target(), "replaceItem") else {
+    let Some(items) = require_svg_string_list_items(scope, args.this(), "replaceItem") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<SvgListItemIndexArgs>(scope, &args) else {
@@ -2054,17 +1991,16 @@ pub(super) fn svg_string_list_replace_item_callback<'s>(
         return;
     }
     let _ = items.set_index(scope, parsed.index, item);
-    reflect_svg_string_list_to_owner_attribute(scope, instance.target());
+    reflect_svg_string_list_to_owner_attribute(scope, args.this());
     rv.set(item);
 }
 
 pub(super) fn svg_string_list_remove_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(items) = require_svg_string_list_items(scope, instance.target(), "removeItem") else {
+    let Some(items) = require_svg_string_list_items(scope, args.this(), "removeItem") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<SvgListIndexArgs>(scope, &args) else {
@@ -2089,18 +2025,17 @@ pub(super) fn svg_string_list_remove_item_callback<'s>(
             let _ = next.set_index(scope, new_index, value);
         }
     }
-    set_svg_string_list_items(scope, instance.target(), next);
-    reflect_svg_string_list_to_owner_attribute(scope, instance.target());
+    set_svg_string_list_items(scope, args.this(), next);
+    reflect_svg_string_list_to_owner_attribute(scope, args.this());
     rv.set(removed);
 }
 
 pub(super) fn svg_string_list_append_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(items) = require_svg_string_list_items(scope, instance.target(), "appendItem") else {
+    let Some(items) = require_svg_string_list_items(scope, args.this(), "appendItem") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<SvgListItemArgs>(scope, &args) else {
@@ -2111,7 +2046,7 @@ pub(super) fn svg_string_list_append_item_callback<'s>(
         return;
     };
     let _ = items.set_index(scope, items.length(), item);
-    reflect_svg_string_list_to_owner_attribute(scope, instance.target());
+    reflect_svg_string_list_to_owner_attribute(scope, args.this());
     rv.set(item);
 }
 
@@ -2289,13 +2224,9 @@ fn svg_value_list_kind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
 ) -> Option<SvgListKind> {
-    let instance = WebApiInstance::from_object(scope, list);
-    if instance.is_some_and(|i| i.implements(scope, web_api_interfaces::SVGLengthList::DESCRIPTOR))
-    {
+    if web_api_interfaces::SVGLengthList::is_instance(scope, list) {
         Some(SvgListKind::Length)
-    } else if instance
-        .is_some_and(|i| i.implements(scope, web_api_interfaces::SVGNumberList::DESCRIPTOR))
-    {
+    } else if web_api_interfaces::SVGNumberList::is_instance(scope, list) {
         Some(SvgListKind::Number)
     } else if get_private_value(scope, list, SVG_POINT_LIST_ITEMS_SLOT).is_some() {
         Some(SvgListKind::Point)
@@ -2349,11 +2280,10 @@ macro_rules! define_svg_list_callbacks {
         $(
             pub(super) fn $name<'s>(
                 scope: &mut v8::PinScope<'s, '_>,
-                instance: WebApiInstance<'s>,
                 args: v8::FunctionCallbackArguments<'s>,
                 rv: v8::ReturnValue<'_, v8::Value>,
             ) {
-                $callback(scope, instance.target(), args, rv, SvgListKind::$kind);
+                $callback(scope, args.this(), args, rv, SvgListKind::$kind);
             }
         )+
     };
@@ -2768,28 +2698,25 @@ fn svg_value_list_indexed_descriptor<'s>(
 
 pub(super) fn svg_transform_list_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = svg_transform_list_items(scope, instance.target()).length();
+    let length = svg_transform_list_items(scope, args.this()).length();
     rv.set(v8::Integer::new_from_unsigned(scope, length).into());
 }
 
 pub(super) fn svg_transform_list_clear_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_svg_transform_list_items(scope, instance.target(), v8::Array::new(scope, 0));
-    reflect_svg_transform_list_to_owner_attribute(scope, instance.target());
+    set_svg_transform_list_items(scope, args.this(), v8::Array::new(scope, 0));
+    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
     rv.set_undefined();
 }
 
 pub(super) fn svg_transform_list_initialize_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -2802,21 +2729,20 @@ pub(super) fn svg_transform_list_initialize_callback<'s>(
     let Some(items) = serialize_v8_array(scope, [item]) else {
         return;
     };
-    set_svg_transform_list_items(scope, instance.target(), items);
-    reflect_svg_transform_list_to_owner_attribute(scope, instance.target());
+    set_svg_transform_list_items(scope, args.this(), items);
+    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
     rv.set(item.into());
 }
 
 pub(super) fn svg_transform_list_get_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<SvgListIndexArgs>(scope, &args) else {
         return;
     };
-    let items = svg_transform_list_items(scope, instance.target());
+    let items = svg_transform_list_items(scope, args.this());
     let Some(item) = svg_list_item_or_throw(scope, items, parsed.index) else {
         return;
     };
@@ -2825,7 +2751,6 @@ pub(super) fn svg_transform_list_get_item_callback<'s>(
 
 pub(super) fn svg_transform_list_insert_item_before_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -2835,7 +2760,7 @@ pub(super) fn svg_transform_list_insert_item_before_callback<'s>(
     let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
         return;
     };
-    let items = svg_transform_list_items(scope, instance.target());
+    let items = svg_transform_list_items(scope, args.this());
     let length = items.length();
     let index = parsed.index.min(length);
     let next = v8::Array::new(scope, (length + 1) as i32);
@@ -2850,21 +2775,20 @@ pub(super) fn svg_transform_list_insert_item_before_callback<'s>(
         }
     }
     let _ = next.set_index(scope, index, item.into());
-    set_svg_transform_list_items(scope, instance.target(), next);
-    reflect_svg_transform_list_to_owner_attribute(scope, instance.target());
+    set_svg_transform_list_items(scope, args.this(), next);
+    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
     rv.set(item.into());
 }
 
 pub(super) fn svg_transform_list_replace_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<SvgListItemIndexArgs>(scope, &args) else {
         return;
     };
-    let items = svg_transform_list_items(scope, instance.target());
+    let items = svg_transform_list_items(scope, args.this());
     if parsed.index >= items.length() {
         webidl::throw_index_size_error(scope);
         return;
@@ -2872,7 +2796,7 @@ pub(super) fn svg_transform_list_replace_item_callback<'s>(
     let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
         return;
     };
-    replace_svg_transform_item(scope, instance.target(), items, parsed.index, item);
+    replace_svg_transform_item(scope, args.this(), items, parsed.index, item);
     rv.set(item.into());
 }
 
@@ -2896,7 +2820,6 @@ fn replace_svg_transform_item<'s>(
 
 pub(super) fn svg_transform_list_remove_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -2904,18 +2827,17 @@ pub(super) fn svg_transform_list_remove_item_callback<'s>(
         return;
     };
     let index = parsed.index;
-    let items = svg_transform_list_items(scope, instance.target());
+    let items = svg_transform_list_items(scope, args.this());
     let Some((removed, next)) = svg_list_remove_item(scope, items, index) else {
         return;
     };
-    set_svg_transform_list_items(scope, instance.target(), next);
-    reflect_svg_transform_list_to_owner_attribute(scope, instance.target());
+    set_svg_transform_list_items(scope, args.this(), next);
+    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
     rv.set(removed);
 }
 
 pub(super) fn svg_transform_list_append_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -2925,20 +2847,19 @@ pub(super) fn svg_transform_list_append_item_callback<'s>(
     let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
         return;
     };
-    let items = svg_transform_list_items(scope, instance.target());
-    set_svg_transform_item_owner_list(scope, item, instance.target());
+    let items = svg_transform_list_items(scope, args.this());
+    set_svg_transform_item_owner_list(scope, item, args.this());
     let _ = items.set_index(scope, items.length(), item.into());
-    reflect_svg_transform_list_to_owner_attribute(scope, instance.target());
+    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
     rv.set(item.into());
 }
 
 pub(super) fn svg_transform_list_create_transform_from_matrix_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let list = instance.target();
+    let list = args.this();
     let Some(components) = svg_dom_matrix_2d_init_arg(
         scope,
         &args,
@@ -2955,11 +2876,10 @@ pub(super) fn svg_transform_list_create_transform_from_matrix_callback<'s>(
 
 pub(super) fn svg_transform_list_consolidate_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let items = svg_transform_list_items(scope, instance.target());
+    let items = svg_transform_list_items(scope, args.this());
     if items.length() == 0 {
         rv.set(v8::null(scope).into());
         return;
@@ -2967,7 +2887,7 @@ pub(super) fn svg_transform_list_consolidate_callback<'s>(
     let product =
         svg_geometry::consolidate_transform_matrices(svg_transform_list_components(scope, items))
             .unwrap_or_else(SvgMatrixComponents::identity);
-    let list = instance.target();
+    let list = args.this();
     let context = list
         .get_creation_context(scope)
         .expect("native SVG list has an owner realm");
@@ -2976,14 +2896,13 @@ pub(super) fn svg_transform_list_consolidate_callback<'s>(
     let Some(consolidated_items) = serialize_v8_array(scope, [transform]) else {
         return;
     };
-    set_svg_transform_list_items(scope, instance.target(), consolidated_items);
-    reflect_svg_transform_list_to_owner_attribute(scope, instance.target());
+    set_svg_transform_list_items(scope, args.this(), consolidated_items);
+    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
     rv.set(transform.into());
 }
 
 pub(super) fn svg_transform_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -2996,7 +2915,7 @@ pub(super) fn svg_transform_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let transform = instance.target();
+    let transform = args.this();
     match name {
         "type" => {
             let value = svg_number_slot(scope, transform, SVG_TRANSFORM_TYPE_SLOT)
@@ -3053,7 +2972,6 @@ fn commit_transform_matrix_write<'s>(
 
 pub(super) fn svg_transform_set_matrix_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -3067,7 +2985,7 @@ pub(super) fn svg_transform_set_matrix_callback<'s>(
     };
     // Web IDL reads the dictionary before the operation checks writability.
     // Conflicting aliases are diagnosed only when setting a writable matrix.
-    let transform = instance.target();
+    let transform = args.this();
     if !prepare_transform_matrix_write(scope, transform) {
         return;
     }
@@ -3110,70 +3028,61 @@ fn require_svg_svg_element_receiver<'s>(
 
 pub(super) fn svg_svg_element_create_number_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_svg_svg_element_receiver(scope, instance.target(), "createSVGNumber") {
+    if require_svg_svg_element_receiver(scope, args.this(), "createSVGNumber") {
         rv.set(build_svg_number(scope, 0.0).into());
     }
 }
 
 pub(super) fn svg_svg_element_create_length_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_svg_svg_element_receiver(scope, instance.target(), "createSVGLength") {
+    if require_svg_svg_element_receiver(scope, args.this(), "createSVGLength") {
         rv.set(build_svg_length(scope, SvgLength::default()).into());
     }
 }
 
 pub(super) fn svg_svg_element_create_matrix_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_svg_svg_element_receiver(scope, instance.target(), "createSVGMatrix") {
+    if require_svg_svg_element_receiver(scope, args.this(), "createSVGMatrix") {
         rv.set(super::super::geometry_runtime::build_dom_matrix_identity_object(scope).into());
     }
 }
 
 pub(super) fn svg_svg_element_create_angle_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_svg_svg_element_receiver(scope, instance.target(), "createSVGAngle") {
+    if require_svg_svg_element_receiver(scope, args.this(), "createSVGAngle") {
         rv.set(build_svg_angle(scope, false).into());
     }
 }
 
 pub(super) fn svg_svg_element_create_point_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_svg_svg_element_receiver(scope, instance.target(), "createSVGPoint") {
+    if require_svg_svg_element_receiver(scope, args.this(), "createSVGPoint") {
         rv.set(super::super::geometry_runtime::build_svg_point_object(scope).into());
     }
 }
 
 pub(super) fn svg_svg_element_deselect_all_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Ok((runtime_ptr, handle)) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(
-            scope,
-            instance.target(),
-        )
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, args.this())
     else {
         webidl::throw_type_error(
             scope,
@@ -3223,11 +3132,10 @@ pub(super) fn svg_svg_element_deselect_all_callback<'s>(
 
 pub(super) fn svg_svg_element_create_transform_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_svg_svg_element_receiver(scope, instance.target(), "createSVGTransform") {
+    if !require_svg_svg_element_receiver(scope, args.this(), "createSVGTransform") {
         return;
     }
     rv.set(
@@ -3237,11 +3145,10 @@ pub(super) fn svg_svg_element_create_transform_callback<'s>(
 
 pub(super) fn svg_svg_element_create_transform_from_matrix_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_svg_svg_element_receiver(scope, instance.target(), "createSVGTransformFromMatrix") {
+    if !require_svg_svg_element_receiver(scope, args.this(), "createSVGTransformFromMatrix") {
         return;
     }
     let Some(components) =
@@ -3254,7 +3161,6 @@ pub(super) fn svg_svg_element_create_transform_from_matrix_callback<'s>(
 
 pub(super) fn svg_transform_set_translate_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -3263,7 +3169,7 @@ pub(super) fn svg_transform_set_translate_callback<'s>(
     };
     set_svg_transform_state(
         scope,
-        instance.target(),
+        args.this(),
         SvgTransform::translate(f64::from(parsed.tx), f64::from(parsed.ty)),
     );
     rv.set_undefined();
@@ -3271,7 +3177,6 @@ pub(super) fn svg_transform_set_translate_callback<'s>(
 
 pub(super) fn svg_transform_set_scale_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -3280,7 +3185,7 @@ pub(super) fn svg_transform_set_scale_callback<'s>(
     };
     set_svg_transform_state(
         scope,
-        instance.target(),
+        args.this(),
         SvgTransform::scale(f64::from(parsed.sx), f64::from(parsed.sy)),
     );
     rv.set_undefined();
@@ -3288,7 +3193,6 @@ pub(super) fn svg_transform_set_scale_callback<'s>(
 
 pub(super) fn svg_transform_set_rotate_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -3297,7 +3201,7 @@ pub(super) fn svg_transform_set_rotate_callback<'s>(
     };
     set_svg_transform_state(
         scope,
-        instance.target(),
+        args.this(),
         SvgTransform::rotate(
             f64::from(parsed.angle),
             f64::from(parsed.cx),
@@ -3309,7 +3213,6 @@ pub(super) fn svg_transform_set_rotate_callback<'s>(
 
 pub(super) fn svg_transform_set_skew_x_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -3318,7 +3221,7 @@ pub(super) fn svg_transform_set_skew_x_callback<'s>(
     };
     set_svg_transform_state(
         scope,
-        instance.target(),
+        args.this(),
         SvgTransform::skew_x(f64::from(parsed.angle)),
     );
     rv.set_undefined();
@@ -3326,7 +3229,6 @@ pub(super) fn svg_transform_set_skew_x_callback<'s>(
 
 pub(super) fn svg_transform_set_skew_y_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -3335,7 +3237,7 @@ pub(super) fn svg_transform_set_skew_y_callback<'s>(
     };
     set_svg_transform_state(
         scope,
-        instance.target(),
+        args.this(),
         SvgTransform::skew_y(f64::from(parsed.angle)),
     );
     rv.set_undefined();
@@ -3343,11 +3245,10 @@ pub(super) fn svg_transform_set_skew_y_callback<'s>(
 
 pub(super) fn svg_length_new_value_specified_units_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = instance.target();
+    let length = args.this();
     let Some(parsed) = webidl::parse_args::<SvgLengthNewValueSpecifiedUnitsArgs>(scope, &args)
     else {
         return;
@@ -3374,11 +3275,10 @@ pub(super) fn svg_length_new_value_specified_units_callback<'s>(
 
 pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let angle = instance.target();
+    let angle = args.this();
     if svg_angle_is_read_only(scope, angle) {
         return;
     }
@@ -3409,11 +3309,10 @@ pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
 
 pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = instance.target();
+    let length = args.this();
     let Some(parsed) = webidl::parse_args::<SvgLengthConvertToSpecifiedUnitsArgs>(scope, &args)
     else {
         return;
@@ -3447,11 +3346,10 @@ pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
 
 pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let angle = instance.target();
+    let angle = args.this();
     if svg_angle_is_read_only(scope, angle) {
         return;
     }
