@@ -299,6 +299,37 @@ fn style_text_character_data_mutation_updates_computed_style() {
 }
 
 #[test]
+fn scope_start_type_selectors_respect_element_name_case() {
+    let mut vm = new_parsed_test_vm(
+        "https://scope-type-case.test/",
+        r#"<!doctype html>
+<style>
+  @scope (foreignObject) { .target { z-index: 1 } }
+  @scope (SECTION) { .target { z-index: 2 } }
+</style>
+<svg><foreignObject><div class="target"></div></foreignObject></svg>
+<section><div class="target"></div></section>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const svg = document.querySelector('svg');
+  const lower = document.createElementNS(svg.namespaceURI, 'foreignobject');
+  lower.appendChild(document.createElement('div')).className = 'target';
+  svg.appendChild(lower);
+  const targets = document.querySelectorAll('.target');
+  return Array.from(targets, el => getComputedStyle(el).zIndex).join('|');
+})()
+"#,
+        )
+        .expect("scope starts should match SVG names exactly and HTML names case-insensitively");
+
+    assert_eq!(result, "1|auto|2");
+}
+
+#[test]
 fn nested_container_and_scope_rules_track_outer_selector_text_mutation() {
     let mut vm = new_storage_test_vm("https://nested-container-scope-selector-text.test/");
 
