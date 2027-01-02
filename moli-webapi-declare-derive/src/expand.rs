@@ -1803,7 +1803,7 @@ fn signed_callback_mapping(
     >::map_fn_to(#guarded));
     if attrs.snapshot {
         return quote! {
-            if _signature.published {
+            if _signature.is_direct() {
                 fn snapshot<'s>(
                     scope: &mut ::moli_webapi_declare::v8::PinScope<'s, '_>,
                     args: ::moli_webapi_declare::v8::FunctionCallbackArguments<'s>,
@@ -1829,14 +1829,14 @@ fn signed_callback_mapping(
             unreachable!("validated signature owner")
         };
         (
-            quote!(_signature.exact_factory),
+            quote!(_signature.is_exact_factory()),
             quote!(::moli_webapi_declare::__private::invoke_factory_callback(
                 scope, args, rv, #interface::DESCRIPTOR, #callback,
             )),
         )
     } else {
         (
-            quote!(_signature.published),
+            quote!(_signature.is_direct()),
             quote!(::moli_webapi_declare::__private::invoke_member_callback(
                 scope, args, rv, #callback,
             )),

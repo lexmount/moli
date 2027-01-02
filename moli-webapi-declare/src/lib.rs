@@ -252,10 +252,14 @@
 //! A member can opt out with `signature = false`. Per-member receiver overrides,
 //! access policies, receiver access checks, Promise callbacks and exported
 //! callbacks retain their regular checks. A setter is evaluated separately.
-//! By default, signed callbacks also check that initialization committed a
-//! compatible field. For [`WebApiConstructor::Initialized`] templates with
-//! no provisional receivers in their hierarchy, ordinary signed callbacks
-//! and snapshots proceed directly from V8 to the implementation.
+//! The registered storage layout determines the adapter at installation.
+//! With a unique canonical template or a native reflector throughout the
+//! hierarchy, ordinary signed callbacks and snapshots proceed directly from
+//! V8 to the implementation. A provisional constructor in that hierarchy
+//! requires an initialization check even on inherited members.
+//! A constructor with a reserved type field also needs this check. Register
+//! such constructors before installing inherited members. Once an ancestor
+//! has a direct adapter, the registry rejects incompatible layouts.
 //! Choose a `resolved_*` handler when the implementation needs a
 //! [`WebApiInstance`]. A signed factory leaf already has an exact type.
 //! Other resolved callbacks verify subtype ownership before returning a
@@ -270,8 +274,8 @@
 //! declaration can use `snapshot = VALUE` with a [`WebApiSnapshot`] constant.
 //! Use this only for immutable results that require no JS execution, argument
 //! conversion or access policy. Receiver checks still apply without a signature.
-//! The factory reserves field zero for the type ID and fills any snapshot
-//! fields before committing that ID. A missing field reads the private slot.
+//! Native payloads start at field zero. Guarded factories fill snapshot
+//! fields before committing the type ID. A missing field reads the private slot.
 //!
 //! Custom native predicates have signature
 //! `fn(&mut v8::PinScope, v8::Local<v8::Object>) -> bool`. Use them for checks
