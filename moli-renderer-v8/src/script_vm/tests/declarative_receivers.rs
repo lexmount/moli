@@ -476,6 +476,57 @@ fn window_member_access_rejects_proxies_before_converting_arguments() {
 }
 
 #[test]
+fn converted_file_and_codec_inputs_publish_only_the_finished_receiver() {
+    let mut vm = receiver_test_vm();
+    vm.eval(r#"(() => {
+        const {child, check, assert} = receiverChecks;
+        for (const realm of [window, child]) {
+          const other = realm === window ? child : window;
+          const file = Reflect.construct(other.File, [['abc'], 'sample'], other.Headers);
+          const blob = new other.Blob([file]);
+          const channel = new other.MessageChannel();
+          const transfer = new other.DataTransfer();
+          const headers = new other.Headers({x: 'test'});
+          const get = (name, prop) => Object.getOwnPropertyDescriptor(realm[name].prototype, prop).get;
+          const size = get('Blob', 'size');
+          const name = get('File', 'name');
+          for (const [target, member] of [
+            [file, name], [file, size], [blob, size], [headers, realm.Headers.prototype.get],
+            [new other.FileReader(), get('FileReader', 'readyState')],
+            [transfer, get('DataTransfer', 'items')],
+            [new other.TextEncoder(), realm.TextEncoder.prototype.encode],
+            [new other.TextDecoder(), realm.TextDecoder.prototype.decode],
+            [new other.DOMParser(), realm.DOMParser.prototype.parseFromString],
+            [new other.XMLSerializer(), realm.XMLSerializer.prototype.serializeToString],
+            [new other.XPathEvaluator(), realm.XPathEvaluator.prototype.evaluate],
+            [channel, get('MessageChannel', 'port1')], [channel.port2, realm.MessagePort.prototype.close]
+          ]) check(realm, target, member);
+          Object.setPrototypeOf(file, null);
+          Object.setPrototypeOf(blob, realm.File.prototype);
+          assert(size.call(file) === 3 && name.call(file) === 'sample', 'file state');
+          assert(size.call(blob) === 3, 'blob state');
+          try { name.call(blob); throw Error('accepted Blob as File'); }
+          catch (e) { assert(e instanceof realm.TypeError, 'invalid File receiver'); }
+          transfer.items.add(file);
+          assert(transfer.files[0] === file, 'file identity in DataTransfer');
+          assert(get('MessageChannel', 'port1').call(channel) === channel.port1, 'port owner');
+          realm.MessagePort.prototype.close.call(channel.port1);
+          realm.MessagePort.prototype.close.call(channel.port2);
+          const sentinel = {};
+          let error;
+          try {
+            new other.File([], {toString() {
+              assert(size.call(new other.Blob(['x'])) === 1, 'nested conversion');
+              throw sentinel;
+            }});
+          } catch (e) { error = e; }
+          assert(error === sentinel, 'conversion error');
+        }
+    })()"#).unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn set_matrix_value_checks_mutable_receivers_before_string_conversion() {
     let mut vm = receiver_test_vm();
     vm.eval(

@@ -258,26 +258,27 @@ fn signed_members_wait_for_a_successful_constructor_commit() {
 }
 
 #[test]
-fn a_host_can_select_one_signature_owner_without_affecting_its_sibling() {
+fn enabling_signatures_is_local_to_the_catalog_isolate() {
     ensure_v8();
-    let mut isolate = v8::Isolate::new(Default::default());
-    let scope = pin!(v8::HandleScope::new(&mut isolate));
-    let scope = &mut scope.init();
-    let context = v8::Context::new(scope, Default::default());
-    let scope = &mut v8::ContextScope::new(scope, context);
-    interfaces::CATALOG.install(scope, []).unwrap();
-    crate::enable_web_api_signatures_for(scope, |owner| owner.name() == interfaces::Sample::NAME);
-    for (owner, signed) in [
-        (interfaces::Sample::DESCRIPTOR, true),
-        (interfaces::Sibling::DESCRIPTOR, false),
-    ] {
-        let constructor = owner.illegal_constructor_template(scope);
-        register_web_api_constructor(scope, owner, constructor).unwrap();
-        let prototype = constructor.prototype_template(scope);
-        assert_eq!(
-            super::prototype_signature(scope, owner, prototype).is_some(),
-            signed
-        );
+    for enabled in [true, false] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        interfaces::CATALOG.install(scope, []).unwrap();
+        if enabled {
+            crate::enable_web_api_signatures(scope);
+        }
+        for owner in [
+            interfaces::Sample::DESCRIPTOR,
+            interfaces::Sibling::DESCRIPTOR,
+        ] {
+            let constructor = owner.illegal_constructor_template(scope);
+            register_web_api_constructor(scope, owner, constructor).unwrap();
+            let prototype = constructor.prototype_template(scope);
+            assert_eq!(
+                super::prototype_signature(scope, owner, prototype).is_some(),
+                enabled
+            );
+        }
     }
 }
 

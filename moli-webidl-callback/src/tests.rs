@@ -256,6 +256,29 @@ fn invoke_function_for_test<'s>(
 }
 
 #[test]
+fn prepared_callback_retains_a_shared_context_after_its_registration_is_dropped() {
+    moli_v8_test_util::ensure_v8();
+    let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+    let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let caller = v8::Context::new(scope, Default::default());
+    let registered = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, caller);
+    let prepared = {
+        let scope = &mut v8::ContextScope::new(scope, registered);
+        let callback = v8::Local::<v8::Object>::try_from(eval(scope, "(function () {})")).unwrap();
+        let incumbent = scope.get_current_context();
+        let registration = WebIdlCallbackInterface::new(scope, callback, registered, incumbent);
+        assert_eq!(registration.incumbent_context(scope), registered);
+        registration.prepare(scope)
+    };
+    assert_eq!(scope.get_current_context(), caller);
+    assert_eq!(prepared.relevant_context(scope), registered);
+    assert_eq!(prepared.incumbent_context(scope), registered);
+    assert!(prepared.callback(scope).is_function());
+}
+
+#[test]
 fn rooted_callback_preparation_preserves_callback_and_contexts() {
     moli_v8_test_util::ensure_v8();
     let mut isolate = v8::Isolate::new(v8::CreateParams::default());
