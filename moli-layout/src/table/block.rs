@@ -65,18 +65,21 @@ impl TableContext {
             }
         }
         if let Some(detailed) = &self.detailed {
-            let starts: Vec<_> = detailed
-                .rows
-                .positions
-                .iter()
-                .map(|track| track.start)
-                .collect();
-            if let Some(Some(baseline)) = baselines.first() {
-                output.baselines.first = Some(starts[self.grid_row(0)] + baseline);
+            // A row past the grid limit of Taffy has no track. The table then
+            // keeps the baseline from the measurement of its rows.
+            let row_start = |row| {
+                let track = detailed.rows.positions.get(self.grid_row(row))?;
+                Some(track.start)
+            };
+            if let Some(Some(baseline)) = baselines.first()
+                && let Some(start) = row_start(0)
+            {
+                output.baselines.first = Some(start + baseline);
             }
-            if let Some(Some(baseline)) = baselines.last() {
-                output.baselines.last =
-                    Some(starts[self.grid_row(self.structure.rows.len() - 1)] + baseline);
+            if let Some(Some(baseline)) = baselines.last()
+                && let Some(start) = row_start(baselines.len() - 1)
+            {
+                output.baselines.last = Some(start + baseline);
             }
         }
     }
