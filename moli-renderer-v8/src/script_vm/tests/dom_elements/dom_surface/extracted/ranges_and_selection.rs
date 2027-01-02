@@ -11048,6 +11048,62 @@ fn exec_command_forecolor_isolates_nested_runs_in_css_mode() {
 }
 
 #[test]
+fn exec_command_forecolor_restores_partial_overrides_in_legacy_markup() {
+    let mut vm = new_parsed_test_vm(
+        "https://forecolor-override.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const exec = (name, value) => document.execCommand(name, false, value);
+  for (const css of [false, true]) {
+    exec("styleWithCSS", String(css));
+    for (const [anchor, focus] of [[3, 1], [0, 2], [2, 1]]) {
+      editor.innerHTML = '<span style="color:#00f">x<span style="color:brown">abc</span>y</span>';
+      const original = editor.innerHTML;
+      const outer = editor.firstChild;
+      const text = outer.firstElementChild.firstChild;
+      selection.setBaseAndExtent(text, anchor, text, focus);
+      const range = selection.getRangeAt(0);
+      const selected = selection.toString();
+      const direction = selection.direction;
+      if (!exec("foreColor", "blue") || selection.getRangeAt(0) !== range ||
+          selection.direction !== direction || selection.toString() !== selected ||
+          document.queryCommandValue("foreColor") !== "rgb(0, 0, 255)" ||
+          document.queryCommandIndeterm("foreColor")) return "selection " + editor.innerHTML;
+      const wrap = s => !s ? "" : css ? '<span style="color:brown">' + s + '</span>'
+                                      : '<font color="#a52a2a">' + s + '</font>';
+      const expected = "x" + wrap("abc".slice(0, Math.min(anchor, focus))) + selected +
+                       wrap("abc".slice(Math.max(anchor, focus))) + "y";
+      if (editor.firstChild !== outer || outer.innerHTML !== expected) return editor.innerHTML;
+      const after = editor.innerHTML;
+      if (!exec("undo") || editor.innerHTML !== original || !exec("redo") ||
+          editor.innerHTML !== after || selection.toString() !== selected)
+        return "history " + editor.innerHTML;
+    }
+  }
+  exec("styleWithCSS", "false");
+  for (const style of ["color:brown!important", "color:brown;font-style:italic",
+                       "color:var(--ink, brown)", "color:rgba(165,42,42,.5)"]) {
+    editor.innerHTML = '<span style="color:blue">x<span style="' + style + '">abc</span>y</span>';
+    const outer = editor.firstChild;
+    selection.setBaseAndExtent(outer.firstElementChild.firstChild, 1, outer.firstElementChild.firstChild, 3);
+    if (!exec("foreColor", "blue") || outer.firstElementChild.localName !== "span" ||
+        outer.firstElementChild.getAttribute("style") !== style) return "preserve " + editor.innerHTML;
+  }
+  return "ok";
+})()
+"##,
+        )
+        .expect("partial foreground color overrides should keep the unselected runs styled");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_forecolor_joins_compatible_runs_across_selection_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://forecolor-runs.test/",

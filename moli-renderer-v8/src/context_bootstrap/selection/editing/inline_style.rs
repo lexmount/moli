@@ -2019,11 +2019,22 @@ impl InlineStyleEdit<'_, '_, '_> {
         let script_command = self.change.script_position().is_some();
         let size_command = self.change.is_font_size();
         let cleared_font = self.change.font_toggle().filter(|&(_, enabled)| !enabled);
+        let legacy_color = !self.css
+            && matches!(
+                self.change,
+                InlineStyleChange::Value(EditingInlineProperty::Color, _)
+            );
         loop {
             let element = point.container;
-            let splits_wrapper = (script_command || cleared_font.is_some() || size_command)
-                && point.offset > 0
-                && (point.offset as usize) < self.dom().child_handles(element).count();
+            let splits_wrapper =
+                (script_command || cleared_font.is_some() || size_command || legacy_color)
+                    && point.offset > 0
+                    && (point.offset as usize) < self.dom().child_handles(element).count();
+            let color = if splits_wrapper && legacy_color {
+                self.split_color_override(element)
+            } else {
+                None
+            };
             point = split_bookmarked_element(self.scope, self.runtime_ptr, point, self.bookmarks)?;
             if splits_wrapper {
                 let outside = if end {
@@ -2037,6 +2048,11 @@ impl InlineStyleEdit<'_, '_, '_> {
                     split_sizes.push(outside);
                 } else if let Some((font, _)) = cleared_font {
                     self.normalize_split_font_wrapper(outside, font)?;
+                } else if let Some(original) = color {
+                    self.replace_split_wrapper(
+                        outside,
+                        InlineStyleChange::Value(EditingInlineProperty::Color, &original),
+                    )?;
                 } else if script_command
                     && self
                         .dom()
@@ -2051,6 +2067,31 @@ impl InlineStyleEdit<'_, '_, '_> {
                 return Some(true);
             }
         }
+    }
+
+    // When the selection inherits the requested color, restore the override
+    // on the unselected text in legacy markup. Inspect the original span
+    // before splitting, since its clone may have lost identifying attributes.
+    fn split_color_override(&self, node: DomHandle) -> Option<EditingPropertyValue> {
+        let element = self.dom().element(node)?;
+        if !element.is_html_element("span") || element.attributes().len() != 1 {
+            return None;
+        }
+        let style = self
+            .runtime()
+            .element_inline_style_declaration_state(node)?;
+        if style.block.len() != 1 || style.block.property_priority("color") {
+            return None;
+        }
+        let property = EditingInlineProperty::Color;
+        let original = property.parse(&style.block.property_value("color")?)?;
+        (original.attribute_value.is_some()
+            && self.parent_supplies_font_value(node)
+            && !self.matches(node)
+            && InlineStyleChange::Value(property, &original)
+                .matches(&mut StyleObservation::new(self.runtime()), node)
+            && self.subtree_is_editable(node))
+        .then_some(original)
     }
 
     // Isolate text crossing into a run in the other styling mode so it can
@@ -2286,16 +2327,24 @@ impl InlineStyleEdit<'_, '_, '_> {
             Self::is_css_font_wrapper(element, change)
         };
         if replace && self.subtree_is_editable(node) {
-            let replacement = create_inline_style_wrapper(
-                unsafe { &mut *self.runtime_ptr },
-                self.document,
-                change,
-                self.css,
-                None,
-            );
-            self.replace_inline_element(node, replacement)?;
+            self.replace_split_wrapper(node, change)?;
         }
         Some(())
+    }
+
+    fn replace_split_wrapper(
+        &mut self,
+        node: DomHandle,
+        change: InlineStyleChange<'_>,
+    ) -> Option<()> {
+        let replacement = create_inline_style_wrapper(
+            unsafe { &mut *self.runtime_ptr },
+            self.document,
+            change,
+            self.css,
+            None,
+        );
+        self.replace_inline_element(node, replacement)
     }
 
     fn simplify_split_script_wrapper(&mut self, node: DomHandle) -> Option<()> {
