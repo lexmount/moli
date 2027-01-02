@@ -212,10 +212,10 @@ fn chorded_button_changes_dispatch_moves_and_retain_pointer_capture() {
         r#"
         const target = document.getElementById("first");
         globalThis.chord = [];
-        for (const type of ["pointerdown","pointermove","pointerup","lostpointercapture"]) {
+        for (const type of ["pointerdown","pointerrawupdate","pointermove","pointerup","lostpointercapture"]) {
             target.addEventListener(type, event => {
                 if (type === "pointerdown") target.setPointerCapture(event.pointerId);
-                chord.push(type + ":" + event.buttons);
+                chord.push(type + ":" + event.button + ":" + event.buttons);
             });
         }
         true
@@ -233,6 +233,42 @@ fn chorded_button_changes_dispatch_moves_and_retain_pointer_capture() {
     }
     assert_eq!(
         vm.eval("chord.join('|')").unwrap(),
-        "pointerdown:1|pointermove:3|pointermove:2|pointerup:0|lostpointercapture:0"
+        concat!(
+            "pointerdown:0:1|pointerrawupdate:2:3|pointermove:2:3|",
+            "pointerrawupdate:0:2|pointermove:0:2|pointerup:2:0|lostpointercapture:2:0"
+        )
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn unexposed_raw_updates_leave_ordinary_and_chorded_moves_intact() {
+    let mut vm = new_rendered_test_vm(
+        "http://pointer-buttons.test/",
+        r#"<div style="position:fixed;inset:0"></div>"#,
+    );
+    vm.eval(
+        r#"
+        globalThis.moves = [];
+        for (const type of ["pointerrawupdate", "pointermove"]) {
+            document.addEventListener(type, e => moves.push(type + ":" + e.buttons));
+        }
+        'ready'
+        "#,
+    )
+    .unwrap();
+    for (event, button, buttons) in [
+        ("mousemove", -1, 0),
+        ("mousedown", 0, 1),
+        ("mousedown", 1, 5),
+        ("mouseup", 1, 1),
+        ("mouseup", 0, 0),
+    ] {
+        vm.dispatch_mouse_event_at_point(80.0, 80.0, event, button, Some(buttons), 0.0, 0.0)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("moves.join('|')").unwrap(),
+        "pointermove:0|pointermove:5|pointermove:1"
     );
 }

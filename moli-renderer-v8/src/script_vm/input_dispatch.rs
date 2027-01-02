@@ -647,6 +647,20 @@ impl From<RendererPointerEventProperties> for MousePointerInput {
     }
 }
 
+fn raw_pointer_update_is_exposed(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+) -> bool {
+    let Some(context) =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, target)
+    else {
+        return false;
+    };
+    let window = context.global(scope);
+    crate::context_bootstrap::window_realm_secure_context_available(scope, window)
+}
+
 impl MousePointerInput {
     fn movement(&self) -> (f64, f64) {
         let Some(last) = self.samples.last() else {
@@ -1786,7 +1800,8 @@ impl ScriptVm {
             };
             let initial_document = InputDocument::for_target(runtime(), initial_target);
             let mut pointer_dispatch_handle = initial_target;
-            let is_move = event_name == "mousemove";
+            // Chorded button changes are pointer moves too.
+            let is_move = pointer_event_name == Some("pointermove");
             let mut pointer_event = None;
             if let Some(name) = pointer_event_name {
                 let trigger = if is_move {
@@ -1844,7 +1859,12 @@ impl ScriptVm {
                     let before_raw = runtime().pointer_origin(pointer_id);
                     let observed = input_document.contains(runtime(), pointer_dispatch_handle)
                         && runtime()
-                            .observes_raw_pointer_update(runtime_ptr, pointer_dispatch_handle);
+                            .observes_raw_pointer_update(runtime_ptr, pointer_dispatch_handle)
+                        && raw_pointer_update_is_exposed(
+                            scope,
+                            runtime_ptr,
+                            pointer_dispatch_handle,
+                        );
                     if observed {
                         let _ = dispatch_public_event(
                             scope,
