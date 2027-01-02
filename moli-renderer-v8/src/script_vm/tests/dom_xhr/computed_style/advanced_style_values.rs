@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn custom_function_substitutions_use_trimmed_argument_offsets() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-arguments.test/",
+        r#"<!doctype html><style>
+          @function --sum(--a <number>, --b <number>) returns <number> {
+            result: calc(var(--a) + var(--b));
+          }
+          @function --three() returns <number> { result: 3; }
+          #target { --n: 3; }
+        </style><div id="target"></div>"#,
+    );
+    let actual = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const values = [' var(--n)', '\n\tvar(--missing, var(--n))', ' /*雪*/ --three()', '{ var(--n) }']
+    .map(arg => {
+      target.style.zIndex = 'auto';
+      target.style.zIndex = '--sum(1,' + arg + ')';
+      return computed.zIndex;
+    });
+  target.style.setProperty('--n', '7');
+  values.push(computed.zIndex);
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("leading whitespace should not shift variable or nested function references");
+    assert_eq!(actual, "4|4|4|4|8");
+}
+
+#[test]
 fn computed_custom_function_arguments_preserve_css_tokens_and_scope() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-arguments.test/",
