@@ -1,6 +1,6 @@
 mod background;
 mod border;
-mod clip_path;
+pub(crate) mod clip_path;
 mod cull;
 mod effects;
 pub(crate) mod filters;

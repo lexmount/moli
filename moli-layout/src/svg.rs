@@ -9,6 +9,7 @@ pub use filter::{
     SvgFilterOperation,
 };
 pub use hit::SvgHitTarget;
+pub(crate) use hit::shape_contains;
 pub use text::{
     SvgTextLayout, SvgTextLengthSpan, SvgTextPath, SvgTextPathSpan, SvgTextPosition, SvgTextSpan,
 };

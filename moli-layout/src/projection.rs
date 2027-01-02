@@ -45,6 +45,7 @@ use crate::layout_tree::{
     CssSizing, CssSizingBox, LayoutScrollbarControls, PrincipalBoxIndex, PublishedSvgLayouts,
 };
 use crate::overflow::{LayoutResults, offset_rect};
+use crate::paint::clip_path::BoxClipPath;
 use crate::stacking::{PaintOrderEvent, build_paint_order};
 use crate::style::ResolvedLayoutTransform;
 use crate::{
@@ -1050,6 +1051,7 @@ where
             css_sizing,
             positioned_insets: layout_box.positioned_insets(),
             is_event_layer: world.has_event_layer(box_id),
+            clip_path: BoxClipPath::for_box(layout_box, &layout_box.style),
             svg_layout: None,
             resolved_grid_tracks,
         });
