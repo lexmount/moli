@@ -1,10 +1,12 @@
 //! A registration owns its position and world. Its callback may be replaced
 //! or compiled in place. Only the callback registry owns V8 references.
 use super::{DomHandle, EventTargetHandle, IsolatedWindowWorldId};
+use crate::event_listener_args::{EventType, ListenerName};
 use crate::{frame_owner_model::LocalWindowId, native_bridge::EventCallbackId};
-use indexmap::IndexMap;
+use indexmap::{Equivalent, IndexMap};
 use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 // A navigation can replace the initial Document while retaining its Window.
 // Dispatch checks the full task owner, but registrations follow LocalWindow.
@@ -73,7 +75,7 @@ impl Registration {
 #[derive(Debug, Default)]
 pub(crate) struct TargetListeners {
     // Removing the last listener drops the type, so re-adding it appends it.
-    types: IndexMap<String, SmallVec<[Registration; 1]>>,
+    types: IndexMap<EventType, SmallVec<[Registration; 1]>>,
     // Even an empty list is authoritative after e.g. onclick = null. The HTML
     // attribute can still exist and must not be imported a second time.
     has_inline_source: bool,
@@ -105,7 +107,11 @@ impl HostEventTargetRegistry {
         self.targets.contains_key(&target.into())
     }
 
-    pub(crate) fn entries(&self, target: EventTargetHandle, event_type: &str) -> &[Registration] {
+    pub(crate) fn entries(
+        &self,
+        target: EventTargetHandle,
+        event_type: &(impl Hash + Equivalent<EventType> + ?Sized),
+    ) -> &[Registration] {
         self.targets
             .get(&target.into())
             .and_then(|listeners| listeners.types.get(event_type))
@@ -115,7 +121,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn registration(
         &self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl Hash + Equivalent<EventType> + ?Sized),
         id: u64,
     ) -> Option<Registration> {
         let entries = self.entries(target, event_type);
@@ -125,7 +131,11 @@ impl HostEventTargetRegistry {
             .map(|index| entries[index])
     }
 
-    pub(crate) fn has_listener(&self, target: EventTargetHandle, event_type: &str) -> bool {
+    pub(crate) fn has_listener(
+        &self,
+        target: EventTargetHandle,
+        event_type: &(impl Hash + Equivalent<EventType> + ?Sized),
+    ) -> bool {
         !self.entries(target, event_type).is_empty()
     }
 
@@ -179,14 +189,14 @@ impl HostEventTargetRegistry {
     fn append(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: EventType,
         new_entry: impl FnOnce(u64) -> Registration,
     ) -> u64 {
         let id = self.allocate_id();
         let listeners = self.targets.entry(target.into()).or_default();
         listeners
             .types
-            .entry(event_type.to_owned())
+            .entry(event_type)
             .or_default()
             .push(new_entry(id));
         id
@@ -195,7 +205,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn listener_callback_ids(
         &self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &ListenerName<'_>,
         capture: bool,
     ) -> impl Iterator<Item = EventCallbackId> {
         self.entries(target, event_type)
@@ -209,14 +219,14 @@ impl HostEventTargetRegistry {
     pub(crate) fn insert_listener(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &ListenerName<'_>,
         callback_id: EventCallbackId,
         world: Option<IsolatedWindowWorldId>,
         capture: bool,
         once: bool,
         passive: bool,
     ) -> u64 {
-        self.append(target, event_type, |id| Registration {
+        self.append(target, event_type.to_event_type(), |id| Registration {
             id,
             world,
             kind: ListenerKind::Listener(callback_id),
@@ -229,7 +239,7 @@ impl HostEventTargetRegistry {
     fn remove(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl Hash + Equivalent<EventType> + ?Sized),
         matches: impl FnMut(&Registration) -> bool,
     ) -> Option<Registration> {
         let key = target.into();
@@ -249,7 +259,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn remove_listener_by_id(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl Hash + Equivalent<EventType> + ?Sized),
         id: EventCallbackId,
         capture: bool,
     ) -> bool {
@@ -262,7 +272,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn remove_listener_where(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl Hash + Equivalent<EventType> + ?Sized),
         capture: bool,
         mut matches: impl FnMut(EventCallbackId) -> bool,
     ) -> Option<EventCallbackId> {
@@ -276,7 +286,7 @@ impl HostEventTargetRegistry {
     pub(super) fn remove_registration(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &ListenerName<'_>,
         id: u64,
     ) {
         self.remove(target, event_type, |entry| entry.id == id);
@@ -319,13 +329,15 @@ impl HostEventTargetRegistry {
             entry.kind = ListenerKind::Handler(value);
             return previous;
         }
-        self.append(target, event_type, |id| Registration {
-            id,
-            world,
-            kind: ListenerKind::Handler(value),
-            capture: false,
-            once: false,
-            passive: false,
+        self.append(target, EventType::Scalar(event_type.to_owned()), |id| {
+            Registration {
+                id,
+                world,
+                kind: ListenerKind::Handler(value),
+                capture: false,
+                once: false,
+                passive: false,
+            }
         });
         None
     }
@@ -344,12 +356,15 @@ impl HostEventTargetRegistry {
                     )
                 })
             })
-            .map(|(name, _)| name.clone())
+            .map(|(name, _)| name.as_str_lossy().to_owned())
             .collect()
     }
 
     #[cfg(feature = "devtools")]
-    pub(crate) fn inspector_listener_ids(&self, target: EventTargetHandle) -> Vec<(String, u64)> {
+    pub(crate) fn inspector_listener_ids(
+        &self,
+        target: EventTargetHandle,
+    ) -> Vec<(EventType, u64)> {
         let mut ids = Vec::new();
         if let Some(listeners) = self.targets.get(&target.into()) {
             for (event_type, entries) in &listeners.types {

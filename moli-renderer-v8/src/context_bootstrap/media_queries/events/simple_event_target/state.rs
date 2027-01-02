@@ -68,7 +68,7 @@ impl<'s> ResolvedSimpleEventTarget<'s> {
         scope: &mut v8::PinScope<'s, '_>,
         identity: ResolvedEventTarget<'s>,
     ) -> Option<Self> {
-        let registry = SimpleEventListenerRegistry::from_owner(scope, identity.listener_owner)?;
+        let registry = SimpleEventListenerRegistry::from_owner(scope, identity.listener_owner())?;
         Some(Self { identity, registry })
     }
 

@@ -46,10 +46,11 @@ pub(super) fn dispatch_event<'s>(
         };
         event
     } else {
-        let event = crate::context_bootstrap::events::new_event_state(scope);
-        crate::context_bootstrap::events::initialize_event_object(
-            scope, event, event_type, false, false,
-        );
+        let Some(event) =
+            crate::context_bootstrap::events::construct_original_event(scope, event_type)
+        else {
+            return;
+        };
         event
     };
     crate::context_bootstrap::events::mark_event_trusted(scope, event);

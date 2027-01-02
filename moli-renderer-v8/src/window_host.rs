@@ -36,7 +36,7 @@ use super::{
     webidl,
 };
 use crate::event_listener_args::{
-    AddEventListenerArgs, RemoveEventListenerArgs, parse_listener_args,
+    AddEventListenerArgs, ListenerName, RemoveEventListenerArgs, parse_listener_args,
 };
 use crate::native_bridge::OwnerDispatchScope;
 use crate::native_bridge::animation::css::queue_animation_start_for_listener_target;
@@ -193,14 +193,14 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
         return;
     };
     let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
-    let event_type = call.event_type.to_rust_cow_lossy(scope, &mut buffer);
-    let event_type = event_type.as_ref();
+    let name = ListenerName::from_local(scope, call.event_type, &mut buffer);
+    let event_type = name.as_str_lossy();
     let passive = options
         .passive
         .unwrap_or_else(|| default_passive_value(host, target, event_type));
-    let Some(callback_id) = host.register_target_event_listener(
-        scope, target, event_type, listener, capture, once, passive,
-    ) else {
+    let Some(callback_id) =
+        host.register_target_event_listener(scope, target, &name, listener, capture, once, passive)
+    else {
         return;
     };
     if let Some(signal) = signal {
@@ -209,7 +209,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
             signal,
             owner,
             target,
-            event_type,
+            &name,
             callback_id,
             capture,
         );
@@ -305,9 +305,8 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
         return;
     };
     let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
-    let event_type = call.event_type.to_rust_cow_lossy(scope, &mut buffer);
-    let event_type = event_type.as_ref();
-    host.remove_registered_event_listener(scope, target, event_type, callback, capture);
+    let name = ListenerName::from_local(scope, call.event_type, &mut buffer);
+    host.remove_registered_event_listener(scope, target, &name, callback, capture);
 }
 
 pub(super) fn event_target_dispatch_event_callback<'s>(
@@ -329,7 +328,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         target.dispatch_event(scope, &args, &mut rv);
         return;
     }
-    let Some(receiver) = PageEventReceiver::check(scope, identity.listener_owner, args.this())
+    let Some(receiver) = PageEventReceiver::check(scope, identity.listener_owner(), args.this())
     else {
         return;
     };
@@ -338,9 +337,9 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         return;
     };
     let host = unsafe { &mut *host_ptr };
-    let child_window_target = event_child_window_handle(scope, identity.listener_owner, kind);
+    let child_window_target = event_child_window_handle(scope, identity.listener_owner(), kind);
     let target = if child_window_target.is_none() {
-        event_target_handle_from_receiver(scope, identity.listener_owner, host_ptr, host, kind)
+        event_target_handle_from_receiver(scope, identity.listener_owner(), host_ptr, host, kind)
     } else {
         None
     };
@@ -365,7 +364,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     };
 
     // The callback handle scope already keeps the wrapper and backing live.
-    let state = EventState::new(scope, event);
+    let state = EventState::from_local(scope, event);
     match state.initialized(scope) {
         Some(true) => {}
         Some(false) => {
@@ -395,11 +394,14 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         return;
     }
 
-    let event_type = state.event_type(scope);
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let event_type = state
+        .event_type(scope)
+        .map(|value| ListenerName::from_local(scope, value, &mut buffer));
     if let Some(handle) = child_window_target {
         state.set_trusted(scope, false);
-        let event_type = event_type.as_deref().unwrap_or_default();
-        host.dispatch_child_window_event(scope, handle, event_type, event);
+        let name = event_type.unwrap_or_else(|| "".into());
+        host.dispatch_named_child_window_event(scope, handle, &name, event);
         rv.set_bool(!state.boolean(scope, "defaultPrevented"));
         return;
     }
@@ -417,7 +419,9 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     }
     // Public redispatch never inherits the original native event's trust.
     state.set_trusted(scope, false);
-    let click_activation_target = if event_type.as_deref() == Some("click")
+    let click_activation_target = if event_type
+        .as_ref()
+        .is_some_and(|name| name.as_str_lossy() == "click")
         && event_is_mouse_event(scope, event)
         && let EventTargetHandle::Node(handle) = target
     {
@@ -433,7 +437,7 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     let legacy_click_activation = click_activation_target
         .and_then(|handle| prepare_legacy_activation_for_dispatched_click(scope, host_ptr, handle));
     let mut dispatch = |scope: &mut v8::PinScope<'s, '_>| {
-        host.dispatch_public_event_with_state(scope, host_ptr, target, state, event_type.as_deref())
+        host.dispatch_public_event_with_state(scope, host_ptr, target, state, event_type.as_ref())
     };
     // Window event paths project their target through the current global.
     // Enter the receiver realm only for dispatch, after argument validation.

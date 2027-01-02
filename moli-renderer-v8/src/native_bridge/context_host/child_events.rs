@@ -102,6 +102,16 @@ impl PageScriptHost {
         event_type: &str,
         event: v8::Local<'s, v8::Object>,
     ) {
+        self.dispatch_named_child_window_event(scope, handle, &event_type.into(), event)
+    }
+
+    pub(crate) fn dispatch_named_child_window_event<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        handle: DomHandle,
+        event_type: &crate::event_listener_args::ListenerName<'_>,
+        event: v8::Local<'s, v8::Object>,
+    ) {
         let Some(dispatch_target) = self.current_child_window_event_target(handle) else {
             return;
         };
@@ -115,7 +125,7 @@ impl PageScriptHost {
         let Some(window) = self.child_browsing_context_window_wrapper(scope, handle) else {
             return;
         };
-        let target = if event_type == "unload" {
+        let target = if event_type.as_str_lossy() == "unload" {
             self.child_browsing_context_document_wrapper(scope, handle)
                 .unwrap_or(window)
         } else {

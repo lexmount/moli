@@ -64,7 +64,5 @@ impl SecurityPolicyViolationEventInit {
     ) {
         self.initialize_snapshot(scope, event)
             .expect("SecurityPolicyViolationEvent state should initialize");
-        crate::interfaces::initialize(scope, event, "SecurityPolicyViolationEvent")
-            .expect("SecurityPolicyViolationEvent brand");
     }
 }

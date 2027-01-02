@@ -8,7 +8,7 @@ pub(crate) fn prepare_script_event<'s>(
 ) -> Option<(EventState<'s>, v8::Local<'s, v8::String>)> {
     let event = v8::Local::<v8::Object>::try_from(value).ok();
     let Some((state, initialized)) = event.and_then(|event| {
-        let state = EventState::new(scope, event);
+        let state = EventState::from_local(scope, event);
         state.initialized(scope).map(|flag| (state, flag))
     }) else {
         throw_type_error(scope, "EventTarget.dispatchEvent requires an Event.");

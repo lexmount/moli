@@ -151,6 +151,45 @@ fn once_listener_is_removed_before_reentrant_handle_event_lookup() {
 }
 
 #[test]
+fn script_dispatch_projects_empty_and_listening_targets_in_the_event_realm() {
+    let mut vm = new_storage_html_test_vm("https://script-event-projection.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+            const dispatch = child.EventTarget.prototype.dispatchEvent;
+            const add = EventTarget.prototype.addEventListener;
+            const {get: targetOf} = Object.getOwnPropertyDescriptor(Event.prototype, 'target');
+            const local = new EventTarget(), foreign = new child.EventTarget();
+            const empty = new Event('test', {cancelable: true});
+            for (const receiver of [local, foreign]) {
+                Object.setPrototypeOf(receiver, null);
+                if (!dispatch.call(receiver, empty) || targetOf.call(empty) !== receiver ||
+                    empty.currentTarget !== null || empty.eventPhase !== 0 ||
+                    empty.composedPath().length !== 0) return 'empty';
+                let calls = 0;
+                add.call(receiver, 'test', function (event) {
+                    if (this === receiver && event.currentTarget === receiver &&
+                        targetOf.call(event) === receiver && event.composedPath()[0] === receiver)
+                        ++calls;
+                });
+                for (const event of [new child.Event('test'), new Event('test')]) {
+                    Object.defineProperty(event, 'target', {get() { throw Error('shadow'); }});
+                    if (!dispatch.call(receiver, event) || targetOf.call(event) !== receiver ||
+                        event.currentTarget !== null || event.eventPhase !== 0) return 'after';
+                }
+                if (calls !== 2) return 'listener ' + calls;
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn nested_dispatch_resolves_handle_event_and_skips_replaced_listener_entries() {
     let mut vm = new_storage_html_test_vm("https://nested-listener-mutation.test/");
     let result = vm.eval(r##"
@@ -308,6 +347,49 @@ fn event_listener_types_preserve_utf16_identity_on_native_event_targets() {
         vm.eval(include_str!("native_listener_types.js")).unwrap(),
         "true"
     );
+}
+
+#[test]
+fn exact_listener_names_survive_reentrant_capture_and_adoption() {
+    let mut vm = new_storage_html_test_vm("https://listener-name-adoption.test/");
+    vm.eval("document.body.innerHTML = '<iframe id=child></iframe>';")
+        .unwrap();
+    let result = vm.eval(r##"
+        (() => {
+            const {addEventListener: add, removeEventListener: remove} = EventTarget.prototype;
+            const child = document.querySelector('#child').contentWindow;
+            const container = document.body.appendChild(document.createElement('div'));
+            const target = container.appendChild(document.createElement('span'));
+            const high = 'event\ud800\0type', other = 'event\ufffd\0type';
+            const events = [];
+            const record = event => events.push(event.eventPhase + (event.type === high ? 'h' : 'r'));
+            const controller = new AbortController();
+            const key = {toString() { events.push('key'); return high; }};
+            add.call(container, key, record, {
+                get capture() {
+                    events.push('capture');
+                    add.call(container, other, record, true);
+                    return true;
+                },
+                signal: controller.signal,
+            });
+            add.call(container, high, record, {once: true});
+            add.call(container, other, record);
+            const emit = type => target.dispatchEvent(new child.Event(type, {bubbles: true}));
+            emit(high);
+            remove.call(container, key, record);
+            emit(other);
+            child.document.adoptNode(container);
+            emit(high);
+            controller.abort();
+            emit(high);
+            emit(other);
+            remove.call(container, other, record, true);
+            emit(other);
+            return events.join();
+        })()
+    "##).unwrap();
+    assert_eq!(result, "key,capture,1h,3h,key,1r,3r,1h,1r,3r,3r");
 }
 
 #[test]

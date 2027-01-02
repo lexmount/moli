@@ -31,8 +31,11 @@ pub fn new_uninitialized_before_unload_event<'s>(
         BEFORE_UNLOAD_EVENT_RETURN_VALUE_SLOT,
         v8str(scope, "").into(),
     );
-    web_api_interfaces::initialize(scope, event, "BeforeUnloadEvent").ok()?;
-    crate::events::new_event_wrapper(scope, event)
+    crate::events::new_event_wrapper(
+        scope,
+        event,
+        web_api_interfaces::BeforeUnloadEvent::DESCRIPTOR,
+    )
 }
 
 pub(super) fn before_unload_event_return_value_getter<'s>(

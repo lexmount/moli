@@ -6,6 +6,19 @@ globalThis.__probeEventListenerTypes = function eventListenerTypeRows(targets, E
     ['\udc00\ud800', '\ufffd\ufffd'], ['load', 'LOAD'], ['é', 'e\u0301'],
     ['type\0', 'type'], ['\ud83d\ude80', '\ufffd\ufffd']];
   for (const [name, target] of targets) {
+    // Option getters run even on an empty target. They may add the very
+    // listener that the outer removal has to find.
+    const log = [];
+    const record = () => log.push('called');
+    target.removeEventListener({toString() { log.push('type'); return '\ud800'; }}, record, {
+      get capture() {
+        log.push('capture');
+        target.addEventListener('\ud800', record, true);
+        return true;
+      }
+    });
+    target.dispatchEvent(new EventCtor('\ud800'));
+    check(name + ' remove after option reentry', log.join(',') === 'type,capture');
     for (const [raw, other] of pairs) {
       const prefix = name + ' ' + JSON.stringify([raw, other]);
       const calls = [];
@@ -62,6 +75,9 @@ globalThis.__probeEventListenerTypes = function eventListenerTypeRows(targets, E
   const child = document.querySelector('#child').contentWindow;
   const channel = new MessageChannel();
   const targets = [
+    ['Window', window], ['child Window', child], ['Document', document],
+    ['div', document.createElement('div')], ['form', document.createElement('form')],
+    ['select', document.createElement('select')], ['fragment', document.createDocumentFragment()],
     ['EventTarget', new EventTarget()],
     ['MessagePort', channel.port1], ['AbortSignal', new AbortController().signal],
     ['FileReader', new FileReader()], ['XMLHttpRequest', new XMLHttpRequest()],

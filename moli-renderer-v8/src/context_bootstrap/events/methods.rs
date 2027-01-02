@@ -5,7 +5,13 @@ pub(crate) fn set_event_default_prevented(scope: &mut v8::PinScope<'_, '_>, stat
     let event = state.backing();
     let key = v8str(scope, "defaultPrevented");
     let value = v8::Boolean::new(scope, true).into();
-    let _ = event.define_own_property(scope, key.into(), value, Default::default());
+    if state.has_private_backing() {
+        // The initialized header already owns this writable data property.
+        let _ = event.set(scope, key.into(), value);
+    } else {
+        // An exposed event object could have an inherited author setter.
+        let _ = event.define_own_property(scope, key.into(), value, Default::default());
+    }
 }
 
 pub(in crate::context_bootstrap) fn event_prevent_default_callback<'s>(
@@ -13,7 +19,7 @@ pub(in crate::context_bootstrap) fn event_prevent_default_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let state = EventState::new(scope, args.this());
+    let state = EventState::from_local(scope, args.this());
     if state.boolean(scope, "cancelable") && !state.flags(scope).passive() {
         set_event_default_prevented(scope, state);
     }
@@ -83,7 +89,7 @@ pub(in crate::context_bootstrap) fn event_stop_propagation_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    EventState::new(scope, args.this()).stop_propagation(scope);
+    EventState::from_local(scope, args.this()).stop_propagation(scope);
 }
 
 pub(in crate::context_bootstrap) fn event_stop_immediate_propagation_callback<'s>(
@@ -91,7 +97,7 @@ pub(in crate::context_bootstrap) fn event_stop_immediate_propagation_callback<'s
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    EventState::new(scope, args.this()).stop_immediate_propagation(scope);
+    EventState::from_local(scope, args.this()).stop_immediate_propagation(scope);
 }
 
 pub(in crate::context_bootstrap) fn event_composed_path_callback<'s>(

@@ -64,8 +64,10 @@ pub(in crate::context_bootstrap) fn build_event_subclass_template<'s>(
         return template;
     }
     let data: v8::Local<'s, v8::Value> = v8::Integer::new(scope, kind as i32).into();
-    v8::FunctionTemplate::builder(event_subclass_constructor_callback)
-        .data(data)
-        .length(kind.required_arguments())
-        .build(scope)
+    v8::FunctionTemplate::builder(moli_webapi::events::returning_event_constructor(
+        event_subclass_constructor_callback,
+    ))
+    .data(data)
+    .length(kind.required_arguments())
+    .build(scope)
 }

@@ -2,7 +2,6 @@
 //! Only fixed private symbols are retained on the isolate. Event values
 //! and their wrappers stay on the JavaScript heap.
 
-use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{
     CachedPrivateSlot, get_private_value, set_private_value, throw_type_error, v8_string, v8str,
 };
@@ -110,17 +109,35 @@ pub struct EventState<'s> {
 impl<'s> EventState<'s> {
     pub fn new(scope: &mut v8::PinScope<'s, '_>, event: v8::Local<'_, v8::Object>) -> Self {
         let event = v8::Local::new(scope, event);
-        let backing = EventBacking::get_object(scope, event).unwrap_or(event);
+        Self::from_local(scope, event)
+    }
+
+    // A checked conversion to Object also rejects a missing private value.
+    // Avoid an extra IsUndefined call for each projected event attribute.
+    #[inline]
+    fn linked_backing(
+        scope: &mut v8::PinScope<'s, '_>,
+        event: v8::Local<'s, v8::Object>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let key = EventBacking::key(scope)?;
+        v8::Local::<v8::Object>::try_from(event.get_private(scope, key)?).ok()
+    }
+
+    /// Reuse a handle that already lives in the callback's handle scope.
+    #[inline]
+    pub fn from_local(scope: &mut v8::PinScope<'s, '_>, event: v8::Local<'s, v8::Object>) -> Self {
+        let backing = Self::linked_backing(scope, event).unwrap_or(event);
         Self { event, backing }
     }
 
     /// A wrapper's private link has already passed attach_event_backing.
     /// Plain events carry their state directly and still need the marker check.
+    #[inline]
     pub fn for_accessor(
         scope: &mut v8::PinScope<'s, '_>,
         event: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
-        let backing = EventBacking::get_object(scope, event)
+        let backing = Self::linked_backing(scope, event)
             .or_else(|| Initialized::get(scope, event).map(|_| event))?;
         Some(Self { event, backing })
     }
@@ -146,12 +163,13 @@ impl<'s> EventState<'s> {
         self.backing.get(scope, v8str(scope, key).into())
     }
 
-    pub fn event_type(self, scope: &mut v8::PinScope<'s, '_>) -> Option<String> {
+    /// Preserve the original DOMString for listener identity through dispatch.
+    pub fn event_type(self, scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::String>> {
         let value = self.get(scope, "type")?;
         if value.is_null_or_undefined() {
             return None;
         }
-        Some(value.to_string(scope)?.to_rust_string_lossy(scope))
+        value.to_string(scope)
     }
 
     pub fn boolean(self, scope: &mut v8::PinScope<'s, '_>, key: &'static str) -> bool {
@@ -265,7 +283,7 @@ struct InitializedEventHeaderDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
-#[webapi(prototype = "Object", interface = web_api_interfaces::Event, data_properties, enumerable)]
+#[webapi(plain, data_properties, enumerable)]
 struct InitializedEventStateDeclaration {
     bubbles: bool,
     cancelable: bool,
@@ -612,8 +630,9 @@ fn event_has_own_property(
 }
 
 pub fn new_event_state<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
-    let null = v8::null(scope);
-    moli_webapi_declare::web_api_object_with_prototype(scope, null.into())
+    // The backing is shared across worlds. Only a wrapper is an Event
+    // receiver, so this private record has no native fields or prototype.
+    moli_v8_util::new_null_prototype_object(scope)
 }
 
 /// Engine reads bypass public wrappers, including own shadows and getters.

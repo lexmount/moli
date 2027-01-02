@@ -33,12 +33,27 @@ const HANDLERS: [(&str, &str); 5] = [
 
 #[derive(Clone, Copy)]
 pub(crate) struct ResolvedEventTarget<'s> {
-    pub(crate) listener_owner: v8::Local<'s, v8::Object>,
+    shared_owner: Option<v8::Local<'s, v8::Object>>,
     // EventHandler values belong to the native receiver's wrapper, even when
     // its listener registry is shared with wrappers from other worlds.
     pub(super) handler_owner: v8::Local<'s, v8::Object>,
-    // A logical target: realm projection and DOM retargeting remain separate.
-    pub(super) dispatch_target: v8::Local<'s, v8::Object>,
+    fixed_target: Option<v8::Local<'s, v8::Object>>,
+}
+
+impl<'s> ResolvedEventTarget<'s> {
+    pub(crate) fn listener_owner(self) -> v8::Local<'s, v8::Object> {
+        self.shared_owner.unwrap_or(self.handler_owner)
+    }
+
+    pub(super) fn dispatch_target(self) -> v8::Local<'s, v8::Object> {
+        self.fixed_target.unwrap_or(self.handler_owner)
+    }
+
+    // A canonical owner can point to itself and still have wrappers in
+    // other worlds. Preserve the distinction between that and an absent slot.
+    pub(super) fn has_override(self) -> bool {
+        self.shared_owner.is_some() || self.fixed_target.is_some()
+    }
 }
 
 // The only writers are bind_shared_target and bind_dispatch_target below.
@@ -61,9 +76,9 @@ pub(crate) fn resolve_event_target<'s>(
         return None;
     }
     Some(ResolvedEventTarget {
-        listener_owner: target_override::<ListenerOwner>(scope, receiver).unwrap_or(receiver),
+        shared_owner: target_override::<ListenerOwner>(scope, receiver),
         handler_owner: receiver,
-        dispatch_target: target_override::<DispatchTarget>(scope, receiver).unwrap_or(receiver),
+        fixed_target: target_override::<DispatchTarget>(scope, receiver),
     })
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::event_listener_args::ListenerName;
 use crate::host::{DispatchStart, HostTimerOwner, PublicEventDispatchResult};
 use crate::script_provenance::CompiledStringProvenance;
 use moli_webapi::events::state::EventState;
@@ -352,13 +353,16 @@ impl DocumentRuntime {
         event: v8::Local<'s, v8::Object>,
     ) -> std::result::Result<PublicEventDispatchResult, String> {
         let state = EventState::new(scope, event);
-        let event_type = state.event_type(scope);
+        let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+        let event_type = state
+            .event_type(scope)
+            .map(|value| ListenerName::from_local(scope, value, &mut buffer));
         self.dispatch_public_event_with_state(
             scope,
             host_ptr,
             dispatch_target,
             state,
-            event_type.as_deref(),
+            event_type.as_ref(),
         )
     }
 
@@ -368,8 +372,9 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         dispatch_target: EventTargetHandle,
         state: EventState<'s>,
-        event_type: Option<&str>,
+        name: Option<&ListenerName<'_>>,
     ) -> std::result::Result<PublicEventDispatchResult, String> {
+        let event_type = name.map(ListenerName::as_str_lossy);
         let mut path = DispatchTargets::new();
         let mut light_tree = None;
         let mut check_window = true;
@@ -387,9 +392,8 @@ impl DocumentRuntime {
             );
         } else if let EventTargetHandle::Node(handle) = dispatch_target
             && state.has_private_backing()
-            && let Some(event_type) = event_type
-            && let Some((light, document)) =
-                self.collect_light_tree_path(handle, event_type, &mut path)
+            && let Some(name) = name
+            && let Some((light, document)) = self.collect_light_tree_path(handle, name, &mut path)
         {
             light_tree = Some(light);
             check_window = document;
@@ -415,7 +419,7 @@ impl DocumentRuntime {
             targets: &path,
             light_tree,
         }
-        .dispatch(scope, host_ptr, state, event_type)
+        .dispatch(scope, host_ptr, state, name)
     }
 
     /// Snapshot an ordinary parent chain once. On crossing a shadow
@@ -424,14 +428,14 @@ impl DocumentRuntime {
     fn collect_light_tree_path(
         &self,
         handle: DomHandle,
-        event_type: &str,
+        event_type: &ListenerName<'_>,
         path: &mut DispatchTargets,
     ) -> Option<(DispatchStart, bool)> {
         let mut node = self.dom_host.node(handle)?;
         let has_shadows = self.dom_host.has_shadow_roots();
         // A listenerless nested form can still stop a bubbling submit or reset.
-        let mut start =
-            matches!(event_type, "submit" | "reset").then_some(DispatchStart::ForwardFrom(0));
+        let mut start = matches!(event_type.as_str_lossy(), "submit" | "reset")
+            .then_some(DispatchStart::ForwardFrom(0));
         loop {
             let entry = EventTargetHandle::Node(node.id());
             let index = path.len();

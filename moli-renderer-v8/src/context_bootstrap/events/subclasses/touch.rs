@@ -24,10 +24,9 @@ pub(crate) fn construct_native_touch_event<'s>(
         &target_touches,
         &changed_touches,
     );
-    web_api_interfaces::initialize(scope, state, web_api_interfaces::TouchEvent::NAME).ok()?;
     let kind = v8::Integer::new(scope, super::EventSubclassKind::TouchEvent as i32);
     crate::util::set_private_value(scope, state, EVENT_SUBCLASS_KIND_SLOT, kind.into());
-    let event = new_event_wrapper(scope, state)?;
+    let event = new_event_wrapper(scope, state, web_api_interfaces::TouchEvent::DESCRIPTOR)?;
     mark_event_trusted(scope, event);
     Some(event)
 }
