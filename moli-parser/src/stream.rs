@@ -427,6 +427,64 @@ pub(super) fn prepare_xml_script_handoff(
     preparation.into_handoff(node_id, 0, 0, blockers)
 }
 
+impl ParserScriptPreparationRequest {
+    pub(super) fn for_script(
+        target: &ParserStreamHtmlTreeSinkTarget<'_>,
+        node_id: NativeNodeId,
+        position: Option<usize>,
+    ) -> Self {
+        let (start_line, start_column) = target.script_start_position(node_id).unwrap_or((0, 0));
+        Self {
+            node_id,
+            start_line,
+            start_column,
+            position,
+            needs_microtask_checkpoint: target.read_is_html_element_named(node_id, "script"),
+            blocking_signatures_before: target.captured_blocking_stylesheet_signatures(),
+        }
+    }
+
+    pub(super) fn prepare(
+        self,
+        target: &ParserStreamHtmlTreeSinkTarget<'_>,
+    ) -> ParserScriptHandoff {
+        let mut preparation = prepare_parser_script(target, self.node_id, self.position);
+        // The open parent can be adopted before this script is even created.
+        // Check the parser's intended document at preparation time. The parent
+        // could move back before a pending script gets a chance to execute.
+        if target.script_changed_document(self.node_id) {
+            let ignored = match &preparation {
+                ParserScriptPreparation::BlockingClassic(script)
+                | ParserScriptPreparation::AsyncPostParse(script)
+                | ParserScriptPreparation::NonAsyncPostParse(script) => {
+                    Some((script.position, script.mode))
+                }
+                ParserScriptPreparation::ImportMap(map) => Some((map.position, ScriptMode::Normal)),
+                ParserScriptPreparation::PreparationFailure(failure)
+                    if failure.element_state_transition()
+                        == ParserScriptElementStateTransition::MarkAlreadyStarted =>
+                {
+                    Some((failure.position(), failure.mode()))
+                }
+                _ => None,
+            };
+            if let Some((position, mode)) = ignored {
+                preparation = ignored_parser_script(
+                    position,
+                    mode,
+                    ParserScriptElementStateTransition::MarkAlreadyStarted,
+                );
+            }
+        }
+        preparation.into_handoff(
+            self.node_id,
+            self.start_line,
+            self.start_column,
+            self.blocking_signatures_before,
+        )
+    }
+}
+
 impl HtmlTreeSinkStream {
     pub(super) fn initialize_text_document(&self) {
         self.parser.initialize_text_document();
@@ -447,40 +505,7 @@ impl HtmlTreeSinkStream {
     }
 
     pub fn prepare_script(&self, request: ParserScriptPreparationRequest) -> ParserScriptHandoff {
-        let target = self.parser.sink().borrow_target();
-        let mut preparation =
-            prepare_parser_script(&*target, request.node_id, Some(request.position));
-        // The open parent can be adopted before this script is even created.
-        // Check the parser's intended document at preparation time. The parent
-        // could move back before a pending script gets a chance to execute.
-        if target.script_changed_document(request.node_id) {
-            let mode = match &preparation {
-                ParserScriptPreparation::BlockingClassic(script)
-                | ParserScriptPreparation::AsyncPostParse(script)
-                | ParserScriptPreparation::NonAsyncPostParse(script) => Some(script.mode),
-                ParserScriptPreparation::ImportMap(_) => Some(ScriptMode::Normal),
-                ParserScriptPreparation::PreparationFailure(failure)
-                    if failure.element_state_transition()
-                        == ParserScriptElementStateTransition::MarkAlreadyStarted =>
-                {
-                    Some(failure.mode())
-                }
-                _ => None,
-            };
-            if let Some(mode) = mode {
-                preparation = ignored_parser_script(
-                    request.position,
-                    mode,
-                    ParserScriptElementStateTransition::MarkAlreadyStarted,
-                );
-            }
-        }
-        preparation.into_handoff(
-            request.node_id,
-            request.start_line,
-            request.start_column,
-            request.blocking_signatures_before,
-        )
+        request.prepare(&self.parser.sink().borrow_target())
     }
 
     pub(super) fn from_target_with_scripting(
@@ -657,8 +682,6 @@ impl HtmlTreeSinkStream {
         let discovered_preload_link_candidate_node_ids =
             self.drain_discovered_preload_link_candidates();
         let discovered_stylesheet_inputs = self.drain_discovered_stylesheet_inputs();
-        let captured_blocking_stylesheet_signatures =
-            self.captured_blocking_stylesheet_signatures();
         let discovered_async_prefetch_script_positions =
             discovered_async_prefetch_candidate_node_ids
                 .iter()
@@ -689,19 +712,12 @@ impl HtmlTreeSinkStream {
                 }
                 RawParserStep::Script(node_id) => {
                     let target = self.parser.sink().borrow_target();
-                    let (start_line, start_column) =
-                        target.script_start_position(node_id).unwrap_or((0, 0));
-                    ParserPumpStep::Yield(ParserYield::ScriptPreparation(Box::new(
-                        ParserScriptPreparationRequest {
-                            node_id,
-                            start_line,
-                            start_column,
-                            position: handoff_parser_position.expect("script has parser position"),
-                            needs_microtask_checkpoint: target
-                                .read_is_html_element_named(node_id, "script"),
-                            blocking_signatures_before: captured_blocking_stylesheet_signatures,
-                        },
-                    )))
+                    let request = ParserScriptPreparationRequest::for_script(
+                        &target,
+                        node_id,
+                        handoff_parser_position,
+                    );
+                    ParserPumpStep::Yield(ParserYield::ScriptPreparation(Box::new(request)))
                 }
                 RawParserStep::BlockingStylesheet(node_id) => {
                     assert_eq!(claimed_stylesheet_pause, Some(node_id));
@@ -725,6 +741,8 @@ impl HtmlTreeSinkStream {
             };
         }
 
+        let captured_blocking_stylesheet_signatures =
+            self.captured_blocking_stylesheet_signatures();
         let (
             result,
             discovered_async_prefetch_scripts,

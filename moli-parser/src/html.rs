@@ -185,7 +185,9 @@ pub struct ParserScriptPreparationRequest {
     pub(super) node_id: NativeNodeId,
     pub(super) start_line: u64,
     pub(super) start_column: u64,
-    pub(super) position: usize,
+    // HTML assigns positions while tokenizing. XML uses the live document
+    // order when the owner resumes preparation.
+    pub(super) position: Option<usize>,
     pub(super) needs_microtask_checkpoint: bool,
     pub(super) blocking_signatures_before: HashSet<DocumentBlockingStylesheetSignature>,
 }

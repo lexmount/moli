@@ -28,8 +28,8 @@ use xml5ever::{
 use crate::{
     ParserBlockingStylesheetPause, ParserDomMutationConsumer, ParserDomReadConsumer,
     ParserElementCreationConsumer, ParserFinishDiscoverySignals, ParserMutationEffectConsumer,
-    ParserPlanningReadView, ParserPumpOutcome, ParserPumpStep, ParserScriptHandoff, ParserYield,
-    PreparedScript,
+    ParserPlanningReadView, ParserPumpOutcome, ParserPumpStep, ParserScriptHandoff,
+    ParserScriptPreparationRequest, ParserYield, PreparedScript,
     html::ParseHandle,
     live_target::{
         ParserMutationEffectDelivery, ParserRuntimeDomSinks, ParserStreamHtmlTreeSinkTarget,
@@ -224,12 +224,42 @@ impl XmlDocumentStream {
             + ParserMutationEffectConsumer
             + ParserElementCreationConsumer,
     {
+        self.with_runtime_dom_consumer(consumer, |stream| stream.pump_next_parser_step(max_bytes))
+    }
+
+    pub fn prepare_script_with_runtime_dom_consumer<T>(
+        &mut self,
+        request: ParserScriptPreparationRequest,
+        consumer: &mut T,
+    ) -> ParserScriptHandoff
+    where
+        T: ParserDomReadConsumer
+            + ParserDomMutationConsumer
+            + ParserMutationEffectConsumer
+            + ParserElementCreationConsumer,
+    {
+        self.with_runtime_dom_consumer(consumer, |stream| {
+            request.prepare(&stream.parser.sink().borrow().common)
+        })
+    }
+
+    fn with_runtime_dom_consumer<T, R>(
+        &mut self,
+        consumer: &mut T,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R
+    where
+        T: ParserDomReadConsumer
+            + ParserDomMutationConsumer
+            + ParserMutationEffectConsumer
+            + ParserElementCreationConsumer,
+    {
         // SAFETY: `consumer` remains exclusively borrowed until the scoped
         // guard clears every erased callback at the end of this parser step.
         let sinks = unsafe { ParserRuntimeDomSinks::from_consumer(consumer) };
         self.parser.enter_runtime_dom_sinks_parse_step(sinks);
         let step = RuntimeXmlDomSinksParserStep { stream: self };
-        step.stream.pump_next_parser_step(max_bytes)
+        f(step.stream)
     }
 
     pub fn snapshot_parser_stream_document(&self) -> NativeDom {
@@ -465,20 +495,32 @@ impl XmlParserSession {
 
         let mut target = self.sink().borrow_mut();
         let async_candidate_ids = target.common.drain_discovered_async_prefetch_candidates();
-        let discovered_async_prefetch_scripts = async_candidate_ids
-            .iter()
-            .filter_map(
-                |node_id| match prepare_xml_script_handoff(&target.common, *node_id) {
-                    ParserScriptHandoff::AsyncPostParse { script, .. } => Some(script),
-                    _ => None,
-                },
-            )
-            .collect::<Vec<PreparedScript>>();
+        // The live owner admits async scripts after the preparation checkpoint.
+        // Do not classify them against the pre-checkpoint DOM here.
+        let defer_script_preparation = target.common.has_runtime_dom_consumer();
+        let discovered_async_prefetch_scripts = if defer_script_preparation {
+            Vec::new()
+        } else {
+            async_candidate_ids
+                .iter()
+                .filter_map(
+                    |node_id| match prepare_xml_script_handoff(&target.common, *node_id) {
+                        ParserScriptHandoff::AsyncPostParse { script, .. } => Some(script),
+                        _ => None,
+                    },
+                )
+                .collect::<Vec<PreparedScript>>()
+        };
         let discovered_preload_link_candidates =
             target.common.drain_discovered_preload_link_candidates();
         let discovered_stylesheet_inputs = target.common.drain_discovered_stylesheet_inputs();
 
         let result = match raw_step {
+            RawXmlParserStep::Script(node_id) if defer_script_preparation => {
+                let request =
+                    ParserScriptPreparationRequest::for_script(&target.common, node_id, None);
+                ParserPumpStep::Yield(ParserYield::ScriptPreparation(Box::new(request)))
+            }
             RawXmlParserStep::Script(node_id) => {
                 let handoff = prepare_xml_script_handoff(&target.common, node_id);
                 ParserPumpStep::Yield(ParserYield::Script(Box::new(handoff)))

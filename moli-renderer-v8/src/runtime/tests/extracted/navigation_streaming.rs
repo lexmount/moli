@@ -152,6 +152,58 @@ async fn streaming_xml_document_executes_parser_blocking_xhtml_script() {
     );
     page.close_async().await.expect("XHTML page should close");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streaming_xml_document_prepares_scripts_after_mutation_observers() {
+    let runtime = JsRuntime::initialize();
+    let loader =
+        ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("default loader");
+    let source = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+      <script><![CDATA[
+        globalThis.steps = [];
+        new MutationObserver(records => {
+          for (const record of records) {
+            for (const node of record.addedNodes) {
+              if (node.localName !== "script") continue;
+              steps.push(node.id);
+              if (node.id === "disable") node.type = "text/plain";
+              if (node.id === "enable") node.type = "text/javascript";
+              if (node.id === "remove") node.remove();
+            }
+          }
+        }).observe(document.body, {childList: true});
+      ]]></script>
+      <script id="disable">steps.push("ran disabled")</script>
+      <script id="enable" type="text/plain">steps.push("ran enabled")</script>
+      <script id="remove">steps.push("ran removed")</script>
+      <script id="last">steps.push("ran last")</script>
+    </body></html>"#;
+    let prepared = prepare_test_external_raw_document_with_content_type(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/observer.xhtml").unwrap(),
+        "application/xhtml+xml",
+        ExternalRawDocumentBodyStream::from_bytes(source.as_bytes().to_vec()),
+    )
+    .await;
+    let permit = prepared.issue_commit_permit();
+    let (mut page, _, _, _, _) = prepared.commit(permit).await.expect("XHTML should commit");
+    let (reply, _) = page
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: "steps.join(',')".to_owned(),
+            await_promise: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        renderer_json_value(reply),
+        Some(serde_json::json!(
+            "disable,enable,ran enabled,remove,last,ran last"
+        ))
+    );
+    page.close_async().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn streaming_unstyled_xml_converts_live_document_before_domcontentloaded() {
     let runtime = JsRuntime::initialize();

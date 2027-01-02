@@ -954,10 +954,14 @@ impl DocumentParserSession {
         request: ParserScriptPreparationRequest,
         owner: &mut impl LiveDocumentParserOwner,
     ) -> ParserScriptHandoff {
-        self.html_stream_handle()
-            .expect("only HTML parsers defer script preparation")
-            .borrow()
-            .prepare_script_with_runtime_dom_consumer(request, owner)
+        match self.backend() {
+            ExecutableDocumentParserBackend::Html(stream) => stream
+                .borrow()
+                .prepare_script_with_runtime_dom_consumer(request, owner),
+            ExecutableDocumentParserBackend::Xml(stream) => stream
+                .borrow_mut()
+                .prepare_script_with_runtime_dom_consumer(request, owner),
+        }
     }
 
     pub(crate) fn lifetime(&self) -> DocumentParserLifetime {
