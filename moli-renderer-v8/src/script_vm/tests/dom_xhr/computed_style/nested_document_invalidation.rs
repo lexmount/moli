@@ -447,6 +447,71 @@ fn container_style_queries_resolve_direct_typed_attr_values() {
 }
 
 #[test]
+fn adopted_sheet_implicit_scope_is_the_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-scope.test/",
+        "<!doctype html><body></body>",
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  document.adoptedStyleSheets = [sheet];
+  const read = rules => {
+    sheet.replaceSync('@scope { ' + rules + ' }');
+    return [document.documentElement, document.body].map(el => getComputedStyle(el).zIndex).join('/');
+  };
+  return [
+    read('html { z-index: 1 }'),
+    read('> html { z-index: 2 } > body { z-index: 3 }'),
+    read(':scope { z-index: 4 }'),
+    read('& > html > body { z-index: 5 }')
+  ].join('|');
+})()
+"#,
+        )
+        .expect("an adopted sheet should be scoped to the document above its root element");
+
+    assert_eq!(result, "1/auto|2/auto|auto/auto|auto/5");
+}
+
+#[test]
+fn document_scope_restyles_the_root_and_descendants_on_class_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-scope-class.test/",
+        "<!doctype html><main></main>",
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`@scope {
+    html.active { z-index: 2 }
+    > html.active main { z-index: 4 }
+  }`);
+  document.adoptedStyleSheets = [sheet];
+  const root = document.documentElement;
+  const child = document.querySelector('main');
+  const read = () => [root, child].map(el => getComputedStyle(el).zIndex).join('/');
+  const states = [read()];
+  root.classList.add('active');
+  states.push(read());
+  root.classList.remove('active');
+  states.push(read());
+  return states.join('|');
+})()
+"#,
+        )
+        .expect("document scope invalidation should follow class changes on the root element");
+
+    assert_eq!(result, "auto/auto|2/4|auto/auto");
+}
+
+#[test]
 fn implicit_scope_root_for_owner_stylesheet_matches_parent_element() {
     let mut vm = new_storage_test_vm("https://implicit-scope-root.test/");
 
