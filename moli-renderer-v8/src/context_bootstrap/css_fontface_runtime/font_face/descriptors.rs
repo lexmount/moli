@@ -71,7 +71,7 @@ pub(super) const FONT_FACE_WRITABLE_ATTRIBUTES: &[FontFaceDescriptor] = &[
     FontFaceDescriptor::new(
         Attribute::Css(DescriptorId::FontWidth),
         "normal",
-        |options| options.stretch.as_deref(),
+        |options| options.width.as_deref().or(options.stretch.as_deref()),
     ),
     FontFaceDescriptor::new(Attribute::Variant, "normal", |options| {
         options.variant.as_deref()

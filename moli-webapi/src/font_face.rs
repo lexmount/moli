@@ -17,4 +17,5 @@ pub struct FontFaceDescriptors {
     pub variant: Option<String>,
     pub variation_settings: Option<String>,
     pub weight: Option<String>,
+    pub width: Option<String>,
 }

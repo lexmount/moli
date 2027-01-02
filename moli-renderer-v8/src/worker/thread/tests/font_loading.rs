@@ -63,7 +63,7 @@ async fn worker_font_face_descriptors_parse_css_and_convert_dictionaries() {
             serde_json::json!([]),
             "{kind:?}: {result}"
         );
-        assert_eq!(result["checks"], 421, "{kind:?}: {result}");
+        assert_eq!(result["checks"], 452, "{kind:?}: {result}");
     }
 }
 

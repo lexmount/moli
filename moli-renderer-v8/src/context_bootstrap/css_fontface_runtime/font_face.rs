@@ -12,6 +12,9 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 mod descriptors;
 use descriptors::{Attribute, FONT_FACE_WRITABLE_ATTRIBUTES, parse_font_face_descriptors};
 
+// Both WebIDL names address the same FontWidth entry in FONT_FACE_WRITABLE_ATTRIBUTES.
+const FONT_WIDTH_INDEX: usize = 3;
+
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::FontFace)]
 struct FontFaceObjectDeclaration<'s> {
@@ -62,7 +65,15 @@ struct FontFacePrototypeAccessorsDeclaration {
         accessor_property,
         resolved_getter = font_face_writable_attribute_getter_callback,
         resolved_setter = font_face_attribute_setter_callback,
-        data = callback_data_index_value(scope, 3),
+        data = callback_data_index_value(scope, FONT_WIDTH_INDEX),
+        enumerable
+    )]
+    width: (),
+    #[webapi(
+        accessor_property,
+        resolved_getter = font_face_writable_attribute_getter_callback,
+        resolved_setter = font_face_attribute_setter_callback,
+        data = callback_data_index_value(scope, FONT_WIDTH_INDEX),
         enumerable
     )]
     stretch: (),
