@@ -771,3 +771,23 @@ fn typed_scroll_margin_pairs_distinguish_identical_from_mixed_values() {
         .unwrap();
     assert_eq!(result, "3px|3px 5px|3px|3px 5px");
 }
+
+#[test]
+fn typed_list_style_type_distinguishes_counter_names_and_quoted_strings() {
+    let mut vm = new_parsed_test_vm("https://typed-om.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const node = document.createElement('li');
+  const map = node.attributeStyleMap;
+  return ['lower-roman', '"lower-roman"', 'none'].map(value => {
+    map.set('list-style-type', value);
+    return String(map.get('list-style-type'));
+  }).join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, r#"lower-roman|"lower-roman"|none"#);
+}
