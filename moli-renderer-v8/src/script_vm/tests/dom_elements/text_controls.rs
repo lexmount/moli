@@ -3071,3 +3071,26 @@ fn selection_conversion_that_blurs_a_control_preserves_the_new_focus() {
     ).unwrap();
     assert_eq!(result, "true|0|4|1");
 }
+
+#[test]
+fn range_realigns_to_step_base_when_bounds_change() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms.test/",
+        "<!doctype html><body><input type=range min=0 max=10 step=2 value=5>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.querySelector('input');
+  const initial = input.value;
+  input.min = '1';
+  const shifted = input.value;
+  input.max = '6';
+  return [initial, shifted, input.value, input.validity.stepMismatch].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "6|7|5|false");
+}
