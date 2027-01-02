@@ -1081,7 +1081,18 @@ impl RendererPageOwnedTaskSources {
                 readiness,
             },
         );
-        [
+        // Preserve both the poll order above and the scheduling order
+        // below. Usually only one source is ready. Moving an array of all
+        // the optional descriptors copies several KiB on every such poll.
+        let mut descriptors = Vec::new();
+        macro_rules! collect_ready {
+            ($($source:ident),+ $(,)?) => {
+                $(if let Some(descriptor) = $source {
+                    descriptors.push(descriptor);
+                })+
+            };
+        }
+        collect_ready!(
             dom_manipulation,
             user_interaction,
             file_reading,
@@ -1112,10 +1123,8 @@ impl RendererPageOwnedTaskSources {
             modulepreload,
             networking,
             websocket,
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        );
+        descriptors
     }
 
     pub(crate) fn take_task(
