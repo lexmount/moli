@@ -932,7 +932,6 @@ css/css-shadow/font-face-001.html
 css/css-shadow/font-face-005.html
 css/css-shadow/part/pseudo-classes-after-part.html
 css/css-shadow/part/pseudo-elements-after-part.html
-css/css-shadow/slotted-user-agent-part-invalidation.html
 css/css-sizing/aspect-ratio-automatic-minimum.html
 css/css-sizing/aspect-ratio/abspos-012.html
 css/css-sizing/aspect-ratio/abspos-013.html
