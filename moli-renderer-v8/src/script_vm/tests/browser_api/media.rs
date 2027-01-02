@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn cue_list_stays_live_when_cues_are_added_out_of_order() {
+    let mut vm = new_parsed_test_vm("https://media.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const audio = document.createElement('audio');
+  const track = audio.addTextTrack('metadata');
+  track.mode = 'hidden';
+  const list = track.cues;
+  const late = new VTTCue(2, 4, 'late');
+  const early = new VTTCue(0, 1, 'early');
+  early.id = 'first';
+  track.addCue(late);
+  track.addCue(early);
+  const before = [list === track.cues, list[0].text, list.getCueById('first') === early];
+  track.removeCue(early);
+  return [...before, list.length, list[0] === late].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|early|true|1|true");
+}
+
+#[test]
 fn pre_metadata_current_time_stays_independent_between_media_elements() {
     let mut vm = new_parsed_test_vm("https://media.test/", "<!doctype html><body>");
     let result = vm
