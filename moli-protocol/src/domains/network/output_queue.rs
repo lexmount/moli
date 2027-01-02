@@ -1262,7 +1262,9 @@ pub(crate) enum TargetSubresourcePlanOutput {
     Complete(Box<TargetSubresourceMetadataOutput>),
     RequestStarted(Arc<TargetSubresourceRequestOutput>),
     RequestUpdated(Arc<TargetSubresourceRequestOutput>),
-    RequestExtraInfo(TargetSubresourceRequestExtraInfoOutput),
+    // The prepared delivery can outlive the queue. As for request and
+    // response starts, share this immutable snapshot across all readers.
+    RequestExtraInfo(Arc<TargetSubresourceRequestExtraInfoOutput>),
     ResponseStarted(Arc<TargetSubresourceResponseStartedOutput>),
     DataReceived(TargetSubresourceDataReceivedOutput),
     EventSourceMessageReceived(Box<TargetSubresourceEventSourceMessageReceivedOutput>),
@@ -1465,19 +1467,12 @@ impl TargetSubresourceRequestExtraInfoOutput {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TargetSubresourceResponseStartedOutput {
-    pub(super) observed_at: Instant,
     delivery_order_index: usize,
     index: usize,
     request: Arc<TargetSubresourceRequestOutput>,
-    redirect_chain: Vec<NavigationRedirect>,
-    final_url: Url,
-    status: u16,
-    status_text: Option<String>,
-    response_headers: Vec<(String, Vec<u8>)>,
-    cookie_set_reports: Vec<StoredCookieSetReport>,
-    from_cache: bool,
-    network_request_headers: Option<Vec<(String, String)>>,
-    network_metadata: NetworkResponseMetadata,
+    // Keep the Page observation intact. Its headers and request ExtraInfo
+    // can be shared with the Page and all deliveries of this response.
+    snapshot: SubresourceResponseStarted,
 }
 
 impl TargetSubresourceResponseStartedOutput {
@@ -1488,22 +1483,15 @@ impl TargetSubresourceResponseStartedOutput {
         response: &SubresourceResponseStarted,
     ) -> Self {
         Self {
-            observed_at: response.observed_at(),
             delivery_order_index,
             index,
             request,
-            redirect_chain: response.redirect_chain().to_vec(),
-            final_url: response.final_url().clone(),
-            status: response.status(),
-            status_text: response.status_text().map(str::to_owned),
-            response_headers: response.response_headers().to_vec(),
-            cookie_set_reports: response.cookie_set_reports().to_vec(),
-            from_cache: response.from_cache(),
-            network_request_headers: response
-                .network_request_headers()
-                .map(|headers| headers.to_vec()),
-            network_metadata: response.network_metadata().clone(),
+            snapshot: response.clone(),
         }
+    }
+
+    pub(super) fn observed_at(&self) -> Instant {
+        self.snapshot.observed_at()
     }
 
     pub(crate) fn delivery_order_index(&self) -> usize {
@@ -1523,39 +1511,39 @@ impl TargetSubresourceResponseStartedOutput {
     }
 
     pub(crate) fn redirect_chain(&self) -> &[NavigationRedirect] {
-        &self.redirect_chain
+        self.snapshot.redirect_chain()
     }
 
     pub(crate) fn final_url(&self) -> &Url {
-        &self.final_url
+        self.snapshot.final_url()
     }
 
     pub(crate) fn status(&self) -> u16 {
-        self.status
+        self.snapshot.status()
     }
 
     pub(crate) fn status_text(&self) -> Option<&str> {
-        self.status_text.as_deref()
+        self.snapshot.status_text()
     }
 
     pub(crate) fn response_headers(&self) -> &[(String, Vec<u8>)] {
-        &self.response_headers
+        self.snapshot.response_headers()
     }
 
     pub(crate) fn cookie_set_reports(&self) -> &[StoredCookieSetReport] {
-        &self.cookie_set_reports
+        self.snapshot.cookie_set_reports()
     }
 
     pub(crate) fn is_from_cache(&self) -> bool {
-        self.from_cache
+        self.snapshot.from_cache()
     }
 
     pub(crate) fn network_request_headers(&self) -> Option<&[(String, String)]> {
-        self.network_request_headers.as_deref()
+        self.snapshot.network_request_headers()
     }
 
     pub(crate) fn network_metadata(&self) -> &NetworkResponseMetadata {
-        &self.network_metadata
+        self.snapshot.network_metadata()
     }
 }
 
@@ -1894,11 +1882,11 @@ impl TargetSubresourceRequestNetworkDeliveryOutput {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TargetSubresourceRequestExtraInfoNetworkDeliveryOutput {
     request_id: String,
-    output: TargetSubresourceRequestExtraInfoOutput,
+    output: Arc<TargetSubresourceRequestExtraInfoOutput>,
 }
 
 impl TargetSubresourceRequestExtraInfoNetworkDeliveryOutput {
-    fn new(output: TargetSubresourceRequestExtraInfoOutput, request_id: String) -> Self {
+    fn new(output: Arc<TargetSubresourceRequestExtraInfoOutput>, request_id: String) -> Self {
         Self { request_id, output }
     }
 
@@ -3001,7 +2989,9 @@ impl TargetNetworkOutputQueue {
                 .map(|timing| timing.request_start),
         };
         self.delivery_outputs
-            .push_subresource(TargetSubresourcePlanOutput::RequestExtraInfo(output));
+            .push_subresource(TargetSubresourcePlanOutput::RequestExtraInfo(Arc::new(
+                output,
+            )));
         self.subresource_record_count = index + 1;
         true
     }
@@ -4029,8 +4019,9 @@ mod tests {
             PendingSubresourceNetworkActivitySession::new(None, 0),
         ]);
         let mut request_ids = StableSubresourceHandleRequestIds::default();
-        let snapshot = pending_delivery_snapshot(&output_queue, activity, None, &mut request_ids)
-            .expect("network completion should produce a backlog snapshot");
+        let snapshot =
+            pending_delivery_snapshot(&output_queue, activity.clone(), None, &mut request_ids)
+                .expect("network completion should produce a backlog snapshot");
         let outputs = subresource_outputs(&snapshot);
         assert_eq!(outputs.len(), 4);
         let extras = outputs
@@ -4041,6 +4032,16 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(extras.len(), 1);
+        let second = pending_delivery_snapshot(&output_queue, activity, None, &mut request_ids)
+            .expect("a second reader can prepare a delivery before consumption");
+        let second_outputs = subresource_outputs(&second);
+        let TargetSubresourceNetworkDeliveryOutput::RequestExtraInfo(second_info) =
+            second_outputs[1]
+        else {
+            panic!("expected ExtraInfo immediately after request start");
+        };
+        assert!(std::ptr::eq(extras[0].output(), second_info.output()));
+        drop(output_queue);
         assert_eq!(
             extras[0].output().request_headers(),
             &[("User-Agent".to_owned(), "Moli/Test".to_owned())]

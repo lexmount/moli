@@ -673,7 +673,7 @@ fn emit_staged_subresource_response_started(
     let snapshot = request.snapshot();
     let record_frame_id = snapshot.frame_id().unwrap_or(frame_id);
     let loader_id = request.loader_id();
-    let timestamp = event_time_seconds(output.observed_at);
+    let timestamp = event_time_seconds(output.observed_at());
     let resource_type = snapshot.resource_type().into();
     emit_unannounced_staged_subresource_redirects(
         conn,
