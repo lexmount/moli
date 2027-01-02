@@ -850,6 +850,46 @@ fn details_focus_tracks_the_first_summary_after_reordering() {
 }
 
 #[test]
+fn focus_moves_between_controls_revealed_by_has_focus() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://focus-handoff.test/",
+        r#"<!doctype html>
+        <style>
+          section { display: none }
+          main:has(:focus) > section { display: block }
+        </style>
+        <main><button>Open</button><section><button>Item</button></section></main>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        const [opener, item] = document.querySelectorAll('button');
+        const log = [];
+        const record = event => log.push(event.type + ':' +
+            getComputedStyle(item.parentElement).display);
+        opener.addEventListener('blur', record);
+        item.addEventListener('focus', record);
+        opener.focus();
+        __moliDispatchTrustedKey('keydown', 'Tab', 'Tab', false, false, false, false);
+        log.push(document.activeElement === item);
+        opener.focus();
+        item.focus();
+        log.push(document.activeElement === item);
+        opener.focus();
+        opener.addEventListener('blur', () => item.style.display = 'none');
+        item.focus();
+        log.push(document.activeElement === document.body);
+        log.join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "blur:none|focus:block|true|blur:none|focus:block|true|blur:none|true"
+    );
+}
+
+#[test]
 fn focus_transitions_revalidate_the_target_after_blur_handlers() {
     for mutation in [
         "b.remove()",

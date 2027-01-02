@@ -653,6 +653,8 @@ fn transition_focus(
     if previous == destination.element && source_window == destination.window {
         return false;
     }
+    let previous_document =
+        previous.and_then(|handle| runtime.dom_host().owner_document_handle(handle));
     let destination_handle = destination.element.or(destination.frame_owner);
     let destination_document =
         destination_handle.and_then(|handle| runtime.dom_host().owner_document_handle(handle));
@@ -704,11 +706,21 @@ fn transition_focus(
     }
     let Some(next) = next.filter(|&handle| {
         runtime.dom_host().owner_document_handle(handle) == destination_document
-            && (previous.is_none() || is_focusable(runtime, handle))
+            && runtime.dom_host().is_connected(handle)
     }) else {
         runtime.clear_element_focus(None);
         return false;
     };
+    // The blur interval can temporarily hide a tab stop shown by :has(:focus).
+    // Retry only within the focused document, before publishing any focus event.
+    let recheck_with_focus = previous.is_some() && !is_focusable(runtime, next);
+    if recheck_with_focus
+        && (previous_document != destination_document
+            || !runtime.is_focused_window(destination.window))
+    {
+        runtime.clear_element_focus(None);
+        return false;
+    }
     let window_callbacks = PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.active_element_handle().is_some() {
@@ -723,6 +735,10 @@ fn transition_focus(
         return false;
     }
     runtime.set_element_focus(next);
+    if recheck_with_focus && !is_focusable(runtime, next) {
+        runtime.clear_element_focus(None);
+        return false;
+    }
     // Blink's relatedTarget never crosses a Document: a frame switch clears the
     // old element and focuses the new one without one.
     let previous_related = previous.filter(|&handle| {
