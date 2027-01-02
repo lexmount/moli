@@ -416,6 +416,18 @@ fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
                 .unwrap_or_else(|| panic!("missing identity at {index}"));
             let target = instance.target();
             let name = instance.ty().name();
+            if matches!(index, 28 | 29) {
+                assert_eq!(
+                    name,
+                    if index == 28 {
+                        "Highlight"
+                    } else {
+                        "HighlightRegistry"
+                    }
+                );
+                assert_eq!(target.internal_field_count(), 0, "{name}");
+                continue;
+            }
             if matches!(
                 name,
                 "Event" | "Window" | "Headers" | "Request" | "Response" | "URL"

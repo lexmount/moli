@@ -227,7 +227,9 @@ pub(super) fn expose<'s>(
         _ => snapshot(scope, record, BODY_JSON),
     };
     let prototype = report_prototype(scope);
-    let object = moli_webapi_declare::web_api_object(scope);
+    let object = web_api_interfaces::Report::DESCRIPTOR
+        .new_private_instance(scope)
+        .expect("native Report should allocate");
     // Report has no global constructor. Initialize the explicit prototype
     // directly instead of resolving an author-defined global Report property.
     ReportDeclaration::new(prototype, body_json, kind, url, body)

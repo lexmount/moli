@@ -1503,8 +1503,7 @@ pub fn build_webgl_debug_renderer_info_object<'s>(
         return Some(object);
     }
     // Standalone hosts without the extension template still need both constants.
-    let object = moli_webapi_declare::web_api_object(scope);
-    interface.initialize(scope, object).ok()?;
+    let object = interface.new_private_instance(scope).ok()?;
     for (name, value) in [
         ("UNMASKED_VENDOR_WEBGL", 0x9245),
         ("UNMASKED_RENDERER_WEBGL", 0x9246),

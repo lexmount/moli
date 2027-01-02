@@ -177,7 +177,10 @@ pub(super) fn policy_template<'s>(
     if let Some(template) = scope.get_slot::<PolicyTemplate>() {
         return v8::Local::new(scope, &template.0);
     }
-    let template = TrustedTypePolicyInterfaceDeclaration::build(scope);
+    let template = TrustedTypePolicyInterfaceDeclaration::build_with_constructor(
+        scope,
+        moli_webapi_declare::WebApiConstructor::Canonical,
+    );
     let cached = PolicyTemplate(v8::Global::new(scope, template));
     scope.set_slot(cached);
     template

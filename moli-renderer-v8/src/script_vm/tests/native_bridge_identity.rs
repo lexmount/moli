@@ -264,3 +264,70 @@ fn attributes_need_no_type_or_reflector_field() {
     })
     .unwrap();
 }
+
+#[test]
+fn private_platform_objects_keep_their_templates_across_prototype_changes() {
+    let mut vm = new_storage_test_vm("https://private-templates.test/");
+    vm.eval(r#"(() => {
+        const policy = trustedTypes.createPolicy('private-templates', {
+            createHTML: s => s, createScript: s => s, createScriptURL: s => s
+        });
+        const html = policy.createHTML('content');
+        const script = policy.createScript('1');
+        const url = policy.createScriptURL('/content');
+        class Marker extends Highlight {}
+        const highlight = new Marker();
+        const registry = CSS.highlights;
+        registry.set('key', highlight);
+        if (!(highlight instanceof Marker) || registry.get('key') !== highlight)
+            throw new Error('lost Highlight subclass or entry');
+        for (const name of ['__MoliHighlight', '__MoliHighlightRegistry']) {
+            const d = Object.getOwnPropertyDescriptor(registry, name);
+            if (!d || d.writable || d.enumerable || d.configurable)
+                throw new Error('changed registry descriptor');
+        }
+        globalThis.samples = [webkitStorageInfo, trustedTypes, policy, html, script, url, registry, highlight];
+        Object.setPrototypeOf(html, null);
+        if (!trustedTypes.isHTML(html) || trustedTypes.isHTML(script) ||
+            trustedTypes.isHTML(Object.create(html)) || trustedTypes.isHTML(new Proxy(html, {})))
+            throw new Error('trusted type identity');
+    })()"#).unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        use crate::web_api_interfaces as api;
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "samples");
+        let samples =
+            v8::Local::<v8::Array>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        for (i, descriptor) in [
+            api::DeprecatedStorageInfo::DESCRIPTOR,
+            api::TrustedTypePolicyFactory::DESCRIPTOR,
+            api::TrustedTypePolicy::DESCRIPTOR,
+            api::TrustedHTML::DESCRIPTOR,
+            api::TrustedScript::DESCRIPTOR,
+            api::TrustedScriptURL::DESCRIPTOR,
+            api::HighlightRegistry::DESCRIPTOR,
+            api::Highlight::DESCRIPTOR,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let value =
+                v8::Local::<v8::Object>::try_from(samples.get_index(scope, i as u32).unwrap())
+                    .unwrap();
+            assert_eq!(value.internal_field_count(), 0, "{}", descriptor.name());
+            assert!(
+                descriptor.is_instance(scope, value),
+                "{}",
+                descriptor.name()
+            );
+            assert_eq!(
+                moli_webapi_declare::web_api_object_type(scope, value)
+                    .unwrap()
+                    .name(),
+                descriptor.name()
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}

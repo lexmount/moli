@@ -179,7 +179,7 @@ pub fn install_trusted_script_code_like_constructor<'s>(
         moli_webapi_declare::register_web_api_constructor(
             scope,
             TrustedTypeKind::Script.interface(),
-            template,
+            moli_webapi_declare::WebApiConstructor::Canonical(template),
         )?;
         let cached = ScriptTemplate(v8::Global::new(scope, template));
         scope.set_slot(cached);
@@ -209,14 +209,15 @@ pub fn build_trusted_type_object<'s>(
         let constructor =
             get_private_value(scope, global, TRUSTED_SCRIPT_CODE_LIKE_CONSTRUCTOR_SLOT)
                 .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())?;
-        moli_v8_util::js::pending::construct(scope, constructor, &[]).ok()?
+        let script = moli_v8_util::js::pending::construct(scope, constructor, &[]).ok()?;
+        kind.interface().initialize(scope, script).ok()?;
+        script
     } else {
-        moli_webapi_declare::web_api_object(scope)
+        kind.interface().new_private_instance(scope).ok()?
     };
     TrustedTypeObjectDeclaration::new(value)
         .initialize(scope, object)
         .expect("TrustedType object declaration should initialize");
-    kind.interface().initialize(scope, object).ok()?;
     object
         .set_prototype(scope, prototype.into())?
         .then_some(())?;
