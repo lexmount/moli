@@ -821,20 +821,22 @@ fn create_inspector_context<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     inspector: &v8::inspector::V8Inspector,
     unique_id_state: &RendererInspectorClientUniqueIdState,
-    executor: Option<&RendererInspectorSessionExecutorLocal>,
+    route_id: Option<RendererInspectorSessionExecutorRouteId>,
     context: v8::Local<'s, v8::Context>,
     context_group_id: DocumentInspectorContextGroupId,
     name: &[u8],
     origin: &[u8],
     aux_data: &[u8],
 ) -> ReportedExecutionContext {
-    if let Some(executor) = executor {
-        let previous = context.set_slot(Rc::new(executor.route_id));
+    if let Some(route_id) = route_id {
+        let previous = context.set_slot(Rc::new(route_id));
+        if let Some(executor) = interrupt::session_executor(route_id) {
+            context.set_slot(Rc::clone(&executor.execution_stop));
+        }
         assert!(
-            previous.is_none_or(|previous| *previous == executor.route_id),
+            previous.is_none_or(|previous| *previous == route_id),
             "an Inspector context must retain its Page executor"
         );
-        executor.execution_stop.install(context);
     }
     context.set_slot(Rc::new(context_group_id));
     let unique_id = unique_id_state.capture_context_unique_id(|| {
@@ -1144,12 +1146,15 @@ impl RendererInspectorIsolateBackend {
         origin: &[u8],
         aux_data: &[u8],
     ) -> ReportedExecutionContext {
-        let executor = self.page_targets.executor_for_group(context_group_id.get());
+        let route_id = self
+            .page_targets
+            .executor_for_group(context_group_id.get())
+            .map(|executor| executor.route_id);
         create_inspector_context(
             scope,
             self.inspector(),
             &self.unique_id_state,
-            executor.as_deref(),
+            route_id,
             context,
             context_group_id,
             name,
@@ -1241,7 +1246,7 @@ impl RendererInspectorIsolateBackendHandle {
             scope,
             inspector,
             &unique_id,
-            Some(executor),
+            Some(executor.route_id),
             context,
             context_group_id,
             name,
