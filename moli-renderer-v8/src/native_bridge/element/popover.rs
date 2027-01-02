@@ -182,6 +182,8 @@ fn transition_single_popover(
     let effects = runtime.dom_host_mut().set_popover_open(handle, open);
     if effects.did_change() {
         runtime.note_focus_state_changes(effects.style().focus_state_changes());
+        #[cfg(feature = "devtools")]
+        runtime.refresh_top_layer_hover(handle);
         runtime.note_popover_open_change(handle, old_style_state);
         if open {
             autofocus_popover_descendant(scope, runtime_ptr, handle);

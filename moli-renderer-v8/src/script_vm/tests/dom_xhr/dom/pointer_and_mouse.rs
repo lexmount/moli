@@ -3064,3 +3064,51 @@ fn realtime_removed_capture_keeps_lost_event_through_layout_and_working_set_evic
         "[1,0,true,false]"
     );
 }
+
+#[test]
+fn hover_follows_top_layer_changes_without_pointer_motion() {
+    let mut vm = new_parsed_test_vm(
+        "https://pointer-top-layer.test/",
+        r#"<!doctype html>
+        <style>
+          #outer { --state: normal }
+          #outer:hover { --state: hovered }
+        </style>
+        <div id="outer"><dialog id="dialog"><div id="host">
+          <button id="target">button</button>
+        </div></dialog></div>"#,
+    );
+    vm.eval(
+        r#"
+        const outer = document.getElementById('outer');
+        const dialog = document.getElementById('dialog');
+        const root = document.getElementById('host').attachShadow({mode: 'open'});
+        root.innerHTML = '<div popover="manual"><slot></slot></div>';
+        const popover = root.querySelector('div');
+        const path = [root.querySelector('slot'), popover, root.host, dialog, outer];
+        const sample = () => [
+          path.filter(node => node.matches(':hover')).length,
+          getComputedStyle(outer).getPropertyValue('--state').trim(),
+        ].join('|');
+        dialog.showModal();
+        popover.showPopover();
+        "#,
+    )
+    .unwrap();
+    let target = vm.document_runtime.get_element_by_id("target").unwrap();
+    {
+        let mut host = vm._context_host.borrow_mut();
+        host.set_hovered_element_for_input(Some(target));
+    }
+    assert_eq!(vm.eval("sample()").unwrap(), "2|normal");
+    assert_eq!(
+        vm.eval("popover.hidePopover(); sample()").unwrap(),
+        "4|normal"
+    );
+    assert_eq!(vm.eval("dialog.close(); sample()").unwrap(), "5|hovered");
+    assert_eq!(vm.eval("dialog.show(); sample()").unwrap(), "5|hovered");
+    assert_eq!(
+        vm.eval("popover.showPopover(); sample()").unwrap(),
+        "2|normal"
+    );
+}
