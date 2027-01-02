@@ -295,18 +295,19 @@ pub(crate) fn style_get_property_priority_callback<'s>(
         return;
     };
     let Some(parsed) = webidl::parse_args::<CssStyleDeclarationPropertyArgs>(scope, &args) else {
-        rv.set(v8::String::empty(scope).into());
+        rv.set_empty_string();
         return;
     };
-    if style_object_read_target(scope, args.this(), mode).is_err() {
-        rv.set(v8::String::empty(scope).into());
+    // Computed declarations expose resolved values without cascade priorities.
+    if mode == StyleMode::Computed {
+        rv.set_empty_string();
         return;
     }
     let priority = style_property_priority(unsafe { &*runtime_ptr }, handle, &parsed.property);
     if let Some(priority) = v8_string(scope, &priority) {
         rv.set(priority.into());
     } else {
-        rv.set(v8::String::empty(scope).into());
+        rv.set_empty_string();
     }
 }
 
