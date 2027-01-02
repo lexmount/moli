@@ -461,6 +461,13 @@ struct ToggleEventTemplateAccessorsDeclaration {
     source: (),
 }
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::InterestEvent, enumerable, signature)]
+struct InterestEventTemplateAccessorsDeclaration {
+    #[webapi(accessor_property, resolved_getter = interaction_event_source_getter)]
+    source: (),
+}
+
 fn event_template_declaration(interface: &str) -> Option<EventTemplateDeclaration> {
     // Native source accessors retarget against currentTarget and project into
     // the receiver's world. Keep those declarations when the shared value
@@ -469,6 +476,11 @@ fn event_template_declaration(interface: &str) -> Option<EventTemplateDeclaratio
         "ToggleEvent" => {
             return Some(EventTemplateDeclaration::new::<
                 ToggleEventTemplateAccessorsDeclaration,
+            >());
+        }
+        "InterestEvent" => {
+            return Some(EventTemplateDeclaration::new::<
+                InterestEventTemplateAccessorsDeclaration,
             >());
         }
         "CommandEvent" => {
