@@ -1165,6 +1165,7 @@ pub(in crate::native_bridge::element) fn normalized_button_command(
     if popover_command_action(&value).is_some()
         || is_dialog_command(&value)
         || number_step_direction(&value).is_some()
+        || super::super::media::MediaCommand::from_keyword(&value).is_some()
     {
         return value;
     }

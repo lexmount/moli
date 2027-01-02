@@ -964,6 +964,57 @@ fn nested_controls_recompute_activation_after_click_listeners() {
 }
 
 #[test]
+fn media_commands_dispatch_before_acting_on_the_live_playback_state() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-command.test/",
+        r#"<!doctype html><button type="button" commandfor="player"></button>"#,
+    );
+    let result = vm.eval(r#"
+    (() => {
+        const button = document.querySelector("button");
+        for (const tag of ["audio", "video"]) {
+            const media = document.createElement(tag);
+            media.id = "player";
+            document.body.append(media);
+            const events = [];
+            media.addEventListener("command", e => events.push([e.command, e.source === button, e.cancelable]));
+            const invoke = command => {
+                button.command = command.toUpperCase();
+                button.click();
+                const event = events.shift();
+                if (button.command !== command || !event || event.join() !== command + ",true,true" || events.length)
+                    throw Error(tag + " dispatch: " + command);
+            };
+            media.addEventListener("command", e => e.preventDefault(), {once: true});
+            invoke("play");
+            if (!media.paused) return tag + " canceled play";
+            invoke("play");
+            if (media.paused) return tag + " play";
+            media.addEventListener("command", () => media.pause(), {once: true});
+            invoke("play-pause");
+            if (media.paused) return tag + " toggle after listener paused";
+            invoke("pause");
+            if (!media.paused) return tag + " pause";
+            media.addEventListener("command", () => media.muted = true, {once: true});
+            invoke("toggle-muted");
+            if (media.muted) return tag + " toggle after listener muted";
+            media.addEventListener("command", () => media.remove(), {once: true});
+            invoke("play");
+            if (!media.paused) return tag + " disconnected";
+        }
+        const other = document.createElement("div");
+        other.id = "player";
+        document.body.append(other);
+        let commands = 0;
+        other.addEventListener("command", () => ++commands);
+        button.click();
+        return commands ? "unexpected command on div" : "ok";
+    })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn button_step_commands_respect_live_number_input_constraints() {
     let mut vm = new_parsed_test_vm(
         "https://number-command.test/",
