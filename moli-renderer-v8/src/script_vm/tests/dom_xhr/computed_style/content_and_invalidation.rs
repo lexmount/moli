@@ -677,6 +677,40 @@ dialog:modal + span { color: rgb(4, 5, 6); }
 }
 
 #[test]
+fn dialog_position_and_overflow_follow_modal_state() {
+    let mut vm = new_parsed_test_vm(
+        "https://dialog-modal-style.test/",
+        r#"<!doctype html><dialog style="display: block"></dialog>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const dialog = document.querySelector('dialog');
+  const style = getComputedStyle(dialog);
+  const snapshot = () => [style.position, style.overflow].join(',');
+  const states = [snapshot()];
+  dialog.show();
+  states.push(snapshot());
+  dialog.close();
+  dialog.showModal();
+  states.push(snapshot());
+  dialog.close();
+  states.push(snapshot());
+  return states.join('|');
+})()
+"#,
+        )
+        .expect("live computed style should reflect the modal dialog defaults");
+
+    assert_eq!(
+        result,
+        "absolute,visible|absolute,visible|fixed,auto|absolute,visible"
+    );
+}
+
+#[test]
 fn modal_dialog_top_layer_adjusts_non_absolute_positions() {
     let mut vm = new_parsed_test_vm(
         "https://modal-dialog-top-layer-position.test/",
