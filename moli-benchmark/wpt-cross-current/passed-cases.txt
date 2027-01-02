@@ -64,6 +64,7 @@ IndexedDB/idb-explicit-commit-throw.any.js?moli-wpt-any=window
 IndexedDB/idb-explicit-commit.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idb-explicit-commit.any.js?moli-wpt-any=window
 IndexedDB/idb-partitioned-basic.sub.html
+IndexedDB/idb-partitioned-coverage.sub.html
 IndexedDB/idb-partitioned-persistence.sub.html
 IndexedDB/idb_binary_key_conversion.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idb_binary_key_conversion.any.js?moli-wpt-any=window
@@ -7360,6 +7361,7 @@ html/browsers/browsing-the-web/history-traversal/event-order/after-load-hash.htm
 html/browsers/browsing-the-web/history-traversal/event-order/after-load-pushState.html
 html/browsers/browsing-the-web/history-traversal/event-order/after-load-replaceState.html
 html/browsers/browsing-the-web/history-traversal/event-order/before-load-hash-twice.html
+html/browsers/browsing-the-web/history-traversal/event-order/before-load-hash.html
 html/browsers/browsing-the-web/history-traversal/event-order/before-load-pushState.html
 html/browsers/browsing-the-web/history-traversal/event-order/before-load-replaceState.html
 html/browsers/browsing-the-web/history-traversal/event-order/pushState-inside-popstate.html
@@ -7637,7 +7639,6 @@ html/browsers/windows/auxiliary-browsing-contexts/opener-closed.html
 html/browsers/windows/auxiliary-browsing-contexts/opener-multiple.html
 html/browsers/windows/auxiliary-browsing-contexts/opener-noopener.html
 html/browsers/windows/auxiliary-browsing-contexts/opener-noreferrer.html
-html/browsers/windows/auxiliary-browsing-contexts/opener-setter.html
 html/browsers/windows/auxiliary-browsing-contexts/opener.html
 html/browsers/windows/browsing-context-names/choose-_blank-001.html
 html/browsers/windows/browsing-context-names/choose-_blank-002.html
@@ -10255,6 +10256,7 @@ service-workers/service-worker/claim-shared-worker-fetch.https.html
 service-workers/service-worker/claim-worker-fetch.https.html
 service-workers/service-worker/client-id.https.html
 service-workers/service-worker/client-url-of-blob-url-worker.https.html
+service-workers/service-worker/clients-get-cross-origin.https.html
 service-workers/service-worker/clients-get-resultingClientId.https.html
 service-workers/service-worker/clients-matchall-blob-url-worker.https.html
 service-workers/service-worker/controller-on-disconnect.https.html
@@ -10952,8 +10954,14 @@ trusted-types/should-sink-type-mismatch-violation-be-blocked-by-csp-003.html
 trusted-types/trusted-types-duplicate-names-list-report-only.html
 trusted-types/trusted-types-eval-reporting-no-unsafe-eval.html
 trusted-types/trusted-types-eval-reporting-report-only.html
+trusted-types/trusted-types-navigation.html?01-05
+trusted-types/trusted-types-navigation.html?06-10
+trusted-types/trusted-types-navigation.html?11-15
 trusted-types/trusted-types-navigation.html?16-20
 trusted-types/trusted-types-navigation.html?21-25
+trusted-types/trusted-types-navigation.html?26-30
+trusted-types/trusted-types-navigation.html?31-35
+trusted-types/trusted-types-navigation.html?36-last
 trusted-types/trusted-types-reporting-for-DOMParser-parseFromString.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-DedicatedWorker-constructor.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-eval.html
