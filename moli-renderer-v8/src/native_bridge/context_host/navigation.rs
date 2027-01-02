@@ -125,6 +125,7 @@ impl PageScriptHost {
         source: &crate::runtime::RendererNavigationHistory,
         seed: &NavigationHistoryEntrySeed,
     ) {
+        self.pending_history_inputs = source.input_history.lock().take_for_commit(Some(seed));
         self.top_level_navigation_history = source.restore_for(seed);
         self.top_level_navigation_history
             .install_joint_history(self.session_histories.get_mut(None));

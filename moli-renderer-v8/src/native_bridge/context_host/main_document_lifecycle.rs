@@ -89,6 +89,7 @@ impl PageScriptHost {
         // unload run. Browser-owned navigations resolve their history from this
         // published record, including changes made while the response was pending.
         crate::context_bootstrap::publish_top_level_navigation_history(scope, window);
+        unsafe { &*host_ptr }.remember_main_document_inputs();
         // Claim the exact Document before author code runs, and keep the root's
         // destructive-write guard active while descendant handlers execute.
         let _unload = unsafe { &*host_ptr }.enter_document_unload(document);
@@ -528,8 +529,17 @@ impl PageScriptHost {
         &mut self,
         owner: FrameDocumentTaskOwner,
     ) -> Option<MainDocumentLoadCompletionState> {
-        self.frame_owner_store
-            .finish_current_main_document_load_dispatch(owner)
+        let completion = self
+            .frame_owner_store
+            .finish_current_main_document_load_dispatch(owner)?;
+        if let Some(inputs) = self.pending_history_inputs.take() {
+            self.restore_history_inputs(
+                self.document_handle(),
+                *inputs,
+                self.main_document_origin(),
+            );
+        }
+        Some(completion)
     }
 
     pub(crate) fn finish_current_main_document_domcontentloaded_dispatch(

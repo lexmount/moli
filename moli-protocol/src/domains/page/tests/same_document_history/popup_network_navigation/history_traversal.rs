@@ -1,5 +1,74 @@
 use super::*;
 
+#[tokio::test(flavor = "multi_thread")]
+async fn popup_history_keeps_separate_input_values_for_repeat_visits() {
+    run_history_test(async {
+        let route = axum::Router::new().route(
+            "/form",
+            axum::routing::get(|| async {
+                axum::response::Html(
+                    r#"<!doctype html>
+                    <input type=range min=0 max=10 value=5>
+                    <input value=initial>
+                    <script>
+                        for (const type of ["input", "change"])
+                            document.addEventListener(type, () => opener.edits.push(type));
+                        onpageshow = () => opener.shown(document.querySelector("input").value);
+                    </script>"#,
+                )
+            }),
+        );
+        let mut page = SameDocumentPage::with_routes(route).await;
+        let result = page
+            .evaluate(
+                r#"(async () => {
+            const reports = [];
+            window.edits = [];
+            const visit = action => new Promise(resolve => {
+                window.shown = value => {
+                    reports.push(value);
+                    setTimeout(resolve, 0);
+                };
+                action();
+            });
+            let w;
+            const fields = () => Array.from(w.document.querySelectorAll("input"));
+            const read = () => fields().map(field => field.value);
+            const write = (value, text) => {
+                const [range, input] = fields();
+                range.value = value;
+                input.value = text;
+            };
+            await visit(() => w = open("/form?a"));
+            write("8", "first");
+            await visit(() => w.location.href = "/form?b");
+            write("3", "middle");
+            await visit(() => w.location.href = "/form?a");
+            const fresh = read();
+            write("7", "last");
+            const restored = [];
+            for (const action of ["back", "back", "forward", "forward"]) {
+                await visit(() => w.history[action]());
+                restored.push(read());
+            }
+            w.close();
+            return { reports, fresh, restored, edits };
+        })()"#,
+            )
+            .await;
+        assert_eq!(
+            result,
+            json!({
+                "reports": ["5", "5", "5", "5", "5", "5", "5"],
+                "fresh": ["5", "initial"],
+                "restored": [["3", "middle"], ["8", "first"], ["3", "middle"], ["7", "last"]],
+                "edits": [],
+            })
+        );
+    })
+    .await
+}
+
 async fn traversal_page(response: &'static str) -> (SameDocumentPage, Arc<ResponseGate>) {
     let gate = Arc::new(ResponseGate {
         requests: AtomicUsize::new(0),

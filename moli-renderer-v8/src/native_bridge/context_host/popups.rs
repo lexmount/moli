@@ -446,6 +446,7 @@ pub(super) struct LightweightPopupDocumentState {
 }
 
 struct LightweightPopupDocumentRecord {
+    pending_inputs: Option<Box<super::form_history::InputValues>>,
     timeline_origin: std::time::Instant,
     owner: LightweightPopupDocumentOwner,
     started_at: std::time::Instant,
@@ -477,7 +478,8 @@ struct LightweightPopupDocumentRecord {
     completely_loaded: bool,
 }
 
-struct LightweightPopupDocumentCommit {
+struct LightweightPopupDocumentCommit<'a> {
+    history: &'a PendingLightweightPopupHistory,
     navigation_start: std::time::Instant,
     owner: LightweightPopupDocumentOwner,
     location_url: Url,
@@ -509,6 +511,7 @@ struct LightweightPopupCloseTransition {
 }
 
 struct LightweightPopupOpenState {
+    input_history: super::InputHistory,
     document: LightweightPopupDocumentRecord,
     session_storage_store: SharedWebStorageStore,
 }
@@ -1243,7 +1246,9 @@ impl PageScriptHost {
                 location_url: initial_url.clone(),
                 opener_sandbox_policy,
                 lifecycle: LightweightPopupLifecycle::Open(Box::new(LightweightPopupOpenState {
+                    input_history: Default::default(),
                     document: LightweightPopupDocumentRecord {
+                        pending_inputs: None,
                         timeline_origin: std::time::Instant::now(),
                         owner: initial_document_owner,
                         started_at: std::time::Instant::now(),
@@ -1473,6 +1478,7 @@ impl PageScriptHost {
                 scope,
                 window,
                 LightweightPopupDocumentCommit {
+                    history: &history,
                     navigation_start,
                     owner: document_owner,
                     location_url: target_url.clone(),
@@ -2229,6 +2235,7 @@ impl PageScriptHost {
                 scope,
                 window,
                 LightweightPopupDocumentCommit {
+                    history: &history,
                     navigation_start,
                     owner: document_owner,
                     location_url: target_url.clone(),
@@ -2365,6 +2372,7 @@ impl PageScriptHost {
                 scope,
                 window,
                 LightweightPopupDocumentCommit {
+                    history: &history,
                     navigation_start,
                     owner: document_owner,
                     location_url: target_url.clone(),
@@ -2509,7 +2517,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         window: v8::Local<'s, v8::Object>,
-        commit: LightweightPopupDocumentCommit,
+        commit: LightweightPopupDocumentCommit<'_>,
     ) -> bool {
         with_lightweight_popup_scope(scope, commit.owner.popup_id(), |scope| {
             self.commit_lightweight_popup_document_in_owner(scope, window, commit)
@@ -2520,7 +2528,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         window: v8::Local<'s, v8::Object>,
-        commit: LightweightPopupDocumentCommit,
+        commit: LightweightPopupDocumentCommit<'_>,
     ) -> bool {
         let popup_id = commit.owner.popup_id();
         let committed_document_url = commit.location_url.clone();
@@ -2665,9 +2673,13 @@ impl PageScriptHost {
             let LightweightPopupLifecycle::Open(open) = &mut record.lifecycle else {
                 return false;
             };
+            let pending_inputs = open
+                .input_history
+                .take_for_commit(commit.history.entry_seed());
             let retired_document = std::mem::replace(
                 &mut open.document,
                 LightweightPopupDocumentRecord {
+                    pending_inputs,
                     timeline_origin,
                     owner: commit.owner,
                     started_at: commit.navigation_start,
@@ -3539,6 +3551,7 @@ impl PageScriptHost {
                     scope,
                     window,
                     LightweightPopupDocumentCommit {
+                        history: &pending.history,
                         navigation_start: pending.navigation_start,
                         owner: document_owner,
                         location_url: final_url.clone(),
@@ -5264,11 +5277,13 @@ impl PageScriptHost {
             self.lightweight_popup_current_document_is_initial_empty(popup_id),
         );
         replace_navigation_entry_seed_for_javascript_url(&mut history, source);
+        let history = PendingLightweightPopupHistory::Navigation(history);
         let policy_container = document_state.policy_container.clone();
         if !self.commit_lightweight_popup_document(
             scope,
             window,
             LightweightPopupDocumentCommit {
+                history: &history,
                 navigation_start: std::time::Instant::now(),
                 owner: task.document_owner(),
                 location_url: document_url.clone(),
@@ -5281,7 +5296,7 @@ impl PageScriptHost {
         {
             return false;
         }
-        PendingLightweightPopupHistory::Navigation(history).install(scope, window, &document_url);
+        history.install(scope, window, &document_url);
         sync_lightweight_popup_window_location(
             scope,
             window,
@@ -5684,9 +5699,15 @@ impl PageScriptHost {
         if !self.lightweight_popup_document_owner_is_current(owner) {
             return;
         }
-        self.lightweight_popup_document_record_mut(owner.popup_id())
-            .expect("current popup load delivery must retain its Document record")
-            .completely_loaded = true;
+        let document = self
+            .lightweight_popup_document_record_mut(owner.popup_id())
+            .expect("current popup load delivery must retain its Document record");
+        document.completely_loaded = true;
+        if let (Some(handle), Some(inputs)) = (document.handle, document.pending_inputs.take())
+            && let Some(origin) = self.lightweight_popup_origin(owner.popup_id())
+        {
+            self.restore_history_inputs(handle, *inputs, origin);
+        }
     }
 
     pub(crate) fn discard_stale_lightweight_popup_load_event_task(

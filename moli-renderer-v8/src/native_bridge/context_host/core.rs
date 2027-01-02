@@ -719,6 +719,7 @@ impl PageScriptHost {
             #[cfg(test)]
             recorded_top_level_history_traversal: None,
             top_level_navigation_history: Default::default(),
+            pending_history_inputs: None,
             ordinary_page_turn_navigation_handoff_active: false,
             next_navigation_attempt_id: 1,
             active_navigation_attempts: HashMap::new(),

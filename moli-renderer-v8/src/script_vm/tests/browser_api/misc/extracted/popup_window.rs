@@ -948,6 +948,78 @@ JSON.stringify({
         r#"{"hrefIsFirst":true,"events":["first","second","first"]}"#
     );
 }
+
+#[tokio::test]
+async fn popup_history_restores_dirty_input_values_after_pageshow_without_events() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_page_task_executor_test_vm_with_loader("https://example.com/page.html", &loader);
+    vm.eval(
+        r#"
+        globalThis.shown = [];
+        globalThis.edits = [];
+        function formPage(label) {
+            const source = `<!doctype html>
+                <form><input name=x value=first><input name=x value=second>
+                <input type=range min=0 max=10 value=5><input autocomplete=off value=off>
+                <input disabled value=disabled><input type=password></form>
+                <form><input name=x value=other></form>
+                <script>
+                for (const type of ['input', 'change'])
+                    document.addEventListener(type, () => opener.edits.push(type));
+                onpageshow = () => opener.shown.push('${label}:' + document.forms[0].elements[2].value);
+                <\/script>`;
+            return URL.createObjectURL(new Blob([source], { type: 'text/html' }));
+        }
+        globalThis.nextPage = formPage('b');
+        globalThis.popup = open(formPage('a'), 'form-history');
+        globalThis.fields = () => Array.from(popup.document.querySelectorAll('input'));
+        "#,
+    ).unwrap();
+    let defaults = "first|second|5|off|disabled||other";
+    for (action, pages, expected) in [
+        ("", "a:5", defaults),
+        (
+            r#"
+            const values = ['a', '', '8', 'ignored', 'ignored', 'ignored', 'another'];
+            fields().forEach((field, i) => field.value = values[i]);
+            popup.location.href = nextPage;
+            "#,
+            "a:5,b:5",
+            defaults,
+        ),
+        (
+            "fields()[1].value = 'b'; fields()[2].value = '3'; popup.history.back()",
+            "a:5,b:5,a:5",
+            "a||8|off|disabled||another",
+        ),
+        (
+            "popup.history.forward()",
+            "a:5,b:5,a:5,b:5",
+            "first|b|3|off|disabled||other",
+        ),
+    ] {
+        if !action.is_empty() {
+            vm.eval(action).unwrap();
+        }
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "shown.join(',')",
+            pages,
+            "popup history pageshow",
+        )
+        .await;
+        assert_eq!(
+            vm.eval("fields().map(field => field.value).join('|')")
+                .unwrap(),
+            expected,
+            "{pages}"
+        );
+    }
+    assert_eq!(vm.eval("edits.join()").unwrap(), "");
+}
+
 #[tokio::test]
 async fn window_open_popup_history_forward_from_restored_load() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");

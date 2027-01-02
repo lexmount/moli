@@ -1,60 +1,20 @@
+use super::super::form_history::{ControlKey, history_controls};
 use super::{DomHandle, PageScriptHost, local_history::current_entry};
 use crate::dom::native::{DomHost, DomStringValue};
-use crate::native_bridge::{context_host::FrameDocumentLoadDeliveryTask, document::XHTML_NS};
+use crate::native_bridge::context_host::FrameDocumentLoadDeliveryTask;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct ControlKey {
-    form: Option<usize>,
-    id: DomStringValue,
-    name: DomStringValue,
-    multiple: bool,
-}
 
 #[derive(Debug, Default)]
 pub(super) struct SelectHistory {
     // The ordinal disambiguates unnamed controls and repeated names within a form.
-    controls: HashMap<(ControlKey, usize), Vec<(usize, DomStringValue)>>,
+    controls: HashMap<(ControlKey<bool>, usize), Vec<(usize, DomStringValue)>>,
 }
 
-fn controls(dom: &DomHost, document: DomHandle) -> Vec<((ControlKey, usize), DomHandle)> {
-    let selects = dom.elements_by_tag_name_ns(document, Some(XHTML_NS), "select", false);
-    if selects.is_empty() {
-        return Vec::new();
-    }
-    let forms: HashMap<_, _> = dom
-        .elements_by_tag_name_ns(document, Some(XHTML_NS), "form", false)
-        .into_iter()
-        .enumerate()
-        .map(|(i, form)| (form, i))
-        .collect();
-    let mut counts = HashMap::new();
-    selects
-        .into_iter()
-        .filter_map(|select| {
-            let element = dom.element(select)?;
-            let form = dom.form_control_owner(select);
-            let key = ControlKey {
-                form: form.and_then(|form| forms.get(&form).copied()),
-                id: element.attribute_dom_string("id").unwrap_or_default(),
-                name: element.attribute_dom_string("name").unwrap_or_default(),
-                multiple: element.has_attribute("multiple"),
-            };
-            let count = counts.entry(key.clone()).or_insert(0);
-            let index = *count;
-            *count += 1;
-            let autocomplete = element
-                .attribute_ns("", "autocomplete")
-                .or_else(|| dom.element(form?)?.attribute_ns("", "autocomplete"));
-            if autocomplete.is_some_and(|value| value.eq_ignore_ascii_case("off"))
-                || dom.dom().is_disabled_form_control(select)
-            {
-                return None;
-            }
-            Some(((key, index), select))
-        })
-        .collect()
+fn controls(dom: &DomHost, document: DomHandle) -> Vec<((ControlKey<bool>, usize), DomHandle)> {
+    history_controls(dom, document, "select", |element| {
+        Some(element.has_attribute("multiple"))
+    })
 }
 
 fn capture(dom: &DomHost, select: DomHandle) -> Option<Vec<(usize, DomStringValue)>> {

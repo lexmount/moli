@@ -229,6 +229,7 @@ pub(crate) use service_workers::ServiceWorkerWindowRequestContext;
 mod bitmap_tasks;
 mod document_execution_context;
 mod font_face_loads;
+mod form_history;
 mod form_navigations;
 mod shared_workers;
 mod signal_bridge;
@@ -291,6 +292,7 @@ pub(in crate::native_bridge::context_host) use child_frames::ChildParserClassicS
 pub(crate) use child_frames::NestedHistoryStore;
 pub(crate) use document_execution_context::DocumentExecutionContext;
 pub(crate) use event_callbacks::{EventCallbackId, PreparedEventCallback};
+pub(crate) use form_history::InputHistory;
 pub(crate) use host_loads::ChildFrameAttachmentSnapshot;
 #[cfg(test)]
 use host_loads::ChildFrameNavigationSnapshot;
@@ -1402,6 +1404,7 @@ pub(crate) struct PageScriptHost {
     recorded_top_level_history_traversal:
         Option<crate::runtime::RendererPendingTopLevelHistoryTraversal>,
     top_level_navigation_history: crate::runtime::RendererNavigationHistory,
+    pending_history_inputs: Option<Box<form_history::InputValues>>,
     ordinary_page_turn_navigation_handoff_active: bool,
     pub(super) next_navigation_attempt_id: u64,
     pub(super) active_navigation_attempts:

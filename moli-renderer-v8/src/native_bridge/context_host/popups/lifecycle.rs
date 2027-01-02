@@ -86,6 +86,15 @@ impl PageScriptHost {
         // document while its replacement is being committed.
         let _unload = self.enter_document_unload(handle);
         if let Some(page_swap) = page_swap {
+            if let Some(inputs) =
+                self.history_inputs(handle, || self.lightweight_popup_origin(popup_id))
+                && let Some(id) =
+                    crate::context_bootstrap::history_document_id_for_holder(scope, window)
+                && let Some(record) = self.lightweight_popup_record_mut(popup_id)
+                && let super::LightweightPopupLifecycle::Open(open) = &mut record.lifecycle
+            {
+                open.input_history.remember(id, inputs);
+            }
             dispatch_pageswap_for_runtime_owner(scope, window, page_swap);
         }
         if !self.lightweight_popup_document_owner_is_current(owner) {

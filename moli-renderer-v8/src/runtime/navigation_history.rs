@@ -71,6 +71,7 @@ pub struct RendererNavigationHistory {
     snapshot: Arc<Mutex<Option<Arc<NavigationHistoryEntrySeed>>>>,
     joint: Arc<Mutex<Option<JointSessionHistory>>>,
     nested: NestedHistoryStore,
+    pub(crate) input_history: Arc<Mutex<crate::native_bridge::InputHistory>>,
     selected_step: Arc<Mutex<Option<(String, SessionHistoryStepId)>>>,
     about_documents: Arc<Mutex<HashMap<NavigationHistoryDocumentId, RendererAboutDocumentState>>>,
     local_policies:
@@ -163,6 +164,7 @@ impl RendererNavigationHistory {
             snapshot: Arc::new(Mutex::new(Some(Arc::new(seed.clone())))),
             joint: Arc::new(Mutex::new(joint)),
             nested: self.nested.clone(),
+            input_history: self.input_history.clone(),
             selected_step: Arc::default(),
             about_documents: self.about_documents.clone(),
             local_policies: self.local_policies.clone(),
