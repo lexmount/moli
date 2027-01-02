@@ -1,6 +1,6 @@
 ---
 name: moli-webfetch
-description: Fetch, inspect, crawl, and capture live, JavaScript-rendered websites with Moli. Use when Codex needs current web content, web research, fact lookup, link following, a bounded crawl, client-rendered or response-gated content, network diagnostics, or a standalone HTML, Markdown, JSON, semantic-tree, viewport or full-document screenshot, PDF, or WPT artifact—even when Moli is not named.
+description: Fetch, inspect, crawl, and capture live, JavaScript-rendered websites with Moli. Use for current web content, web research, fact lookup, link following, a bounded crawl, client-rendered or response-gated content, network diagnostics, or a standalone HTML, Markdown, JSON, semantic-tree, viewport or full-document screenshot, PDF, or WPT artifact—even when Moli is not named.
 ---
 
 # Fetch Websites with Moli
@@ -71,8 +71,8 @@ structure-first; enable layout only when the result needs pixels or pagination.
    moli fetch --layout --dump pdf "https://example.com" > page.pdf
    ```
 
-7. For multi-page research, invoke `moli fetch` separately for each selected
-   top-level URL.
+7. Fetch independent top-level URLs in parallel with one `moli fetch` per URL.
+   Limit concurrency per host and keep outputs separate.
 8. Synthesize the result with the source URL beside each supported claim.
    Distinguish page content from inference and report failed or blocked fetches.
 
@@ -86,6 +86,8 @@ structure-first; enable layout only when the result needs pixels or pagination.
   serialized `html`, or network trace data. For a raw download, `html` is null
   and `body_base64` contains the exact response bytes.
 - Use `html` to diagnose DOM serialization or preserve exact markup.
+- Save large `--dump html` or `--dump json` results to files and read only
+  the relevant snippets or fields.
 - Use `--eval` for a focused value or structured extraction from the live page
   without dumping the full DOM.
 - Use `screenshot` for a viewport PNG when appearance is evidence. It requires

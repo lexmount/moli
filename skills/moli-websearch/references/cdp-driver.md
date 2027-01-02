@@ -38,8 +38,8 @@ stalled the recorded client.
 
 ## Driver Template
 
-Save as `reverse-image.cjs` where Node resolves `playwright-core`, with `curl`
-on `PATH`. This example submits a local image to Sogou:
+Use Node.js 18+ with built-in `fetch`. Save as `reverse-image.cjs` where Node
+resolves `playwright-core`. This example submits a local image to Sogou.
 
 ```bash
 MOLI_CDP_URL="http://127.0.0.1:$MOLI_SEARCH_PORT" \
@@ -48,7 +48,6 @@ MOLI_CDP_URL="http://127.0.0.1:$MOLI_SEARCH_PORT" \
 
 ```js
 const { chromium } = require("playwright-core");
-const { execFileSync } = require("node:child_process");
 const fs = require("node:fs"), path = require("node:path");
 
 const CDP = (process.env.MOLI_CDP_URL || "http://127.0.0.1:19890").replace(/\/$/, "");
@@ -69,16 +68,15 @@ async function bounded(promise, ms, label) {
   }
 }
 
-function putNew() {
-  const raw = execFileSync("curl", ["-fsS", "-X", "PUT", CDP + "/json/new"],
-    { encoding: "utf8", timeout: 15000 });
-  const info = JSON.parse(raw);
-  if (!info.id) throw new Error("target creation returned no id");
-  return info;
+async function cdpRequest(method, route, ms) {
+  const res = await fetch(CDP + route, { method, signal: AbortSignal.timeout(ms) });
+  const body = await res.text();
+  if (!res.ok) throw new Error(`${method} ${route}: HTTP ${res.status}`);
+  return body;
 }
-function jsonClose(id) {
+async function jsonClose(id) {
   try {
-    execFileSync("curl", ["-fsS", CDP + "/json/close/" + encodeURIComponent(id)], { timeout: 8000 });
+    await cdpRequest("GET", "/json/close/" + encodeURIComponent(id), 8000);
   } catch (error) {
     process.exitCode = 1;
     console.error("target cleanup failed:", error.message);
@@ -87,14 +85,15 @@ function jsonClose(id) {
 
 async function newPage(ctx) {
   const before = new Set(ctx.pages());
-  const info = putNew();
+  const info = JSON.parse(await cdpRequest("PUT", "/json/new", 15000));
+  if (!info.id) throw new Error("target creation returned no id");
   const deadline = Date.now() + 8000;
   while (Date.now() < deadline) {
     const page = ctx.pages().find((p) => !before.has(p));
     if (page) return { page, id: info.id };
     await sleep(100);
   }
-  jsonClose(info.id);
+  await jsonClose(info.id);
   throw new Error("new target did not attach");
 }
 
@@ -187,7 +186,7 @@ async function setDT(page, filePath) {
     console.log(JSON.stringify({ nav, dump }, null, 2));
     if (!nav.moved || dump?._evalError) process.exitCode = 1;
   } finally {
-    if (id) jsonClose(id);
+    if (id) await jsonClose(id);
     await bounded(browser.close(), 8000, "disconnect-timeout");
   }
 })().catch((error) => { console.error("driver failed:", error); process.exit(1); });
