@@ -419,3 +419,29 @@ fn svg_filter_io_strings_are_live_and_specific_to_the_primitive() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn svg_std_deviation_pair_is_live_across_attribute_removal() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg.test/",
+        "<!doctype html><body><svg><filter><feGaussianBlur/></filter></svg>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const blur = document.querySelector('feGaussianBlur');
+  const x = blur.stdDeviationX;
+  const y = blur.stdDeviationY;
+  blur.setStdDeviation(3, 7);
+  const values = [x.baseVal, y.baseVal];
+  blur.setAttribute('stdDeviation', '5');
+  values.push(x.baseVal, y.baseVal);
+  blur.removeAttribute('stdDeviation');
+  return [...values, x.baseVal, y.baseVal].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "3|7|5|5|0|0");
+}
