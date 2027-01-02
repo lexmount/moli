@@ -124,3 +124,37 @@ fn stereo_panner_folds_two_distinct_input_channels_at_automated_endpoints() {
     .unwrap();
     assert_eq!(vm.eval("renderResult").unwrap(), "ok");
 }
+
+#[test]
+fn mono_pan_automation_keeps_equal_power_across_a_quantum() {
+    let mut vm = new_storage_test_vm("https://webaudio.test/");
+    vm.exec(
+        r#"
+        globalThis.renderResult = 'pending';
+        (async () => {
+            const ctx = new OfflineAudioContext(2, 259, 8192);
+            const src = ctx.createBufferSource();
+            src.buffer = ctx.createBuffer(1, ctx.length, ctx.sampleRate);
+            src.buffer.getChannelData(0).fill(1);
+            const pan = ctx.createStereoPanner();
+            pan.pan.setValueAtTime(-1, 0);
+            pan.pan.setValueAtTime(0, 127 / ctx.sampleRate);
+            pan.pan.setValueAtTime(1, 129 / ctx.sampleRate);
+            src.connect(pan).connect(ctx.destination);
+            src.start();
+            const result = await ctx.startRendering();
+            const left = result.getChannelData(0), right = result.getChannelData(1);
+            for (let i = 0; i < ctx.length; ++i) {
+              const l = i < 127 ? 1 : i < 129 ? Math.SQRT1_2 : 0;
+              const r = i < 127 ? 0 : i < 129 ? Math.SQRT1_2 : 1;
+              if (Math.abs(left[i] - l) > 1e-6 || Math.abs(right[i] - r) > 1e-6)
+                return [i, left[i], right[i]].join('|');
+            }
+            return 'ok';
+        })().then(value => renderResult = value, error => renderResult = String(error));
+        "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("renderResult").unwrap(), "ok");
+}
