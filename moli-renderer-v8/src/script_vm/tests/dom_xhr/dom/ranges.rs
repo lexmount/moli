@@ -684,3 +684,27 @@ fn canceling_selectstart_keeps_the_original_selection() {
     ).unwrap();
     assert_eq!(result, "1|true|true|1");
 }
+
+#[test]
+fn range_clone_contents_rebuilds_both_partial_ancestors() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom.test/",
+        "<!doctype html><body><p><b>ab</b><i>cd</i><u>ef</u></p>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const p = document.querySelector('p');
+  const range = document.createRange();
+  range.setStart(p.firstChild.firstChild, 1);
+  range.setEnd(p.lastChild.firstChild, 1);
+  const out = document.createElement('div');
+  out.append(range.cloneContents());
+  return [out.innerHTML, String(range), p.textContent].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "<b>b</b><i>cd</i><u>e</u>|bcde|abcdef");
+}
