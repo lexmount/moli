@@ -512,3 +512,26 @@ fn legacy_event_names_do_not_duplicate_listener_delivery() {
         .unwrap();
     assert_eq!(result, "modern|legacy|modern");
 }
+
+#[test]
+fn throwing_foreign_listener_keeps_the_dispatch_snapshot_live() {
+    let mut vm = new_parsed_test_vm(
+        "https://events.test/",
+        "<!doctype html><body><iframe></iframe>",
+    );
+    let result = vm.eval(
+        r#"
+(() => {
+  const child = document.querySelector('iframe').contentWindow;
+  const log = child.log = [];
+  child.onerror = () => true;
+  const event = new Event('probe');
+  document.addEventListener('probe', child.Function('log.push("child"); throw Error("test")'), {once:true});
+  document.addEventListener('probe', e => log.push('parent', e === event));
+  const ok = document.dispatchEvent(event);
+  return log.concat(ok).join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "child|parent|true|true");
+}
