@@ -209,10 +209,19 @@ pub(in crate::native_bridge) fn media_muted_setter_function<'s>(
     };
     let runtime = unsafe { &mut *runtime_ptr };
     let muted = args.get(0).boolean_value(scope);
+    set_muted(scope, runtime, handle, muted);
+    rv.set_undefined();
+}
+
+pub(super) fn set_muted(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &mut crate::native_bridge::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    muted: bool,
+) {
     if runtime.set_media_muted(handle, muted) {
         runtime.queue_media_volume_change(scope, handle);
     }
-    rv.set_undefined();
 }
 
 pub(in crate::native_bridge) fn media_default_playback_rate_getter_function<'s>(

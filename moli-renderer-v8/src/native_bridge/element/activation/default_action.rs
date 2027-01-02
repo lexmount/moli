@@ -1466,6 +1466,15 @@ fn dispatch_button_command_event_if_needed(
     if is_dialog_command(&command) && !runtime.dom_host().is_html_element_named(target, "dialog") {
         return true;
     }
+    let media = super::super::media::MediaCommand::from_keyword(&command);
+    if media.is_some()
+        && !runtime
+            .dom_host()
+            .element(target)
+            .is_some_and(Element::is_html_media)
+    {
+        return true;
+    }
     let step = number_step_direction(&command);
     let is_number = |runtime: &PageScriptHost| {
         runtime
@@ -1513,6 +1522,10 @@ fn dispatch_button_command_event_if_needed(
         {
             // No allowed step means no default action.
             let _ = apply_input_step(runtime, target, direction, 1.0);
+        }
+    } else if let Some(command) = media {
+        if unsafe { &*runtime_ptr }.dom_host().is_connected(target) {
+            command.invoke(scope, runtime_ptr, target);
         }
     } else if let Some(action) = popover_action {
         let runtime = unsafe { &*runtime_ptr };

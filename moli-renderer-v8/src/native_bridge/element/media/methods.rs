@@ -1,4 +1,6 @@
-use crate::util::v8_string;
+use crate::document_runtime::DomHandle;
+use crate::native_bridge::PageScriptHost;
+use crate::util::{node_wrapper_from_handle, v8_string};
 use crate::webidl;
 use moli_web_mime::media_mime_support;
 
@@ -20,6 +22,53 @@ fn media_can_play_type_result(input: &str) -> &'static str {
     media_mime_support(input).as_can_play_type()
 }
 
+pub(in crate::native_bridge::element) enum MediaCommand {
+    Play,
+    Pause,
+    PlayPause,
+    ToggleMuted,
+}
+
+impl MediaCommand {
+    pub(in crate::native_bridge::element) fn from_keyword(command: &str) -> Option<Self> {
+        match command {
+            "play" => Some(Self::Play),
+            "pause" => Some(Self::Pause),
+            "play-pause" => Some(Self::PlayPause),
+            "toggle-muted" => Some(Self::ToggleMuted),
+            _ => None,
+        }
+    }
+
+    pub(in crate::native_bridge::element) fn invoke(
+        self,
+        scope: &mut v8::PinScope<'_, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+    ) {
+        let Some(receiver) = node_wrapper_from_handle(scope, handle) else {
+            return;
+        };
+        let Some(realm) = receiver.get_creation_context(scope) else {
+            return;
+        };
+        let scope = &mut v8::ContextScope::new(scope, realm);
+        // A command listener can change playback or mute the element.
+        let Some(media) = unsafe { &*runtime_ptr }.dom_host().element(handle) else {
+            return;
+        };
+        match (self, media.media_paused()) {
+            (Self::Play | Self::PlayPause, true) => play(scope, runtime_ptr, handle, None),
+            (Self::Pause | Self::PlayPause, false) => pause(scope, runtime_ptr, handle),
+            (Self::ToggleMuted, _) => {
+                let muted = !media.media_muted();
+                super::state::set_muted(scope, unsafe { &mut *runtime_ptr }, handle, muted);
+            }
+            (Self::Play, false) | (Self::Pause, true) => {}
+        }
+    }
+}
+
 pub(in crate::native_bridge) fn media_play_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -31,6 +80,20 @@ pub(in crate::native_bridge) fn media_play_callback<'s>(
         rv.set_undefined();
         return;
     };
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        return;
+    };
+    rv.set(resolver.get_promise(scope).into());
+    play(scope, runtime_ptr, handle, Some(resolver));
+}
+
+// Declarative playback does not expose a play promise.
+fn play<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    resolver: Option<v8::Local<'s, v8::PromiseResolver>>,
+) {
     queue_media_load_for_explicit_request(scope, runtime_ptr, handle);
     #[cfg(all(
         feature = "media-ext",
@@ -39,9 +102,7 @@ pub(in crate::native_bridge) fn media_play_callback<'s>(
     ))]
     {
         if unsafe { &*runtime_ptr }.manages_video(handle) {
-            if let Some(promise) = play_decoded_video(scope, runtime_ptr, handle) {
-                rv.set(promise.into());
-            }
+            play_decoded_video(scope, runtime_ptr, handle, resolver);
             return;
         }
     }
@@ -62,14 +123,10 @@ pub(in crate::native_bridge) fn media_play_callback<'s>(
         dispatch_text_control_event(scope, runtime_ptr, handle, "play");
         dispatch_text_control_event(scope, runtime_ptr, handle, "playing");
     }
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
-        rv.set_undefined();
-        return;
-    };
-    let promise = resolver.get_promise(scope);
-    let undefined = v8::undefined(scope);
-    let _ = moli_v8_util::js::pending::resolve(scope, resolver, undefined.into());
-    rv.set(promise.into());
+    if let Some(resolver) = resolver {
+        let undefined = v8::undefined(scope);
+        let _ = moli_v8_util::js::pending::resolve(scope, resolver, undefined.into());
+    }
 }
 
 pub(in crate::native_bridge) fn media_pause_callback<'s>(
@@ -83,6 +140,11 @@ pub(in crate::native_bridge) fn media_pause_callback<'s>(
         rv.set_undefined();
         return;
     };
+    pause(scope, runtime_ptr, handle);
+    rv.set_undefined();
+}
+
+fn pause(scope: &mut v8::PinScope<'_, '_>, runtime_ptr: *mut PageScriptHost, handle: DomHandle) {
     let runtime = unsafe { &mut *runtime_ptr };
     let changed = runtime.set_media_paused(handle, true);
     #[cfg(all(
@@ -94,7 +156,6 @@ pub(in crate::native_bridge) fn media_pause_callback<'s>(
     if changed {
         dispatch_text_control_event(scope, runtime_ptr, handle, "pause");
     }
-    rv.set_undefined();
 }
 
 pub(in crate::native_bridge) fn media_load_callback<'s>(
@@ -132,12 +193,11 @@ pub(in crate::native_bridge) fn media_load_callback<'s>(
 fn play_decoded_video<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut crate::native_bridge::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-) -> Option<v8::Local<'s, v8::Promise>> {
+    handle: DomHandle,
+    resolver: Option<v8::Local<'s, v8::PromiseResolver>>,
+) {
     use crate::dom::native::{Element, Node};
 
-    let resolver = v8::PromiseResolver::new(scope)?;
-    let promise = resolver.get_promise(scope);
     let host = unsafe { &mut *host_ptr };
     if host
         .dom_host()
@@ -146,16 +206,21 @@ fn play_decoded_video<'s>(
         .and_then(Element::media_error_code)
         .is_some()
     {
+        let Some(resolver) = resolver else {
+            return;
+        };
         let error = crate::native_bridge::abort::dom_exception_value(
             scope,
             "The video source could not be played.",
             "NotSupportedError",
         );
         let _ = moli_v8_util::js::pending::reject(scope, resolver, error);
-        return Some(promise);
+        return;
     }
     let changed = host.set_media_paused(handle, false);
-    host.wait_for_video_play(scope, handle, resolver);
+    if let Some(resolver) = resolver {
+        host.wait_for_video_play(scope, handle, resolver);
+    }
     if host.video_ended(handle)
         && let Some(token) = host.dom_host_mut().advance_media_seek_token(handle)
     {
@@ -169,7 +234,6 @@ fn play_decoded_video<'s>(
         dispatch_text_control_event(scope, host_ptr, handle, "play");
     }
     crate::native_bridge::start_video_if_playing(scope, host_ptr, handle);
-    Some(promise)
 }
 
 pub(in crate::native_bridge) fn media_can_play_type_callback<'s>(

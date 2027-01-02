@@ -5749,3 +5749,37 @@ fn media_play_rejects_invalid_receivers_in_the_method_realm() {
     assert_eq!(result, "ok");
     assert_eq!(vm.eval("playRejections").unwrap(), "10");
 }
+
+#[tokio::test]
+async fn media_mute_commands_use_native_state_and_queue_volume_changes() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://mute-command.test/", &loader);
+    let initial = vm
+        .eval(
+            r#"
+        document.body.innerHTML = '<audio id="player" muted></audio>' +
+            '<button commandfor="player" command="toggle-muted"></button>';
+        const audio = document.querySelector('audio');
+        const button = document.querySelector('button');
+        const muted = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'muted').get;
+        const changes = [];
+        audio.onvolumechange = () => changes.push(muted.call(audio));
+        Object.defineProperty(audio, 'muted', {
+            get() { throw Error('author getter'); },
+            set() { throw Error('author setter'); }
+        });
+        button.click();
+        [muted.call(audio), audio.defaultMuted, changes.length].join()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(initial, "false,true,0");
+    run_next_page_media_element_event_for_test(&mut vm, &loader, "command volumechange").await;
+    assert_eq!(vm.eval("changes.join()").unwrap(), "false");
+    assert!(
+        !vm.run_one_media_element_event_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+}
